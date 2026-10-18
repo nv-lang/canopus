@@ -58,6 +58,7 @@
   "merge_precheck": "required",
   "owner_system_notify": true,
   "accepted_slot": "free",
+  "machine_slots": 2,
   "cleanup_limit": 10,
   "answer_mode": { "implementation": "recommendations" },
   "profile_set": "codex",
