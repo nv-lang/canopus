@@ -23,7 +23,7 @@ import polaris.net.{ServerPolicy}
 import polaris.serve.{serve_addr}
 import std.encoding.json.{JsonValue, JsonObject}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
-import std.fs.{DirFs, Path, Fs, real_fs}
+import std.fs.{DirFs, Path, Fs, real_fs, read_text}
 import std.io.{stderr}
 import std.net.{TcpStream, real_net}
 import std.os.{exit_process}
@@ -304,6 +304,22 @@ fn agents_route(agents []AgentChoice) -> fn(ServerRequest) -> ServerResponse {
     }
 }
 
+// ----- the catalog of the families: GET /api/agent-catalog (task 192o) -----
+
+// The file the hub keeps (`<data_dir>/agents.json`, written whole by a rename), as it is; the front reads it each time, so it never holds a stale copy.
+fn catalog_route(data_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
+    fn(req ServerRequest) -> ServerResponse {
+        if !origin_allowed(req, port) { return json_reply(403, "{\"error\":\"origin not allowed\"}") }
+        ro file = with Fs = real_fs() {
+            match read_text(Path.from_bytes("${data_dir}/agents.json".bytes())) {
+                Ok(text) => Some(text)
+                Err(e) => None
+            }
+        }
+        json_reply(200, agent_catalog_reply(file))
+    }
+}
+
 // ----- the voice: POST /api/stt and GET /api/stt/status (task 192f) -----
 
 // A line that cannot be in a WAV file by chance, so the audio never closes the form early.
@@ -441,7 +457,7 @@ fn stt_status_route(mgr_asks ChanTx[SttMgrAsk], asks ChanTx[SttAsk], model str) 
     }
 }
 
-fn build_router(web_dir str, port int, hub_tx ChanTx[str], reg_tx ChanTx[Reg], agents []AgentChoice, stt_url str, stt_language str, stt_model str, stt_asks ChanTx[SttAsk], stt_mgr ChanTx[SttMgrAsk]) -> Result[Router, HttpError] {
+fn build_router(web_dir str, port int, hub_tx ChanTx[str], reg_tx ChanTx[Reg], agents []AgentChoice, stt_url str, stt_language str, stt_model str, stt_asks ChanTx[SttAsk], stt_mgr ChanTx[SttMgrAsk], data_dir str) -> Result[Router, HttpError] {
     mut router = Router.new()
     ro r1 = router.get("/", files_route(web_dir))?
     ro r2 = router.get("/health", fn(req ServerRequest) -> ServerResponse => ServerResponse.text(StatusCode.OK, "ok"))?
@@ -449,6 +465,7 @@ fn build_router(web_dir str, port int, hub_tx ChanTx[str], reg_tx ChanTx[Reg], a
     ro r4 = router.get("/api/agents", agents_route(agents))?
     ro r4a = router.post("/api/stt", stt_route(stt_url, stt_language, port))?
     ro r4b = router.get("/api/stt/status", stt_status_route(stt_mgr, stt_asks, stt_model))?
+    ro r4c = router.get("/api/agent-catalog", catalog_route(data_dir, port))?
     ro r5 = router.get("/{*path}", files_route(web_dir))?
     Ok(router)
 }
@@ -473,7 +490,7 @@ export fn run_front(settings FrontSettings, config_file str) Proc Net Time Detac
             ro stt_mgr = Chan[SttMgrAsk].new(16)
             ro stt_cfg = SttConfig { managed: settings.stt_managed, dir: settings.stt_dir, model: settings.stt_model, language: settings.stt_language, url: settings.stt_url, pid_file: "${settings.data_dir}/stt.pid" }
             detach { with Net = real_net(), Fs = real_fs() { stt_manage(stt_cfg, stt_mgr.rx) } }
-            match build_router(settings.web_dir, settings.port, link.out, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, settings.stt_model, stt_asks.tx, stt_mgr.tx) {
+            match build_router(settings.web_dir, settings.port, link.out, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, settings.stt_model, stt_asks.tx, stt_mgr.tx, settings.data_dir) {
                 Err(e) => {
                     log_line("the routes cannot be set: ${e}")
                     exit_process(2)
