@@ -12,6 +12,7 @@ import { t } from './strings.js';
 import { createView } from './view.js';
 import { createQueue } from './queue.js';
 import { chooseMode, createTransport, parseAgentRegistry } from './transport.js';
+import { routeSignal } from './routes.js';
 
 const FLASH_MS = 4000;
 const TICK_MS = 1000;
@@ -103,6 +104,8 @@ function drain() {
   }
 }
 
+const signal = (trace, { kind, input }) => [kind, trace, nextStep(model, trace), input];
+
 const handlers = {
   queued(trace) { return queue.count(trace); },
   onQueue(trace, text) {
@@ -152,6 +155,26 @@ const handlers = {
   onChoose(trace, setting, value) {
     send('session_setting', trace, nextStep(model, trace), { setting, value });
   },
+  // Режимы работы по методике (задача 192p): сигналы серверу; состояние вернётся событием route_state.
+  onRoute(trace, route) { send(...signal(trace, routeSignal.set(route))); },
+  onRouteRun(trace) { send(...signal(trace, routeSignal.run())); },
+  onRouteSkip(trace, step) { send(...signal(trace, routeSignal.skip(step))); },
+  onRouteStop(trace) { send(...signal(trace, routeSignal.stop())); },
+  onRouteSubtaskNew(trace) { send(...signal(trace, routeSignal.subtaskNew())); },
+  onRouteSubtaskSame(trace) { send(...signal(trace, routeSignal.subtaskSame())); },
+  onRouteSubtaskWorktree(trace, n) { send(...signal(trace, routeSignal.subtaskWorktree(n))); },
+  onRouteSubtaskDone(trace, n) { send(...signal(trace, routeSignal.subtaskDone(n))); },
+  onRouteNewTask(trace) { send(...signal(trace, routeSignal.newTask())); },
+  onRoutePublish(trace) { send(...signal(trace, routeSignal.publish())); },
+  onRouteKeep(trace) { send(...signal(trace, routeSignal.keep())); },
+  onRouteSubtaskParallel(trace, n, on) { send(...signal(trace, routeSignal.subtaskParallel(n, on))); },
+  onRouteSubtaskChoose(trace, n, tree) { send(...signal(trace, routeSignal.subtaskChoose(n, tree))); },
+  // «Закончить задачу»: переключить режим и сразу прогнать шаги окончания — два сигнала подряд, шаг события у каждого свой
+  onRouteFinish(trace, route) {
+    if (!send(...signal(trace, routeSignal.set(route)))) return;
+    send('route_run', trace, nextStep(model, trace) + 1, {});
+  },
+  onNotice(text) { flash(text, 'info'); },
   onDecide(trace, request, decision) {
     send('permission_decision', trace, nextStep(model, trace), { request, decision });
   },
