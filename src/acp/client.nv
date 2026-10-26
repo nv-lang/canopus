@@ -31,7 +31,7 @@ export type AcpConfig { program str, args []str, cwd str, inbox_path str }
 /// The default config: `opencode acp` in the folder `cwd`, no inbox file.
 export fn default_config(cwd str) -> AcpConfig => { program: "opencode", args: ["acp"], cwd, inbox_path: "" }
 
-type AcpQueued { request str, text str }
+type AcpQueued { request str, text str, pre str }
 
 type AcpOption { id str, kind str }
 
@@ -68,7 +68,8 @@ export type AcpClient {
     stderr str,
     exit_code int,
     last_error str,
-    trace AcpTrace
+    trace AcpTrace,
+    prelude str
 }
 
 const STDERR_KEEP = 4000
@@ -274,7 +275,7 @@ export fn open_client_traced(config AcpConfig, trace_path str, trace_limit int) 
             mut client = AcpClient {
                 config, link, phase: "initializing", next_rpc: 0, init_rpc: -1, new_rpc: -1, prompt_rpc: -1,
                 session: "", agent: "", model_name: "", modes: JsonValue.null(), models: JsonValue.null(), choices_cfg: JsonValue.null(), mode_now: "", model_now: "", sets: []AcpSet.new(), queue: []AcpQueued.new(), active: "", permissions: []AcpPending.new(),
-                ready, taken: []AcpInboxItem.new(), next_seq: next, stderr: "", exit_code: -2, last_error: "", trace: trace_open(trace_path, trace_limit)
+                ready, taken: []AcpInboxItem.new(), next_seq: next, stderr: "", exit_code: -2, last_error: "", trace: trace_open(trace_path, trace_limit), prelude: ""
             }
             client.init_rpc = client.next_id()
             client.say(rpc_request_line(client.init_rpc, "initialize", initialize_params()))
@@ -587,7 +588,14 @@ fn AcpClient mut @drive() -> () {
     ro next = @queue.remove(0)
     @active = next.request
     @prompt_rpc = @next_id()
-    @say(rpc_request_line(@prompt_rpc, "session/prompt", prompt_params(@session, next.text)))
+    // the hidden note of the hub (the mode of work, task 192q) goes before the text of the prompt; it is in neither the feed nor the journal
+    ro text = if next.pre.byte_len() > 0 { "${next.pre}\n\n${next.text}" } else { next.text }
+    @say(rpc_request_line(@prompt_rpc, "session/prompt", prompt_params(@session, text)))
+}
+
+/// A hidden note for the NEXT request that is sent to the agent (task 192q): it is put before its text in the prompt and is forgotten after.
+export fn AcpClient mut @set_prelude(text str) -> () {
+    @prelude = text
 }
 
 /// Take what the fibers around the process have brought: the handshake moves on, lines become events, the next
@@ -615,7 +623,8 @@ fn AcpClient mut @enqueue(request PartyRequest[str]) -> () {
         @refuse(request.id, FailCode.NoResult)
         return
     }
-    @queue.push(AcpQueued { request: request.id, text: request.input })
+    @queue.push(AcpQueued { request: request.id, text: request.input, pre: @prelude })
+    @prelude = ""
     @poll()
 }
 
