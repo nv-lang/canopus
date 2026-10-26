@@ -16,7 +16,7 @@
 module server.front
 
 import crew_harness.acp.{AgentLink, connect}
-import polaris.{Router, ServerRequest, ServerResponse, WebSocketUpgrade, StatusCode, HttpError}
+import polaris.{Router, MethodRouter, ServerRequest, ServerResponse, WebSocketUpgrade, StatusCode, HttpError}
 import polaris.static.{Static, serve_path}
 import polaris.ws.{Frame, OpCode, frame_len_hint}
 import polaris.net.{ServerPolicy}
@@ -409,7 +409,7 @@ fn stt_status_route(asks ChanTx[SttAsk]) -> fn(ServerRequest) -> ServerResponse 
     }
 }
 
-fn build_router(web_dir str, port int, hub_tx ChanTx[str], reg_tx ChanTx[Reg], agents []AgentChoice, stt_url str, stt_language str, stt_asks ChanTx[SttAsk]) -> Result[Router, HttpError] {
+fn build_router(web_dir str, port int, hub_tx ChanTx[str], reg_tx ChanTx[Reg], agents []AgentChoice, stt_url str, stt_language str, stt_asks ChanTx[SttAsk], data_dir str) -> Result[Router, HttpError] {
     mut router = Router.new()
     ro r1 = router.get("/", files_route(web_dir))?
     ro r2 = router.get("/health", fn(req ServerRequest) -> ServerResponse => ServerResponse.text(StatusCode.OK, "ok"))?
@@ -417,6 +417,18 @@ fn build_router(web_dir str, port int, hub_tx ChanTx[str], reg_tx ChanTx[Reg], a
     ro r4 = router.get("/api/agents", agents_route(agents))?
     ro r4a = router.post("/api/stt", stt_route(stt_url, stt_language, port))?
     ro r4b = router.get("/api/stt/status", stt_status_route(stt_asks))?
+    // the projects of the control panel and the choice of a folder (task 192m)
+    mut all_projects = MethodRouter.new()
+    all_projects.get(projects_list_route(data_dir, port))
+    all_projects.post(projects_post_route(data_dir, port))
+    ro r4c = router.route("/api/projects", all_projects)?
+    mut one_project = MethodRouter.new()
+    one_project.get(projects_get_route(data_dir, port))
+    one_project.put(projects_put_route(data_dir, port))
+    one_project.delete(projects_delete_route(data_dir, port))
+    ro r4d = router.route("/api/projects/{id}", one_project)?
+    ro r4h = router.get("/api/fs/list", fs_list_route(data_dir, port))?
+    ro r4i = router.get("/api/fs/git", fs_git_route(port))?
     ro r5 = router.get("/{*path}", files_route(web_dir))?
     Ok(router)
 }
@@ -437,7 +449,7 @@ export fn run_front(settings FrontSettings, config_file str) Proc Net Time Detac
             detach { route_loop(link, registrations.rx) }
             ro stt_asks = Chan[SttAsk].new(16)
             detach { with Net = real_net() { stt_prober(settings.stt_url, stt_asks.rx) } }
-            match build_router(settings.web_dir, settings.port, link.out, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, stt_asks.tx) {
+            match build_router(settings.web_dir, settings.port, link.out, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, stt_asks.tx, settings.data_dir) {
                 Err(e) => {
                     log_line("the routes cannot be set: ${e}")
                     exit_process(2)

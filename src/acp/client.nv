@@ -20,6 +20,7 @@ module crew_harness.acp
 
 import alula.engine.{Link, Incoming, EventKind, PartyRequest, FailCode}
 import crew_harness.storage.{append_line, read_lines, replace_file}
+import crew_harness.projects.{EnvEntry}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.fs.{Fs, real_fs, Path}
 
@@ -257,8 +258,13 @@ export fn open_client(config AcpConfig) Proc Detach Time -> Result[AcpClient, st
 
 /// `open_client` that also writes every line of the exchange with the agent, both ways, to the file `trace_path` (see trace.nv; ""
 /// - no record); the file is rotated at `trace_limit` bytes. The record begins with the `initialize` that goes out at the start.
-export fn open_client_traced(config AcpConfig, trace_path str, trace_limit int) Proc Detach Time -> Result[AcpClient, str] {
-    match connect(config.program, config.args, config.cwd) {
+export fn open_client_traced(config AcpConfig, trace_path str, trace_limit int) Proc Detach Time -> Result[AcpClient, str] => open_client_env(config, trace_path, trace_limit, []EnvEntry.new())
+
+/// `open_client_traced` that also gives the agent process the environment variables `env` (task 192m: the variables of the project of the
+/// session, over the environment of this process). The values go to the environment block of the process and nowhere else: not to the trace,
+/// the inbox, the journal or a log.
+export fn open_client_env(config AcpConfig, trace_path str, trace_limit int, env []EnvEntry) Proc Detach Time -> Result[AcpClient, str] {
+    match connect_env(config.program, config.args, config.cwd, env) {
         Err(reason) => Err(reason)
         Ok(link) => {
             mut ready = []AcpInboxItem.new()
