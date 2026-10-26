@@ -43,6 +43,7 @@ export const S = Object.freeze({
   'agent.opencode': 'OpenCode',
   'agent.second': 'Второй агент — позже',
   'session.model_unknown': 'Модель не сообщена',
+  'session.loading': 'загрузка…',
 
   'state.idle': 'Ожидает',
   'state.answering': 'Отвечает',
