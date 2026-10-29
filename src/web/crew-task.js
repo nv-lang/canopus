@@ -58,6 +58,8 @@ export function parseCrewTask(input) {
   return {
     proposals: (Array.isArray(src.proposals) ? src.proposals : []).filter(isObject).map(parseProposal),
     active: num(src.active),
+    // задача 192.18: какие задачи считает `active` (номер, название, сессия)
+    activeList: (Array.isArray(src.active_list) ? src.active_list : []).filter(isObject).map((x) => ({ number: num(x.number), title: str(x.title), session: str(x.session) })).filter((x) => x.number > 0 || x.session !== ''),
     maxActive: num(src.max_active),
     confirmWord: str(src.confirm_word),
     overWord: str(src.over_word),
@@ -96,9 +98,19 @@ export function singleCard(crew) {
   return singles.length > 0 ? singles[singles.length - 1] : null;
 }
 
-/** «в работе N из лимита M» (лимит 0 — без лимита). */
+/** «задач в работе во всех сессиях: N из M» (лимит 0 — без лимита). */
 export function activeText(crew) {
   return crew.maxActive > 0 ? t('crewtask.active_limit', { n: crew.active, max: crew.maxActive }) : t('crewtask.active', { n: crew.active });
+}
+
+/** Строка списка задач в работе: «номер · название · сессия». */
+export function activeRowText(x) {
+  return `${x.number > 0 ? x.number : '—'} · ${x.title} · ${x.session}`;
+}
+
+/** Подсказка счётчика: задачи в работе по строке на задачу (нет задач — пусто). */
+export function activeListText(crew) {
+  return crew.activeList.map(activeRowText).join('\n');
 }
 
 /** Что делает работа словами: «отдельная задача», «дочерняя задача эпика K», «эпик» или «дополняет задачу K». */

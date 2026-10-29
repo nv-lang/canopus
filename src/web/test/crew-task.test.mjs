@@ -1,7 +1,7 @@
 // Распознавание задач (задача 192.2): разбор route_state, строки и кнопки списка, сигналы, карточки и полоса «Распознать задачи».
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseCrewTask, EMPTY_CREW, crewSignal, listedItems, singleCard, activeText, rowText, rowActions, problemText, wordHint, recognizeShown, applyCounts, applyLabel, applyPlan, tableRows, problemRows } from '../crew-task.js';
+import { parseCrewTask, EMPTY_CREW, crewSignal, listedItems, singleCard, activeText, activeListText, rowText, rowActions, problemText, wordHint, recognizeShown, applyCounts, applyLabel, applyPlan, tableRows, problemRows } from '../crew-task.js';
 import { parseRouteState } from '../routes.js';
 import { createCrewTaskUi } from '../crew-task-ui.js';
 import { createFakeDocument } from './fake-dom.mjs';
@@ -56,11 +56,30 @@ test('строки и кнопки: новая — «В работу», допо
 
 test('слова и счётчик: «в работе N из лимита M», без лимита — «в работе N», подсказка кодового слова по состоянию', () => {
   const crew = parseCrewTask(wire());
-  assert.equal(activeText(crew), 'в работе 2 из лимита 3');
-  assert.equal(activeText({ ...crew, maxActive: 0 }), 'в работе 2');
+  assert.equal(activeText(crew), 'задач в работе во всех сессиях: 2 из 3');
+  assert.equal(activeText({ ...crew, maxActive: 0 }), 'задач в работе во всех сессиях: 2');
   assert.match(wordHint({ state: 'open' }, crew), /со словом «задача»/);
   assert.match(wordHint({ state: 'limit' }, crew), /«сверх»/);
   assert.match(wordHint({ state: 'overlap' }, crew), /подождать/);
+});
+
+test('счётчик «в работе» называет задачи: список «номер · название · сессия», клик по строке открывает сессию', () => {
+  const list = [{ number: 7, title: 'Кнопка', session: 's7' }, { number: 9, title: 'Меню', session: 's9' }, { number: 0, title: '', session: '' }];
+  const crew = parseCrewTask(wire({ active_list: list }));
+  assert.deepEqual(crew.activeList.map((x) => x.number), [7, 9], 'строка без номера и сессии отбрасывается');
+  assert.equal(activeListText(crew), '7 · Кнопка · s7\n9 · Меню · s9');
+  assert.equal(activeListText(EMPTY_CREW), '');
+  const doc = createFakeDocument();
+  const picked = [];
+  const ui = createCrewTaskUi(doc, { onCrewProp() {}, onCrewRecognize() {}, onCrewApply() {}, onSelect: (id) => picked.push(id) });
+  ui.render({ id: 's1', routeState: parseRouteState({ route: 'interactive', ...wire({ active_list: list }) }) });
+  const count = ui.el.querySelectorAll('.crew-count')[0];
+  assert.match(count.textContent, /^задач в работе во всех сессиях: 2 из 3/);
+  assert.match(count.title, /9 · Меню · s9/);
+  const rows = ui.el.querySelectorAll('.crew-active-row');
+  assert.equal(rows.length, 2);
+  rows[1].click();
+  assert.deepEqual(picked, ['s9']);
 });
 
 test('сигналы: кнопка карточки, распознавание', () => {
@@ -106,7 +125,7 @@ test('полоса и таблица: кнопка «Распознать зад
   // одиночная карточка
   byText('Только обсуждение')[0].click();
   assert.deepEqual(log.pop(), ['prop', 's1', 3, 'dismiss']);
-  assert.match(el.textContent, /в работе 2 из лимита 3/);
+  assert.match(el.textContent, /задач в работе во всех сессиях: 2 из 3/);
   assert.match(el.textContent, /Кандидаты: 1/);
   assert.doesNotMatch(el.textContent, /или напишите слово/);
   assert.match(byText('В работу').at(-1).getAttribute('title'), /Enter в поле ввода со словом «задача» тоже подтверждает/);
@@ -169,7 +188,7 @@ test('без списка и карточек остаётся только по
   assert.equal(ui.el.querySelectorAll('.route-card').length, 0);
   const panel = ui.panel(empty);
   assert.match(panel.textContent, /Задач нет/);
-  assert.match(panel.textContent, /в работе 0 из лимита 0|в работе 0/);
+  assert.match(panel.textContent, /задач в работе во всех сессиях: 0/);
   ui.render({ ...empty, draft: true });
   assert.equal(ui.el.hidden, true);
   assert.equal(ui.panel({ ...empty, draft: true }), false);

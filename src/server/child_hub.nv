@@ -36,15 +36,23 @@ fn Hub @cs_state(i int) -> str {
 }
 
 // The works in work now in the whole hub: the subtasks of the old kind and the children that go on (the limit `route_max_active` counts them all).
-fn Hub @cs_active_all() -> int {
-    mut n = 0
+fn Hub @cs_active_all() -> int { @cs_active_rows().len() }
+
+// The same works as rows (number, title, session): the counter is the length of this list, so the page can name them.
+fn Hub @cs_active_rows() -> []ActiveRow {
+    mut out = []ActiveRow.new()
     mut i = 0
     while i < @sessions.len() {
-        n += @ct_running_old(@sessions[i]).len()
-        if @sessions[i].rt.kind == "child" && @cs_state(i) == "running" { n += 1 }
+        ro s = @sessions[i]
+        for r in @ct_running_old(s) {
+            mut title = ""
+            for sub in s.rt.subs { if sub.n == r.n { title = sub.title } }
+            out.push(ActiveRow { n: r.n, title, session: s.id })
+        }
+        if s.rt.kind == "child" && @cs_state(i) == "running" { out.push(ActiveRow { n: cs_number_int(s.rt.number), title: s.rt.title, session: s.id }) }
         i += 1
     }
-    n
+    out
 }
 
 // The folder names taken for the next number: the folders of the tasks of the repository, the task branches, the tasks of every session of the hub.

@@ -584,8 +584,8 @@ export const S = Object.freeze({
 
   // ---- распознавание задач (задача 192.2)
   'crewtask.recognize': 'Распознать задачи',
-  'crewtask.active': 'в работе {n}',
-  'crewtask.active_limit': 'в работе {n} из лимита {max}',
+  'crewtask.active': 'задач в работе во всех сессиях: {n}',
+  'crewtask.active_limit': 'задач в работе во всех сессиях: {n} из {max}',
   'crewtask.candidates': 'Кандидаты: {n}',
   'crewtask.panel_title': 'Задачи',
   'crewtask.none': 'Задач нет. Агент предложит задачу, когда заметит работу: нажмите «Распознать задачи».',

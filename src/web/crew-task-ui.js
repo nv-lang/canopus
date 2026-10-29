@@ -5,7 +5,7 @@
 import { t } from './strings.js';
 import { h } from './dom.js';
 import {
-  EMPTY_CREW, CHOICES, DEFAULT_CHOICE, singleCard, activeText, tableRows, problemRows, rowText, rowActions, problemText, wordHint, recognizeShown, kindText, defaultWay, wayOptions, parseWay,
+  EMPTY_CREW, CHOICES, DEFAULT_CHOICE, singleCard, activeText, activeListText, activeRowText, tableRows, problemRows, rowText, rowActions, problemText, wordHint, recognizeShown, kindText, defaultWay, wayOptions, parseWay,
   applyCounts, applyLabel, applyPlan, defaultRun, runOptions, proposesText, wayHint, childrenPicked,
 } from './crew-task.js';
 
@@ -198,6 +198,16 @@ export function createCrewTaskUi(doc, handlers, deps = {}) {
       p.state === 'open' ? false : h(doc, 'small', { class: 'route-merge-note', text: startTip }));
   }
 
+  /** Задачи, которые считает счётчик: «номер · название · сессия», клик по строке открывает сессию. */
+  function activeRows(session, crew) {
+    if (crew.activeList.length === 0) return false;
+    return h(doc, 'ul', { class: 'crew-active' }, ...crew.activeList.map((x) => {
+      const row = h(doc, 'button', { type: 'button', class: 'crew-active-row link-btn', disabled: x.session === '', text: activeRowText(x) });
+      row.addEventListener('click', () => { if (x.session) handlers.onSelect(x.session); });
+      return h(doc, 'li', { class: 'crew-active-item' }, row);
+    }));
+  }
+
   /** Перерисовать по сессии (вызывается из render() view.js). */
   let current = null;
   function render(session) {
@@ -213,9 +223,9 @@ export function createCrewTaskUi(doc, handlers, deps = {}) {
     if (!show) { el.hidden = true; el.replaceChildren(); return; }
     const bar = h(doc, 'div', { class: 'crew-bar' },
       button(t('crewtask.recognize'), '', () => handlers.onCrewRecognize(session.id)),
-      h(doc, 'span', { class: 'crew-count muted', text: activeText(crew) }),
+      h(doc, 'span', { class: 'crew-count muted', title: activeListText(crew), text: activeText(crew) }),
       crew.candidates > 0 ? h(doc, 'span', { class: 'crew-count muted', text: t('crewtask.candidates', { n: crew.candidates }) }) : false);
-    el.replaceChildren(...[bar, rows.length + problems.length > 0 ? tableCard(session, crew, rows, problems) : false, single ? singleCardEl(session, crew, single) : false].filter(Boolean));
+    el.replaceChildren(...[bar, activeRows(session, crew), rows.length + problems.length > 0 ? tableCard(session, crew, rows, problems) : false, single ? singleCardEl(session, crew, single) : false].filter(Boolean));
     el.hidden = false;
   }
 
@@ -247,7 +257,7 @@ export function createCrewTaskUi(doc, handlers, deps = {}) {
     const note = kids.unmerged.length > 0 ? h(doc, 'p', { class: 'rsub-task crew-unmerged', text: t('route.children_unmerged', { list: kids.unmerged.join(', ') }) }) : false;
     return h(doc, 'section', { class: 'card crew-panel' },
       h(doc, 'h3', { class: 'card-title', text: t('crewtask.panel_title') }),
-      h(doc, 'p', { class: 'rsub-task', text: activeText(crew) }),
+      h(doc, 'p', { class: 'rsub-task', title: activeListText(crew), text: activeText(crew) }),
       crew.candidates > 0 ? h(doc, 'p', { class: 'rsub-task', text: t('crewtask.candidates', { n: crew.candidates }) }) : false,
       parent,
       epic,

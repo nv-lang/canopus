@@ -481,6 +481,27 @@ export fn crew_addition_text(summary str, source str, ms int) -> str {
 /// SubLine: a subtask of the session for the list the agent gets (the number, the title, the state).
 export type SubLine { n int, title str, state str, waits int, file str }
 
+/// One task in work as the counter `active` counts it (task 192.18): the number, the title and the session where it goes on.
+export type ActiveRow { n int, title str, session str }
+
+/// The list behind the counter `active` (`active_list`: `{number, title, session}`), so the page can say WHICH tasks are in work.
+export fn active_view_extend(base str, rows []ActiveRow) -> str {
+    mut o = match Json.parse(base) {
+        Ok(v) => v.object() ?? JsonObject.new()
+        Err(e) => JsonObject.new()
+    }
+    mut list = []JsonValue.new()
+    for r in rows {
+        mut x = JsonObject.new()
+        mput(x, "number", JsonValue.int(r.n))
+        mput(x, "title", JsonValue.str(r.title))
+        mput(x, "session", JsonValue.str(r.session))
+        list.push(JsonValue.object(x))
+    }
+    mput(o, "active_list", JsonValue.array(list))
+    JsonValue.object(o).to_str()
+}
+
 /// The text of the note `tasks_hint` (`{rows}` is the list of the tasks).
 export const TASKS_HINT_TEXT = "[crew] Задачи в работе (в crew_task / crew_task_list: kind=extend, extends=<номер> и честный confidence, если работа дополняет одну из них — при high дополнение открытой задачи применяется сразу, без карточки, не используй его для вопроса или обсуждения; kind=child и epic=<номер>, если она явно дочерняя задача такой задачи (любая открытая задача может быть эпиком); иначе kind=new — самостоятельная задача):\n{rows}"
 
