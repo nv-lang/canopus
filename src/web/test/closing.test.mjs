@@ -191,3 +191,9 @@ test('задача 192.6: папка не git — Worktree недоступен 
   assert.match(view, /putText\(trace, text\) \{\s*drafts\.set\(trace, text\);/);
   assert.match(read('strings.js'), /Папка проекта не git-репозиторий: Worktree недоступен/);
 });
+
+test('новая сессия: выбор режима/модели/усилия в черновике не уходит в пустоту: запоминается и отправляется после создания (192.18)', () => {
+  assert.match(app, /onChoose\(trace, setting, value\) \{[^}]*draft\) \{ model = pickInDraft\(model, trace, setting, value\); render\(\); return; \}/);
+  assert.match(app, /const picked = draftPicks\(draft\);/);
+  assert.match(app, /for \(const \[setting, value\] of picked\) send\('session_setting', trace, 0, \{ setting, value \}\);/);
+});

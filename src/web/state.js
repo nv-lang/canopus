@@ -152,8 +152,39 @@ export function shownOf(model, session) {
     return { agent, model: session.model, options: session.options, loading: false };
   }
   const entry = model.catalog ? model.catalog[agent] : undefined;
-  if (entry) return { agent, model: entry.model, options: entry.options, loading: false };
+  if (entry) return withDraftPicks(session, { agent, model: entry.model, options: entry.options, loading: false });
   return { agent, model: '', options: NO_OPTIONS, loading: session.optionsPending === true };
+}
+
+// Задача 192.18: у черновика нет сессии на сервере, выбор режима, модели и усилия хранится в нём (`picks`) и показывается поверх каталога семьи.
+function withDraftPicks(session, shown) {
+  const picks = session.draft && session.picks ? session.picks : null;
+  if (!picks) return shown;
+  const options = { ...shown.options };
+  if (picks.mode) options.mode = picks.mode;
+  if (picks.effort) options.effort = picks.effort;
+  let name = shown.model;
+  if (picks.model) {
+    options.modelId = picks.model;
+    const found = options.models.find((c) => c.id === picks.model);
+    if (found) name = found.name;
+  }
+  return { ...shown, model: name, options };
+}
+
+const DRAFT_SETTINGS = ['mode', 'model', 'effort'];
+
+/** Выбор владельца в черновике (режим, модель, усилие): запоминается в черновике, на сервер уйдёт после создания сессии. */
+export function pickInDraft(model, id, setting, value) {
+  const s = model.sessions[id];
+  if (!s || !s.draft || !DRAFT_SETTINGS.includes(setting) || typeof value !== 'string' || !value) return model;
+  return patchDraft(model, id, { picks: { ...(s.picks || {}), [setting]: value } });
+}
+
+/** Что владелец выбрал в черновике, парами [настройка, значение] в порядке режим, модель, усилие. */
+export function draftPicks(session) {
+  const picks = (session && session.picks) || {};
+  return DRAFT_SETTINGS.filter((k) => typeof picks[k] === 'string' && picks[k]).map((k) => [k, picks[k]]);
 }
 
 function withSession(model, trace, change) {

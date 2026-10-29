@@ -347,3 +347,26 @@ test('в заглушке есть сообщение с двумя картин
   assert.equal(withImages[0].images.length, 2);
   assert.deepEqual(run(INITIAL_JOURNAL.map((e) => ({ ...e }))), a);
 });
+
+// Задача 192.18: выбор режима, модели и усилия в черновике (до первого сообщения) не пропадает, а показывается и уходит после создания сессии.
+test('черновик: выбор режима/модели/усилия запоминается, показывается галочкой поверх каталога и отдаётся для отправки после создания', async () => {
+  const { addDraft, pickInDraft, draftPicks, shownOf, initialModel, reduce } = await import('../state.js');
+  const catalogEvent = { id: 'c1', trace: 'catalog', step: 0, kind: 'agent_catalog', time: 1, input: { agent: 'codex', updated: 1, model: 'A', model_id: 'a', models: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }], mode: 'agent', modes: [{ id: 'agent', name: 'Auto review' }, { id: 'read-only', name: 'Read-only' }], effort: 'high', efforts: [{ id: 'high', name: 'High' }, { id: 'low', name: 'Low' }] } };
+  let m = reduce(initialModel(), catalogEvent);
+  m = addDraft(m, { id: 'd1', agent: 'codex', now: 5 });
+  assert.equal(shownOf(m, m.sessions.d1).options.mode, 'agent');
+  m = pickInDraft(m, 'd1', 'mode', 'read-only');
+  m = pickInDraft(m, 'd1', 'model', 'b');
+  m = pickInDraft(m, 'd1', 'effort', 'low');
+  m = pickInDraft(m, 'd1', 'bogus', 'x');
+  const shown = shownOf(m, m.sessions.d1);
+  assert.equal(shown.options.mode, 'read-only');
+  assert.equal(shown.options.modelId, 'b');
+  assert.equal(shown.options.effort, 'low');
+  assert.equal(shown.model, 'B');
+  assert.deepEqual(draftPicks(m.sessions.d1), [['mode', 'read-only'], ['model', 'b'], ['effort', 'low']]);
+  // повторный выбор заменяет, не копит; не-черновик не затрагивается
+  assert.deepEqual(draftPicks(pickInDraft(m, 'd1', 'mode', 'agent').sessions.d1).filter((x) => x[0] === 'mode'), [['mode', 'agent']]);
+  assert.equal(pickInDraft(m, 'nope', 'mode', 'agent'), m);
+  assert.deepEqual(draftPicks({}), []);
+});

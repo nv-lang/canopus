@@ -7,7 +7,7 @@
 
 import {
   initialModel, reduce, makeEvent, nextStep, normalizeTheme, nextTheme, THEME_KEY, beginSwitch, undoSwitch,
-  addDraft, dropDrafts, patchDraft, nameFromText,
+  addDraft, dropDrafts, patchDraft, pickInDraft, draftPicks, nameFromText,
 } from './state.js';
 import { waitingKeys, waitKey, SILENT_DEFAULT_MIN } from './attention.js';
 import { createNotifier } from './notify.js';
@@ -110,7 +110,7 @@ function watchCreated(trace, draft, text) {
     flash(t('chat.create_timeout', { n: CREATE_WAIT_MS / 1000 }));
     const id = newId();
     model = addDraft(dropDrafts(model), { id, agent: draft.agent, projectId: draft.projectId || '', project: draft.project || '', folder: draft.folder || '', branch: draft.branch || '', now: Date.now() });
-    model = patchDraft(model, id, { route: draft.route, worktree: draft.worktree });
+    model = patchDraft(model, id, { route: draft.route, worktree: draft.worktree, picks: draft.picks });
     ui.awaiting = null;
     ui.selected = id;
     ui.pane = 'chat';
@@ -318,12 +318,14 @@ const handlers = {
         if (draft.branch) input.branch = draft.branch;
       }
       model = dropDrafts(model);
+      const picked = draftPicks(draft);
       if (!send('session_created', trace, 0, input)) {
         model = { ...model, sessions: { ...model.sessions, [trace]: draft } };
         render();
         return false;
       }
       ui.awaiting = trace;
+      for (const [setting, value] of picked) send('session_setting', trace, 0, { setting, value });
       watchCreated(trace, draft, text);
     }
     if (images.length === 0) return send('user_message', trace, nextStep(model, trace), { turn: newId(), text });
@@ -351,6 +353,8 @@ const handlers = {
     }
   },
   onChoose(trace, setting, value) {
+    // черновик: сессии на сервере ещё нет, выбор ждёт в черновике и уходит после создания (задача 192.18)
+    if (model.sessions[trace] && model.sessions[trace].draft) { model = pickInDraft(model, trace, setting, value); render(); return; }
     send('session_setting', trace, nextStep(model, trace), { setting, value });
   },
   onAnswer(trace, answer) {
