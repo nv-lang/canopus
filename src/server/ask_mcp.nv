@@ -279,6 +279,10 @@ export fn mcp_handle_with(body str, tools str, descs []str) -> McpOut {
                 Ok(p) => return { kind: "task", text: "", id: id.to_str(), questions: proposal_arguments_text(p) }
             }
         }
+        // task 192.18: `crew_task` with the fields of a proposal but no `action`, while the proposals are off: say what to do (not "unknown tool")
+        if mtext_of(params, "name") == CREW_TASK_TOOL && tools != "ask" {
+            return mout("reply", mcp_text_reply(id, "crew_task needs the field action (list, show or submit). To propose a task the owner presses the button «Распознать задачи» and you call crew_task_list; crew_task with kind/title/summary is off (setting route_auto_propose).", true))
+        }
         if mtext_of(params, "name") == "crew_config" && tools != "ask" {
             return mout("reply", mcp_text_reply(id, "crew_config is not available yet: the structure of the configs is being discussed with the owner (2026-10-28). Do not read or write the settings files yourself; ask the owner.", true))
         }

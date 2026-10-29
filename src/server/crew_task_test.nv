@@ -111,6 +111,23 @@ test "crew_task: a call of crew_task is a task message with the checked argument
     assert(bad.kind == "reply")
 }
 
+test "crew_task: a call with proposal fields but no action, while the proposals are off, is told what to do (task 192.18)" {
+    ro call = "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"crew_task\",\"arguments\":${ct_args()}}}"
+    ro refused = mcp_handle_for(call, "list")
+    assert(refused.kind == "reply")
+    ro result = ct_get(ctj(refused.text), "result")
+    assert(ct_get(result, "isError").bool() == Some(true))
+    ro text = refused.text
+    assert(text.contains("crew_task needs the field action"))
+    assert(text.contains("crew_task_list"))
+    assert(text.contains("route_auto_propose"))
+    assert(!text.contains("unknown tool"))
+    ro asked = mcp_handle_for(call, "asklist")
+    assert(asked.text.contains("crew_task needs the field action"))
+    // the proposals on: the old call still gives the task
+    assert(mcp_handle_for(call, "task").kind == "task")
+}
+
 fn ct_list_args() -> str => "{\"tasks\":[{\"id\":1,\"kind\":\"new\",\"title\":\"Кнопка\",\"summary\":\"сделать кнопку\",\"touches\":[\"src/web/view.js\"],\"note\":\"обсуждали\"},{\"id\":2,\"kind\":\"extend\",\"title\":\"Тест\",\"summary\":\"добавить тест\",\"extends\":1}]}"
 
 test "crew_task_list: the call gives the items, an empty list is allowed, a wrong item rejects the call" {
@@ -237,6 +254,17 @@ test "crew_task: the view holds the cards, the numbers and the words" {
     assert(ct_get(cards[0], "extends_title").str() == Some("Кнопка"))
     assert(ct_get(cards[0], "state").str() == Some("overlap"))
     assert(ct_get(cards[1], "listed").bool() == Some(true))
+}
+
+test "crew_task: the view names the tasks that the counter active counts" {
+    ro text = active_view_extend("{\"active\":2}", [ActiveRow { n: 7, title: "Кнопка", session: "s1" }, ActiveRow { n: 9, title: "Меню", session: "s1-c1" }])
+    ro v = ctj(text)
+    assert(ct_get(v, "active").int() == Some(2))
+    ro rows = ct_items(ct_get(v, "active_list"))
+    assert(rows.len() == 2)
+    assert(ct_get(rows[1], "number").int() == Some(9))
+    assert(ct_get(rows[1], "title").str() == Some("Меню"))
+    assert(ct_get(rows[1], "session").str() == Some("s1-c1"))
 }
 
 test "crew_task: the journal rebuilds the subtasks with their files, the wait and the start" {
