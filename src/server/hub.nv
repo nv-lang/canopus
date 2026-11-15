@@ -26,7 +26,7 @@ import canopus.config.{pick_prompt, ConfigLayout, load_presets, preset_named, pr
 import canopus.config.{PoolEntry, ModelPool, parse_agent_source, preset_pick_weight, pick_source_json, pool_level_ok, resolve_pool_pinned}
 import canopus.config.{load_roles, role_of}
 import canopus.projects.{EnvEntry, projects_get, parse_dotenv, normalize_folder_path, project_has_folder, valid_project_id}
-import canopus.storage.{remove_session_dir, open_data_dir, file_journal, file_replay_journal, replay_history, file_store, list_sessions, valid_session_name, session_file_made, migrate_flat_sessions, image_ext, decode_image, save_image, find_image, replace_file}
+import canopus.storage.{remove_session_dir, open_data_dir, file_journal, file_replay_journal, replay_history, file_store, list_sessions, valid_session_name, session_file_made, migrate_flat_sessions, image_ext, decode_image, save_image, find_image, replace_file, replace_file_parts}
 import canopus.pgstore.{PgWorld, pg_journal, pg_store}
 import canopus.pgdb.{pg_list}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
@@ -774,7 +774,7 @@ export fn Hub mut @save_history_previews() Fs -> () {
             if jtext(@history_saved, s.id) != marker {
                 match session_file_made(@settings.data_dir, s.id, "history-preview.json") {
                     Some(path) => {
-                        if replace_file(path, "{\"entries\":${array_text(s.lines)},\"route\":${route}}") {
+                        if replace_file_parts(path, s.lines, ",", "{\"entries\":[", "],\"route\":${route}}") {
                             js(@history_saved, s.id, marker)
                         }
                     }
