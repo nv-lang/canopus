@@ -1059,7 +1059,10 @@ async function start() {
       }
       render();
     },
-    onSessionsIndex(entries) { applySessionIndex(entries); },
+    onSessionsIndex(entries) {
+      applySessionIndex(entries);
+      if (sessionTransportReady) render();
+    },
     onSessionHistory(trace, entries, unchanged, from) {
       if (!requestedHistory.delete(trace)) return;
       const usingPreview = ui.historyPreview.has(trace);

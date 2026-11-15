@@ -38,7 +38,15 @@ import std.os.{Os, real_os, cwd, args}
 import std.fs.{Fs, real_fs, Path, read_text, try_exists, create_dir_all}
 
 /// Outgoing: a text for the page `conn`; conn 0 - for every page that is attached.
-export type Outgoing { conn int, text str }
+// For history, text is the JSON prefix and the entries are sent as fragments of one message.
+export type Outgoing { conn int, text str, history Option[[]str] }
+
+export fn Outgoing @complete_text() -> str {
+    match @history {
+        Some(entries) => "${@text}${joined(entries, ",")}]}"
+        None => @text
+    }
+}
 
 // ORACLE-WORKAROUND(29): the record is `Dialog`, not `Session` (the driver has a `Session`); name it `Session` when item 29 is fixed
 type Dialog {
@@ -526,7 +534,7 @@ fn Hub @find(id str) -> int {
 }
 
 fn Hub mut @send(conn int, text str) -> () {
-    @out.push(Outgoing { conn, text })
+    @out.push(Outgoing { conn, text, history: None })
 }
 
 // The accepted events of a session become lines of the page; the lines are kept and sent to every page.
@@ -686,50 +694,56 @@ export fn Hub @session_index() -> str {
     for key in @restoring.keys() {
         match @restoring.get(key) {
             Some(entry) => {
-                mut item = entry.object() ?? JsonObject.new()
-                mut input = jchild(item, "input") ?? JsonObject.new()
-                if jtext(input, "task_number") == "" { add_indexed_task(input, task_indexes, key) }
-                jput(item, "input", JsonValue.object(input))
-                entries.push(JsonValue.object(item).to_str())
+                match entry.object() {
+                    Some(mut item) => {
+                        mut input = jchild(item, "input") ?? JsonObject.new()
+                        if jtext(input, "task_number") == "" { add_indexed_task(input, task_indexes, key) }
+                        jput(item, "input", JsonValue.object(input))
+                        entries.push(JsonValue.object(item).to_str())
+                    }
+                    None => ()
+                }
             }
             None => ()
         }
     }
-    for s in @sessions {
-        mut input = JsonObject.new()
-        if s.lines.len() > 0 {
-            ro first = jobject(s.lines[0]) ?? JsonObject.new()
-            if jtext(first, "kind") == "session_created" {
-                ro created = jchild(first, "input") ?? JsonObject.new()
-                for key in ["project", "parent", "parent_kind"] {
-                    match created.get(key) {
-                        Some(value) => jput(input, key, value)
-                        None => ()
-                    }
+    for s in @sessions { entries.push(session_index_entry(s, task_indexes)) }
+    array_text(entries)
+}
+
+fn session_index_entry(s Dialog, mut task_indexes JsonObject) -> str {
+    mut input = JsonObject.new()
+    if s.lines.len() > 0 {
+        ro first = jobject(s.lines[0]) ?? JsonObject.new()
+        if jtext(first, "kind") == "session_created" {
+            ro created = jchild(first, "input") ?? JsonObject.new()
+            for key in ["project", "parent", "parent_kind"] {
+                match created.get(key) {
+                    Some(value) => jput(input, key, value)
+                    None => ()
                 }
             }
         }
-        jput(input, "name", JsonValue.str(s.name))
-        jput(input, "agent", JsonValue.str(s.agent))
-        jput(input, "folder", JsonValue.str(s.folder))
-        jput(input, "project_id", JsonValue.str(s.project_id))
-        if s.has_rank { jput(input, "rank", JsonValue.int(s.rank)) }
-        add_list_status(input, s)
-        if s.rt.task_open && s.rt.number.byte_len() > 0 {
-            jput(input, "task_number", JsonValue.str(s.rt.number))
-            jput(input, "task_title", JsonValue.str(s.rt.title))
-            ro task_dir = s.rt.task_dir
-            ro task_state = if task_dir == "" { "" } else {
-                ro record = jobject(read_file("${task_artifact_dir(task_dir)}/state.json") ?? "") ?? JsonObject.new()
-                jtext(record, "status")
-            }
-            jput(input, "task_state", JsonValue.str(if task_state == "" { s.rt.tstate } else { task_state }))
-        } else {
-            add_indexed_task(input, task_indexes, s.id)
-        }
-        entries.push(event_line("summary-${s.id}", s.id, 0, "session_created", input, s.rt.active_at))
     }
-    array_text(entries)
+    jput(input, "name", JsonValue.str(s.name))
+    jput(input, "agent", JsonValue.str(s.agent))
+    jput(input, "folder", JsonValue.str(s.folder))
+    jput(input, "project_id", JsonValue.str(s.project_id))
+    if s.has_rank { jput(input, "rank", JsonValue.int(s.rank)) }
+    add_list_status(input, s)
+    if s.rt.task_open && s.rt.number.byte_len() > 0 {
+        jput(input, "task_number", JsonValue.str(s.rt.number))
+        jput(input, "task_title", JsonValue.str(s.rt.title))
+        ro task_dir = s.rt.task_dir
+        ro task_state = if task_dir == "" { "" } else {
+            ro record = jobject(read_file("${task_artifact_dir(task_dir)}/state.json") ?? "") ?? JsonObject.new()
+            jtext(record, "status")
+        }
+        jput(input, "task_state", JsonValue.str(if task_state == "" { s.rt.tstate } else { task_state }))
+    } else {
+        add_indexed_task(input, task_indexes, s.id)
+    }
+    event_line("summary-${s.id}", s.id, 0, "session_created", input, s.rt.active_at)
 }
 
 fn add_list_status(mut input JsonObject, s Dialog) -> () {
@@ -797,8 +811,15 @@ fn Hub mut @send_history(conn int, trace str, known JsonObject) Time -> () {
     ro matched = known_last.byte_len() > 0 && known_last == jtext(last, "id")
     ro same = if matched && known_count == count { "true" } else { "false" }
     ro from = if matched && jflag(known, "delta") { known_count } else { 0 }
-    ro entries = if same == "true" { "[]" } else { array_text(s.lines[from..count]) }
-    @send(conn, "{\"kind\":\"session_history\",\"trace\":${JsonValue.str(trace).to_str()},\"unchanged\":${same},\"from\":${from},\"entries\":${entries}}")
+    ro prefix = "{\"kind\":\"session_history\",\"trace\":${JsonValue.str(trace).to_str()},\"unchanged\":${same},\"from\":${from},\"entries\":["
+    if same == "true" || from == count {
+        @send(conn, "${prefix}]}")
+    } else {
+        // The writer owns this list of immutable entry strings while the hub can append events.
+        mut entries = []str.new(cap: count - from)
+        for i in from..count { entries.push(s.lines[i]) }
+        @out.push(Outgoing { conn, text: prefix, history: Some(entries) })
+    }
     @route_line(conn, trace, @route_state_text(at))
     @machine_line(conn, at, @machine_since(trace))
     for line in s.rt.reqs { @send(conn, line) }
@@ -1202,6 +1223,10 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool) Proc
                 None => ()
             }
         }
+        // A cache miss carries the ID but has no display metadata until the journal is restored.
+        for id in ids {
+            if hub.restoring.get(id).is_none() { jput(hub.restoring, id, JsonValue.null()) }
+        }
         // New questions must not reuse ids of a session whose journal is still restoring.
         if hub.restoring.keys().len() > 0 {
             hub.mcp_serial = now_millis()
@@ -1262,6 +1287,8 @@ export fn Hub mut @pump_restores() Proc Detach Time -> () {
     if @prioritize_agent_start() { return }
     match @restore_rx.try_recv() {
         Some(done) => {
+            ro metadata = @restoring.get(done.id) ?? JsonValue.null()
+            ro publish_index = metadata.object().is_none()
             mut remaining = []str.new()
             for id in @restore_jobs { if id != done.id { remaining.push(id) } }
             @restore_jobs = remaining
@@ -1275,7 +1302,14 @@ export fn Hub mut @pump_restores() Proc Detach Time -> () {
             ro installing = now_millis()
             @install_restore(done.id, done.prepared)
             ro at = @find(done.id)
-            if at >= 0 { @send_list_status(@sessions[at]) }
+            if at >= 0 {
+                if publish_index && @conns.len() > 0 {
+                    mut task_indexes = JsonObject.new()
+                    ro entry = session_index_entry(@sessions[at], task_indexes)
+                    @send(0, "{\"kind\":\"sessions_index\",\"entries\":[${entry}]}")
+                }
+                @send_list_status(@sessions[at])
+            }
             ro install_ms = now_millis() - installing
             if done.replay_ms + install_ms >= 500 {
                 @say_log("restore ${done.id}: journal ${done.replay_ms} ms, install ${install_ms} ms")

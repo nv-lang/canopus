@@ -10,6 +10,8 @@ import canopus.config.{modes_dirs, PoolEntry, load_presets, preset_named, preset
 import alula.engine.{Incoming, EventKind, Link}
 import canopus.acp.{AcpClient, AcpConfig, AcpPreset, open_client_traced, acp_link}
 import std.fs.{Fs, real_fs}
+import std.io.{real_io}
+import std.os.{env, real_os}
 import std.prelude.effects.{real_random}
 import canopus.projects.{projects_get, result_repo_validate}
 import std.encoding.json.{Json, JsonValue, JsonObject}
@@ -1275,15 +1277,21 @@ fn Hub mut @route_observe(at int) Proc Detach Time -> () {
         return
     }
     if s.rt.worktree.byte_len() > 0 && now_millis() - s.rt.unmerged_at > UNMERGED_MS {
+        ro trace_ready = with Os = real_os() { env("CANOPUS_TRACE_SESSIONS_READY") ?? "" } == "1"
+        if trace_ready { with Io = real_io() { to_log("sessions_ready ${now_millis()} route git begin") } }
         s.rt.unmerged = tk_unmerged(s.rt.worktree)
         s.rt.diff = tk_diff(s.rt.worktree)
         // what the agent changed and did not commit is work too: the card to finish is offered for it
         s.rt.dirty = @route_dirty(s)
+        if trace_ready { with Io = real_io() { to_log("sessions_ready ${now_millis()} route git end") } }
         s.rt.unmerged_at = now_millis()
         // the last run of CI of main, asked of GitHub now and then (no `gh`, no network: no data)
         if now_millis() - s.rt.ci_at > 120000 {
             s.rt.ci_at = now_millis()
-            s.rt.extra = TaskExtra { branch_tests: s.rt.extra.branch_tests, head: s.rt.extra.head, main_tests: tk_main_ci(@route_main_copy(s)), main_source: "ci", idle_days: s.rt.extra.idle_days, stale: s.rt.extra.stale }
+            if trace_ready { with Io = real_io() { to_log("sessions_ready ${now_millis()} route ci begin") } }
+            ro main_tests = tk_main_ci(@route_main_copy(s))
+            if trace_ready { with Io = real_io() { to_log("sessions_ready ${now_millis()} route ci end") } }
+            s.rt.extra = TaskExtra { branch_tests: s.rt.extra.branch_tests, head: s.rt.extra.head, main_tests, main_source: "ci", idle_days: s.rt.extra.idle_days, stale: s.rt.extra.stale }
         }
         s.rt.extra = @route_extra(s)
         @sessions[at] = s
