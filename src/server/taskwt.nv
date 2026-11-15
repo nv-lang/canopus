@@ -264,6 +264,39 @@ fn tw_exec(dir str, args []str, timeout_ms int) Proc Os Fs -> GitOut {
     res
 }
 
+type ObservedGit { ok bool, bytes []u8 }
+
+// Pass owned bytes through the channel; decoding takes place outside the background fiber.
+fn observe_git(tree str, args []str) Proc -> ObservedGit {
+    mut command = Command.new("git")
+    command.arg("-c")
+    command.arg("core.quotepath=off")
+    command.arg("-C")
+    command.arg(tree)
+    for arg in args { command.arg(arg) }
+    command.env("GIT_TERMINAL_PROMPT", "0")
+    command.env("GIT_EDITOR", "true")
+    command.tree(Tree.Group)
+    mut result = ObservedGit { ok: false, bytes: []u8.new() }
+    ro finished = with Fail[TimeoutError] = |_e| { false } {
+        supervised(timeout: TW_LOCAL_MS.to_millis()) {
+            match command.output() {
+                Ok(o) => { result = ObservedGit { ok: o.status.success(), bytes: o.stdout } }
+                Err(_) => ()
+            }
+        }
+        true
+    }
+    if finished && result.ok { result } else { ObservedGit { ok: false, bytes: []u8.new() } }
+}
+
+fn observe_base(tree str) Proc -> str {
+    if observe_git(tree, ["show-ref", "--verify", "--quiet", "refs/remotes/origin/main"]).ok { return "origin/main" }
+    if observe_git(tree, ["show-ref", "--verify", "--quiet", "refs/heads/main"]).ok { return "main" }
+    // With neither main ref, the current branch (or detached HEAD) points at HEAD.
+    "HEAD"
+}
+
 fn tw_git(dir str, args []str) Proc Os Fs -> GitOut => tw_exec(dir, args, TW_LOCAL_MS)
 
 fn tw_git_net(dir str, args []str) Proc Os Fs -> GitOut => tw_exec(dir, args, TW_NET_MS)
@@ -679,11 +712,15 @@ export fn unmerged_count(task_tree_path str) Proc Os Fs -> int {
 
 /// The files the task changed against `origin/main` (`git diff --numstat <base>...HEAD`); a binary file has 0 and 0.
 export fn diff_stat(task_tree_path str) Proc Os Fs -> []DiffStat {
-    mut out = []DiffStat.new()
     ro dir = tw_norm(task_tree_path)
     ro r = tw_git(dir, ["diff", "--numstat", "--no-renames", "${tw_base_ref(dir)}...HEAD"])
-    if r.code != 0 { return out }
-    for line in tw_lines(r.out) {
+    if r.code != 0 { return []DiffStat.new() }
+    parse_diff_stat(r.out)
+}
+
+fn parse_diff_stat(text str) -> []DiffStat {
+    mut out = []DiffStat.new()
+    for line in tw_lines(text) {
         ro parts = tw_split(line, "\t")
         if parts.len() >= 3 {
             ro added = parts[0].to_int() ?? 0
@@ -1011,6 +1048,10 @@ export fn parse_ci_run(text str) -> CiRun {
 
 /// The last run of CI on main, asked of `gh` in the main copy (15 s at most); no data when `gh` is not there or says no.
 export fn ci_latest(main_copy str) Proc Os Fs -> CiRun {
+    parse_ci_run(ci_latest_bytes(main_copy).to_str_lossy())
+}
+
+fn ci_latest_bytes(main_copy str) Proc -> []u8 {
     mut command = Command.new("gh")
     command.arg("run")
     command.arg("list")
@@ -1023,18 +1064,17 @@ export fn ci_latest(main_copy str) Proc Os Fs -> CiRun {
     command.env("GH_PROMPT_DISABLED", "1")
     command.dir(Path.from_bytes(tw_norm(main_copy).bytes()))
     command.tree(Tree.Group)
-    mut out = ""
+    mut out = []u8.new()
     ro finished = with Fail[TimeoutError] = |_e| { false } {
         supervised(timeout: 15000.to_millis()) {
             match command.output() {
-                Ok(o) => { if o.status.code() == 0 { out = o.stdout.to_str_lossy() } }
+                Ok(o) => { if o.status.code() == 0 { out = o.stdout } }
                 Err(e) => ()
             }
         }
         true
     }
-    if !finished || out.byte_len() == 0 { return ci_none() }
-    parse_ci_run(out)
+    if finished { out } else { []u8.new() }
 }
 
 // ----- the tree of a work in the background (task 192.8) -----
