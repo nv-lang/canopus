@@ -11,7 +11,8 @@ module canopus.server.front
 import canopus.server.{HubCommand, Outgoing, ServerSettings, run_hub_loop}
 import canopus.config.{ConfigLayout, presets_reply, work_dir_now}
 import canopus.model_metadata.{MetadataHook, model_metadata_reply, read_metadata_snapshot}
-import polaris.{Router, MethodRouter, ServerRequest, ServerResponse, WebSocketUpgrade, StatusCode, HttpError}
+import http.{HeaderMap}
+import polaris.{Router, MethodRouter, ServerRequest, ServerResponse, StreamBody, WebSocketUpgrade, StatusCode, HttpError}
 import polaris.static.{Static, serve_path}
 import polaris.ws.{Frame, OpCode, frame_len_hint}
 import polaris.net.{ServerPolicy}
@@ -19,7 +20,7 @@ import polaris.serve.{serve_addr}
 import std.crypto.sha256.{Sha256}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
-import std.fs.{DirFs, Path, Fs, real_fs, read_text}
+import std.fs.{DirFs, File, Path, Fs, real_fs, read_text}
 import canopus.storage.{session_file}
 import std.io.{stderr}
 import std.net.{TcpStream, real_net}
@@ -374,14 +375,50 @@ fn presets_route(layout ConfigLayout, active str, order []str, port int) -> fn(S
 
 // ----- the catalog of the families: GET /api/agent-catalog (task 192o) -----
 
+// Read one immutable preview generation from one file handle. Polaris can stop
+// pulling chunks after a client disconnects, so close the file before handing
+// it the byte chunks.
+fn preview_chunks(path Path) Fs -> Option[[][]u8] {
+    consume file = match File.open(path) {
+        Ok(consume ready) => ready
+        Err(e) => return None
+    }
+    mut chunks [][]u8 = []
+    mut complete = false
+    loop {
+        mut bytes = []u8.new()
+        bytes.resize(64 * 1024, 0 as u8)
+        match file.read(bytes) {
+            Ok(0) => {
+                complete = true
+                break
+            }
+            Ok(n) => {
+                bytes.resize(n, 0 as u8)
+                chunks.push(bytes)
+            }
+            Err(e) => {
+                if !e.is_interrupted() { break }
+            }
+        }
+    }
+    ro closed = file.close()
+    if complete && closed.is_ok() { Some(chunks) } else { None }
+}
+
 // The file the hub keeps (`<cache>/agents.json`, written whole by a rename), as it is; the front reads it each time, so it never holds a stale copy.
 fn history_preview_route(data_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         if !origin_allowed(req, port) { return json_reply(403, "{\"error\":\"origin not allowed\"}") }
         match session_file(data_dir, req.param("id") ?? "", "history-preview.json") {
-            Some(path) => match with Fs = real_fs() { read_text(path) } {
-                Ok(text) => json_reply(200, text)
-                Err(e) => json_reply(404, "null")
+            Some(path) => match with Fs = real_fs() { preview_chunks(path) } {
+                Some(chunks) => {
+                    mut headers = HeaderMap.new()
+                    ro content_type = headers.insert("Content-Type", "application/json; charset=utf-8")
+                    mut response = ServerResponse.stream(StatusCode.OK, headers, StreamBody.from_chunks(chunks))
+                    with_headers(response)
+                }
+                None => json_reply(404, "null")
             }
             None => json_reply(404, "null")
         }
