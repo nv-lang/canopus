@@ -64,8 +64,11 @@ New-Item -ItemType Directory -Force target | Out-Null
 nova build --mode release src/canopus.nv -o target/canopus.exe --timeout 900
 ```
 
-Package that binary with the release packaging script. Keep the collector
-version, build flags and executable hash with the release verification.
+Verify the limit in the resulting executable before packaging, for example
+by checking that the Windows abort path for `Too many heap sections` compares
+the section count to `0x14000` (81,920). Package that binary with the release
+packaging script. Keep the collector version, build flags and executable hash
+with the release verification.
 
 ## Configuration and data
 

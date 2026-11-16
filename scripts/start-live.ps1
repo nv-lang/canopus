@@ -3,6 +3,11 @@ $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $program = Join-Path $PSScriptRoot 'canopus.exe'
 $worker = Join-Path $PSScriptRoot 'scripts/native-acp-catalog.mjs'
+$gcLog = Join-Path $PSScriptRoot 'canopus.gc.log'
+$gcBefore = Get-Item -LiteralPath $gcLog -ErrorAction SilentlyContinue
+$gcBeforeModified = if ($gcBefore) { $gcBefore.LastWriteTimeUtc } else { $null }
+$gcBeforeLength = if ($gcBefore) { $gcBefore.Length } else { $null }
+$started = [DateTime]::UtcNow
 $app = Start-Process -FilePath $program -ArgumentList @('serve','--config',('"'+$Config+'"')) -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru
 $catalog = $null
 try {
@@ -10,16 +15,21 @@ try {
   $catalog = Start-Process -FilePath $node -ArgumentList @(('"'+$worker+'"'),'--config',('"'+$Config+'"'),'--owner-pid',$app.Id) -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru
   $app.WaitForExit()
   $exitCode = $app.ExitCode
-  $gcLog = Join-Path $PSScriptRoot 'canopus.gc.log'
+  $gcAfter = Get-Item -LiteralPath $gcLog -ErrorAction SilentlyContinue
   $gcTail = @()
-  if ($exitCode -ne 0 -and (Test-Path -LiteralPath $gcLog)) {
+  $gcChanged = $gcAfter -and $gcAfter.LastWriteTimeUtc -ge $started -and (
+    $gcAfter.LastWriteTimeUtc -ne $gcBeforeModified -or $gcAfter.Length -ne $gcBeforeLength
+  )
+  if ($exitCode -ne 0 -and $gcChanged -and !$env:GC_LOG_FILE) {
     $gcTail = @(Get-Content -LiteralPath $gcLog -Tail 30 -ErrorAction SilentlyContinue | ForEach-Object { '{0}' -f $_ })
   }
   $entry = [ordered]@{
     time = [DateTime]::UtcNow.ToString('o')
     pid = $app.Id
+    started = $started.ToString('o')
     exitCode = $exitCode
     gcLog = $gcLog
+    gcLogModified = if ($gcAfter) { $gcAfter.LastWriteTimeUtc.ToString('o') } else { $null }
     gcTail = $gcTail
   }
   $exitLog = Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($Config))) 'canopus-exit.jsonl'
