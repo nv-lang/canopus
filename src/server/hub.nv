@@ -239,6 +239,7 @@ export type Hub {
     sessions []Dialog,
     restoring JsonObject,
     restore_jobs []str,
+    pump_cursor int,
     restore_commands []RestoreCommand,
     legacy_open []int,
     restore_tx ChanTx[RestoreDone],
@@ -390,13 +391,14 @@ fn feed_with_client(pg bool, root str, mut s Dialog, mut client AcpClient, event
     }
 }
 
-fn pump_in(pg bool, root str, mut s Dialog) Time -> int {
+fn pump_in(pg bool, root str, mut s Dialog, bounded bool) Time -> int {
+    ro link = acp_link(s.clients[0], bounded: bounded)
     if pg {
-        with Journal = pg_journal(s.world), Store = pg_store(s.world), Link = acp_link(s.clients[0]) {
+        with Journal = pg_journal(s.world), Store = pg_store(s.world), Link = link {
             s.engine.pump()
         }
     } else {
-        with Journal = file_journal(root, s.id), Store = file_store(root), Link = acp_link(s.clients[0]) {
+        with Journal = file_journal(root, s.id), Store = file_store(root), Link = link {
             s.engine.pump()
         }
     }
@@ -1261,7 +1263,7 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool) Proc
     ro index_metadata = Chan[SessionIndexMetadata].new(1)
     mut hub = Hub {
         preparation_fixtures: []PreparationFixture.new(),
-        handoffs: []ContextHandoff.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, sessions: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
+        handoffs: []ContextHandoff.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, sessions: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
     }
     if hub.wants_mcp() { ro started = hub.start_mcp() }
     ro pg = settings.store == "pg"
@@ -3372,22 +3374,29 @@ fn Hub @prioritize_agent_start() Time -> bool {
 }
 
 /// The work of a moment: the agents are asked for what they have, the engines take it. Returns the number of steps made.
-export fn Hub mut @pump() Proc Detach Time -> int {
+export fn Hub mut @pump(agent_budget_ms int = 0) Proc Detach Time -> int {
     ro pumped_at = now_millis()
     @mcp_poll()
     @poll_context_handoffs()
     @poll_model_probes()
     mut made = 0
-    mut at = 0
-    while at < @sessions.len() {
+    ro count = @sessions.len()
+    mut at = if agent_budget_ms > 0 && @pump_cursor < count { @pump_cursor } else { 0 }
+    mut remaining = count
+    while remaining > 0 && @sessions.len() > 0 {
+        if at >= @sessions.len() { at = 0 }
         mut s = @sessions[at]
         if s.clients.len() > 0 && !@has_running_handoff(s.id) {
-            made += pump_in(@settings.store == "pg", @settings.data_dir, s)
+            made += pump_in(@settings.store == "pg", @settings.data_dir, s, agent_budget_ms > 0)
             @drain(at)
             @watch_agent(at)
         }
         at += 1
+        remaining -= 1
+        if agent_budget_ms > 0 && now_millis() - pumped_at >= agent_budget_ms { break }
     }
+    // Resume the agent sweep after serving pending WebSocket attachments.
+    @pump_cursor = at
     @catalog_save(false)
     @prompt_flush()
     @wip_poll()

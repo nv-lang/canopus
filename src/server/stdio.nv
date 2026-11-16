@@ -188,7 +188,7 @@ export fn run_hub_loop(settings ServerSettings, commands ChanRx[HubCommand], eve
                 }
                 if running {
                     ro pump_started = if trace_ready { Time.now().unix_millis() } else { 0 }
-                    ro made = running_hub.hub.pump()
+                    ro made = running_hub.hub.pump(agent_budget_ms: if stdio { 0 } else { 40 })
                     trace_ready_stage(trace_ready, "pump", pump_started)
                     if made > 0 { busy = true }
                 }
