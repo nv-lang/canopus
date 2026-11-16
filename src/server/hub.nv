@@ -243,6 +243,13 @@ export type Hub {
     legacy_open []int,
     restore_tx ChanTx[RestoreDone],
     restore_rx ChanRx[RestoreDone],
+    index_tasks JsonObject,
+    index_states JsonObject,
+    index_signature str,
+    index_next int,
+    index_pending bool,
+    index_tx ChanTx[SessionIndexMetadata],
+    index_rx ChanRx[SessionIndexMetadata],
     conns []int,
     out []Outgoing,
     log []str,
@@ -653,13 +660,18 @@ export fn Hub @catalog_agents() -> []str => @catalog.keys()
 
 // Older sessions may have a task record without a route attachment. The
 // record's application session is an explicit link, independent of its title.
-fn indexed_task_records(root str) -> JsonObject {
+type SessionIndexMetadata { tasks JsonObject, states JsonObject }
+
+fn indexed_task_records(root str, sessions []str) -> JsonObject {
     mut records = JsonObject.new()
     for name in dir_names(root) {
         ro record = jobject(read_file("${root}/${name}/state.json") ?? "") ?? JsonObject.new()
         ro application = jchild(record, "application") ?? JsonObject.new()
         ro session = jtext(application, "session")
-        if session == "" || jtext(record, "status") != "done" { continue }
+        if jtext(record, "status") != "done" { continue }
+        mut matches = false
+        for id in sessions { if id == session { matches = true; break } }
+        if !matches { continue }
         if records.get(session).is_some() {
             jput(records, session, JsonValue.null())
             continue
@@ -674,12 +686,79 @@ fn indexed_task_records(root str) -> JsonObject {
     records
 }
 
-fn add_indexed_task(mut input JsonObject, mut task_indexes JsonObject, session str) -> () {
+fn read_session_index_metadata(tx ChanTx[SessionIndexMetadata], folders []str, paths []str, ids []str) -> () {
+    mut tasks = JsonObject.new()
+    for folder in folders {
+        jput(tasks, folder, JsonValue.object(indexed_task_records("${folder}/doc/tasks", ids)))
+    }
+    mut states = JsonObject.new()
+    for path in paths {
+        ro record = jobject(read_file("${path}/state.json") ?? "") ?? JsonObject.new()
+        ro status = jtext(record, "status")
+        if status != "" { js(states, path, status) }
+    }
+    ro sent = tx.send(SessionIndexMetadata { tasks, states })
+}
+
+fn Hub mut @schedule_session_index_metadata() Detach Time -> () {
+    if @index_pending || now_millis() < @index_next { return }
+    @index_next = now_millis() + 5000
+    mut folders = []str.new()
+    mut paths = []str.new()
+    mut ids = []str.new()
+    for key in @restoring.keys() {
+        ro item = jchild(@restoring, key) ?? JsonObject.new()
+        ro input = jchild(item, "input") ?? JsonObject.new()
+        ro folder = jtext(input, "folder")
+        if jtext(input, "task_number") == "" && jtext(input, "project_id") != "" && folder != "" {
+            if !folders.contains(folder) { folders.push(folder) }
+            ids.push(key)
+        }
+    }
+    for s in @sessions {
+        if s.rt.task_open && s.rt.number != "" {
+            if s.rt.task_dir != "" {
+                ro path = task_artifact_dir(s.rt.task_dir)
+                if !paths.contains(path) { paths.push(path) }
+            }
+        } else if s.project_id != "" && s.folder != "" {
+            if !folders.contains(s.folder) { folders.push(s.folder) }
+            ids.push(s.id)
+        }
+    }
+    if folders.len() == 0 && paths.len() == 0 && @index_tasks.keys().len() == 0 && @index_states.keys().len() == 0 { return }
+    ro scan_folders = folders
+    ro scan_paths = paths
+    ro scan_ids = ids
+    ro tx = @index_tx
+    @index_pending = true
+    detach { read_session_index_metadata(tx, scan_folders, scan_paths, scan_ids) }
+}
+
+/// Install a snapshot between command batches. The cache file and connected pages use the same metadata.
+export fn Hub mut @pump_session_index_metadata() Detach Time -> bool {
+    mut changed = false
+    match @index_rx.try_recv() {
+        Some(snapshot) => {
+            @index_pending = false
+            ro signature = JsonValue.object(snapshot.tasks).to_str() + JsonValue.object(snapshot.states).to_str()
+            if signature != @index_signature {
+                @index_signature = signature
+                @index_tasks = snapshot.tasks
+                @index_states = snapshot.states
+                changed = true
+                if @conns.len() > 0 { @send(0, "{\"kind\":\"sessions_index\",\"entries\":${@session_index()}}") }
+            }
+        }
+        None => ()
+    }
+    @schedule_session_index_metadata()
+    changed
+}
+
+fn add_indexed_task(mut input JsonObject, task_indexes JsonObject, session str) -> () {
     ro folder = jtext(input, "folder")
     if jtext(input, "project_id") == "" || folder == "" { return }
-    if !task_indexes.get(folder).is_some() {
-        jput(task_indexes, folder, JsonValue.object(indexed_task_records("${folder}/doc/tasks")))
-    }
     ro records = jchild(task_indexes, folder) ?? JsonObject.new()
     ro record = jchild(records, session) ?? JsonObject.new()
     ro number = jnumber(record, "n")
@@ -693,7 +772,7 @@ fn add_indexed_task(mut input JsonObject, mut task_indexes JsonObject, session s
 /// Small, journal-derived index. No message, request, or tool output is included.
 export fn Hub @session_index() -> str {
     mut entries = []str.new()
-    mut task_indexes = JsonObject.new()
+    ro task_indexes = @index_tasks
     for key in @restoring.keys() {
         match @restoring.get(key) {
             Some(entry) => {
@@ -710,11 +789,11 @@ export fn Hub @session_index() -> str {
             None => ()
         }
     }
-    for s in @sessions { entries.push(session_index_entry(s, task_indexes)) }
+    for s in @sessions { entries.push(session_index_entry(s, task_indexes, @index_states)) }
     array_text(entries)
 }
 
-fn session_index_entry(s Dialog, mut task_indexes JsonObject) -> str {
+fn session_index_entry(s Dialog, task_indexes JsonObject, task_states JsonObject) -> str {
     mut input = JsonObject.new()
     if s.lines.len() > 0 {
         ro first = jobject(s.lines[0]) ?? JsonObject.new()
@@ -737,11 +816,7 @@ fn session_index_entry(s Dialog, mut task_indexes JsonObject) -> str {
     if s.rt.task_open && s.rt.number.byte_len() > 0 {
         jput(input, "task_number", JsonValue.str(s.rt.number))
         jput(input, "task_title", JsonValue.str(s.rt.title))
-        ro task_dir = s.rt.task_dir
-        ro task_state = if task_dir == "" { "" } else {
-            ro record = jobject(read_file("${task_artifact_dir(task_dir)}/state.json") ?? "") ?? JsonObject.new()
-            jtext(record, "status")
-        }
+        ro task_state = if s.rt.task_dir == "" { "" } else { jtext(task_states, task_artifact_dir(s.rt.task_dir)) }
         jput(input, "task_state", JsonValue.str(if task_state == "" { s.rt.tstate } else { task_state }))
     } else {
         add_indexed_task(input, task_indexes, s.id)
@@ -1183,9 +1258,10 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool) Proc
     ro notes_chan = Chan[str].new(64)
     ro restores = Chan[RestoreDone].new(64)
     ro route_git = Chan[RouteGitResult].new(1)
+    ro index_metadata = Chan[SessionIndexMetadata].new(1)
     mut hub = Hub {
         preparation_fixtures: []PreparationFixture.new(),
-        handoffs: []ContextHandoff.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, sessions: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
+        handoffs: []ContextHandoff.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, sessions: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
     }
     if hub.wants_mcp() { ro started = hub.start_mcp() }
     ro pg = settings.store == "pg"
@@ -1308,8 +1384,7 @@ export fn Hub mut @pump_restores() Proc Detach Time -> () {
             ro at = @find(done.id)
             if at >= 0 {
                 if publish_index && @conns.len() > 0 {
-                    mut task_indexes = JsonObject.new()
-                    ro entry = session_index_entry(@sessions[at], task_indexes)
+                    ro entry = session_index_entry(@sessions[at], @index_tasks, @index_states)
                     @send(0, "{\"kind\":\"sessions_index\",\"entries\":[${entry}]}")
                 }
                 @send_list_status(@sessions[at])

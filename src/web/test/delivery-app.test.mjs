@@ -376,6 +376,11 @@ test('индекс показывает сессии до готовности �
   assert.equal(page.getModel().sessions.two.messages[0].text, 'история из файла');
   assert.equal(page.getModel().sessions.one.messages.length, 0);
   assert.equal(page.getUI().historyPending.has('two'), false);
+  page.callbacks.onSessionsIndex([entry('two', 'session_created',
+    { ...index[1].input, task_number: '309', task_title: 'Индекс', task_state: 'done' }, 0)]);
+  assert.equal(page.getModel().sessions.two.indexTaskNumber, '309');
+  assert.equal(page.getModel().sessions.two.messages[0].text, 'история из файла');
+  assert.equal(page.getUI().historyPending.has('two'), false);
   assert.equal(page.sent.length, 1, 'пока не получено состояние маршрута');
   page.event('route_state', { route: 'interactive' }, { trace: 'two', step: 5 });
   assert.equal(page.sent.length, 2);

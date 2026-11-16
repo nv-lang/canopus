@@ -123,7 +123,9 @@ fn Hub mut @task_details_get(conn int, trace str) Time -> () {
         }
     }
     if dir == "" && project != "" && folder != "" {
-        ro indexed = jchild(indexed_task_records("${folder}/doc/tasks"), trace) ?? JsonObject.new()
+        mut sessions = []str.new()
+        sessions.push(trace)
+        ro indexed = jchild(indexed_task_records("${folder}/doc/tasks", sessions), trace) ?? JsonObject.new()
         dir = jtext(indexed, "directory")
         number = task_number_text(jnumber(indexed, "n"))
     }
