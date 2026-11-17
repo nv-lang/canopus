@@ -3,7 +3,7 @@
 module canopus.server
 
 import std.fs.{Fs, real_fs, Path, read_text, write_text, create_dir_all, try_exists, read_dir, metadata, copy_file, remove_file}
-import std.os.{Command}
+import std.os.{Command, Stdio, Signal, Tree}
 
 fn rio_path(p str) -> Path => Path.from_bytes(p.bytes())
 
@@ -136,23 +136,102 @@ export fn io_remove_file(p str) -> bool {
 /// ShellOut: did the command end with 0, and what it printed (the output; the error text when it failed).
 export type ShellOut { ok bool, text str }
 
+/// The time for one child of the hub (the shared task adapter, `git`): the taskwt convention.
+const SHELL_RUN_MS = 15000
+
+/// A child process of the hub (the shared task adapter, `git`) must never hold the hub fiber forever:
+/// `Command.output()` waits for the pipes, and a child that leaves a grandchild holding them parks
+/// the hub for good (2026-11-17 live wedging). The documented kill-on-cancel of `supervised(timeout:)`
+/// did not land for `output()` on the 0.1.5 toolchain (measured: the call returned only when the
+/// child ended by itself), so the kill is explicit: `wait_timeout`, then `Terminate` to the whole
+/// tree, then the remaining output is taken and the child is reaped.
+/// The result of a timed child run: `finished` - it ended (or was started and ended) inside
+/// the time; `out` - the shell answer (on a timeout: the plain refusal text).
+type TimedRun { finished bool, out ShellOut }
+
+fn command_output_timed(mut command Command, timeout_ms int) Proc Time -> TimedRun {
+    mut out = ShellOut { ok: false, text: "" }
+    command.tree(Tree.Group)
+    command.stdin(Stdio.Null)
+    command.stdout(Stdio.Piped)
+    command.stderr(Stdio.Piped)
+    consume child = match command.start() {
+        Ok(consume c) => c
+        Err(e) => { return TimedRun { finished: true, out: ShellOut { ok: false, text: "the process cannot be started: ${e}" } } }
+    }
+    consume so = match child.take_stdout() { Some(consume s) => s, None => { return TimedRun { finished: true, out: ShellOut { ok: false, text: "stdout pipe missing" } } } }
+    consume se = match child.take_stderr() { Some(consume s) => s, None => { return TimedRun { finished: true, out: ShellOut { ok: false, text: "stderr pipe missing" } } } }
+    ro (out_tx, out_rx) = Channel[[]u8].new(1)
+    ro (err_tx, err_rx) = Channel[[]u8].new(1)
+    // both readers in their own fibers: a silent child never closes its pipes, the main
+    // fiber must stay free to watch the clock and kill
+    supervised {
+        spawn consume s = so {
+            mut all = []u8.new()
+            mut buf = []u8.new()
+            buf.resize(16384, 0 as u8)
+            mut reading = true
+            while reading {
+                match s.read(buf) {
+                    Ok(0) => { reading = false }
+                    Ok(n) => { all.append(buf[..n]) }
+                    Err(x) => { reading = false }
+                }
+            }
+            ro told = out_tx.send(all)
+        }
+        spawn consume e = se {
+            mut all = []u8.new()
+            mut buf = []u8.new()
+            buf.resize(4096, 0 as u8)
+            mut reading = true
+            while reading {
+                match e.read(buf) {
+                    Ok(0) => { reading = false }
+                    Ok(n) => { all.append(buf[..n]) }
+                    Err(x) => { reading = false }
+                }
+            }
+            ro told = err_tx.send(all)
+        }
+        mut finished_in_time = true
+        match child.wait_timeout(timeout_ms.to_millis()) {
+            Ok(Some(status)) => {
+                ro stdout_bytes = out_rx.recv() ?? []u8.new()
+                ro stderr_bytes = err_rx.recv() ?? []u8.new()
+                ro printed = stdout_bytes.to_str_lossy().trim_ascii()
+                out = if status.success() {
+                    { ok: true, text: printed }
+                } else {
+                    { ok: false, text: joined([printed, stderr_bytes.to_str_lossy().trim_ascii()], "\n") }
+                }
+            }
+            Ok(None) => {
+                // the time ran out: end the whole tree, then the pipes close and the readers end
+                finished_in_time = false
+                ro killed = child.kill(Signal.Terminate)
+                ro stdout_bytes = out_rx.recv() ?? []u8.new()
+                ro stderr_bytes = err_rx.recv() ?? []u8.new()
+                out = { ok: false, text: "the child did not finish in ${timeout_ms} ms and was ended" }
+            }
+            Err(e) => {
+                out = { ok: false, text: "the child wait failed: ${e}" }
+            }
+        }
+        ro reaped = child.wait()
+        TimedRun { finished: finished_in_time, out }
+    }
+}
+
 /// `git -C dir args...` without a terminal prompt or an editor.
-export fn git_run(dir str, args []str) Proc -> ShellOut {
+export fn git_run(dir str, args []str) Proc Time -> ShellOut {
     mut command = Command.new("git")
     command.arg("-C")
     command.arg(dir)
     for a in args { command.arg(a) }
     command.env("GIT_TERMINAL_PROMPT", "0")
     command.env("GIT_EDITOR", "true")
-    match command.output() {
-        Ok(out) => {
-            ro printed = out.stdout.to_str_lossy().trim_ascii()
-            if out.status.success() {
-                { ok: true, text: printed }
-            } else {
-                { ok: false, text: "${printed}\n${out.stderr.to_str_lossy().trim_ascii()}".trim_ascii() }
-            }
-        }
-        Err(e) => { ok: false, text: "git cannot be started" }
-    }
+    ro run = command_output_timed(command, SHELL_RUN_MS)
+    // finished=false means the child was ended by the timeout: run.out already says so.
+    run.out
 }
