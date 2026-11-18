@@ -1059,6 +1059,10 @@ fn AcpClient mut @cancel_request(request_id str) -> () {
     @permissions = []AcpPending.new()
     for p in open { @say(rpc_result_line(p.id, outcome_result("cancelled", ""))) }
     @resolve_asks(true)
+    // task 317: the engine has already closed the cancelled request itself, so the turn slot is free at once.
+    // An agent that never answers the cancel (a dropped backend) must not block the next prompt for good.
+    @active = ""
+    @prompt_rpc = -1
 }
 
 fn AcpClient mut @next_event() -> Option[Incoming] {

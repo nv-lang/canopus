@@ -60,6 +60,7 @@ type Dialog {
     model_announced bool,
     started_at int,
     slow_told bool,
+    agent_event_at int,
     folder str,
     project_id str,
     has_rank bool,
@@ -538,6 +539,12 @@ fn Hub mut @drain(at int) Time -> () {
     for e in s.engine.take_events() {
         if s.machine_tail.len() == MACHINE_JOURNAL_LINES { s.machine_tail.remove(0) }
         s.machine_tail.push(e)
+        // task 317: the hub-side turn deadline counts from the last live sign of the agent — a progress update of
+        // any sort or an answer, renewed by the engine itself — and from the message that opened the turn;
+        // service traffic alone must not keep a dead turn alive
+        if e.kind == EventKind.Progress || e.kind == EventKind.Answered || (e.kind == EventKind.Input && e.name == "user_message") {
+            s.agent_event_at = e.at
+        }
         if e.name == "usage_update" && s.clients.len() > 0 {
             ro size = jnumber(jobject(e.input) ?? JsonObject.new(), "size")
             ro model = jtext(jobject(s.clients[0].options()) ?? JsonObject.new(), "model_id")
@@ -1312,9 +1319,17 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
         None => @say_log("the session ${id} cannot be resumed: no usable snapshot")
         Some(restored) => {
             ro engine = restored.engine
-            mut s = Dialog { id, name: id, agent: "", engine, world, clients: []AcpClient.new(), turn: "", lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, folder: "", project_id: "", has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
+            mut s = Dialog { id, name: id, agent: "", engine, world, clients: []AcpClient.new(), turn: "", lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, folder: "", project_id: "", has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
             ro tail_start = if restored.events.len() > MACHINE_JOURNAL_LINES { restored.events.len() - MACHINE_JOURNAL_LINES } else { 0 }
             s.machine_tail = restored.events[tail_start..restored.events.len()]
+            // task 317: a turn open after the restart counts its silence from the last live sign in the journal;
+            // a turn without such a sign starts the count now
+            for e in s.machine_tail {
+                if e.kind == EventKind.Progress || e.kind == EventKind.Answered || (e.kind == EventKind.Input && e.name == "user_message") {
+                    s.agent_event_at = e.at
+                }
+            }
+            if s.engine.open_ids().len() > 0 && s.agent_event_at == 0 { s.agent_event_at = now_millis() }
             mut saw_created = false
             // the questions of the MCP tool the journal shows open (task 263): they wait for the owner again after the restart, marked
             // late — the call of the agent died with the process, so the answer reaches the agent as a letter
@@ -1481,7 +1496,7 @@ fn Hub mut @cs_make_session(cid str, name str, agent str, folder str, project_id
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, cid)
     ro engine = begin_session_engine(pg, root, world, @machine, cid)
-    mut s = Dialog { id: cid, name, agent, engine, world, clients: []AcpClient.new(), turn: "", lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
+    mut s = Dialog { id: cid, name, agent, engine, world, clients: []AcpClient.new(), turn: "", lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
     accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, "", project_id, parent, pkind)))
     @add_session(s)
     ro at = @sessions.len() - 1
@@ -1531,7 +1546,7 @@ fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> ()
             ro root = @settings.data_dir
             mut world = PgWorld.open(@settings.pg, trace)
             ro engine = begin_session_engine(pg, root, world, @machine, trace)
-            mut s = Dialog { id: trace, name, agent, engine, world, clients: []AcpClient.new(), turn: "", lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, folder: launch.folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
+            mut s = Dialog { id: trace, name, agent, engine, world, clients: []AcpClient.new(), turn: "", lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, folder: launch.folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
             accept_in(pg, root, s, Incoming.signal("session_created", meta_text(name, agent, launch.folder, project, project_id)))
             @add_session(s)
             ro at = @sessions.len() - 1
@@ -3186,6 +3201,22 @@ fn Hub mut @watch_agent(at int) Time -> () {
         }
     }
     if s.announced {
+        // task 317: a turn that is open and silent past the deadline is closed by the hub itself.
+        // The deadline is the idle term the machine itself uses (idle_term_seconds, 900 s): one knob.
+        // The machine closes its request on its own term; this watch is the second tier — it needs only
+        // the hub's stamp of the last live sign, so the turn is closed with a visible error even when
+        // the bookkeeping of the engine leaves the request open past every renewal.
+        if @settings.idle_term_ms > 0 && s.engine.open_ids().len() > 0 && s.agent_event_at > 0 {
+            ro quiet_for = now_millis() - s.agent_event_at
+            if quiet_for > @settings.idle_term_ms {
+                ro last = if s.machine_tail.len() > 0 { s.machine_tail[s.machine_tail.len() - 1].name } else { "" }
+                @say_log("turn deadline of ${s.id}: no agent event for ${quiet_for / 1000} s (last ${last}); the turn is closed by the hub watch")
+                @tell_error(0, s.id, s.engine.step_number(), s.turn, "ход закрыт сторожем: ответа агента нет ${quiet_for / 60000} мин (последнее событие ${last}); можно перезапустить ход")
+                @sessions[at] = s
+                @cancel(s.id)
+                return
+            }
+        }
         @sessions[at] = s
         if told { @drain(at) }
         return
