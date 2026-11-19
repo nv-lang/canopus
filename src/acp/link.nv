@@ -146,7 +146,7 @@ fn link_now_ms() Time -> int => Time.now().unix_millis()
 // A write that has not come back for this long will not: the stdin of the process is broken.
 const STUCK_WRITE_MS = 10000
 
-fn watch_child(consume child Child, kill ChanRx[int], inb ChanTx[Inbound], out ChanTx[str], marks ChanRx[int], stop CancelToken) Proc Time -> () {
+fn watch_child(consume child Child, kill ChanRx[int], inb ChanTx[Inbound], out ChanTx[str], marks ChanRx[int], stop CancelToken, read_stop_out CancelToken, read_stop_err CancelToken) Proc Time -> () {
     mut waiting = true
     mut killed = false
     mut code = -1
@@ -187,6 +187,10 @@ fn watch_child(consume child Child, kill ChanRx[int], inb ChanTx[Inbound], out C
     // the process is gone: nobody will read the lines still to be written; closing the outgoing channel ends the writer, and a
     // write that is still parked is cancelled
     stop.cancel()
+    // task 320/318: a pipe read that parked on a completion that never comes (ORACLE-WORKAROUND(19)) is not woken by the
+    // process death alone; cancel the readers so their stop_cb closes the pipe and wakes them, and the keeper scope can join.
+    read_stop_out.cancel()
+    read_stop_err.cancel()
     child.release()
     out.close()
     ro told = inb.send(inbound_of("exit", "", code))
@@ -217,13 +221,18 @@ fn keep_link(program str, args []str, dir str, env []EnvEntry, inbound ChanTx[In
             consume stderr_pipe = stderr_of(child.take_stderr())
             ro marks = Chan[int].new(64)
             ro stop = CancelToken.new()
+            // task 320/318: the readers live in scopes bound to their own tokens (a token binds to one live scope), so the
+            // watcher can wake a read that parked on a pipe completion that never comes (the writer keeps its own `stop`).
+            // Without this the keeper's supervised join waits for the parked readers forever and the link never releases.
+            ro read_stop_out = CancelToken.new()
+            ro read_stop_err = CancelToken.new()
             // task 317: the starter needs the pid of the child to write down what the hub started ("ok:<pid>" - it went well)
             ro told = started.send("ok:${child.pid()}")
             supervised {
-                spawn consume stdout_pipe { read_stdout(stdout_pipe, inbound) }
-                spawn consume stderr_pipe { read_stderr(stderr_pipe, inbound) }
+                spawn consume stdout_pipe { ro read_outcome = supervised(cancel: read_stop_out) { read_stdout(stdout_pipe, inbound) } }
+                spawn consume stderr_pipe { ro err_outcome = supervised(cancel: read_stop_err) { read_stderr(stderr_pipe, inbound) } }
                 spawn consume stdin_pipe { write_stdin(stdin_pipe, outbound, marks.tx, stop) }
-                watch_child(child, killing, inbound, outbound_end, marks.rx, stop)
+                watch_child(child, killing, inbound, outbound_end, marks.rx, stop, read_stop_out, read_stop_err)
             }
         }
     }
