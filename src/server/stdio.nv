@@ -128,6 +128,7 @@ fn trace_ready_stage(enabled bool, stage str, started int) Time Io -> () {
 
 export fn run_hub_loop(settings ServerSettings, commands ChanRx[HubCommand], events ChanTx[Outgoing], stdio bool) Proc Detach Time Net Fs Os Io -> int {
     ro trace_ready = (env("CANOPUS_TRACE_SESSIONS_READY") ?? "") == "1"
+    ro trace_stages = (env("CANOPUS_TRACE_STAGES") ?? "") == "1"
     match start_hub_for_pages(settings) {
         Err(reason) => {
             to_log("the hub cannot start: ${reason}")
@@ -141,7 +142,15 @@ export fn run_hub_loop(settings ServerSettings, commands ChanRx[HubCommand], eve
             mut saved_index = ""
             mut preview_due = Time.now().unix_millis() + 250
             mut running = true
+            mut passes = 0
+            mut busy_passes = 0
+            mut stage_restore = 0
+            mut stage_index = 0
+            mut stage_pump = 0
+            mut stage_preview = 0
+            mut stage_log_at = Time.now().unix_millis()
             while running {
+                passes += 1
                 mut busy = false
                 mut more = true
                 while more {
@@ -174,32 +183,50 @@ export fn run_hub_loop(settings ServerSettings, commands ChanRx[HubCommand], eve
                     busy = true
                 }
                 // Flush answers to newly attached pages before installing the next restored session.
-                ro restore_started = if trace_ready { Time.now().unix_millis() } else { 0 }
+                ro restore_started = if trace_ready || trace_stages { Time.now().unix_millis() } else { 0 }
                 if running { running_hub.hub.pump_restores() }
+                if trace_stages { stage_restore += Time.now().unix_millis() - restore_started }
                 trace_ready_stage(trace_ready, "restore", restore_started)
                 // A preview is a cache. Give the browser time to submit after receiving the history.
                 if outgoing.len() > 0 { preview_due = Time.now().unix_millis() + 250 }
                 ro metadata_changed = if running { running_hub.hub.pump_session_index_metadata() } else { false }
                 if metadata_changed || saved_index.byte_len() == 0 || outgoing.len() > 0 {
-                    ro index_started = if trace_ready { Time.now().unix_millis() } else { 0 }
+                    ro index_started = if trace_ready || trace_stages { Time.now().unix_millis() } else { 0 }
                     ro index = running_hub.hub.session_index()
                     if index != saved_index && replace_file(index_path, index) { saved_index = index }
+                    if trace_stages { stage_index += Time.now().unix_millis() - index_started }
                     trace_ready_stage(trace_ready, "index", index_started)
                 }
                 if running {
-                    ro pump_started = if trace_ready { Time.now().unix_millis() } else { 0 }
+                    ro pump_started = if trace_ready || trace_stages { Time.now().unix_millis() } else { 0 }
                     ro made = running_hub.hub.pump(agent_budget_ms: if stdio { 0 } else { 40 })
+                    if trace_stages { stage_pump += Time.now().unix_millis() - pump_started }
                     trace_ready_stage(trace_ready, "pump", pump_started)
                     if made > 0 { busy = true }
                 }
                 if !busy && preview_due > 0 && Time.now().unix_millis() >= preview_due && !running_hub.hub.prioritize_agent_start() {
-                    ro preview_started = if trace_ready { Time.now().unix_millis() } else { 0 }
+                    ro preview_started = if trace_ready || trace_stages { Time.now().unix_millis() } else { 0 }
                     running_hub.hub.save_history_previews()
+                    if trace_stages { stage_preview += Time.now().unix_millis() - preview_started }
                     trace_ready_stage(trace_ready, "preview", preview_started)
                     preview_due = 0
                 }
                 for line in running_hub.hub.take_log() { to_log(line) }
+                if busy { busy_passes += 1 }
                 if !busy { 8.to_millis().sleep() }
+                if trace_stages {
+                    ro stage_now = Time.now().unix_millis()
+                    if stage_now - stage_log_at >= 2000 {
+                        to_log("stages passes=${passes} busy=${busy_passes} restore=${stage_restore} index=${stage_index} pump=${stage_pump} preview=${stage_preview}")
+                        passes = 0
+                        busy_passes = 0
+                        stage_restore = 0
+                        stage_index = 0
+                        stage_pump = 0
+                        stage_preview = 0
+                        stage_log_at = stage_now
+                    }
+                }
             }
             running_hub.hub.close()
             to_log("the hub ended")
