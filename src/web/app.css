@@ -639,7 +639,7 @@ pre code { font: inherit; }
 .item-actions { display: flex; align-items: center; gap: 5px; margin: -6px 0 0 -10px; color: var(--fg-muted); font-size: 13px; }
 .item-note { font-size: 15px; color: var(--fg-muted); }
 
-.item-running { display: flex; align-items: center; gap: 10px; color: var(--fg-muted); font-size: 15px; }
+.item-running { display: flex; align-items: center; gap: 10px; color: var(--fg-muted); font-size: 13px; } /* как текст чата — длинные фразы не выглядят крупнее ответа */
 .elapsed { font-variant-numeric: tabular-nums; }
 /* Ход агента: пульсар — ядро вспыхивает, от него расходятся круги. */
 .work-pulsar { position: relative; width: 18px; height: 18px; flex: none; }
@@ -649,6 +649,11 @@ pre code { font: inherit; }
 .work-pulsar b { position: absolute; inset: 6px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 5px 2px var(--accent); animation: pulsar-flare 1.9s ease-in-out infinite; }
 @keyframes pulsar-ripple { 0% { transform: scale(.25); opacity: .9; } 70% { opacity: .25; } 100% { transform: scale(1.25); opacity: 0; } }
 @keyframes pulsar-flare { 0%, 100% { transform: scale(1); } 12% { transform: scale(1.35); } 30% { transform: scale(.9); } }
+/* Вращающаяся фраза работы агента (work-phrase.js): ширина плавно переезжает под длину
+   новой фразы, таймер рядом доезжает вместе с ней; содержимое перебора обрезается шириной. */
+.work-phrase { display: inline-block; font-variant-ligatures: none; white-space: nowrap; overflow: hidden; vertical-align: bottom; transition: width 1.2s cubic-bezier(.25, .6, .25, 1); }
+.work-phrase .ch { display: inline-block; white-space: pre; transition: color .3s ease, text-shadow .3s ease, opacity .3s ease; }
+@media (prefers-reduced-motion: reduce) { .work-phrase { transition: none; } }
 /* Работающая сессия в списке: комета на орбите. */
 .dot[data-state="answering"] { position: relative; width: 16px; height: 16px; background: transparent; }
 .dot[data-state="answering"]::before { content: ''; position: absolute; inset: 5px; border-radius: 50%; background: var(--accent); animation: work-core 1.2s ease-in-out infinite; animation-delay: var(--work-delay, 0ms); }
