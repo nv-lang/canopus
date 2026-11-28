@@ -14,7 +14,8 @@ test('338: пикер рядом с моделью, проектное умол�
     { id: 'project-host', host: '192.0.2.1', port: 39329, status: 'offline', last_contact: null },
   ];
   const project = makeProject({ id: 'project', name: 'Проект', default_daemon: 'project-host',
-    machine_sources: { local: '/work/local', 'project-host': '/work/project' } });
+    machine_sources: { local: '/work/obsolete' },
+    daemon_sources: { local: '/work/local', 'project-host': '/work/project' } });
   let model = addDraft(initialModel(), { id: 'draft', agent: 'opencode', projectId: project.id, now: 1 });
   const draw = () => view.render(model, { selected: 'draft', projects: [project], pins: {} }, { state: 'connected' });
   const view = createView(doc, refs, { agents: [{ id: 'opencode' }], now: () => 1, daemonMachines: () => machines, handlers: {
