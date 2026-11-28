@@ -27,7 +27,7 @@ import canopus.process.{ShellRaw}
 import canopus.config.{pick_prompt, ConfigLayout, load_presets, preset_named, preset_family, DEFAULT_PRESET, presets_reply}
 import canopus.config.{PoolEntry, ModelPool, parse_agent_source, preset_pick_weight, pick_source_json, pool_level_ok, resolve_pool_pinned}
 import canopus.config.{load_roles, role_of}
-import canopus.projects.{EnvEntry, projects_get, parse_dotenv, normalize_folder_path, project_has_folder, project_default_daemon, project_machine_sources, valid_project_id}
+import canopus.projects.{EnvEntry, projects_get, parse_dotenv, normalize_folder_path, project_has_folder, project_default_daemon, project_daemon_sources, valid_project_id}
 import canopus.storage.{remove_session_dir, open_data_dir, file_journal, file_replay_journal, replay_history, file_store, list_sessions, valid_session_name, session_file_made, migrate_flat_sessions, image_ext, decode_image, save_image, find_image, replace_file, replace_file_parts}
 import canopus.pgstore.{PgWorld, pg_journal, pg_store}
 import canopus.pgdb.{pg_list}
@@ -1899,7 +1899,7 @@ fn Hub @project_machine_cwd(project_id str, daemon_id str) -> Result[str, str] {
         Ok(value) => value
         Err(f) => return Err(f.message)
     }
-    ro sources = project_machine_sources(project, @settings.layout.home)?
+    ro sources = project_daemon_sources(project, @settings.layout.home)?
     ro cwd = (sources.get(daemon_id) ?? JsonValue.str("")).str() ?? ""
     if cwd == "" { return Err("Для проекта нет рабочей папки на машине ${daemon_id}.") }
     Ok(cwd)
@@ -1915,7 +1915,7 @@ fn Hub @new_session_daemon(project_id str, wanted str, parent Option[str]) -> Re
             Ok(value) => value
             Err(f) => return Err(f.message)
         }
-        ro sources = project_machine_sources(project, @settings.layout.home)?
+        ro sources = project_daemon_sources(project, @settings.layout.home)?
         ro preferred = project_default_daemon(project, @settings.layout.home)?
         mut eligible = []str.new()
         for daemon in ids {

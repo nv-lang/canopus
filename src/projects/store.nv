@@ -238,17 +238,21 @@ fn project_machine_config(p Project, instance str) -> Result[JsonObject, str] {
     Ok(match layer { Some(l) => l.obj, None => JsonObject.new() })
 }
 
-export fn project_machine_sources(p Project, instance str) -> Result[JsonObject, str] {
+export fn project_daemon_sources(p Project, instance str) -> Result[JsonObject, str] {
     ro config = project_machine_config(p, instance)?
-    match config.get("machine_sources") {
+    ro entry = match config.get("daemon_sources") {
+        Some(value) => Some(value)
+        None => config.get("machine_sources")
+    }
+    match entry {
         Some(value) => {
-            ro configured = value.object().ok_or("machine_sources must be an object")?
+            ro configured = value.object().ok_or("daemon_sources must be an object")?
             mut sources = JsonObject.new()
             for (daemon, setting) in configured {
-                ro raw = setting.str().ok_or("machine_sources.${daemon} must be an absolute path")?
+                ro raw = setting.str().ok_or("daemon_sources.${daemon} must be an absolute path")?
                 ro path = normalize_folder_path(raw)?
                 if daemon != "local" && !path.starts_with("/") {
-                    return Err("machine_sources.${daemon} must be an absolute Linux path")
+                    return Err("daemon_sources.${daemon} must be an absolute Linux path")
                 }
                 jput(sources, daemon, JsonValue.str(path))
             }
@@ -274,7 +278,7 @@ export fn projects_list_json(list []Project, instance str = "") -> str {
         mut row = project_summary_json(p).object() ?? JsonObject.new()
         ro daemon = project_default_daemon(p, instance) ?? ""
         if daemon != "" { jput(row, "default_daemon", JsonValue.str(daemon)) }
-        jput(row, "machine_sources", JsonValue.object(project_machine_sources(p, instance) ?? JsonObject.new()))
+        jput(row, "daemon_sources", JsonValue.object(project_daemon_sources(p, instance) ?? JsonObject.new()))
         rows.push(JsonValue.object(row))
     }
     mut o = JsonObject.new()

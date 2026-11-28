@@ -547,7 +547,8 @@ def migration(canopus, hub_binary, root):
             bound_dir = root / "bound-source"
             bound_dir.mkdir()
             (project_config / "config.json").write_text(json.dumps({
-                "machine_sources": {"local": str(local_dir), "selectel": str(bound_dir)}
+                "machine_sources": {"local": str(local_dir)},
+                "daemon_sources": {"local": str(local_dir), "selectel": str(bound_dir)},
             }))
             page("session_created", _trace="both-fixture", name="Both fixture", daemon_id="selectel", **project)
             assert read_event(lines, "session_created")["input"]["daemon_id"] == "selectel"

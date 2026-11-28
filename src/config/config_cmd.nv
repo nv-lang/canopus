@@ -55,7 +55,7 @@ fn spec_of(key str) -> Option[KeySpec] {
     for k in known_keys() {
         if k.key == key { return Some(k) }
     }
-    if key == "machine_sources" { return Some(ks(key, "o", "{}")) }
+    if key == "daemon_sources" || key == "machine_sources" { return Some(ks(key, "o", "{}")) }
     if key == "default_daemon" { return Some(ks(key, "s", "\"\"")) }
     if key == "voice" { return Some(ks(key, "v", "false")) }
     if key == "database_url" { return Some(ks(key, "s", "\"\"")) }
@@ -163,7 +163,7 @@ export fn validate_layer(l Layer) -> []str {
     mut here = []Entry.new()
     leaves("", l.obj, here, l.origin, l.file)
     for e in here {
-        if (e.key == "default_daemon" || e.key == "machine_sources") && l.origin != "project" {
+        if (e.key == "default_daemon" || e.key == "daemon_sources" || e.key == "machine_sources") && l.origin != "project" {
             problems.push("${l.file}:${key_line(l.text, e.key)}: ${e.key} belongs in the project config")
             continue
         }
@@ -276,7 +276,8 @@ export fn typed_value(key str, text str) -> Result[JsonValue, str] {
 /// `config set <key> <value> [--project]`: put the value into the file of the scope (the other keys of the file stay). Returns the line to print.
 export fn config_set(layout ConfigLayout, scope str, work str, key str, text str) Fs -> Result[str, str] {
     if is_secret_key(key) { return Err("${key} is a secret: put it in secrets.json beside the selected config file") }
-    if (key == "default_daemon" || key == "machine_sources") && scope != "project" { return Err("${key} belongs in the project config") }
+    if key == "machine_sources" { return Err("use daemon_sources in the project config") }
+    if (key == "default_daemon" || key == "daemon_sources") && scope != "project" { return Err("${key} belongs in the project config") }
     ro value = typed_value(key, text)?
     ro file = set_target(layout, scope, work)?
 
