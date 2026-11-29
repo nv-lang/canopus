@@ -1,6 +1,8 @@
 // Task 324: wait for ACP confirmation before closing the dialog request. Both transitions belong to DialogSession.
 module canopus.server
 
+import std.fs.{Fs}
+
 import alula.engine.{Incoming}
 import std.encoding.json.{JsonValue, JsonObject}
 
@@ -87,7 +89,7 @@ fn Hub @letter_interrupting(letter int) -> bool {
     false
 }
 
-fn Hub mut @interrupt_pump(at int) Proc Detach Time -> () {
+fn Hub mut @interrupt_pump(at int) Fs Proc Detach Time -> () {
     mut s = @sessions[at]
     mut index = 0
     while index < @interrupts.len() && @interrupts[index].trace != s.id { index += 1 }

@@ -14,7 +14,7 @@ module canopus.server
 
 import canopus.acp.{LineSplitter}
 import canopus.storage.{replace_file}
-import std.fs.{Path}
+import std.fs.{Fs, Path}
 import std.os.{env}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
 import std.io.{stdin, stdout, stderr, Stdin, IoError}
@@ -95,7 +95,7 @@ fn send_stdio_command(tx ChanTx[HubCommand], line str) -> () {
     }
 }
 
-fn apply_command(mut hub Hub, cmd HubCommand) Proc Detach Time -> bool {
+fn apply_command(mut hub Hub, cmd HubCommand) Fs Proc Detach Time -> bool {
     match cmd {
         HubAttach { conn, lazy } => {
             if lazy { hub.attach_lazy(conn) }

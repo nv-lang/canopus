@@ -309,18 +309,18 @@ export fn Rig mut @page(conn int, kind str, trace str, input str) Proc Detach Ti
     // of heard frames resets on restart; the durable engine version does not. Replays use page_id.
     ro at = @hub.find(trace)
     ro version = if at >= 0 { @hub.sessions[at].engine.step_number() } else { 0 }
-    @hub.handle(conn, kit_page_text(kind, trace, input).replace("page-${kind}-${trace}", "page-${kind}-${trace}-${version}"))
+    with Fs = real_fs() { @hub.handle(conn, kit_page_text(kind, trace, input).replace("page-${kind}-${trace}", "page-${kind}-${trace}-${version}")) }
     @collect()
 }
 
 export fn Rig mut @page_id(conn int, kind str, trace str, input str, id str) Proc Detach Time -> () {
-    @hub.handle(conn, kit_page_text(kind, trace, input).replace("page-${kind}-${trace}", id))
+    with Fs = real_fs() { @hub.handle(conn, kit_page_text(kind, trace, input).replace("page-${kind}-${trace}", id)) }
     @collect()
 }
 
 /// A page is attached.
 export fn Rig mut @attach(conn int) -> () {
-    @hub.attach(conn)
+    with Fs = real_fs() { @hub.attach(conn) }
     @collect()
 }
 
@@ -333,7 +333,7 @@ export fn Rig mut @forget() -> () {
 export fn Rig mut @run(ms int) Proc Detach Time -> () {
     ro deadline = Time.now().unix_millis() + ms
     while Time.now().unix_millis() < deadline {
-        ro made = @hub.pump()
+        ro made = with Fs = real_fs() { @hub.pump() }
         @collect()
         10.to_millis().sleep()
     }
@@ -343,7 +343,7 @@ export fn Rig mut @run(ms int) Proc Detach Time -> () {
 export fn Rig mut @until(needle str, limit_ms int) Proc Detach Time -> bool {
     ro deadline = Time.now().unix_millis() + limit_ms
     while Time.now().unix_millis() < deadline {
-        ro made = @hub.pump()
+        ro made = with Fs = real_fs() { @hub.pump() }
         @collect()
         mut at = @mark
         while at < @heard.len() {

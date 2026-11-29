@@ -1000,7 +1000,7 @@ fn Hub mut @send_sessions_ready(conn int) -> () {
     @send(conn, JsonValue.object(ready).to_str())
 }
 
-export fn Hub mut @attach_lazy(conn int) -> () {
+export fn Hub mut @attach_lazy(conn int) Fs -> () {
     if !@conns.contains(conn) { @conns.push(conn) }
     @send(conn, "{\"kind\":\"sessions_index\",\"entries\":${@session_index()}}")
     @interrupt_attach(conn)
@@ -1060,7 +1060,7 @@ fn Hub mut @send_history(conn int, trace str, known JsonObject) Time -> () {
 }
 
 /// Legacy clients receive the full snapshot on attach.
-export fn Hub mut @attach(conn int) -> () {
+export fn Hub mut @attach(conn int) Fs -> () {
     if @restoring.keys().len() > 0 { @legacy_open.push(conn); return }
     if !@conns.contains(conn) { @conns.push(conn) }
     ro known = @catalog_lines()
@@ -1657,7 +1657,7 @@ fn Hub mut @start_restore(id str) Detach Time -> () {
     detach { restore_job(tx, settings, machine, id) }
 }
 
-export fn Hub mut @pump_restores() Proc Detach Time -> () {
+export fn Hub mut @pump_restores() Fs Proc Detach Time -> () {
     if @prioritize_agent_start() { return }
     match @restore_rx.try_recv() {
         Some(done) => {
@@ -3672,7 +3672,7 @@ fn Hub mut @apply_choices(mut s Dialog) -> () {
     @choices = rest
 }
 
-fn Hub mut @page_message(conn int, trace str, client_id str, input JsonObject, queued bool = false, context str = "") Proc Detach Time -> () {
+fn Hub mut @page_message(conn int, trace str, client_id str, input JsonObject, queued bool = false, context str = "") Fs Proc Detach Time -> () {
     // Task 260: a page id is a delivery identity, not an engine turn id. Never replay an acknowledged send.
     ro before_at = @find(trace)
     mut previous_turn = ""
@@ -3765,7 +3765,7 @@ fn Hub mut @page_message(conn int, trace str, client_id str, input JsonObject, q
 
 /// A page said something: an event in the format of the page (`session_created`, `user_message`, `cancel`, `permission_decision`, `question_answer`).
 /// Anything else is ignored and logged.
-export fn Hub mut @handle(conn int, text str) Proc Detach Time -> () {
+export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
     ro o = match jobject(text) {
         Some(x) => x
         None => {
@@ -4097,7 +4097,7 @@ fn Hub @prioritize_agent_start() Time -> bool {
 }
 
 /// The work of a moment: the agents are asked for what they have, the engines take it. Returns the number of steps made.
-export fn Hub mut @pump(agent_budget_ms int = 0) Proc Detach Time -> int {
+export fn Hub mut @pump(agent_budget_ms int = 0) Fs Proc Detach Time -> int {
     ro pumped_at = now_millis()
     @poll_workspace_setup()
     @mcp_poll()

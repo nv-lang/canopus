@@ -4,7 +4,7 @@ module canopus.server
 import canopus.config.{ConfigLayout}
 import canopus.daemon.{valid_daemon_id}
 import std.encoding.json.{Json, JsonValue, JsonObject}
-import std.fs.{Fs, Path, read_text, real_fs}
+import std.fs.{Fs, Path, read_text}
 
 type PageCommand { name str, description str, arguments str, source str }
 
@@ -40,8 +40,8 @@ fn page_commands(layout ConfigLayout) Fs -> []PageCommand {
     commands
 }
 
-fn Hub mut @send_page_commands(conn int) -> () {
-    ro commands = with Fs = real_fs() { page_commands(@settings.layout) }
+fn Hub mut @send_page_commands(conn int) Fs -> () {
+    ro commands = page_commands(@settings.layout)
     mut rows = []JsonValue.new()
     for command in commands {
         mut row = JsonObject.new()
@@ -57,7 +57,7 @@ fn Hub mut @send_page_commands(conn int) -> () {
     @send(conn, JsonValue.object(event).to_str())
 }
 
-fn Hub mut @run_page_command(at int, text str) Proc Detach Time -> CtlRes {
+fn Hub mut @run_page_command(at int, text str) Fs Proc Detach Time -> CtlRes {
     ro body = text[1..]
     mut end = 0
     for byte in body.bytes() {
@@ -70,7 +70,7 @@ fn Hub mut @run_page_command(at int, text str) Proc Detach Time -> CtlRes {
         if !valid_daemon_id(args) { return ctl_err("Укажите идентификатор демона: /move <демон>.") }
         return @start_migration(at, args)
     }
-    ro commands = with Fs = real_fs() { page_commands(@settings.layout) }
+    ro commands = page_commands(@settings.layout)
     for command in commands {
         if command.name != name { continue }
         mut input = JsonObject.new()
