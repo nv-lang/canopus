@@ -550,12 +550,36 @@ def migration(canopus, hub_binary, root):
                 "machine_sources": {"local": str(local_dir)},
                 "daemon_sources": {"local": str(local_dir), "selectel": str(bound_dir)},
             }))
+            page("session_created", _trace="tree-fixture", name="Unsupported tree", daemon_id="selectel",
+                 **dict(project, worktree=True))
+            refused = read_event(lines, "error")
+            assert "selectel" in refused["input"]["message"] and "рабочее дерево" in refused["input"]["message"], refused
             page("session_created", _trace="both-fixture", name="Both fixture", daemon_id="selectel", **project)
             assert read_event(lines, "session_created")["input"]["daemon_id"] == "selectel"
             page("user_message", _trace="both-fixture", text="Run in the bound project source")
             read_event(lines, "agent_done")
             assert "Run in the bound project source" in prompts(bound_dir)[-1]["prompt"]
             assert int((bound_dir / "agent-parent").read_text()) == target_pid
+
+            subprocess.run(["git", "init", "-b", "fixture", str(bound_dir)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(bound_dir), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "--allow-empty", "-m", "fixture"], check=True, capture_output=True)
+            page("session_created", _trace="remote-tree", name="Remote tree", daemon_id="selectel",
+                 environment_mode="worktree", source_branch="refs/heads/fixture", **dict(project, worktree=True))
+            created = read_event(lines, "session_created")["input"]
+            path = Path(created["workspace_cwd"])
+            assert path != bound_dir and path.is_dir(), created
+            page("user_message", _trace="remote-tree", text="Run in this separate tree")
+            read_event(lines, "agent_done")
+            assert "Run in this separate tree" in prompts(path)[-1]["prompt"]
+            assert int((path / "agent-parent").read_text()) == target_pid
+
+            page("session_created", _trace="reuse-tree", name="Reuse tree", daemon_id="selectel",
+                 environment_mode="reuse", environment_path=str(path), **project)
+            assert read_event(lines, "session_created")["input"]["workspace_cwd"] == str(path)
+            page("user_message", _trace="reuse-tree", text="Run in the existing tree")
+            read_event(lines, "agent_done")
+            assert "Run in the existing tree" in prompts(path)[-1]["prompt"]
 
 
 if __name__ == "__main__":

@@ -15,7 +15,10 @@ import canopus.projects.{Project, StoreFail, Listing, GitState, projects_load, p
 import polaris.{ServerRequest, ServerResponse}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.text
-import canopus.projects.{git_sources}
+import canopus.projects.{git_sources, project_daemon_sources}
+import canopus.daemon.{daemon_endpoint, daemon_project_git}
+import std.fs.{Fs, real_fs}
+import std.net.{Net, real_net}
 import canopus.projects.{result_repo_inspect, result_repo_register, result_repo_json, result_repos_list}
 
 fn result_repos_route(data_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
@@ -245,6 +248,32 @@ fn fs_list_route(data_dir str, state_dir str, port int) -> fn(ServerRequest) -> 
                 Ok(listing) => json_reply(200, fs_list_json(listing, recent_of(data_dir), ""))
                 Err(reason) => api_error(404, "not_found", reason)
             }
+        }
+    }
+}
+
+fn project_daemon_git_route(data_dir str, home str, state_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
+    fn(req ServerRequest) -> ServerResponse {
+        if !origin_allowed(req, port) { return api_error(403, "forbidden_origin", "origin not allowed") }
+        ro project = match projects_get(data_dir, req.param("id") ?? "") {
+            Ok(value) => value
+            Err(reason) => return api_fail(reason)
+        }
+        ro daemon = req.param("daemon") ?? ""
+        ro bindings = match project_daemon_sources(project, home) {
+            Ok(value) => value
+            Err(reason) => return api_error(400, "invalid_workspace", reason)
+        }
+        ro cwd = (bindings.get(daemon) ?? JsonValue.str("")).str() ?? ""
+        if cwd == "" { return api_error(404, "missing_workspace", "Для проекта нет рабочей папки на демоне ${daemon}.") }
+        ro endpoint = match with Fs = real_fs() { daemon_endpoint(state_dir, daemon) } {
+            Ok(Some(value)) => value
+            Ok(None) => return api_error(404, "unknown_daemon", "Демон ${daemon} не настроен.")
+            Err(reason) => return api_error(503, "daemon_unavailable", reason)
+        }
+        match with Net = real_net() { daemon_project_git(endpoint, cwd, existing: req.query_param("reuse") ?? "") } {
+            Ok(value) => json_reply(200, JsonValue.object(value).to_str())
+            Err(reason) => api_error(503, "daemon_unavailable", reason)
         }
     }
 }

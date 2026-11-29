@@ -1080,6 +1080,8 @@ export function createView(doc, refs, deps) {
     'aria-haspopup': 'menu', 'aria-expanded': 'false' }, h(doc, 'span', { class: 'daemon-dot', 'aria-hidden': 'true' }), daemonName);
   const daemonWarning = h(doc, 'small', { class: 'daemon-picker-warning', hidden: true, role: 'status' });
   daemonButton.addEventListener('click', () => toggleMenu('daemon'));
+  const daemonBranch = h(doc, 'select', { class: 'status-btn', 'aria-label': 'Создать от ветки', hidden: true });
+  daemonBranch.addEventListener('change', () => handlers.onDraftEnvironmentBranch(currentTrace, daemonBranch.value));
   presetSelect.addEventListener('change', () => {
     if (!currentTrace) return;
     if (presetSelect.dataset.draft === 'true') handlers.onDraftPreset(currentTrace, presetSelect.value); else handlers.onSessionPreset(currentTrace, presetSelect.value);
@@ -1094,11 +1096,36 @@ export function createView(doc, refs, deps) {
   // Композиция нижней панели по макету 268 (task/design/new-chat.png): режим, семья, модель и усилие —
   // пилюли одной строкой ВНУТРИ карточки композера, а не отдельной строкой под ней.
   const boxBar = h(doc, 'div', { class: 'box-bar', 'data-empty': 'true' },
-    plusButton, routeButton, taskRouteLabel, h(doc, 'span', { class: 'grow' }), modeButton, modeError, daemonButton, statusGroup, modelButton,
+    plusButton, routeButton, taskRouteLabel, h(doc, 'span', { class: 'grow' }), modeButton, modeError, daemonButton, daemonBranch, statusGroup, modelButton,
     h(doc, 'div', { class: 'box-row' }, urgentLabel, micWrap, cancelButton, sendButton));
   box.append(boxBar, daemonWarning);
   const status = h(doc, 'div', { class: 'composer-status', 'data-empty': 'true' }, h(doc, 'div', { class: 'env-row' }, icon(doc, 'i-folder'), h(doc, 'span', { class: 'muted', text: t('rail.workspace_setup') }), worktreeButton, whereNote),
     h(doc, 'div', { class: 'env-row env-result' }, icon(doc, 'i-branch'), h(doc, 'span', { class: 'muted', text: t('rail.result_repo') }), resultRepoButton), presetSelect);
+  const workspaceDiffButton = h(doc, 'button', { type: 'button', class: 'link-btn', text: 'Показать изменения', hidden: true });
+  const workspaceDiffPanel = h(doc, 'div', { hidden: true });
+  status.append(workspaceDiffButton, workspaceDiffPanel);
+  workspaceDiffButton.addEventListener('click', () => {
+    const trace = currentTrace;
+    const key = 'workspace-diff:' + trace;
+    if (open.delete(key)) {
+      renderWorkspaceDiff();
+      return;
+    }
+    open.add(key);
+    const refresh = () => { if (currentTrace === trace) renderWorkspaceDiff(); };
+    loadDiffPatch(trace, '', key).finally(refresh);
+    refresh();
+  });
+  function renderWorkspaceDiff() {
+    const key = 'workspace-diff:' + currentTrace;
+    workspaceDiffButton.hidden = !currentSession?.workspaceCwd;
+    const expanded = !workspaceDiffButton.hidden && open.has(key);
+    workspaceDiffButton.textContent = expanded ? 'Скрыть изменения' : 'Показать изменения';
+    workspaceDiffButton.setAttribute('aria-expanded', String(expanded));
+    workspaceDiffPanel.hidden = !expanded;
+    workspaceDiffPanel.replaceChildren(...(expanded ? diffPanelNodes(key) : []));
+  }
+
 
   // Меню выбора режима, модели и усилия (задача 192): показывает только то, что агент отдал по ACP.
   // Задача 265: сюда же меню репозитория результата ('result').
@@ -1106,6 +1133,60 @@ export function createView(doc, refs, deps) {
   let menuKind = null;
   let selectedDaemon = '';
   let daemonProject;
+  let remoteGitKey = '';
+  let remoteGit;
+  let reuseGitKey = '';
+  let reuseGit;
+  function renderReuseGit(project, daemon, reuse) {
+    const key = reuse && project && projectsApi?.daemonGit ? JSON.stringify([project.id, daemon, reuse]) : '';
+    if (key === reuseGitKey) return;
+    reuseGitKey = key;
+    reuseGit = null;
+    if (key) projectsApi.daemonGit(project.id, daemon, reuse).then(result => {
+      if (reuseGitKey !== key) return;
+      reuseGit = result;
+      updateReuseGit(reuse);
+    });
+  }
+  function updateReuseGit(path) {
+    const branch = reuseGit?.ok && reuseGit.branch;
+    worktreeButton.textContent = branch ? 'Существующая среда · ' + branch : 'Существующая среда';
+    worktreeButton.title = reuseGit?.error || path;
+    if (reuseGit?.dirty) {
+      daemonWarning.hidden = false;
+      daemonWarning.textContent = 'В выбранном рабочем дереве есть незакоммиченные изменения.';
+    }
+  }
+  function renderRemoteGit(project, daemon) {
+    const path = project?.daemonSources?.[daemon];
+    const key = path && projectsApi?.daemonGit ? JSON.stringify([project.id, daemon, path]) : '';
+    if (key !== remoteGitKey) {
+      remoteGitKey = key;
+      remoteGit = null;
+      if (key) projectsApi.daemonGit(project.id, daemon).then(result => {
+        if (remoteGitKey !== key) return;
+        remoteGit = result;
+        updateRemoteGit(path);
+        if (menuKind === "daemon") renderMenu();
+      });
+    }
+    if (daemon !== 'local') updateRemoteGit(path);
+  }
+  function updateRemoteGit(path) {
+    const branch = remoteGit?.ok ? remoteGit.branch : '';
+    const worktree = currentSession?.draft && currentSession.worktree;
+    const reuse = currentSession?.environmentPath;
+    const sources = remoteGit?.sources || [];
+    daemonBranch.hidden = !worktree || !remoteGit?.ok;
+    if (!daemonBranch.hidden) {
+      daemonBranch.replaceChildren(h(doc, 'option', { value: '', text: 'Создать от текущей ветки' }),
+        ...sources.map(source => h(doc, 'option', { value: source, text: 'Создать от ' + source.replace(/^refs\/(heads|remotes)\//, '') })));
+      daemonBranch.value = currentSession.sourceBranch || '';
+    }
+    worktreeButton.textContent = reuse ? 'Существующая среда' : worktree ? 'Рабочее дерево' : branch ? 'Папка проекта · ' + branch : 'Папка проекта';
+    worktreeButton.title = reuse || (remoteGit?.ok ? remoteGit.path : remoteGit?.error || path || missingMachineSource);
+    if (reuse) updateReuseGit(reuse);
+  }
   let options = null;
   let currentAgent = '';
   let currentSession = null;
@@ -1236,7 +1317,7 @@ export function createView(doc, refs, deps) {
     return row;
   }
 
-  const daemonMenuSignature = () => JSON.stringify([selectedDaemon, daemonMachines(), daemonProject]);
+  const daemonMenuSignature = () => JSON.stringify([selectedDaemon, daemonMachines(), daemonProject, currentSession?.worktree, currentSession?.folder]);
   function renderMenu() {
     const focusedDaemon = doc.activeElement?.dataset?.daemonId;
     menuList.replaceChildren();
@@ -1245,19 +1326,38 @@ export function createView(doc, refs, deps) {
     if (menuKind === 'daemon') {
       menuSearch.hidden = true;
       menu.dataset.side = 'left';
-      const rows = daemonMachines().map(machine => {
+      const rows = daemonMachines().flatMap(machine => {
         const unavailable = !hasMachineSource(daemonProject, machine.id);
-        return menuRow({
-          name: machine.id, machine: unavailable ? { ...machine, status: 'offline' } : machine, checked: machine.id === selectedDaemon,
-          disabled: unavailable,
-          description: [daemonAddress(machine), unavailable ? missingMachineSource : daemonStatus(machine.status), daemonContact(machine.last_contact)].filter(Boolean).join(' · '),
-          onPick: () => {
-            closeMenu();
-            handlers.onDraftDaemon(currentTrace, machine.id);
-            daemonButton.focus();
-          },
+        const treeSupported = machine.id === 'local' ? daemonProject?.folders
+          .some(folder => folder.path === currentSession?.folder && folder.repo !== false) : Boolean(projectsApi?.daemonGit);
+        const heading = h(doc, 'div', { class: 'menu-head' },
+          machine.id, ' · ', daemonStatus(machine.status));
+        const choices = (daemonProject ? [false, true] : [false]).map(worktree => {
+          const disabled = unavailable || (worktree && !treeSupported);
+          const reason = unavailable ? missingMachineSource
+            : disabled ? (machine.id === 'local' ? 'В выбранной папке нет Git' : 'Рабочие деревья на этом демоне пока недоступны') : '';
+          return menuRow({
+            name: daemonProject ? (worktree ? 'Рабочее дерево' : 'Папка проекта') : machine.id,
+            machine: disabled ? { ...machine, status: 'offline' } : machine,
+            checked: machine.id === selectedDaemon && (currentSession?.worktree === true) === worktree,
+            disabled,
+            description: [daemonAddress(machine), reason || daemonStatus(machine.status), daemonContact(machine.last_contact)].filter(Boolean).join(' · '),
+            onPick: () => {
+              closeMenu();
+              handlers.onDraftDaemon(currentTrace, machine.id, worktree);
+              daemonButton.focus();
+            },
+          });
         });
+        return [heading, ...choices];
       });
+      if (remoteGit?.worktrees?.length) {
+        rows.push(h(doc, 'div', { class: 'menu-head', text: 'Использовать существующую среду' }));
+        for (const path of remoteGit.worktrees) {
+          rows.push(menuRow({ name: path, checked: currentSession?.environmentPath === path,
+            onPick: () => { closeMenu(); handlers.onDraftEnvironmentPath(currentTrace, selectedDaemon, path); } }));
+        }
+      }
       menuList.append(...rows);
       menu.hidden = false;
       rows.find(row => row.dataset.daemonId === focusedDaemon)?.focus();
@@ -2275,6 +2375,15 @@ export function createView(doc, refs, deps) {
     return nodes;
   }
 
+  function loadDiffPatch(trace, path, key) {
+    diffPatches.set(key, { state: 'loading' });
+    return fetchDiff(trace, path).then(body => {
+      diffPatches.set(key, typeof body?.patch === 'string'
+        ? { state: 'ok', patch: body.patch, truncated: body.truncated === true }
+        : { state: 'error', error: typeof body?.error === 'string' && body.error.length > 0 ? t('diffs.error_why', { why: body.error }) : t('diffs.error') });
+    }, () => diffPatches.set(key, { state: 'error', error: t('diffs.error') }));
+  }
+
   function toggleDiffPanel(entry, item, path, viewKey) {
     if (open.has(viewKey)) {
       open.delete(viewKey);
@@ -2282,12 +2391,7 @@ export function createView(doc, refs, deps) {
       open.add(viewKey);
       const cached = diffPatches.get(viewKey);
       if (!cached || cached.state === 'error') {
-        diffPatches.set(viewKey, { state: 'loading' });
-        fetchDiff(currentTrace, path).then((body) => {
-          diffPatches.set(viewKey, typeof body?.patch === 'string'
-            ? { state: 'ok', patch: body.patch, truncated: body.truncated === true }
-            : { state: 'error', error: typeof body?.error === 'string' && body.error.length > 0 ? t('diffs.error_why', { why: body.error }) : t('diffs.error') });
-        }, () => diffPatches.set(viewKey, { state: 'error', error: t('diffs.error') })).finally(() => {
+        loadDiffPatch(currentTrace, path, viewKey).finally(() => {
           if (open.has(viewKey)) { entry.sig = null; fillDiffs(entry, item); }
         });
       }
@@ -2733,6 +2837,7 @@ export function createView(doc, refs, deps) {
     options = shown.options;
     currentAgent = shown.agent;
     currentSession = session;
+    renderWorkspaceDiff();
     const executionRoute = session.route || INTERACTIVE_STATE.route;
     currentRoute = executionRoute === 'planning' ? 'planning' : 'interactive';
     taskRouteLabel.hidden = !session.routeState?.task || executionRoute === 'planning' || showStrip(session.routeState);
@@ -2762,7 +2867,7 @@ export function createView(doc, refs, deps) {
     const sourceBranch = session.draft ? session.sourceBranch : (session.routeState && session.routeState.sourceBranch);
     const noProject = !session.projectId;
     const location = session.routeState?.where;
-    const folder = task?.worktree || location?.worktree || session.folder;
+    const folder = session.workspaceCwd || task?.worktree || location?.worktree || session.folder;
     const branch = (task?.branch || location?.branch || session.branch || sourceBranch || '').replace(/^refs\/(heads|remotes)\//, '');
     const workspaceText = noProject ? t('where.projectless_workspace') : hasTree ? 'Отдельная копия' : treeOn && !noRepo ? 'Отдельная копия при запуске' : 'Папка проекта';
     worktreeButton.textContent = workspaceText;
@@ -2794,15 +2899,37 @@ export function createView(doc, refs, deps) {
     const preferred = eligible.find(machine => machine.id === project?.defaultDaemon);
     selectedDaemon = session.daemonId || preferred?.id || eligible[0]?.id || machines[0]?.id || '';
     const machine = machines.find((entry) => entry.id === selectedDaemon);
+    if (selectedDaemon && selectedDaemon !== 'local') {
+      worktreeButton.disabled = true;
+      worktreeButton.setAttribute('aria-pressed', 'false');
+      if (!session.draft && session.workspaceCwd) {
+        daemonBranch.hidden = true;
+        remoteGitKey = '';
+        remoteGit = null;
+        worktreeButton.textContent = project?.daemonSources?.[selectedDaemon] === session.workspaceCwd
+          ? 'Папка проекта' : 'Рабочее дерево';
+        worktreeButton.title = session.workspaceCwd;
+      } else {
+        renderRemoteGit(project, selectedDaemon);
+      }
+    } else {
+      daemonBranch.hidden = true;
+      renderRemoteGit(project, selectedDaemon);
+    }
     const missing = selectedDaemon && !machine;
     daemonButton.hidden = !session.draft || !selectedDaemon;
-    daemonName.textContent = selectedDaemon;
+    daemonName.textContent = project && selectedDaemon
+      ? selectedDaemon + (session.environmentPath ? ' · Существующая среда' : session.worktree ? ' · Рабочее дерево' : ' · Папка проекта')
+      : selectedDaemon;
     const unbound = selectedDaemon && !hasMachineSource(project, selectedDaemon);
     daemonButton.dataset.status = unbound ? 'offline' : machine?.status || 'offline';
     daemonButton.title = unbound ? missingMachineSource : missing ? t('daemon.unavailable', { id: selectedDaemon }) : daemonStatus(machine?.status);
     daemonButton.setAttribute('aria-label', `${t('chat.draft_daemon')} · ${selectedDaemon} · ${daemonButton.title}`);
     daemonWarning.hidden = daemonButton.hidden || (!unbound && !missing && machine?.status !== 'offline');
     daemonWarning.textContent = unbound || missing ? daemonButton.title : t('daemon.offline_warning');
+    const existing = session.draft ? session.environmentPath : '';
+    renderReuseGit(project, selectedDaemon, existing);
+    if (existing) updateReuseGit(existing);
     // Задача 265: текущий агент виден при любом числе доступных. Выбора нет (0/1 агент) — чип приглушён,
     // а подсказка называет фактическую причину, а не прячет чип.
     // session_source confirms the current pin. agent_selected may describe an earlier turn.
@@ -3007,12 +3134,12 @@ export function createView(doc, refs, deps) {
       h(doc, 'dt', { text: t(labelKey) }),
       h(doc, 'dd', { text: value || t('rail.none'), class: value ? '' : 'muted' }));
     const worktree = s.routeState?.task?.worktree || s.routeState?.where?.worktree;
-    const folder = worktree || s.folder;
+    const folder = s.workspaceCwd || worktree || s.folder;
     const branch = s.routeState?.task?.branch || s.routeState?.where?.branch || s.branch;
     return card(t('rail.env'), h(doc, 'dl', { class: 'env' },
       row('i-folder', 'rail.project', project),
       row('i-folder', 'rail.folder', s.folder),
-      worktree && worktree !== s.folder ? row('i-folder', 'rail.worktree', folder) : false,
+      folder !== s.folder ? row('i-folder', 'rail.worktree', folder) : false,
       row('i-branch', 'rail.branch', branch),
       row('i-terminal', 'rail.agent', agent)), status);
   }
@@ -3325,7 +3452,7 @@ export function createView(doc, refs, deps) {
     }
     const project = railTab === 'info' ? environmentProject(session) : '';
     const agent = railTab === 'info' ? environmentAgent(session) : '';
-    const sig = JSON.stringify([railTab, railTab === 'task' ? session.taskDetails : null, session.routeState?.steps, railTab === 'machines' ? machinesPanel.signature(session, queued) : '', railTab === 'request' ? requestPanel.signature(session) : '', session.id, project, session.folder, session.branch, agent, session.routeState?.where, session.usage, session.outputs,
+    const sig = JSON.stringify([railTab, railTab === 'task' ? session.taskDetails : null, session.routeState?.steps, railTab === 'machines' ? machinesPanel.signature(session, queued) : '', railTab === 'request' ? requestPanel.signature(session) : '', session.id, project, session.folder, session.workspaceCwd, session.branch, agent, session.routeState?.where, session.usage, session.outputs,
       session.tasks.map((x) => [x.id, x.title, x.status, x.started, x.finishedAt]), session.routeState && session.routeState.task, session.routeState && session.routeState.canopus,
       [...open].filter((k) => k.startsWith('more:') || k.startsWith('sub:') || k === 'ctx-closed'), subMenu]);
     if (sig === railSig) return;

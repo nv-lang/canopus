@@ -484,7 +484,7 @@ function apply(session, event) {
       const daemonId = str(input.to_daemon);
       if (!daemonId) return session;
       const text = t('chat.session_migrated', { from: str(input.from_daemon), to: daemonId });
-      return { ...session, daemonId, usage: null,
+      return { ...session, daemonId, workspaceCwd: str(input.workspace_cwd), usage: null,
         messages: [...session.messages, { role: 'service_note', key: `service:${event.id}`, text }] };
     }
 
@@ -701,6 +701,7 @@ export function reduce(model, event) {
       project: str(event.input.project),
       projectId: str(event.input.project_id),
       folder: str(event.input.folder),
+      workspaceCwd: str(event.input.workspace_cwd),
       branch: str(event.input.branch),
       parent: str(event.input.parent),
       pinned: event.input.pinned === true,
@@ -825,7 +826,7 @@ export function patchDraft(model, id, patch) {
   const s = model.sessions[id];
   if (!s || !s.draft) return model;
   const changedFolder = ('folder' in patch && patch.folder !== s.folder) || ('projectId' in patch && patch.projectId !== s.projectId);
-  return { ...model, sessions: { ...model.sessions, [id]: { ...s, ...(changedFolder ? { sourceBranch: '' } : {}), ...patch } } };
+  return { ...model, sessions: { ...model.sessions, [id]: { ...s, ...(changedFolder ? { sourceBranch: '', environmentPath: '' } : {}), ...patch } } };
 }
 
 /** Название по умолчанию: первые слова первого сообщения; пусто — «Без названия» подставляет вызывающий. */

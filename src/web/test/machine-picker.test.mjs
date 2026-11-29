@@ -14,13 +14,14 @@ test('338: пикер рядом с моделью, проектное умол�
     { id: 'project-host', host: '192.0.2.1', port: 39329, status: 'offline', last_contact: null },
   ];
   const project = makeProject({ id: 'project', name: 'Проект', default_daemon: 'project-host',
+    folders: [{ path: '/work/local' }],
     machine_sources: { local: '/work/obsolete' },
     daemon_sources: { local: '/work/local', 'project-host': '/work/project' } });
-  let model = addDraft(initialModel(), { id: 'draft', agent: 'opencode', projectId: project.id, now: 1 });
+  let model = addDraft(initialModel(), { id: 'draft', agent: 'opencode', projectId: project.id, folder: '/work/local', now: 1 });
   const draw = () => view.render(model, { selected: 'draft', projects: [project], pins: {} }, { state: 'connected' });
   const view = createView(doc, refs, { agents: [{ id: 'opencode' }], now: () => 1, daemonMachines: () => machines, handlers: {
     queued: () => 0, queuedItems: () => [],
-    onDraftDaemon(id, daemonId) { model = patchDraft(model, id, { daemonId }); draw(); },
+    onDraftDaemon(id, daemonId, worktree) { model = patchDraft(model, id, { daemonId, worktree }); draw(); },
   } });
 
   draw();
@@ -29,18 +30,22 @@ test('338: пикер рядом с моделью, проектное умол�
   assert.ok(refs.main.querySelector('.box-bar .agent-picker-button'));
   assert.match(picker.textContent, /project-host/);
   assert.equal(picker.dataset.status, 'offline');
-  assert.match(picker.title, /Недоступна/);
+  assert.match(picker.title, /Недоступен/);
   assert.match(refs.main.querySelector('.daemon-picker-warning').textContent, /не на связи/);
   picker.click();
   const rows = refs.main.querySelectorAll('[data-kind="daemon"] .menu-item');
-  assert.equal(rows.length, 2);
+  assert.equal(rows.length, 4);
   assert.equal(rows[0].dataset.status, 'online');
   assert.equal(rows[0].disabled, false);
-  assert.match(rows[0].textContent, /local.*127\.0\.0\.1:39329.*На связи.*Последний контакт/);
-  assert.equal(rows[1].getAttribute('aria-checked'), 'true');
-  assert.equal(rows[1].dataset.status, 'offline');
+  assert.match(rows[0].textContent, /Папка проекта.*127\.0\.0\.1:39329.*На связи.*Последний контакт/);
+  assert.equal(rows[2].getAttribute('aria-checked'), 'true');
+  assert.equal(rows[2].dataset.status, 'offline');
+  assert.equal(rows[2].disabled, false);
+  assert.equal(rows[3].disabled, true);
+  assert.match(rows[3].textContent, /Рабочие деревья на этом демоне пока недоступны/);
   assert.equal(rows[1].disabled, false);
-  rows[0].click();
+  rows[1].click();
+  assert.equal(model.sessions.draft.worktree, true);
   assert.equal(model.sessions.draft.daemonId, 'local');
   assert.match(picker.textContent, /local/);
   assert.equal(picker.dataset.status, 'online');
@@ -68,9 +73,52 @@ test('338: machine picker disables a machine without a project source', () => {
   const picker = refs.main.querySelector('.daemon-picker');
   assert.match(picker.textContent, /local/);
   picker.click();
-  const [remote, local] = refs.main.querySelectorAll('[data-kind="daemon"] .menu-item');
+  const [remote, remoteTree, local] = refs.main.querySelectorAll('[data-kind="daemon"] .menu-item');
   assert.equal(remote.disabled, true);
+  assert.equal(remoteTree.disabled, true);
   assert.equal(remote.dataset.status, 'offline');
   assert.match(remote.textContent, /нет рабочей папки/);
   assert.equal(local.disabled, false);
+});
+
+
+test('340: remote branch choices and existing tree come from the selected daemon', async () => {
+  const doc = createFakeDocument();
+  const refs = Object.fromEntries(['app', 'side', 'main', 'rail', 'status', 'overlay'].map(key => [key, doc.createElement('div')]));
+  doc.body.append(...Object.values(refs));
+  const project = makeProject({ id: 'project', name: 'Project', folders: [{ path: '/work/local' }],
+    daemon_sources: { local: '/work/local', selectel: '/srv/project' } });
+  let model = addDraft(initialModel(), { id: 'draft', agent: 'opencode', projectId: project.id, folder: '/work/local', now: 1 });
+  const draw = () => view.render(model, { selected: 'draft', projects: [project], pins: {} }, { state: 'connected' });
+  const calls = [];
+  const view = createView(doc, refs, { agents: [{ id: 'opencode' }], now: () => 1,
+    daemonMachines: () => [{ id: 'local', status: 'online' }, { id: 'selectel', status: 'online' }],
+    projectsApi: { daemonGit: async (id, daemon) => {
+      calls.push([id, daemon]);
+      return { ok: true, path: '/srv/project', branch: 'main', sources: ['refs/heads/remote-only'], worktrees: ['/srv/tree'] };
+    } },
+    handlers: {
+      queued: () => 0, queuedItems: () => [],
+      onDraftDaemon(id, daemonId, worktree) { model = patchDraft(model, id, { daemonId, worktree }); draw(); },
+      onDraftEnvironmentPath(id, daemonId, environmentPath) {
+        model = patchDraft(model, id, { daemonId, environmentPath, worktree: false }); draw();
+      },
+    },
+  });
+  draw();
+  const picker = refs.main.querySelector('.daemon-picker');
+  picker.click();
+  const remoteTree = refs.main.querySelectorAll('[data-kind="daemon"] .menu-item').filter(row => row.dataset.daemonId === 'selectel')[1];
+  assert.equal(remoteTree.disabled, false);
+  remoteTree.click();
+  await Promise.resolve();
+  assert.deepEqual(calls.at(-1), [project.id, 'selectel']);
+  const branches = refs.main.querySelectorAll('select').find(el => el.getAttribute('aria-label') === 'Создать от ветки');
+  assert.equal(branches.hidden, false);
+  assert.match(branches.textContent, /remote-only/);
+  picker.click();
+  const reuse = refs.main.querySelectorAll('[data-kind="daemon"] .menu-item').find(row => row.textContent.includes('/srv/tree'));
+  reuse.click();
+  assert.equal(model.sessions.draft.environmentPath, '/srv/tree');
+  assert.equal(branches.hidden, true);
 });

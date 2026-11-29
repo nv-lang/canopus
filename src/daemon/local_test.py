@@ -76,6 +76,27 @@ def probe(binary, root):
 
             assert call("start", key="invalid")["error"] == "unauthorized"
             assert call("start", version=2)["error"] == "wrong_version"
+            assert call("project_git", key="invalid", cwd=str(root))["error"] == "unauthorized"
+            assert call("project_git", cwd=str(root / "missing"))["error"] == "missing_workspace"
+            checkout = root / "checkout"
+            checkout.mkdir()
+            subprocess.run(["git", "init", "-b", "fixture", str(checkout)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(checkout), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                            "commit", "--allow-empty", "-m", "fixture"], check=True, capture_output=True)
+            actual = call("project_git", cwd=str(checkout))
+            assert actual["path"] == str(checkout) and actual["is_repo"], actual
+            assert actual["branch"] == "fixture" and "refs/heads/fixture" in actual["sources"], actual
+            prepared = call("project_workspace", mode="worktree", choice="refs/heads/fixture",
+                            session="workspace-fixture", cwd=str(checkout))
+            tree = Path(prepared["path"])
+            assert tree.is_dir() and tree != checkout, prepared
+            assert call("project_workspace", mode="worktree", choice="refs/heads/fixture",
+                        session="workspace-fixture", cwd=str(checkout))["path"] == str(tree)
+            assert call("project_workspace", mode="reuse", choice=str(tree), cwd=str(checkout))["path"] == str(tree)
+            (tree / "new-file.txt").write_text("workspace change\n")
+            patch = call("project_diff", cwd=str(tree))
+            assert "+workspace change" in patch["patch"], patch
+            assert not (checkout / "new-file.txt").exists()
             started = call(
                 "start",
                 program=sys.executable,

@@ -300,7 +300,7 @@ test('варианты способа берутся только из targets �
   assert.equal(labels.filter((l) => /· /.test(l)).length, 2, 'только задача 5 (дочерняя к и дополнить)');
 });
 
-test('338: на карточке дочерней задачи можно переопределить машину родителя', () => {
+test('338: на карточке дочерней задачи можно переопределить демона родителя', () => {
   const { el, log } = mountSingle({ kind: 'child', epic: 5, children: [] }, {
     daemonMachines: () => [{ id: 'another', host: '192.0.2.1', port: 39329, status: 'offline' }],
   });
@@ -309,7 +309,7 @@ test('338: на карточке дочерней задачи можно пер
   assert.match(picker.textContent, /родительской сессии/);
   picker.value = 'another';
   picker.dispatchEvent(event('change'));
-  assert.match(picker.parentNode.parentNode.textContent, /Недоступна/);
+  assert.match(picker.parentNode.parentNode.textContent, /Недоступен/);
   assert.equal(picker.parentNode.parentNode.querySelector('[role="status"]').hidden, false);
   el.querySelectorAll('button').find(button => button.textContent === 'В работу').click();
   const [, , id, action, opts] = log.at(-1);

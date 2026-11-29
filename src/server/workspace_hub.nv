@@ -10,6 +10,9 @@ fn Hub @workspace_agent_ready(at int) -> bool {
     workspace_dispatch_allows(@work_mode, s.rt.route, required, s.rt.wip_tree.byte_len() > 0, s.rt.workspace_failed)
 }
 
+fn remote_workspace_unavailable(daemon str) -> str =>
+    "На демоне ${daemon} пока доступна только зарегистрированная папка проекта. Выбор ветки и отдельное рабочее дерево недоступны."
+
 fn workspace_problem(project str, folder str, source str, tree bool) Proc -> str {
     if project.byte_len() == 0 || folder.byte_len() == 0 {
         return if tree || source.byte_len() > 0 { "без проекта нельзя выбрать исходную ветку или отдельную Git-папку" } else { "" }
@@ -33,7 +36,9 @@ fn Hub mut @workspace_set(trace str, input JsonObject) Proc Detach Time -> () {
     }
     ro source = jtext(input, "source_branch")
     ro tree = jflag(input, "worktree")
-    ro problem = workspace_problem(s.project_id, s.folder, source, tree)
+    ro problem = if s.daemon_id != "" && s.daemon_id != "local" && (source != "" || tree) {
+        remote_workspace_unavailable(s.daemon_id)
+    } else { workspace_problem(s.project_id, s.folder, source, tree) }
     if problem.byte_len() > 0 { @tell_error(0, trace, s.engine.step_number(), "", problem); return }
     mut o = JsonObject.new()
     js(o, "source_branch", source)

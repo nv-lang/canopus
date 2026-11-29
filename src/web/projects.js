@@ -126,7 +126,7 @@ export function makeFolder(raw) {
   return folder;
 }
 
-export const missingMachineSource = 'У проекта нет рабочей папки на этой машине.';
+export const missingMachineSource = 'У проекта нет рабочей папки на этом демоне.';
 export function hasMachineSource(project, machineId) {
   return !project || (project.daemonSources ? Object.hasOwn(project.daemonSources, machineId) : machineId === 'local');
 }

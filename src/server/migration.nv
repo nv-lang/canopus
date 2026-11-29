@@ -49,6 +49,9 @@ fn Hub mut @start_migration(at int, target str) Proc Detach Time -> CtlRes {
         Err(reason) => return ctl_err(reason)
         Ok(_) => {}
     }
+    if target != "local" && s.project_id != "" && (s.rt.use_tree || s.rt.source_branch != "" || s.rt.wip_tree != "" || s.rt.worktree != "") {
+        return ctl_err(remote_workspace_unavailable(target))
+    }
     // D454: daemon descriptors belong to the real instance, as in open_agent.
     match with Fs = real_fs() { daemon_endpoint(@settings.layout.state, target) } {
         Err(reason) => return ctl_err("Демон ${target} недоступен: ${reason}")
@@ -105,6 +108,7 @@ fn Hub mut @finish_migration(at int, mut job ContextHandoff) Time -> () {
     s.clients = [job.client]
     s.daemon_id = job.daemon
     s.daemon_moves += 1
+    s.workspace_cwd = ""
     s.announced = false
     s.model_announced = false
     s.slow_told = false

@@ -3,7 +3,12 @@
 module canopus.daemon
 
 import canopus.acp.{AgentLink, Inbound, connect_env, ACP_WIRE_LINE_LIMIT, LEGACY_DAEMON_ID}
-import canopus.projects.{EnvEntry}
+import canopus.projects.{EnvEntry, normalize_folder_path}
+import canopus.process.{command_run_timed}
+import canopus.storage.{valid_session_name}
+import std.fs.{metadata, create_dir_all}
+import std.os.{Command}
+import std.text
 import std.concurrency.nvchan.{Chan, ChanRx, ChanTx}
 import std.encoding.base64.{Base64}
 import std.encoding.hex.{Hex}
@@ -193,19 +198,217 @@ fn dispatch(mut agents []DaemonAgent, body JsonObject, now int) Proc Detach Rand
     }
 }
 
+fn workspace_fields(source str, separator str) -> []str {
+    mut remaining = source
+    mut fields = []str.new()
+    while remaining != "" {
+        ro at = remaining.find(separator) ?? -1
+        if at < 0 { fields.push(remaining); break }
+        fields.push(remaining[..at])
+        remaining = remaining[at + separator.byte_len()..]
+    }
+    fields
+}
+
+fn workspace_has(values []str, desired str) -> bool {
+    for value in values { if value == desired { return true } }
+    false
+}
+
+fn project_git_command(cwd str, args []str, accepts_changes bool = false) Proc Time -> Result[str, str] {
+    mut command = Command.new("git")
+    command.arg("-C")
+    command.arg(cwd)
+    for arg in args { command.arg(arg) }
+    command.env("GIT_TERMINAL_PROMPT", "0")
+    ro run = command_run_timed(command, 1800)
+    if !run.finished || (run.code != 0 && !(accepts_changes && run.code == 1)) { return Err("Git не смог выполнить операцию в папке проекта на демоне.") }
+    match run.out.to_str() {
+        Ok(value) => Ok(value)
+        Err(e) => Err("Git вернул данные с неподдерживаемой кодировкой.")
+    }
+}
+
+fn workspace_root(raw str) Fs -> Result[str, str] {
+    ro cwd = normalize_folder_path(raw)?
+    match metadata(Path.from_bytes(cwd.bytes())) {
+        Ok(info) => if !info.is_dir() { return Err("Путь проекта на демоне не является каталогом.") }
+        Err(e) => return Err("Папка проекта не найдена на демоне.")
+    }
+    Ok(cwd)
+}
+
+fn project_worktrees(cwd str) Proc Time -> Result[[]str, str] {
+    ro output = project_git_command(cwd, ["worktree", "list", "--porcelain"])?
+    mut paths = []str.new()
+    for line in workspace_fields(output, "\n") {
+        match line.strip_prefix("worktree ") {
+            Some(path) => match normalize_folder_path(path) {
+                Ok(normal) => { if normal != cwd { paths.push(normal) } }
+                Err(e) => ()
+            }
+            None => ()
+        }
+    }
+    Ok(paths)
+}
+
+fn project_git_reply(raw str, existing str) Fs Proc Time -> str {
+    ro cwd = match workspace_root(raw) {
+        Ok(path) => path
+        Err(reason) => return error("missing_workspace", reason)
+    }
+    if existing != "" {
+        match prepare_project_workspace(cwd, "reuse", existing, "") {
+            Err(reason) => return error("invalid_workspace", reason)
+            Ok(path) => {
+                ro changes = match project_git_command(path, ["status", "--porcelain", "--untracked-files=normal"]) {
+                    Ok(value) => value
+                    Err(reason) => return error("git_failed", reason)
+                }
+                ro branch = (project_git_command(path, ["symbolic-ref", "--quiet", "--short", "HEAD"]) ?? "HEAD").trim_ascii()
+                mut reply = JsonObject.new()
+                put(reply, "version", JsonValue.int(VERSION))
+                put(reply, "path", JsonValue.str(path))
+                put(reply, "is_repo", JsonValue.bool(true))
+                put(reply, "branch", JsonValue.str(branch))
+                put(reply, "dirty", JsonValue.bool(changes != ""))
+                return JsonValue.object(reply).to_str()
+            }
+        }
+    }
+    ro is_repo = project_git_command(cwd, ["rev-parse", "--is-inside-work-tree"]).is_ok()
+    ro branch = if is_repo { (project_git_command(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]) ?? "HEAD").trim_ascii() } else { "" }
+    mut refs = []JsonValue.new()
+    mut trees = []JsonValue.new()
+    if is_repo {
+        ro sources = match project_git_command(cwd, ["for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/"]) {
+            Ok(value) => value
+            Err(reason) => return error("git_failed", reason)
+        }
+        for source in workspace_fields(sources, "\n") {
+            if source != "" && !source.ends_with("/HEAD") { refs.push(JsonValue.str(source)) }
+        }
+        ro worktrees = project_worktrees(cwd) ?? []str.new()
+        for path in worktrees { trees.push(JsonValue.str(path)) }
+    }
+    mut reply = JsonObject.new()
+    put(reply, "version", JsonValue.int(VERSION))
+    put(reply, "path", JsonValue.str(cwd))
+    put(reply, "is_repo", JsonValue.bool(is_repo))
+    put(reply, "branch", JsonValue.str(branch))
+    put(reply, "sources", JsonValue.array(refs))
+    put(reply, "worktrees", JsonValue.array(trees))
+    JsonValue.object(reply).to_str()
+}
+
+fn prepare_project_workspace(raw str, mode str, choice str, session str) Fs Proc Time -> Result[str, str] {
+    ro root = workspace_root(raw)?
+    if mode == "checkout" { return Ok(root) }
+    if project_git_command(root, ["rev-parse", "--is-inside-work-tree"]).is_err() { return Err("В папке проекта на демоне нет Git.") }
+    if mode == "reuse" {
+        ro path = workspace_root(choice)?
+        ro available = project_worktrees(root)?
+        if !workspace_has(available, path) { return Err("Рабочее дерево не принадлежит копии проекта на демоне.") }
+        return Ok(path)
+    }
+    if mode != "worktree" || !valid_session_name(session) { return Err("Неверный выбор среды.") }
+    ro source = if choice == "" { "HEAD" } else { choice }
+    if source != "HEAD" && !source.starts_with("refs/heads/") && !source.starts_with("refs/remotes/") {
+        return Err("Выберите исходную ветку на этом демоне.")
+    }
+    ro commit = project_git_command(root, ["rev-parse", "--verify", "--end-of-options", "${source}^{commit}"])?.trim_ascii()
+    ro parent = "${root}.canopus-worktrees"
+    if create_dir_all(Path.from_bytes(parent.bytes())).is_err() { return Err("Не удалось создать каталог рабочих деревьев на демоне.") }
+    ro target = "${parent}/${session}"
+    if (try_exists(Path.from_bytes(target.bytes())) ?? false) {
+        ro available = project_worktrees(root)?
+        if !workspace_has(available, target) { return Err("Путь рабочего дерева уже занят.") }
+        ro head = project_git_command(target, ["rev-parse", "HEAD"])?.trim_ascii()
+        if head != commit { return Err("Путь рабочего дерева уже занят другой версией проекта.") }
+        return Ok(target)
+    }
+    ro created = project_git_command(root, ["worktree", "add", "--detach", "--", target, commit])?
+    Ok(target)
+}
+
+fn project_workspace_reply(cwd str, mode str, choice str, session str) Fs Proc Time -> str {
+    match prepare_project_workspace(cwd, mode, choice, session) {
+        Err(reason) => error("workspace_failed", reason)
+        Ok(path) => {
+            mut reply = JsonObject.new()
+            put(reply, "version", JsonValue.int(VERSION))
+            put(reply, "path", JsonValue.str(path))
+            JsonValue.object(reply).to_str()
+        }
+    }
+}
+
+fn workspace_diff_patch(raw str, file str) Fs Proc Time -> Result[str, str] {
+    ro cwd = workspace_root(raw)?
+    if file.starts_with("/") || file.contains("\\") || file.contains(":") || workspace_has(workspace_fields(file, "/"), "..") {
+        return Err("Путь файла должен быть относительным к рабочей папке.")
+    }
+    mut args = ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "HEAD", "--"]
+    if file != "" { args.push(file) }
+    mut patch = project_git_command(cwd, args)?
+    mut files = ["--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard", "--"]
+    if file != "" { files.push(file) }
+    ro paths = project_git_command(cwd, files)?
+    ro separator = [0 as u8].to_str().unwrap()
+    for path in workspace_fields(paths, separator) {
+        if path == "" || patch.byte_len() > 204800 { continue }
+        ro loose = project_git_command(cwd, ["diff", "--no-ext-diff", "--no-textconv", "--no-index", "--", "/dev/null", path], accepts_changes: true)?
+        patch = "${patch}${loose}"
+    }
+    Ok(patch)
+}
+
+fn project_diff_reply(cwd str, file str) Fs Proc Time -> str {
+    match workspace_diff_patch(cwd, file) {
+        Err(reason) => error("diff_failed", reason)
+        Ok(patch) => {
+            mut bounded = ""
+            if patch.byte_len() > 204800 {
+                mut used = 0
+                for line in workspace_fields(patch, "\n") {
+                    if used + line.byte_len() + 1 > 204800 { break }
+                    bounded = "${bounded}${line}\n"
+                    used += line.byte_len() + 1
+                }
+            } else { bounded = patch }
+            mut reply = JsonObject.new()
+            put(reply, "version", JsonValue.int(VERSION))
+            put(reply, "patch", JsonValue.str(bounded))
+            put(reply, "truncated", JsonValue.bool(patch.byte_len() > 204800))
+            JsonValue.object(reply).to_str()
+        }
+    }
+}
+
 type DaemonAccess { token str, daemon_id str, key_file Path }
 
-fn authenticate(mut agents []DaemonAgent, body JsonObject, now int, mut access DaemonAccess) Fs Proc Detach Random Time -> str {
+fn daemon_request_problem(body JsonObject, access DaemonAccess) -> Option[str] {
     ro daemon_id = access.daemon_id
-    if access.token == REVOKED_DAEMON_KEY { return error("revoked", "daemon ${daemon_id} was revoked") }
+    if access.token == REVOKED_DAEMON_KEY { return Some(error("revoked", "daemon ${daemon_id} was revoked")) }
     ro verb = text(body, "op")
     ro key = text(body, "key")
     if key != (if verb == "revoke" { revoke_key(access.token) } else { access.token }) {
-        return error("unauthorized", "wrong daemon key")
+        return Some(error("unauthorized", "wrong daemon key"))
     }
-    if (number(body, "version") ?? -1) != VERSION { return error("wrong_version", "unsupported daemon protocol version") }
+    if (number(body, "version") ?? -1) != VERSION { return Some(error("wrong_version", "unsupported daemon protocol version")) }
     ro requested = (body.get("daemon_id") ?? JsonValue.str(LEGACY_DAEMON_ID)).str() ?? ""
-    if requested != daemon_id { return error("wrong_daemon", "daemon ID does not match") }
+    if requested != daemon_id { return Some(error("wrong_daemon", "daemon ID does not match")) }
+    None
+}
+
+fn authenticate(mut agents []DaemonAgent, body JsonObject, now int, mut access DaemonAccess) Fs Proc Detach Random Time -> str {
+    match daemon_request_problem(body, access) {
+        Some(problem) => return problem
+        None => ()
+    }
+    ro verb = text(body, "op")
+    ro daemon_id = access.daemon_id
     if verb == "ping" { return "{\"version\":1}" }
     if verb == "revoke" {
         match write_private(access.key_file, "${REVOKED_DAEMON_KEY}\n") {
@@ -246,8 +449,28 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
         }
         match inbox.try_recv() {
             Some(request) => {
-                ro result = authenticate(agents, request.body, now, access)
-                ro told = request.reply.try_send(result)
+                ro verb = text(request.body, "op")
+                if verb == "project_git" || verb == "project_workspace" || verb == "project_diff" {
+                    match daemon_request_problem(request.body, access) {
+                        Some(problem) => { ro told = request.reply.try_send(problem) }
+                        None => {
+                            ro cwd = text(request.body, "cwd")
+                            ro mode = text(request.body, "mode")
+                            ro choice = text(request.body, "choice")
+                            ro session = text(request.body, "session")
+                            ro reply = request.reply
+                            detach {
+                                ro result = if verb == "project_git" { project_git_reply(cwd, choice) }
+                                    else if verb == "project_workspace" { project_workspace_reply(cwd, mode, choice, session) }
+                                    else { project_diff_reply(cwd, choice) }
+                                ro told = reply.try_send(result)
+                            }
+                        }
+                    }
+                } else {
+                    ro result = authenticate(agents, request.body, now, access)
+                    ro told = request.reply.try_send(result)
+                }
             }
             None => { (if drained { 1 } else { 5 }).to_millis().sleep() }
         }

@@ -167,6 +167,41 @@ fn exchange(endpoint DaemonEndpoint, body JsonObject) Net Time -> Result[JsonObj
     reply
 }
 
+export fn daemon_project_git(endpoint DaemonEndpoint, cwd str, existing str = "") Net Time -> Result[JsonObject, str] {
+    mut body = request_for(RelayAgent { endpoint, session: "", owner: "", instance: "" }, "project_git")
+    put(body, "cwd", JsonValue.str(cwd))
+    if existing != "" { put(body, "choice", JsonValue.str(existing)) }
+    ro reply = exchange(endpoint, body)?
+    ro failure = text(reply, "error")
+    if failure != "" { return Err(text(reply, "message")) }
+    if number(reply, "version") != Some(VERSION) || reply.get("is_repo").is_none() {
+        return Err("invalid daemon project response")
+    }
+    Ok(reply)
+}
+
+export fn daemon_prepare_workspace(endpoint DaemonEndpoint, cwd str, mode str, choice str, session str) Net Time -> Result[str, str] {
+    mut body = request_for(RelayAgent { endpoint, session, owner: "", instance: "" }, "project_workspace")
+    put(body, "cwd", JsonValue.str(cwd))
+    put(body, "mode", JsonValue.str(mode))
+    put(body, "choice", JsonValue.str(choice))
+    ro reply = exchange(endpoint, body)?
+    if text(reply, "error") != "" { return Err(text(reply, "message")) }
+    ro path = text(reply, "path")
+    if number(reply, "version") != Some(VERSION) || path == "" { return Err("invalid daemon workspace response") }
+    Ok(path)
+}
+
+export fn daemon_workspace_diff(endpoint DaemonEndpoint, cwd str, file str) Net Time -> Result[JsonObject, str] {
+    mut body = request_for(RelayAgent { endpoint, session: "", owner: "", instance: "" }, "project_diff")
+    put(body, "cwd", JsonValue.str(cwd))
+    put(body, "choice", JsonValue.str(file))
+    ro reply = exchange(endpoint, body)?
+    if text(reply, "error") != "" { return Err(text(reply, "message")) }
+    if number(reply, "version") != Some(VERSION) || reply.get("patch").is_none() { return Err("invalid daemon diff response") }
+    Ok(reply)
+}
+
 fn daemon_reply(agent RelayAgent, body JsonObject) Net Time -> Result[JsonObject, str] {
     checked_reply(agent, exchange(agent.endpoint, body)?)
 }

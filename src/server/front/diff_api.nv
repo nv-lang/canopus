@@ -5,6 +5,8 @@
 module canopus.server.front
 
 import canopus.server.{tree_diff_patch, TreeDiff}
+import canopus.daemon.{daemon_endpoint, daemon_workspace_diff}
+import std.net.{Net, real_net}
 import canopus.storage.{session_file, file_replay_journal, secret_redact}
 import alula.engine.{Journal, JournalEntry}
 import std.encoding.json.{Json, JsonValue, JsonObject}
@@ -113,3 +115,30 @@ export fn session_diff(root str, session str, path str) Proc Os Fs -> DiffReply 
 /// The same answer with the real effects given (the polaris Handler is effect-free, D454).
 export fn session_diff_now(root str, session str, path str) -> DiffReply =>
     with Proc = real_proc(), Os = real_os(), Fs = real_fs() { session_diff(root, session, path) }
+
+
+fn resolved_workspace_diff(root str, state_dir str, session str, path str) -> Option[DiffReply] {
+    ro journal_path = session_file(root, session, "journal")?
+    if !(with Fs = real_fs() { try_exists(journal_path) } ?? false) { return None }
+    ro entries = with Fs = real_fs(), Journal = file_replay_journal(root, session) { Journal.read_all() }
+    mut folder = ""
+    mut daemon = ""
+    for entry in entries {
+        if entry.event.code != "event_accepted" { continue }
+        ro kind = entry.event.value_of("name") ?? ""
+        if kind != "session_created" && kind != "session_migrated" { continue }
+        ro input = (Json.parse(entry.event.value_of("input") ?? "") ?? JsonValue.null()).object() ?? JsonObject.new()
+        daemon = diff_jtext(input, if kind == "session_created" { "daemon_id" } else { "to_daemon" })
+        folder = diff_jtext(input, "workspace_cwd")
+    }
+    if folder == "" || daemon == "" { return None }
+    ro endpoint = match with Fs = real_fs() { daemon_endpoint(state_dir, daemon) } {
+        Ok(Some(value)) => value
+        _ => return Some(diff_error(503, "Демон рабочей папки недоступен."))
+    }
+    match with Net = real_net() { daemon_workspace_diff(endpoint, folder, path) } {
+        Err(reason) => Some(diff_error(503, reason))
+        Ok(data) => Some(diff_reply_of(path, TreeDiff { ok: true, patch: diff_jtext(data, "patch"),
+            truncated: (data.get("truncated") ?? JsonValue.bool(false)).bool() ?? false, err: "" }))
+    }
+}

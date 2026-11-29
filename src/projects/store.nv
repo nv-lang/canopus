@@ -76,7 +76,7 @@ export fn normalize_folder_path(path str) -> Result[str, str] {
         if c < 32 || c == 127 { return Err("в пути папки есть управляющий символ") }
         raw.push(if c == 92 { 47 as u8 } else { b })
     }
-    ro text = raw.to_str_lossy()
+    ro text = match raw.to_str() { Ok(value) => value, Err(e) => return Err("invalid UTF-8 folder path") }
     for part in text.split("/") {
         if part == ".." { return Err("в пути папки есть «..»") }
     }
@@ -86,7 +86,7 @@ export fn normalize_folder_path(path str) -> Result[str, str] {
     mut end = raw.len()
     ro keep = if drive { 3 } else { 1 }
     while end > keep && (raw[end - 1] as int) == 47 { end -= 1 }
-    Ok(raw[..end].to_str_lossy())
+    Ok(text[..end])
 }
 
 // ----- the JSON -----

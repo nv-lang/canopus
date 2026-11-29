@@ -466,11 +466,16 @@ fn history_preview_route(data_dir str, port int) -> fn(ServerRequest) -> ServerR
 }
 
 // Task 323: the git patch of the changes of the tree of the session ("Показать дифф" of the feed).
-fn session_diff_route(data_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
+fn session_diff_route(data_dir str, state_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         if !origin_allowed(req, port) { return json_reply(403, "{\"error\":\"origin not allowed\"}") }
         // D454: boundary override inside non-test code, see module-conventions (polaris Handler is effect-free)
-        ro reply = session_diff_now(data_dir, req.param("id") ?? "", req.query_param("path") ?? "")
+        ro id = req.param("id") ?? ""
+        ro path = req.query_param("path") ?? ""
+        ro reply = match resolved_workspace_diff(data_dir, state_dir, id, path) {
+            Some(workspace) => workspace
+            None => session_diff_now(data_dir, id, path)
+        }
         json_reply(reply.status, reply.body)
     }
 }
@@ -786,6 +791,7 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
     one_project.put(strict_query([]str.new(), projects_put_route(layout.data, layout.state, port)))
     one_project.delete(strict_query([]str.new(), projects_delete_route(layout.data, port)))
     ro r4n = router.route("/api/projects/{id}", one_project)?
+    ro daemon_git = router.get("/api/projects/{id}/daemons/{daemon}/git", strict_query(["reuse"], project_daemon_git_route(layout.data, layout.home, layout.state, port)))?
     ro r4p = router.post("/api/project-order", strict_query([]str.new(), projects_order_route(layout.data, port)))?
     ro r4h = router.get("/api/fs/list", strict_query(["path", "roots"], fs_list_route(layout.data, layout.state, port)))?
     ro r4i = router.get("/api/fs/git", strict_query(["path"], fs_git_route(port)))?
@@ -795,7 +801,7 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
     ro r4t = router.get("/api/session-trace/{id}", strict_query(["from", "to", "mail_at", "mail_bytes"], trace_route(data_dir, port)))?
     ro sessions = router.get("/api/sessions-index", strict_query([]str.new(), session_index_route(layout.cache, port)))?
     ro history = router.get("/api/session-history/{id}", strict_query([]str.new(), history_preview_route(data_dir, port)))?
-    ro r4diff = router.get("/api/session-diff/{id}", strict_query(["path"], session_diff_route(data_dir, port)))?
+    ro r4diff = router.get("/api/session-diff/{id}", strict_query(["path"], session_diff_route(data_dir, layout.state, port)))?
     ro r5 = router.get("/{*path}", files_route(web_dir))?
     Ok(router)
 }

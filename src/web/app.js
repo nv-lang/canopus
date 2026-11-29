@@ -94,7 +94,7 @@ const delivery = createDelivery((() => { try { return globalThis.localStorage; }
 for (const saved of delivery.sessions()) {
   if (model.sessions[saved.id]) continue;
   model = addDraft(model, { ...saved, now: saved.createdAt || Date.now() });
-  model = patchDraft(model, saved.id, { route: saved.route, worktree: saved.worktree, sourceBranch: saved.sourceBranch || '', source: saved.source || null, preset: saved.preset || '', approvals: saved.approvals || {} });
+  model = patchDraft(model, saved.id, { route: saved.route, worktree: saved.worktree, sourceBranch: saved.sourceBranch || '', environmentPath: saved.environmentPath || '', source: saved.source || null, preset: saved.preset || '', approvals: saved.approvals || {} });
 }
 let status = { state: 'connecting' };
 const UNREAD_KEY = 'canopus-console-unread';
@@ -346,7 +346,7 @@ function savedSession(trace) {
   const s = model.sessions[trace];
   return s ? { id: trace, agent: s.agent, projectId: s.projectId, project: s.project, folder: s.folder, branch: s.branch,
     daemonId: s.daemonId,
-    route: normalizeRoute(s.route), worktree: s.worktree === true, sourceBranch: s.sourceBranch || '', source: s.source || null, preset: s.preset || '', approvals: s.approvals || {}, createdAt: s.createdAt } : null;
+    route: normalizeRoute(s.route), worktree: s.worktree === true, sourceBranch: s.sourceBranch || '', environmentPath: s.environmentPath || '', source: s.source || null, preset: s.preset || '', approvals: s.approvals || {}, createdAt: s.createdAt } : null;
 }
 function sendMessage(trace, text, images = [], reserved = null, urgent = false, asText = false) {
   if (reserved) return attemptMessage({ ...reserved, trace, text, images, asText });
@@ -670,12 +670,28 @@ const handlers = {
     const project = (ui.projects || []).find((p) => p.id === projectId);
     const folder = project && project.folders[0] ? project.folders[0] : null;
     model = patchDraft(model, trace, {
-      projectId: project ? project.id : '', project: project ? project.name : '', folder: folder ? folder.path : '', branch: folder && folder.branch ? folder.branch : '', worktree: Boolean(project) && model.sessions[trace]?.worktree === true,
+      projectId: project ? project.id : '', project: project ? project.name : '', folder: folder ? folder.path : '', branch: folder && folder.branch ? folder.branch : '', daemonId: '', worktree: Boolean(project) && model.sessions[trace]?.worktree === true,
     });
     render();
   },
-  onDraftDaemon(trace, daemonId) {
-    model = patchDraft(model, trace, { daemonId });
+  onDraftEnvironmentPath(trace, daemonId, path) {
+    model = patchDraft(model, trace, { daemonId, worktree: false, sourceBranch: '', environmentPath: path });
+    render();
+  },
+  onDraftEnvironmentBranch(trace, branch) {
+    model = patchDraft(model, trace, { sourceBranch: branch });
+    render();
+  },
+  onDraftDaemon(trace, daemonId, worktree) {
+    const draft = model.sessions[trace];
+    model = patchDraft(model, trace, {
+      daemonId,
+      ...(typeof worktree === 'boolean' ? {
+        worktree,
+        environmentPath: '',
+        sourceBranch: draft?.daemonId === daemonId && worktree ? draft.sourceBranch : '',
+      } : {}),
+    });
     render();
   },
   onDraftFolder(trace, path) {
@@ -773,6 +789,12 @@ const handlers = {
       if (draft.projectId && draft.sourceBranch) input.source_branch = draft.sourceBranch;
       if (draft.preset) input.preset = draft.preset;
       if (draft.daemonId) input.daemon_id = draft.daemonId;
+      if (draft.projectId && draft.environmentPath) {
+        input.environment_mode = 'reuse';
+        input.environment_path = draft.environmentPath;
+      } else if (draft.projectId && draft.daemonId && draft.daemonId !== 'local') {
+        input.environment_mode = draft.worktree ? 'worktree' : 'checkout';
+      }
       if (draft.approvals) input.approvals = draft.approvals;
       if (draft.projectId) {
         input.project = draft.project;

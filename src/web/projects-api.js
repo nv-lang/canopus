@@ -56,6 +56,16 @@ export function createProjectsApi(fetchFn, failText = 'Нет связи с се
         recent: (Array.isArray(b.recent) ? b.recent : []).filter((p) => typeof p === 'string').map(normalizePath),
       };
     },
+    async daemonGit(projectId, daemonId, existing = '') {
+      const response = await call('GET', '/api/projects/' + encodeURIComponent(projectId) +
+        '/daemons/' + encodeURIComponent(daemonId) + '/git' + (existing ? '?reuse=' + encodeURIComponent(existing) : ''));
+      if (!response.ok) return response;
+      const body = response.body || {};
+      return { ok: true, path: normalizePath(body.path), branch: typeof body.branch === 'string' ? body.branch : '', dirty: body.dirty === true,
+        sources: Array.isArray(body.sources) ? body.sources.filter(source => typeof source === 'string') : [],
+        worktrees: Array.isArray(body.worktrees) ? body.worktrees.filter(path => typeof path === 'string') : [],
+      };
+    },
     /** Репозиторий ли папка и какая в нём ветка. */
     async fsGit(path) {
       const r = await call('GET', `/api/fs/git?path=${encodeURIComponent(path)}`);
