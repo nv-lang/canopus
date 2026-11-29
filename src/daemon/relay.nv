@@ -193,7 +193,7 @@ fn workspace_exchange(endpoint DaemonEndpoint, body JsonObject) Net Time -> Resu
     Ok(reply)
 }
 
-export type PreparedWorkspace { path str, checkout str, base str }
+export type PreparedWorkspace { path str, checkout str, base str, branch str, commit str }
 
 export fn daemon_prepare_workspace(endpoint DaemonEndpoint, cwd str, mode str, choice str, session str) Net Time -> Result[PreparedWorkspace, str] {
     mut body = workspace_rpc(endpoint, "project_workspace", cwd, session: session)
@@ -207,7 +207,8 @@ export fn daemon_prepare_workspace(endpoint DaemonEndpoint, cwd str, mode str, c
     if path == "" || (mode == "worktree" && (checkout == "" || !workspace_oid(base))) {
         return Err("Обновите демон: он не вернул данные созданного рабочего дерева.")
     }
-    Ok(PreparedWorkspace { path, checkout, base })
+    ro commit = text(reply, "commit")
+    Ok(PreparedWorkspace { path, checkout, base, branch: text(reply, "branch"), commit: if workspace_oid(commit) { commit } else { base } })
 }
 
 export fn daemon_workspace_diff(endpoint DaemonEndpoint, cwd str, file str, base str = "") Net Time -> Result[JsonObject, str] {

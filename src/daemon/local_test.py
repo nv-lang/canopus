@@ -86,10 +86,14 @@ def probe(binary, root):
             actual = call("project_git", cwd=str(checkout))
             assert actual["path"] == str(checkout) and actual["is_repo"], actual
             assert actual["branch"] == "fixture" and "refs/heads/fixture" in actual["sources"], actual
+            head = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+            selected = call("project_workspace", mode="checkout", cwd=str(checkout))
+            assert selected["branch"] == "fixture" and selected["commit"] == head, selected
             prepared = call("project_workspace", mode="worktree", choice="refs/heads/fixture",
                             session="workspace-fixture", cwd=str(checkout))
             tree = Path(prepared["path"])
             assert tree.is_dir() and tree != checkout, prepared
+            assert "branch" not in prepared and prepared["commit"] == prepared["base"] == head, prepared
             assert call("project_workspace", mode="worktree", choice="refs/heads/fixture",
                         session="workspace-fixture", cwd=str(checkout))["path"] == str(tree)
             assert call("project_workspace", mode="reuse", choice=str(tree), cwd=str(checkout))["path"] == str(tree)

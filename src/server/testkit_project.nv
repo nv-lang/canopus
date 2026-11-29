@@ -81,13 +81,16 @@ export fn scenario_project(settings ServerSettings) Proc Detach Time Net Fs Os -
         c.expect(!entry.contains("zq-top-secret-9") && !entry.contains("bar baz"), "no value is in the log of the hub")
     }
 
-    // a project that is not there, and a folder that is not the project's: the session is not made
+    // An invalid project or folder leaves a durable failure and does not start an agent.
     rig.forget()
     rig.page(1, "session_created", "s-nop", "{\"name\":\"X\",\"agent\":\"opencode\",\"project_id\":\"nosuchproject\"}")
     c.expect(rig.until("the project was not found", 5000), "a project that is not there is refused")
     rig.page(1, "session_created", "s-nof", "{\"name\":\"X\",\"agent\":\"opencode\",\"project_id\":\"${id}\",\"folder\":\"${other}\"}")
     c.expect(rig.until("the folder is not in the project", 5000), "a folder that is not in the project is refused")
-    c.expect(rig.hub.session_ids().len() == 1, "the refused sessions are not made")
+    for trace in ["s-nop", "s-nof"] {
+        ro setup = kit_last_of(rig.hub.page_lines(trace), "session_setup")
+        c.expect(line_input(setup, "stage") == "directory" && line_input(setup, "status") == "blocked" && !rig.hub.has_agent(trace), "a refused folder is recorded without starting an agent")
+    }
 
     // no folder asked for: the first folder of the project
     rig.forget()

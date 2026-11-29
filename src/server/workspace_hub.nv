@@ -58,7 +58,7 @@ fn Hub mut @remove_session_worktree(s Dialog, decision str) Time -> () {
 
 fn remove_remote_worktree(state str, s Dialog, force bool) Fs Net Time -> Result[(), str] {
     ro endpoint = daemon_endpoint(state, s.daemon_id)?.ok_or("Демон рабочего дерева недоступен.")?
-    ro workspace = PreparedWorkspace { path: s.workspace_cwd, checkout: s.workspace_checkout, base: s.workspace_base }
+    ro workspace = PreparedWorkspace { path: s.workspace_cwd, checkout: s.workspace_checkout, base: s.workspace_base, branch: "", commit: "" }
     daemon_remove_worktree(endpoint, workspace, s.id, force)
 }
 

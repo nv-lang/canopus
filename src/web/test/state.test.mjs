@@ -443,3 +443,25 @@ test('Qoder planning follows successful plan tools without changing the permissi
   m = reduce(m, ev('tool_call_update', { id: 'exit', status: 'completed' }, { step: 6 }));
   assert.equal(m.sessions.s1.qoderPlanning, false);
 });
+
+test('session setup replays stages, daemon workspace, duration and failed request', () => {
+  const events = [
+    created(),
+    ev('session_setup', { stage: 'directory', status: 'pending' }),
+    ev('session_setup', { stage: 'daemon', daemon: 'worker', status: 'pending' }),
+    ev('session_setup', { stage: 'worktree', daemon: 'worker', status: 'pending', path: '/work/tree', commit: 'abcd' }),
+    ev('session_first_request', { text: 'First request', attachments: 0 }),
+    ev('session_setup', { stage: 'agent', daemon: 'worker', status: 'failed', reason: 'Sign-in required', duration: 785 }),
+  ];
+  const session = run(events).sessions.s1;
+  assert.deepEqual(session.setup.stages.map(stage => stage.stage), ['directory', 'daemon', 'worktree', 'agent']);
+  assert.equal(session.setup.stages.at(-1).reason, 'Sign-in required');
+  assert.equal(session.setup.path, '/work/tree');
+  assert.equal(session.setup.commit, 'abcd');
+  assert.equal(session.setup.daemon, 'worker');
+  assert.equal(session.setup.duration, 785);
+  assert.equal(session.firstRequest.text, 'First request');
+  assert.deepEqual(session.messages, []);
+  assert.deepEqual(run(events).sessions.s1, session);
+  assert.equal(run([created()]).sessions.s1.setup, undefined);
+});

@@ -637,6 +637,10 @@ pre code { font: inherit; }
 .diff-patch-status { margin: 4px 0 0; font-size: 13px; }
 
 .item-actions { display: flex; align-items: center; gap: 5px; margin: -6px 0 0 -10px; color: var(--fg-muted); font-size: 13px; }
+.setup-card { padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
+.setup-card summary { cursor: pointer; }
+.setup-card ol { margin: 8px 0; padding-inline-start: 20px; }
+.setup-card p { margin: 4px 0; }
 .item-note { font-size: 15px; color: var(--fg-muted); }
 
 .item-running { display: flex; align-items: center; gap: 10px; color: var(--fg-muted); font-size: 15px; }
