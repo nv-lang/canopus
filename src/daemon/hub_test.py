@@ -453,7 +453,7 @@ def migration(canopus, hub_binary, root):
         }]}))
         with running_hub(hub_path, config, root) as (hub, lines, page):
             project = dict(project_id="localproject", folder=str(local_dir), agent="fixture", worktree=False)
-            page("session_created", _trace="binding-fixture", name="Rejected fixture", daemon_id="selectel", **project)
+            page("session_created", _trace="rejected-binding", name="Rejected fixture", daemon_id="selectel", **project)
             refused = read_event(lines, "error")
             assert "selectel" in refused["input"]["message"] and "рабочей папки" in refused["input"]["message"], refused
             page("session_created", _trace="binding-fixture", name="Local fixture", daemon_id="local", **project)
@@ -566,20 +566,48 @@ def migration(canopus, hub_binary, root):
                             "commit", "--allow-empty", "-m", "fixture"], check=True, capture_output=True)
             page("session_created", _trace="remote-tree", name="Remote tree", daemon_id="selectel",
                  environment_mode="worktree", source_branch="refs/heads/fixture", **dict(project, worktree=True))
-            created = read_event(lines, "session_created")["input"]
-            path = Path(created["workspace_cwd"])
-            assert path != bound_dir and path.is_dir(), created
             page("user_message", _trace="remote-tree", text="Run in this separate tree")
+            assert read_event(lines, "session_created")["trace"] == "remote-tree"
+            prepared = read_event(lines, "session_workspace_prepared")["input"]
+            path = Path(prepared["path"])
+            assert path != bound_dir and path.is_dir(), prepared
+            stages = []
+            while True:
+                setup = read_event(lines, "session_setup")["input"]
+                stages.append(setup)
+                if setup["status"] == "ready":
+                    break
+            assert setup["daemon"] == "selectel" and setup["duration"] >= 0, setup
+            assert any(stage.get("stage") == "worktree" and stage.get("path") == str(path)
+                       and stage.get("commit") == prepared["base"] for stage in stages), stages
             read_event(lines, "agent_done")
             assert "Run in this separate tree" in prompts(path)[-1]["prompt"]
             assert int((path / "agent-parent").read_text()) == target_pid
 
             page("session_created", _trace="reuse-tree", name="Reuse tree", daemon_id="selectel",
                  environment_mode="reuse", environment_path=str(path), **project)
-            assert read_event(lines, "session_created")["input"]["workspace_cwd"] == str(path)
+            assert read_event(lines, "session_created")["trace"] == "reuse-tree"
+            assert read_event(lines, "session_workspace_prepared")["input"]["path"] == str(path)
             page("user_message", _trace="reuse-tree", text="Run in the existing tree")
             read_event(lines, "agent_done")
             assert "Run in the existing tree" in prompts(path)[-1]["prompt"]
+
+            page("session_created", _trace="failed-tree", name="Failed tree", daemon_id="selectel",
+                 environment_mode="worktree", source_branch="refs/heads/missing", **dict(project, worktree=True))
+            page("user_message", _trace="failed-tree", text="Preserve this rejected prompt")
+            setup_events = []
+            while not any(event["kind"] == "session_first_request" for event in setup_events) or not any(
+                event["kind"] == "session_setup" and event["input"]["status"] == "blocked"
+                for event in setup_events
+            ):
+                wire, _ = lines.until(lambda line: '"trace":"failed-tree"' in line)
+                setup_events.append(page_event(wire))
+            assert any(event["kind"] == "session_setup" and event["input"]["stage"] == "worktree"
+                       and event["input"].get("reason") for event in setup_events)
+            assert any(event["kind"] == "session_first_request"
+                       and event["input"]["text"] == "Preserve this rejected prompt" for event in setup_events)
+            assert not any(event["kind"] == "user_message" for event in setup_events)
+
 
 
 if __name__ == "__main__":

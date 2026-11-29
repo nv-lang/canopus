@@ -305,13 +305,13 @@ fn project_git_reply(raw str, existing str) Fs Proc Time -> str {
 
 fn prepare_project_workspace(raw str, mode str, choice str, session str) Fs Proc Time -> Result[PreparedWorkspace, str] {
     ro root = workspace_root(raw)?
-    if mode == "checkout" { return Ok(PreparedWorkspace { path: root, checkout: "", base: "" }) }
+    if mode == "checkout" { return Ok(PreparedWorkspace { path: root, checkout: "", base: "", branch: "", commit: "" }) }
     if project_git_command(root, ["rev-parse", "--is-inside-work-tree"]).is_err() { return Err("В папке проекта на демоне нет Git.") }
     if mode == "reuse" {
         ro path = workspace_root(choice)?
         ro available = project_worktrees(root)?
         if !workspace_has(available, path) { return Err("Рабочее дерево не принадлежит копии проекта на демоне.") }
-        return Ok(PreparedWorkspace { path, checkout: "", base: "" })
+        return Ok(PreparedWorkspace { path, checkout: "", base: "", branch: "", commit: "" })
     }
     if (mode != "worktree" && mode != "owned_worktree") || !valid_session_name(session) { return Err("Неверный выбор среды.") }
     ro source = if choice == "" { "HEAD" } else { choice }
@@ -325,7 +325,7 @@ fn prepare_project_workspace(raw str, mode str, choice str, session str) Fs Proc
     ro parent = "${root}.canopus-worktrees"
     if create_dir_all(Path.from_bytes(parent.bytes())).is_err() { return Err("Не удалось создать каталог рабочих деревьев на демоне.") }
     ro target = "${parent}/${session}"
-    ro place = PreparedWorkspace { path: target, checkout: root, base: commit }
+    ro place = PreparedWorkspace { path: target, checkout: root, base: commit, branch: "", commit }
     if (try_exists(Path.from_bytes(target.bytes())) ?? false) {
         ro available = project_worktrees(root)?
         if !workspace_has(available, target) { return Err("Путь рабочего дерева уже занят.") }
@@ -340,6 +340,13 @@ fn prepare_project_workspace(raw str, mode str, choice str, session str) Fs Proc
     Ok(place)
 }
 
+fn workspace_git_value(path str, args []str) Proc Time -> str {
+    match project_git_command(path, args) {
+        Ok(value) => value.trim_ascii()
+        Err(_) => ""
+    }
+}
+
 fn project_workspace_reply(cwd str, mode str, choice str, session str) Fs Proc Time -> str {
     match prepare_project_workspace(cwd, mode, choice, session) {
         Err(reason) => error("workspace_failed", reason)
@@ -347,6 +354,10 @@ fn project_workspace_reply(cwd str, mode str, choice str, session str) Fs Proc T
             mut reply = JsonObject.new()
             put(reply, "version", JsonValue.int(VERSION))
             put(reply, "path", JsonValue.str(place.path))
+            ro branch = workspace_git_value(place.path, ["branch", "--show-current"])
+            ro commit = if place.commit != "" { place.commit } else { workspace_git_value(place.path, ["rev-parse", "--verify", "HEAD"]) }
+            if branch != "" { put(reply, "branch", JsonValue.str(branch)) }
+            if commit != "" { put(reply, "commit", JsonValue.str(commit)) }
             if place.base != "" {
                 put(reply, "base", JsonValue.str(place.base))
                 put(reply, "checkout", JsonValue.str(place.checkout))

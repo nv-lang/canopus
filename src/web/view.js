@@ -2457,6 +2457,24 @@ export function createView(doc, refs, deps) {
   function fillItem(entry, item) {
     const { node } = entry;
     switch (item.type) {
+      case 'setup': {
+        const expanded = node.firstChild?.open;
+        const status = item.status === 'ready' ? t('setup.ready')
+          : ['failed', 'blocked'].includes(item.status) ? t('setup.failed') : t('setup.pending');
+        const stageLabels = { directory: 'setup.directory', daemon: 'setup.daemon', worktree: 'setup.worktree', agent: 'setup.agent' };
+        const detailLabels = { daemon: 'setup.value_daemon', path: 'setup.value_path', branch: 'setup.value_branch', commit: 'setup.value_commit' };
+        const duration = item.duration == null ? '' : ` · ${item.duration < 1000 ? t('setup.ms', { n: item.duration }) : durationText(item.duration)}`;
+        const details = h(doc, 'details', { class: 'setup-card' },
+          h(doc, 'summary', { text: t('setup.title', { status }) + duration }),
+          h(doc, 'ol', {}, ...item.stages.map(stage => h(doc, 'li', {
+            text: t(stageLabels[stage.stage]) + (stage.reason ? ` — ${stage.reason}` : ''),
+          }))),
+          ...Object.keys(detailLabels).filter(key => item[key]).map(key =>
+            h(doc, 'p', {}, t(detailLabels[key]), ' ', h(doc, 'code', { text: item[key] }))));
+        details.open = Boolean(expanded);
+        node.replaceChildren(details);
+        break;
+      }
       case 'delivery': {
         node.classList.toggle('item-user', item.state !== 'error' && !item.hasUserMessage);
         node.replaceChildren(...[
@@ -2471,6 +2489,7 @@ export function createView(doc, refs, deps) {
           })].filter(Boolean));
         break;
       }
+      case 'setup-request':
       case 'user': {
         // картинки сообщения — миниатюры над текстом; клик открывает просмотрщик (стрелки листают картинки этого сообщения)
         const shown = item.images.map((image) => ({ src: imageSrc(image), name: image.name }));
@@ -2485,8 +2504,9 @@ export function createView(doc, refs, deps) {
           : false;
         const question = item.answeredQuestion ? answeredQuestions(item.answeredQuestion, item.choices) : null;
         node.replaceChildren(h(doc, 'span', { class: 'sr', text: t('chat.you') }),
-          h(doc, 'div', { class: 'bubble' }, thumbs, ...(item.text.trim().length > 0 ? proseNodes(item.text) : []), question),
-          messageActions(item));
+          h(doc, 'div', { class: 'bubble' }, thumbs, ...(item.text.trim().length > 0 ? proseNodes(item.text) : []), question,
+            item.attachments > shown.length ? h(doc, 'p', { class: 'muted', text: t('setup.attachments', { n: item.attachments }) }) : null),
+          item.type === 'user' ? messageActions(item) : null);
         break;
       }
       case 'queued': {
@@ -2756,7 +2776,7 @@ export function createView(doc, refs, deps) {
   }
 
   function makeEntry(item) {
-    const cls = { diffs: 'item card diffs', work: 'item item-work' }[item.type] ?? `item item-${item.type}`;
+    const cls = { diffs: 'item card diffs', work: 'item item-work', 'setup-request': 'item item-user' }[item.type] ?? `item item-${item.type}`;
     return { node: h(doc, 'div', { class: cls, 'data-key': item.key, 'data-turn': item.turn || undefined }), sig: null, item };
   }
 
@@ -3059,6 +3079,13 @@ export function createView(doc, refs, deps) {
           || item.type === 'running' || item.type === 'needs');
         items.splice(next < 0 ? items.length : next, 0, card);
       }
+    }
+    if (session.firstRequest && !session.messages.some(m => m.role === 'user' && m.text === session.firstRequest.text && m.images?.length === session.firstRequest.attachments) && !localDelivery.some(saved => saved.text === session.firstRequest.text)) {
+      items.unshift({ ...session.firstRequest, type: 'setup-request', key: 'setup-request' });
+    }
+    if (session.setup) {
+      const first = items.findIndex(item => ['user', 'setup-request', 'delivery'].includes(item.type));
+      items.splice(first < 0 ? 0 : first + 1, 0, { ...session.setup, type: 'setup', key: 'session-setup' });
     }
     if (handoffText) items.push({ type: 'handoff', key: 'handoff', phase: handoff.phase, text: handoffText });
     // сообщения в очереди — под текущим ходом, в порядке постановки

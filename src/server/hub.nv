@@ -21,14 +21,14 @@ import alula.engine.{Engine, Incoming, EventKind, Journal, Store, Link, PartyReq
 import canopus.product_machines.{find_machines_dir, load_product_machines}
 import alula.machine_run.{AlulaMachine, AlulaState}
 import canopus.acp.{AcpConfig, AcpClient, AcpImage, AcpPreset, AcpQueued, AskSetup, no_ask, open_client_full, daemon_resume, acp_link, page_event, refused_event, daemon_revoked_event, acp_context_overflow, TRACE_LIMIT}
-import canopus.daemon.{daemon_endpoint, daemon_ids, daemon_configured, daemon_revocation, connect_daemon, resume_daemon, daemon_prepare_workspace, PreparedWorkspace, begin_turn_diff}
+import canopus.daemon.{daemon_endpoint, daemon_ids, daemon_configured, daemon_revocation, connect_daemon, resume_daemon, daemon_prepare_workspace, PreparedWorkspace, DaemonEndpoint, begin_turn_diff}
 import canopus.agent_config.{opencode_env}
 import canopus.process.{ShellRaw}
 import canopus.config.{pick_prompt, ConfigLayout, load_presets, preset_named, preset_family, DEFAULT_PRESET, presets_reply}
 import canopus.config.{PoolEntry, ModelPool, parse_agent_source, preset_pick_weight, pick_source_json, pool_level_ok, resolve_pool_pinned}
 import canopus.config.{load_roles, role_of}
 import canopus.projects.{EnvEntry, projects_get, parse_dotenv, normalize_folder_path, project_has_folder, project_default_daemon, project_daemon_sources, valid_project_id}
-import canopus.storage.{remove_session_dir, open_data_dir, file_journal, file_replay_journal, replay_history, file_store, list_sessions, valid_session_name, session_file_made, migrate_flat_sessions, image_ext, decode_image, save_image, find_image, replace_file, replace_file_parts}
+import canopus.storage.{secret_redact, remove_session_dir, open_data_dir, file_journal, file_replay_journal, replay_history, file_store, list_sessions, valid_session_name, session_file_made, migrate_flat_sessions, image_ext, decode_image, save_image, find_image, replace_file, replace_file_parts}
 import canopus.pgstore.{PgWorld, pg_journal, pg_store}
 import canopus.pgdb.{pg_list}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
@@ -37,7 +37,7 @@ import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.fs.{Fs, real_fs}
 import std.prelude.effects.{real_random}
 import std.os.{Os, real_os, real_proc, cwd, args, pid}
-import std.fs.{Fs, real_fs, Path, read_text, try_exists, create_dir_all}
+import std.fs.{Fs, real_fs, Path, metadata, read_text, try_exists, create_dir_all}
 import std.net.{Net, real_net}
 
 /// Outgoing: a text for the page `conn`; conn 0 - for every page that is attached.
@@ -61,6 +61,11 @@ type Dialog {
     workspace_cwd str,
     workspace_checkout str,
     workspace_base str,
+    setup_started int,
+    setup_stage str,
+    setup_blocked bool,
+    setup_request bool,
+    setup_waiting bool,
     engine Engine[AlulaMachine, AlulaState],
     world PgWorld,
     clients []AcpClient,
@@ -265,6 +270,9 @@ type PreparedRestore {
     events []Incoming
 }
 type RestoreDone { id str, prepared Option[PreparedRestore], replay_ms int }
+type WorkspaceSetupPlan { trace str, conn int, input JsonObject, tree bool, stage str }
+type WorkspaceSetupDone { plan WorkspaceSetupPlan, result Result[PreparedWorkspace, str] }
+
 type RestoreCommand { conn int, trace str, text str }
 
 export type Hub {
@@ -322,6 +330,9 @@ export type Hub {
     route_git_tx ChanTx[RouteGitResult],
     route_git_rx ChanRx[RouteGitResult],
     marks []MachMark,
+    setup_rx ChanRx[WorkspaceSetupDone],
+    setup_tx ChanTx[WorkspaceSetupDone],
+    setup_messages []RestoreCommand,
     trees_tx ChanTx[TreeDone],
     trees_rx ChanRx[TreeDone],
     notes_tx ChanTx[str],
@@ -499,6 +510,21 @@ fn history_of(pg bool, root str, mut world PgWorld, id str, engine Engine[AlulaM
 // The page line of an accepted event, None - the page has no kind for it. `s.turn` follows the user messages.
 fn line_of(mut s Dialog, e Incoming) -> Option[str] {
     s.dispatch.accept(e)
+    if e.kind == EventKind.Input && e.name == "session_setup" {
+        ro setup = jobject(e.input) ?? JsonObject.new()
+        ro status = jtext(setup, "status")
+        if s.setup_started == 0 { s.setup_started = jint(setup, "started") }
+        s.setup_stage = if status == "pending" || status == "warning" { jtext(setup, "stage") } else { "" }
+        s.setup_blocked = status == "blocked"
+    }
+    if e.kind == EventKind.Input && e.name == "session_first_request" { s.setup_request = true }
+    if e.kind == EventKind.Input && e.name == "session_workspace_prepared" {
+        ro place = jobject(e.input) ?? JsonObject.new()
+        s.workspace_cwd = jtext(place, "path")
+        s.workspace_checkout = jtext(place, "checkout")
+        s.workspace_base = jtext(place, "base")
+    }
+
     if e.kind == EventKind.Input && e.name == "user_message" { s.turn = e.id }
     ro failure = provider_failure_of(s, e)
     if failure != "" { s.dispatch.provider_failure = failure }
@@ -539,21 +565,11 @@ fn line_of(mut s Dialog, e Incoming) -> Option[str] {
 }
 
 // Task 192.3: the session may be a child of another session (`parent` is the id of the epic, `parent_kind` "epic"; the old journals also hold "subtask"); the page nests it under the parent.
-fn meta_text_child(name str, agent str, folder str, project str, project_id str, parent str, parent_kind str, daemon_id str, workspace Option[PreparedWorkspace] = None) -> str {
+fn meta_text_child(name str, agent str, folder str, project str, project_id str, parent str, parent_kind str, daemon_id str) -> str {
     mut o = JsonObject.new()
     jput(o, "name", JsonValue.str(name))
     jput(o, "agent", JsonValue.str(agent))
     if daemon_id != "" { js(o, "daemon_id", daemon_id) }
-    match workspace {
-        Some(place) => {
-            js(o, "workspace_cwd", place.path)
-            if place.base != "" {
-                js(o, "workspace_checkout", place.checkout)
-                js(o, "workspace_base", place.base)
-            }
-        }
-        None => ()
-    }
     jput(o, "folder", JsonValue.str(folder))
     if project.byte_len() > 0 { jput(o, "project", JsonValue.str(project)) }
     // the id of the project of the control panel (task 192m): only the id is kept in the journal, never the variables
@@ -1361,7 +1377,7 @@ fn Hub mut @orphan_sweep() Proc Detach Time -> () {
 /// Task 317: does an error text of the agent say that a sign-in is needed?
 export fn auth_signal(text str) -> bool {
     ro lower = text.to_ascii_lower()
-    lower.contains("login") || lower.contains("sign in") || lower.contains("signin") || lower.contains("unauthorized") || lower.contains("unauthenticated") || lower.contains("not authorized") || lower.contains("auth required") || lower.contains("credential") || lower.contains("401")
+    lower.contains("login") || lower.contains("sign in") || lower.contains("signin") || lower.contains("unauthorized") || lower.contains("unauthenticated") || lower.contains("not authorized") || lower.contains("auth required") || lower.contains("authentication required") || lower.contains("credential") || lower.contains("401")
 }
 
 // task 317: the hub watch lets the machine's own turn term fire first; it acts only after this extra silence.
@@ -1394,6 +1410,7 @@ fn Hub @execution_problem(at int) Proc Detach Time -> str {
 
 // Make sure the session has a live agent: start one if there is none or the old one is gone.
 fn Hub mut @ensure_client(at int, recovering bool = false) Proc Detach Time -> str {
+    if @sessions[at].setup_blocked { return "Инициализация сессии завершилась ошибкой." }
     ro problem = @execution_problem(at)
     if problem.byte_len() > 0 { return problem }
     mut s = @sessions[at]
@@ -1438,7 +1455,8 @@ fn Hub mut @ensure_client(at int, recovering bool = false) Proc Detach Time -> s
         s.clients[0].close()
         s.clients = []AcpClient.new()
     }
-    match @open_agent(config, @trace_path_of(s), TRACE_LIMIT, if preparation { no_ask() } else { @ask_for(s.agent, s.id) }, if preparation { []EnvEntry.new() } else { @agent_env(s.agent, @env_of(s)) }, recovering: recovering, daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd) {
+    @setup_event(at, "agent")
+    ro opened = match @open_agent(config, @trace_path_of(s), TRACE_LIMIT, if preparation { no_ask() } else { @ask_for(s.agent, s.id) }, if preparation { []EnvEntry.new() } else { @agent_env(s.agent, @env_of(s)) }, recovering: recovering, daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd) {
             Ok(client) => {
                 s.clients.push(client)
                 if !s.clients[0].managed() { @roster_note(s.clients[0].pid(), s.agent) }
@@ -1469,6 +1487,15 @@ fn Hub mut @ensure_client(at int, recovering bool = false) Proc Detach Time -> s
             }
             Err(reason) => reason
     }
+    if opened != "" { @setup_finish(at, reason: "Не удалось запустить агентский процесс.") }
+    else if s.setup_stage == "agent" {
+        ro path = s.clients[0].session_cwd
+        ro local = s.daemon_id == "" || s.daemon_id == "local"
+        ro branch = if local && s.project_id != "" { wip_head_branch(path) } else { "" }
+        ro commit = if local && s.project_id != "" { tk_head(path) } else { "" }
+        @setup_event(at, "agent", path: path, branch: branch, commit: commit)
+    }
+    opened
 }
 
 // Does the state of the session take a message of the owner? The table answers; the hub does not know how its states are called.
@@ -1518,6 +1545,7 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool) Proc
     ro machine = hub_machine_with(machine_text, registry, settings.idle_term_ms)?
     ro work_mode = work_mode_machine(machines.text("work-mode.alula.json"), registry)?
     ro approval_policy = work_mode_machine(machines.text("family-approval.alula.json"), registry)?
+    ro setup_chan = Chan[WorkspaceSetupDone].new(64)
     ro trees_chan = Chan[TreeDone].new(64)
     ro notes_chan = Chan[str].new(64)
     ro restores = Chan[RestoreDone].new(64)
@@ -1527,7 +1555,7 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool) Proc
     ro index_metadata = Chan[SessionIndexMetadata].new(1)
     mut hub = Hub {
         preparation_fixtures: []PreparationFixture.new(),
-        handoffs: []ContextHandoff.new(), interrupts: []TurnInterrupt.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, sessions: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, orphan_swept_at: 0, orphan_running: false, orphan_tx: orphan_jobs.tx, orphan_rx: orphan_jobs.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, check_pending: false, check_tx: checks.tx, check_rx: checks.rx, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
+        handoffs: []ContextHandoff.new(), interrupts: []TurnInterrupt.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, sessions: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, orphan_swept_at: 0, orphan_running: false, orphan_tx: orphan_jobs.tx, orphan_rx: orphan_jobs.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, check_pending: false, check_tx: checks.tx, check_rx: checks.rx, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), setup_rx: setup_chan.rx, setup_tx: setup_chan.tx, setup_messages: []RestoreCommand.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
     }
     if settings.agents.len() > 0 { ro started = hub.start_mcp() }
     ro pg = settings.store == "pg"
@@ -1691,7 +1719,7 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
         None => @say_log("the session ${id} cannot be resumed: no usable snapshot")
         Some(restored) => {
             ro engine = restored.engine
-            mut s = Dialog { id, name: id, agent: "", daemon_id: "", daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", folder: "", project_id: "", has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
+            mut s = Dialog { id, name: id, agent: "", daemon_id: "", daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", folder: "", project_id: "", has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
             mut tail_start = restored.events.len()
             mut tail_count = 0
             while tail_start > 0 && tail_count < MACHINE_JOURNAL_LINES {
@@ -1878,6 +1906,10 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
                 }
             }
             @add_session(s)
+            ro restored_at = @sessions.len() - 1
+            if s.setup_stage != "" {
+                @setup_event(restored_at, s.setup_stage, status: if s.setup_stage == "agent" { "failed" } else { "blocked" }, reason: "Подготовка прервана перезапуском хаба.")
+            }
             for r in recoveries {
                 if !recovery_read.contains("recovery-${r.key}") { @mcp_recovery_letter(id, r.key, r.text) }
             }
@@ -1924,12 +1956,6 @@ fn Hub @project_machine_cwd(project_id str, daemon_id str) -> Result[str, str] {
     Ok(cwd)
 }
 
-fn Hub @prepare_daemon_workspace(project_id str, daemon str, mode str, choice str, trace str) Time -> Result[PreparedWorkspace, str] {
-    ro cwd = @project_machine_cwd(project_id, daemon)?
-    ro endpoint = (with Fs = real_fs() { daemon_endpoint(@settings.layout.state, daemon) })?.ok_or("Демон ${daemon} не настроен.")?
-    with Net = real_net() { daemon_prepare_workspace(endpoint, cwd, mode, choice, trace) }
-}
-
 fn Hub @new_session_daemon(project_id str, wanted str, parent Option[str]) -> Result[str, str] {
     // D454: the daemon inventory belongs to the real instance state.
     ro ids = with Fs = real_fs() { daemon_ids(@settings.layout.state) }?
@@ -1964,7 +1990,7 @@ fn Hub mut @cs_make_session(cid str, name str, agent str, folder str, project_id
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, cid)
     ro engine = begin_session_engine(pg, root, world, @machine, cid)
-    mut s = Dialog { id: cid, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
+    mut s = Dialog { id: cid, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
     accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, "", project_id, parent, pkind, daemon_id)))
     @add_session(s)
     ro at = @sessions.len() - 1
@@ -1991,87 +2017,233 @@ fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> ()
         return
     }
     if @find(trace) >= 0 { return }
-    match @settings.agent(agent) {
-        None => {
-            @send(conn, event_line("srv-new", trace, 0, "session_created", created_input(name, agent, @workdir), now_millis()))
-            @tell_coded_error(conn, trace, 1, "", "invalid_parameter", "unknown agent: ${agent}")
+    ro began = now_millis()
+    ro launch = @launch_for(project_id, jtext(input, "folder"))
+    ro selected = if launch.is_ok() && @settings.agent(agent).is_some() { @new_session_daemon(project_id, jtext(input, "daemon_id"), None) } else { Ok("") }
+    ro folder = match launch { Ok(l) => l.folder, Err(_) => "" }
+    ro daemon_id = match selected { Ok(id) => id, Err(_) => "" }
+    ro at = @register_session(trace, name, agent, folder, project, project_id, daemon_id)
+    @setup_event(at, "directory", started: began)
+    if @settings.agent(agent).is_none() {
+        @setup_event(at, "agent", status: "blocked", reason: "Выбранный агент не настроен.")
+        @tell_coded_error(conn, trace, 1, "", "invalid_parameter", "unknown agent: ${agent}")
+        return
+    }
+    match launch {
+        Err(reason) => {
+            @setup_event(at, "directory", status: "blocked", reason: reason)
+            @tell_error(conn, trace, 1, "", "the session cannot be made: ${reason}")
+            return
         }
-        Some(spec) => {
-            // the project of the control panel (task 192m): its folder is the folder of the agent, its variables reach the process of the agent
-            ro launch = match @launch_for(project_id, jtext(input, "folder")) {
-                Ok(l) => l
-                Err(reason) => {
-                    @send(conn, event_line("srv-new", trace, 0, "session_created", created_input(name, agent, @workdir), now_millis()))
-                    @tell_error(conn, trace, 1, "", "the session cannot be made: ${reason}")
-                    return
-                }
+        Ok(_) => ()
+    }
+    @setup_event(at, "daemon")
+    match selected {
+        Err(reason) => {
+            @setup_event(at, "daemon", status: "blocked", reason: reason)
+            if reason.starts_with("daemon revoked:") {
+                @tell_coded_error(conn, trace, 1, "", "daemon_revoked", reason)
+            } else if reason.starts_with("unknown daemon:") {
+                @tell_coded_error(conn, trace, 1, "", "invalid_parameter", reason)
+            } else { @tell_error(conn, trace, 1, "", reason) }
+            return
+        }
+        Ok(_) => ()
+    }
+    ro tree = project_id != "" && folder != "" && tk_is_repo(folder) && (match input.get("worktree") { Some(_) => jflag(input, "worktree"), None => true })
+    ro environment = jtext(input, "environment_mode")
+    ro route = if route_valid(jtext(input, "route")) { jtext(input, "route") } else { "interactive" }
+    if environment == "worktree" && daemon_id != "" && daemon_id != "local" && !work_mode_allows(@work_mode, route, "tree") {
+        ro reason = "Текущий режим работы не разрешает создание рабочего дерева."
+        @setup_event(at, "worktree", status: "blocked", reason: reason)
+        @tell_error(conn, trace, 1, "", reason)
+        return
+    }
+    ro stage = if environment == "worktree" { "worktree" } else { "directory" }
+    if environment != "" && daemon_id != "" && project_id != "" && (daemon_id != "local" || environment == "reuse") {
+        @setup_event(at, stage)
+        match @start_workspace_setup(at, conn, input, tree, stage, environment) {
+            Ok(_) => ()
+            Err(reason) => @workspace_setup_failed(at, conn, stage, reason)
+        }
+        return
+    }
+    @finish_create(at, conn, input, tree)
+}
+
+fn Hub mut @start_workspace_setup(at int, conn int, input JsonObject, tree bool, stage str, mode str) Detach Time -> Result[(), str] {
+    mut s = @sessions[at]
+    ro daemon = s.daemon_id
+    ro cwd = @project_machine_cwd(s.project_id, daemon)?
+    // D454: daemon configuration and transport are real despite hub test mocks.
+    ro endpoint = (with Fs = real_fs() { daemon_endpoint(@settings.layout.state, daemon) })?.ok_or("Демон ${daemon} не настроен.")?
+    ro choice = jtext(input, if mode == "reuse" { "environment_path" } else { "source_branch" })
+    ro plan = WorkspaceSetupPlan { trace: s.id, conn, input, tree, stage }
+    ro tx = @setup_tx
+    s.setup_waiting = true
+    @sessions[at] = s
+    detach { workspace_setup_job(tx, plan, endpoint, cwd, mode, choice) }
+    Ok(())
+}
+
+fn workspace_setup_job(tx ChanTx[WorkspaceSetupDone], plan WorkspaceSetupPlan, endpoint DaemonEndpoint, cwd str, mode str, choice str) Time -> () {
+    // D454: talk to the instance's real daemon from the background job.
+    ro result = with Net = real_net() { daemon_prepare_workspace(endpoint, cwd, mode, choice, plan.trace) }
+    ro sent = tx.send(WorkspaceSetupDone { plan, result })
+}
+
+fn Hub mut @workspace_setup_failed(at int, conn int, stage str, reason str) Time -> () {
+    @setup_event(at, stage, status: "blocked", reason: reason)
+    @tell_error(conn, @sessions[at].id, 1, "", secret_redact(reason))
+}
+
+fn Hub mut @poll_workspace_setup() Proc Detach Time -> () {
+    while true {
+        ro done = @setup_rx.try_recv() ?? return
+        ro plan = done.plan
+        ro at = @find(plan.trace)
+        if at < 0 { continue }
+        mut s = @sessions[at]
+        s.setup_waiting = false
+        @sessions[at] = s
+        match done.result {
+            Ok(place) => {
+                mut meta = JsonObject.new()
+                js(meta, "path", place.path)
+                js(meta, "checkout", place.checkout)
+                js(meta, "base", place.base)
+                @session_record(at, "session_workspace_prepared", meta)
+                @setup_event(at, plan.stage, path: place.path, branch: place.branch, commit: place.commit)
+                @finish_create(at, plan.conn, plan.input, plan.tree)
             }
-            ro source = jtext(input, "source_branch")
-            ro tree = project_id.byte_len() > 0 && launch.folder.byte_len() > 0 && tk_is_repo(launch.folder) && (match input.get("worktree") { Some(v) => jflag(input, "worktree"), None => true })
-            ro daemon_id = match @new_session_daemon(project_id, jtext(input, "daemon_id"), None) {
-                Ok(id) => id
-                Err(reason) => {
-                    if reason.starts_with("daemon revoked:") {
-                        @tell_coded_error(conn, trace, 1, "", "daemon_revoked", reason)
-                    } else if reason.starts_with("unknown daemon:") {
-                        @tell_coded_error(conn, trace, 1, "", "invalid_parameter", reason)
-                    } else { @tell_error(conn, trace, 1, "", reason) }
-                    return
-                }
-            }
-            ro environment = jtext(input, "environment_mode")
-            ro route = if route_valid(jtext(input, "route")) { jtext(input, "route") } else { "interactive" }
-            if environment == "worktree" && daemon_id != "" && daemon_id != "local" && !work_mode_allows(@work_mode, route, "tree") {
-                @tell_error(conn, trace, 1, "", "Текущий режим работы не разрешает создание рабочего дерева.")
-                return
-            }
-            ro workspace = if environment != "" && daemon_id != "" && project_id != "" && (daemon_id != "local" || environment == "reuse") {
-                match @prepare_daemon_workspace(project_id, daemon_id, environment, if environment == "reuse" { jtext(input, "environment_path") } else { source }, trace) {
-                    Ok(place) => Some(place)
-                    Err(reason) => { @tell_error(conn, trace, 1, "", reason); return }
-                }
-            } else { None }
-            ro prepared = workspace ?? PreparedWorkspace { path: "", checkout: "", base: "" }
-            ro workspace_cwd = prepared.path
-            ro workspace_error = if workspace_cwd != "" { "" }
-                else if environment == "reuse" { "Для существующей среды требуется демон проекта." }
-                else if daemon_id != "" && daemon_id != "local" && (jflag(input, "worktree") || tree || source != "") { remote_workspace_unavailable(daemon_id) }
-                else { workspace_problem(project_id, launch.folder, source, tree) }
-            if workspace_error != "" { @tell_error(conn, trace, 1, "", workspace_error); return }
-            ro pg = @settings.store == "pg"
-            ro root = @settings.data_dir
-            mut world = PgWorld.open(@settings.pg, trace)
-            ro engine = begin_session_engine(pg, root, world, @machine, trace)
-            mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, workspace_cwd, workspace_checkout: prepared.checkout, workspace_base: prepared.base, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", folder: launch.folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
-            accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, launch.folder, project, project_id, "", "", daemon_id, workspace: workspace)))
-            @add_session(s)
-            ro at = @sessions.len() - 1
-            @drain(at)
-            if jtext(input, "preset").byte_len() > 0 { @set_preset(trace, jtext(input, "preset"), input) }
-            match jchild(input, "approvals") {
-                Some(approvals) => for (family, mode) in approvals { @family_approval(trace, family, mode.str() ?? "", false) }
-                None => ()
-            }
-            match jchild(input, "source") {
-                Some(source) => @set_source(trace, source)
-                None => ()
-            }
-            // the mode and the place of work chosen on the page before the first message (the default: interactive, with a tree)
-            mut place = JsonObject.new()
-            js(place, "route", route)
-            jput(place, "worktree", JsonValue.bool(workspace_cwd == "" && tree))
-            js(place, "source_branch", if workspace_cwd == "" { source } else { "" })
-            jput(place, "workspace_explicit", JsonValue.bool(jflag(input, "workspace_explicit") || source.byte_len() > 0))
-            @rt_journal(at, "route_set", JsonValue.object(place).to_str())
-            @route_broadcast(at, true)
-            if @work_allowed(at, "execute") && !@workspace_agent_ready(at) { return }
-            ro reason = @ensure_client(at)
-            if reason.byte_len() > 0 {
-                @say_log("the agent of ${trace} cannot be started: ${reason}")
-                @tell_error(0, trace, @sessions[at].engine.step_number(), "", "the agent ${agent} cannot be started: ${reason}")
-            }
+            Err(reason) => @workspace_setup_failed(at, plan.conn, plan.stage, reason)
+        }
+        mut rest = []RestoreCommand.new()
+        mut ready = []RestoreCommand.new()
+        for message in @setup_messages {
+            if message.trace == plan.trace { ready.push(message) } else { rest.push(message) }
+        }
+        @setup_messages = rest
+        for message in ready { @handle(message.conn, message.text) }
+    }
+}
+
+fn Hub mut @finish_create(at int, conn int, input JsonObject, tree bool) Proc Detach Time -> () {
+    ro s = @sessions[at]
+    ro trace = s.id
+    ro agent = s.agent
+    ro daemon_id = s.daemon_id
+    ro project_id = s.project_id
+    ro folder = s.folder
+    ro source = jtext(input, "source_branch")
+    ro environment = jtext(input, "environment_mode")
+    ro route = if route_valid(jtext(input, "route")) { jtext(input, "route") } else { "interactive" }
+    ro workspace_cwd = s.workspace_cwd
+    if workspace_cwd == "" && folder != "" && (daemon_id == "" || daemon_id == "local") {
+        // D454: the launch uses the real filesystem even when other hub effects are mocked.
+        ro folder_ok = with Fs = real_fs() {
+            match metadata(Path.from_bytes(folder.bytes())) { Ok(info) => info.is_dir(), Err(_) => false }
+        }
+        if !folder_ok {
+            @workspace_setup_failed(at, conn, "directory", "Рабочая папка проекта недоступна.")
+            return
         }
     }
+    ro workspace_error = if workspace_cwd != "" { "" }
+        else if environment == "reuse" { "Для существующей среды требуется демон проекта." }
+        else if daemon_id != "" && daemon_id != "local" && (jflag(input, "worktree") || tree || source != "") { remote_workspace_unavailable(daemon_id) }
+        else { workspace_problem(project_id, folder, source, tree) }
+    if workspace_error != "" {
+        @setup_event(at, if tree || source != "" { "worktree" } else { "directory" }, status: "blocked", reason: workspace_error)
+        @tell_error(conn, trace, 1, "", workspace_error)
+        return
+    }
+    if jtext(input, "preset").byte_len() > 0 { @set_preset(trace, jtext(input, "preset"), input) }
+    match jchild(input, "approvals") {
+        Some(approvals) => for (family, mode) in approvals { @family_approval(trace, family, mode.str() ?? "", false) }
+        None => ()
+    }
+    match jchild(input, "source") {
+        Some(source) => @set_source(trace, source)
+        None => ()
+    }
+    // the mode and the place of work chosen on the page before the first message (the default: interactive, with a tree)
+    mut place = JsonObject.new()
+    js(place, "route", route)
+    jput(place, "worktree", JsonValue.bool(workspace_cwd == "" && tree))
+    js(place, "source_branch", if workspace_cwd == "" { source } else { "" })
+    jput(place, "workspace_explicit", JsonValue.bool(jflag(input, "workspace_explicit") || source.byte_len() > 0))
+    @rt_journal(at, "route_set", JsonValue.object(place).to_str())
+    @route_broadcast(at, true)
+    if @work_allowed(at, "execute") && !@workspace_agent_ready(at) { return }
+    ro reason = @ensure_client(at)
+    if reason.byte_len() > 0 {
+        @setup_event(at, "agent", status: "failed", reason: "Не удалось запустить агентский процесс.")
+        @say_log("the agent of ${trace} cannot be started: ${reason}")
+        @tell_error(0, trace, @sessions[at].engine.step_number(), "", "the agent ${agent} cannot be started: ${reason}")
+    }
+}
+
+fn Hub mut @register_session(trace str, name str, agent str, folder str, project str, project_id str, daemon_id str) Time -> int {
+    ro pg = @settings.store == "pg"
+    ro root = @settings.data_dir
+    mut world = PgWorld.open(@settings.pg, trace)
+    ro engine = begin_session_engine(pg, root, world, @machine, trace)
+    mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
+    accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, "", "", daemon_id)))
+    @add_session(s)
+    ro at = @sessions.len() - 1
+    @drain(at)
+    at
+}
+
+fn Hub mut @session_record(at int, kind str, data JsonObject) Time -> () {
+    mut s = @sessions[at]
+    accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal(kind, JsonValue.object(data).to_str()))
+    @drain(at)
+}
+
+fn Hub mut @setup_event(at int, stage str, status str = "pending", reason str = "", started int = 0, path str = "", branch str = "", commit str = "") Time -> () {
+    ro s = @sessions[at]
+    if started == 0 && s.setup_stage == "" { return }
+    ro began = if started > 0 { started } else { s.setup_started }
+    mut data = JsonObject.new()
+    ji(data, "started", began)
+    js(data, "stage", stage)
+    js(data, "status", status)
+    if s.daemon_id != "" { js(data, "daemon", secret_redact(s.daemon_id)) }
+    else if (stage == "daemon" && status == "pending") || (stage == "agent" && status != "blocked") {
+        js(data, "daemon", "local")
+    }
+    if path != "" { js(data, "path", secret_redact(path)) }
+    if branch != "" { js(data, "branch", secret_redact(branch)) }
+    if commit != "" { js(data, "commit", commit) }
+    if reason != "" { js(data, "reason", secret_redact(reason)) }
+    if status != "pending" && status != "warning" { ji(data, "duration", now_millis() - began) }
+    @session_record(at, "session_setup", data)
+}
+
+fn Hub mut @remember_first_request(at int, text str, items []JsonValue) Time -> () {
+    ro s = @sessions[at]
+    if s.setup_started == 0 || s.setup_request || s.turn != "" || (text == "" && items.len() == 0) { return }
+    mut saved = JsonObject.new()
+    js(saved, "text", text)
+    ji(saved, "attachments", items.len())
+    mut uploaded = []JsonValue.new()
+    for item in items {
+        ro image = item.object() ?? JsonObject.new()
+        if jnumber(image, "n") > 0 && jtext(image, "data") == "" { uploaded.push(item) }
+    }
+    if uploaded.len() > 0 {
+        ro prepared = @prepare_images(s.id, uploaded)
+        ro image_data = jobject(images_text(prepared.metas)) ?? JsonObject.new()
+        jput(saved, "images", JsonValue.array(jlist(image_data, "images")))
+    }
+    @session_record(at, "session_first_request", saved)
+}
+
+fn Hub mut @setup_finish(at int, reason str = "") Time -> () {
+    @setup_event(at, @sessions[at].setup_stage, status: if reason == "" { "ready" } else { "failed" }, reason: reason)
 }
 
 /// The most pictures one message carries.
@@ -2174,6 +2346,12 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
         return
     }
     if text.byte_len() == 0 && items.len() == 0 { return }
+    @remember_first_request(at, text, items)
+    if @sessions[at].setup_blocked {
+        @tell_error(0, trace, @sessions[at].engine.step_number(), "", "Инициализация сессии завершилась ошибкой.")
+        return
+    }
+
     if @migration_pending(trace) {
         @tell_error(0, trace, @sessions[at].engine.step_number(), "", "Дождитесь завершения переноса на другой демон.")
         return
@@ -2199,7 +2377,7 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
     ro pending = @sessions[at]
     if @work_allowed(at, "tree") && pending.rt.use_tree && pending.rt.source_branch.byte_len() > 0 && pending.rt.wip_tree.byte_len() == 0 && (!pending.rt.task_open || pending.rt.task_id == "draft") {
         ro problem = workspace_problem(pending.project_id, pending.folder, pending.rt.source_branch, pending.rt.use_tree)
-        if problem.byte_len() > 0 { @tell_error(0, trace, pending.engine.step_number(), "", problem); return }
+        if problem.byte_len() > 0 { @setup_event(at, "worktree", status: "failed", reason: problem); @tell_error(0, trace, pending.engine.step_number(), "", problem); return }
     }
     ro line = @route_on_message(at, text)
     // task 192.8: the tree of the session is made in the background; the message waits for it (it is not lost) and the hub answers the pages meanwhile
@@ -2210,6 +2388,7 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
         return
     }
     if @work_allowed(at, "execute") && !@workspace_agent_ready(at) {
+        @setup_event(at, "worktree", status: "failed", reason: "Выбранная отдельная папка не готова.")
         @tell_error(0, trace, @sessions[at].engine.step_number(), "", "Выбранная отдельная папка не готова: сообщение не отправлено агенту. После ошибки снова сохраните выбор папки и явно повторите сообщение из исходящих.")
         return
     }
@@ -2228,6 +2407,7 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
     }
     ro reason = if staged.is_some() { "" } else { @ensure_client(at) }
     if reason.byte_len() > 0 {
+        @setup_event(at, "agent", status: "failed", reason: "Не удалось запустить агентский процесс.")
         @route_broadcast(at, true)
         @tell_error(0, trace, @sessions[at].engine.step_number(), "", "the agent cannot be started: ${reason}")
         return
@@ -3622,6 +3802,15 @@ export fn Hub mut @handle(conn int, text str) Proc Detach Time -> () {
     if kind == "model_probe" { @start_model_probe(conn, trace, input); return }
     if kind == "session_history_get" { @send_history(conn, trace, input); return }
     ro active_at = @find(trace)
+    if active_at >= 0 && @sessions[active_at].setup_waiting {
+        if kind == "user_message" {
+            @remember_first_request(active_at, jtext(input, "text"), jlist(input, "images"))
+            @setup_messages.push(RestoreCommand { conn, trace, text })
+        } else if kind != "session_created" {
+            @tell_error(conn, trace, 1, "", "Дождитесь завершения подготовки рабочей папки.")
+        }
+        return
+    }
     if kind == "user_message" || kind == "session_source" || kind == "session_agent" || kind == "session_setting" || kind == "session_route" {
         for pending in @handoffs {
             if pending.trace == trace && active_at >= 0 {
@@ -3828,6 +4017,7 @@ fn Hub mut @watch_agent(at int) Time -> () {
         s.clients[0].close()
         s.clients = []AcpClient.new()
         @sessions[at] = s
+        @setup_finish(at, reason: "Агент требует вход.")
         @tell_error(0, s.id, s.engine.step_number(), if s.engine.open_ids().len() > 0 { s.turn } else { "" }, "агент ${s.agent} требует вход: ${methods}. Войдите в CLI на машине и повторите ход; сессия жива")
         return
     }
@@ -3839,6 +4029,7 @@ fn Hub mut @watch_agent(at int) Time -> () {
         s.clients = []AcpClient.new()
         @say_log("the agent of ${s.id} did not start in ${@settings.agent_start_ms / 1000} s (phase ${phase}): ${tail}")
         @sessions[at] = s
+        @setup_finish(at, reason: "Агент не ответил за отведённое время.")
         @tell_error(0, s.id, s.engine.step_number(), "", "агент ${s.agent} не ответил за ${@settings.agent_start_ms / 1000} с (фаза ${phase}); сессия жива, следующее сообщение запустит агента заново")
         return
     }
@@ -3883,6 +4074,13 @@ fn Hub mut @watch_agent(at int) Time -> () {
     }
     @sessions[at] = s
     if model_arrived { @drain(at) }
+    if s.setup_stage == "agent" {
+        if phase == "ready" && s.announced {
+            @setup_finish(at)
+        } else if phase == "failed" {
+            @setup_finish(at, reason: if auth_signal(s.clients[0].last_error()) || s.clients[0].auth_methods() != "" { "Агент требует вход." } else { "Агент отклонил запуск сессии." })
+        }
+    }
 }
 
 // Bound how long a foreground handshake can postpone background work.
@@ -3901,6 +4099,7 @@ fn Hub @prioritize_agent_start() Time -> bool {
 /// The work of a moment: the agents are asked for what they have, the engines take it. Returns the number of steps made.
 export fn Hub mut @pump(agent_budget_ms int = 0) Proc Detach Time -> int {
     ro pumped_at = now_millis()
+    @poll_workspace_setup()
     @mcp_poll()
     @poll_context_handoffs()
     @poll_model_probes()

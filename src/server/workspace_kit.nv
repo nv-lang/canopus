@@ -24,7 +24,9 @@ export fn scenario_workspace(settings ServerSettings) Proc Detach Time Net Fs Os
     rig.attach(1)
     rig.page(1, "session_created", "s-badsrc", "{\"name\":\"Bad source\",\"agent\":\"opencode\",\"project_id\":\"${id}\",\"source_branch\":\"refs/heads/missing\"}")
     rig.run(50)
-    c.expect(rig.hub.find("s-badsrc") < 0, "a missing source is refused before session creation")
+    ro bad = rig.hub.find("s-badsrc")
+    c.expect(bad >= 0, "a bad source leaves a visible session")
+    if bad >= 0 { c.expect(rig.hub.sessions[bad].setup_blocked, "a missing source blocks agent launch") }
     rig.page(1, "session_created", "s-empty", "{\"name\":\"No project\",\"agent\":\"opencode\",\"worktree\":true,\"workspace_explicit\":true}")
     rig.page(1, "session_workspace", "s-empty", "{\"worktree\":true,\"source_branch\":\"refs/heads/chosen\"}")
     rig.page(1, "session_worktree", "s-empty", "{\"on\":true}")

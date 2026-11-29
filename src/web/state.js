@@ -24,7 +24,7 @@ import { t } from './strings.js';
 import { safeError } from './delivery.js';
 
 export const KINDS = Object.freeze([
-  'session_created', 'user_message', 'agent_actual', 'agent_chunk', 'agent_done', 'agent_refused', 'next_suggestion',
+  'session_created', 'session_setup', 'session_first_request', 'session_workspace_prepared', 'user_message', 'agent_actual', 'agent_chunk', 'agent_done', 'agent_refused', 'next_suggestion',
   'permission_request', 'permission_decision', 'cancel', 'error', 'turn_resume', 'turn_interrupt_queued', 'provider_recovery',
   // задача 094: рабочие события хода (соответствуют ACP session/update)
   'usage_update', 'tool_call', 'tool_call_update', 'output_file', 'file_diff',
@@ -290,6 +290,25 @@ function apply(session, event) {
       if (message.status !== 'streaming' || message.chunks.length > 0) return session;
       return { ...session, messages: putMessage(session.messages, index, { ...message, actual }) };
     }
+    case 'session_setup': {
+      const stage = str(input.stage);
+      if (!['directory', 'daemon', 'worktree', 'agent'].includes(stage)) return session;
+      const setup = session.setup || { stages: [] };
+      const detail = { stage, reason: str(input.reason) };
+      const stages = setup.stages.some(entry => entry.stage === stage)
+        ? setup.stages.map(entry => entry.stage === stage ? { ...entry, reason: detail.reason || entry.reason } : entry)
+        : [...setup.stages, detail];
+      return { ...session, setup: {
+        stages, status: str(input.status), daemon: str(input.daemon, setup.daemon),
+        path: str(input.path, setup.path), branch: str(input.branch, setup.branch),
+        commit: str(input.commit, setup.commit),
+        duration: Number.isFinite(input.duration) ? input.duration : null,
+      } };
+    }
+    case 'session_first_request':
+      return { ...session, firstRequest: { text: str(input.text), attachments: input.attachments, images: Array.isArray(input.images) ? input.images : [] } };
+    case 'session_workspace_prepared':
+      return { ...session, workspaceCwd: str(input.path), workspaceBase: str(input.base) };
     case 'session_placed': {
       // владелец перетащил сессию (задача 192): место в списке; project_id и project — если её перенесли в другой проект ('' — без проекта)
       const out = Number.isFinite(input.rank) ? { ...session, rank: input.rank } : { ...session };
