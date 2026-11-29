@@ -245,6 +245,7 @@ class MigrationTests(unittest.TestCase):
         (self.root/'README.md').write_text('[source]('+before+')\n')
         migration.apply(migration.plan(self.projects),self.base/'backup')
         self.assertIn(after,(self.root/'README.md').read_text())
+        self.assertIn('002-пример', (self.base/'backup/manifest.json').read_text(encoding='utf-8'))
 
     def test_application_adapter_reads_migrated_input_and_preserves_execution_hold(self):
         node=shutil.which('node')

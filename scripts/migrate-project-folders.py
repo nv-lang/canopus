@@ -246,7 +246,7 @@ def _apply_locked(result, backup):
         saved.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(f['source'], saved)
         if digest(saved.read_bytes()) != f['sha256']: raise ValueError('Backup verification failed')
-    (backup / 'manifest.json').write_text(json.dumps(public_plan(result), ensure_ascii=False, indent=2)+'\n')
+    (backup / 'manifest.json').write_text(json.dumps(public_plan(result), ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
     for f in result['files']:
         if digest(Path(f['source']).read_bytes()) != f['sha256']: raise ValueError('Source changed during backup')
     for a,b in result['moves']:
@@ -317,7 +317,7 @@ def main():
         previous=json.loads(report.read_text(encoding='utf-8-sig'))
         if not isinstance(previous,dict) or previous.get('migration') != 331 or previous.get('roots') != result['roots']:
             raise ValueError('Report destination contains unrelated data')
-    report.write_text(json.dumps(public_plan(result), ensure_ascii=False, indent=2)+'\n')
+    report.write_text(json.dumps(public_plan(result), ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
     os.chmod(report,0o600)
     if a.apply: apply(result,a.backup)
     print(json.dumps({'moves':len(result['moves']), 'files':len(result['files']), 'applied':a.apply}))
