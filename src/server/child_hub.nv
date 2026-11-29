@@ -575,6 +575,7 @@ fn Hub mut @cs_merged(cat int) Proc Detach Time -> () {
 /// true - the merge is done or the resolving has started, false - it did not start (the owner was told why).
 fn Hub mut @cs_merge(cat int) Proc Detach Time -> bool {
     ro s = @sessions[cat]
+    if !@task_check_gate(cat) { return false }
     if !tk_same_repo(s.rt.ptree, s.rt.worktree) { @cs_fail(cat, "репозитории дерева эпика и дочерней задачи различаются"); return false }
     match @route_bound_main(s) {
         Ok(dir) => ()

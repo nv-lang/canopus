@@ -4,7 +4,8 @@
 module canopus.server
 
 /// The closed list of the codes of the waiting reasons.
-export fn waiting_codes() -> []str => ["question", "permission", "busy", "silent", "provider_transport_lost", "provider_content_filtered"]
+export fn waiting_codes() -> []str => ["question", "permission", "busy", "silent", "provider_transport_lost", "provider_content_filtered",
+    "task_check_manual", "task_check_budget", "task_check_failures", "task_check_unconfirmed"]
 
 /// The code of the reason a session waits, "" - it does not wait. An open question of the agent and an open request
 /// for permission are stronger than a running turn; a running turn with no events of the agent for the term of
@@ -24,6 +25,10 @@ export fn waiting_text(code str, since str) -> str {
     if code == "busy" { return "занята другим ходом" }
     if code == "provider_transport_lost" { return "сбой транспорта провайдера" }
     if code == "provider_content_filtered" { return "Пауза: провайдер отклонил запрос по политике контента." }
+    if code == "task_check_manual" { return "Пауза владельца" }
+    if code == "task_check_budget" { return "Пауза: исчерпан бюджет автопилота" }
+    if code == "task_check_failures" { return "Пауза: три неуспеха критерия." }
+    if code == "task_check_unconfirmed" { return "Пауза: исход последнего автопродолжения не подтверждён." }
     if code == "silent" { return "провайдер молчит с ${since}" }
     ""
 }

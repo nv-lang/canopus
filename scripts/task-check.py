@@ -331,6 +331,21 @@ def local_image():
     return call((*DOCKER, "image", "inspect", "--format", "{{.Id}}", IMAGE)).decode().strip()
 
 
+def criterion_version(definition, checks, image):
+    return hashlib.sha256(repr((definition, checks, image)).encode()).hexdigest()
+
+
+def receipt_current(card, tree, version, snapshot):
+    original = card_bytes(card)
+    registry_data = REGISTRY.read_bytes()
+    registry = load_registry(registry_data)
+    checks = parse(original.decode("utf-8"), registry)
+    definition = policy_snapshot(registry, registry_data)
+    return bool(checks and criterion_version(definition, checks, local_image()) == version
+                and fingerprint(tree) == snapshot and card_bytes(card) == original
+                and REGISTRY.read_bytes() == registry_data)
+
+
 def evaluate(card, tree, sandbox=isolated, image_of=local_image, stopped_version=""):
     result = {"status": "error", "criterion": "", "tree": "", "reason": "", "checks": []}
     try:
@@ -355,7 +370,7 @@ def evaluate(card, tree, sandbox=isolated, image_of=local_image, stopped_version
                 raise Refused("Изоляция недоступна: требуется локальный образ проверки Docker.") from None
             result["image"] = image
             result["registry_version"] = registry["version"]
-            result["criterion"] = hashlib.sha256(repr((definition, checks, image)).encode()).hexdigest()
+            result["criterion"] = criterion_version(definition, checks, image)
             if result["criterion"] == stopped_version:
                 return dict(result, status="paused", reason="Пауза: три неуспеха; требуется явное возобновление.")
             deadline = time.monotonic() + 30
@@ -399,6 +414,11 @@ def evaluate(card, tree, sandbox=isolated, image_of=local_image, stopped_version
 if __name__ == "__main__":
     if sys.argv[1:] == ["--policy-paths"]:
         print("\n".join(load_registry(REGISTRY.read_bytes())["assets"]))
+    elif len(sys.argv) == 6 and sys.argv[1] == "--verify-receipt":
+        try:
+            sys.exit(0 if receipt_current(*sys.argv[2:]) else 1)
+        except (Refused, OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            sys.exit(1)
     else:
         stopped_version = sys.argv[3] if len(sys.argv) > 3 else ""
         print(json.dumps(evaluate(sys.argv[1], sys.argv[2], stopped_version=stopped_version), ensure_ascii=True))

@@ -501,12 +501,13 @@ fn Hub mut @task_continue_record(at int, turn str, count int, reason str) Proc D
 // preparation, owner pauses and a declared obstruction never authorize another turn.
 fn Hub mut @task_continue(at int) Proc Detach Time -> () {
     ro s = @sessions[at]
-    if s.turn.byte_len() == 0 || s.rt.continue_turn == s.turn || !@work_allowed(at, "execute") { return }
+    if s.turn == "" || s.dispatch.provider_failure != "" || !@work_allowed(at, "execute") { return }
     if s.rt.kicks.len() > 0 || s.rt.queued_c || s.rt.waits_sib.byte_len() > 0 { return }
     if @task_continue_wake(s.id) || @interrupt_pending(s.id) { return }
     ro waiting = @task_continue_waiting(at)
     ro succeeded = route_turn_succeeded(s.machine_tail)
     if succeeded && @task_check_step(at, waiting, false) { return }
+    if s.rt.continue_turn == s.turn { return }
     ro action = task_continue_action(s.rt, succeeded, waiting != "", s.rt.continue_count)
     if action == "wait" { return }
     // Persist before enqueue: replay must not duplicate a reminder after restart.

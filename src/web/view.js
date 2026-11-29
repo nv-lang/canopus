@@ -1776,7 +1776,7 @@ export function createView(doc, refs, deps) {
       cards.push(h(doc, 'section', { class: 'route-card', 'data-card': 'criterion' },
         h(doc, 'strong', { class: 'route-card-title', text: t('route.criterion_title') }),
         criterion.reason ? h(doc, 'span', { class: 'route-card-text', text: criterion.reason }) : false,
-        h(doc, 'div', { class: 'route-actions' },
+        criterion.passed && !criterion.stopped ? false : h(doc, 'div', { class: 'route-actions' },
           criterion.stopped
             ? (isBusy(session.state) ? false : button(t('route.criterion_resume'), '', () => handlers.onRouteRun(session.id)))
             : button(t('route.criterion_pause'), '', () => handlers.onRouteStop(session.id)))));

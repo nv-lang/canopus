@@ -3647,6 +3647,12 @@ export fn Hub mut @handle(conn int, text str) Proc Detach Time -> () {
     } else if kind == "user_message" {
         @page_message(conn, trace, jtext(o, "id"), input)
     } else if kind == "cancel" {
+        if active_at >= 0 {
+            ro s = @sessions[active_at]
+            if s.rt.task_open && !s.rt.task_closed && task_check_declared(s.rt, task_check_card(s.rt)) {
+                @task_check_control(active_at, "pause")
+            }
+        }
         @cancel(trace)
     } else if kind == "permission_decision" {
         @decide(trace, jtext(input, "request"), jtext(input, "decision"))

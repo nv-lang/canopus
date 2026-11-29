@@ -168,13 +168,18 @@ fn Hub @route_state_text(at int) -> str {
     mut required = []bool.new()
     for step in doc.steps { required.push(step.required) }
     ro base = route_view_text(s.rt, @route_titles(doc), progress, suggest, now_millis(), s.rt.extra, required: required)
-    if s.rt.tstate != "active" || s.rt.check.status == "absent" || !task_check_declared(s.rt, task_check_card(s.rt)) { return @ct_view(at, base) }
+    if s.rt.task_closed || s.rt.check.status == "absent" || !task_check_declared(s.rt, task_check_card(s.rt)) { return @ct_view(at, base) }
     mut view = jobject(base) ?? JsonObject.new()
     mut criterion = JsonObject.new()
-    ro reason = if s.rt.check.paused { "Пауза владельца" }
-        else if s.rt.continue_reason != "" { s.rt.continue_reason } else { s.rt.check.reason }
+    ro waiting = @task_continue_waiting(at)
+    ro reason = if s.rt.check.paused { waiting_text("task_check_manual", "") }
+        else if s.dispatch.provider_pause != "" { s.dispatch.provider_pause }
+        else if s.rt.continue_reason != "" { s.rt.continue_reason }
+        else if waiting != "" { waiting }
+        else { s.rt.check.reason }
     js(criterion, "reason", reason)
-    jput(criterion, "stopped", JsonValue.bool(s.rt.check.paused || s.rt.continue_reason != ""))
+    jput(criterion, "stopped", JsonValue.bool(s.rt.check.paused || s.dispatch.provider_pause != "" || s.rt.continue_reason != "" || waiting != ""))
+    jput(criterion, "passed", JsonValue.bool(s.rt.tstate == "ready" && s.rt.check.turn == s.turn && s.rt.check.status == "passed"))
     jput(view, "criterion", JsonValue.object(criterion))
     @ct_view(at, JsonValue.object(view).to_str())
 }
@@ -247,6 +252,7 @@ fn Hub mut @route_task_close(trace str) Proc Detach Time -> () {
     if at < 0 { return }
     ro s = @sessions[at]
     if !s.rt.task_open || s.rt.task_closed { return }
+    if !@task_check_gate(at) { return }
     @rt_state(at, "done", "закрыта владельцем из UI")
     @route_broadcast(at, false)
 }
@@ -716,7 +722,8 @@ fn Hub mut @route_run(trace str, source Option[JsonObject]) Proc Detach Time -> 
     if s.dispatch.provider_attempts > 0 || s.dispatch.provider_pause != "" {
         @provider_record(at, "reset", "", "", 0, "")
     }
-    if task_check_declared(s.rt, task_check_card(s.rt)) { @task_check_control(at, "resume") }
+    ro criterion = task_check_declared(s.rt, task_check_card(s.rt))
+    if criterion { @task_check_control(at, "resume") }
     // all steps done before: a new pass
     mut all_done = true
     mut i = 0
@@ -725,6 +732,7 @@ fn Hub mut @route_run(trace str, source Option[JsonObject]) Proc Detach Time -> 
         if st == "pending" || st == "running" { all_done = false }
         i += 1
     }
+    if all_done && criterion { return }
     if all_done {
         mut j = 0
         while j < doc.steps.len() {
@@ -768,9 +776,9 @@ fn Hub mut @route_stop_signal(trace str) Proc Detach Time -> () {
         ro s = @sessions[at]
         if task_check_declared(s.rt, task_check_card(s.rt)) {
             @task_check_control(at, "pause")
-            @rt_note(at, "Пауза владельца")
+            @rt_note(at, waiting_text("task_check_manual", ""))
         }
-        @task_continue_record(at, s.turn, s.rt.continue_count, "Пауза владельца")
+        @task_continue_record(at, s.turn, s.rt.continue_count, waiting_text("task_check_manual", ""))
         @route_stop(at)
     }
 }
@@ -984,6 +992,17 @@ fn Hub mut @route_run_finished(at int) Proc Detach Time -> () {
         return
     }
     ro requires_check = s.rt.check.status != "absent" && task_check_declared(s.rt, task_check_card(s.rt))
+    if requires_check {
+        ro doc = @route_doc(s.rt.route)
+        mut i = 0
+        while i < doc.steps.len() {
+            if doc.steps[i].required && s.rt.step_state(i + 1) != "done" {
+                @task_check_stop(at, "${s.rt.check.reason} Требуется обязательный шаг «${doc.steps[i].title}».")
+                return
+            }
+            i += 1
+        }
+    }
     if requires_check && (s.rt.check.turn != s.turn || s.rt.check.status != "passed") {
         ro reason = if s.rt.check.reason == "" { "Закрытие ожидает успешную проверку критерия." } else { s.rt.check.reason }
         @rt_note(at, reason)
@@ -994,7 +1013,7 @@ fn Hub mut @route_run_finished(at int) Proc Detach Time -> () {
         mut me = @sessions[at]
         me.rt.unmerged = tk_unmerged(me.rt.worktree)
         @sessions[at] = me
-        @rt_state(at, "ready", "")
+        @rt_state(at, "ready", if requires_check { s.rt.check.reason } else { "" })
     } else if requires_check {
         @rt_note(at, "Закрытие ожидает рабочее дерево.")
     } else {
@@ -1043,7 +1062,7 @@ fn Hub mut @route_tick(at int) Proc Detach Time -> () {
     if s.rt.awaiting {
         if !@takes_message_at(at) { return }
         ro succeeded = route_turn_succeeded(s.machine_tail)
-        if succeeded && @task_check_step(at, @task_continue_waiting(at), true) { return }
+        if succeeded && s.rt.running && s.rt.job == "step" && @task_check_step(at, @task_continue_waiting(at), true) { return }
         s.rt.awaiting = false
         @sessions[at] = s
         if succeeded {
@@ -1774,6 +1793,7 @@ fn Hub mut @route_merge(trace str) Proc Detach Time -> () {
         ro merged = @cs_merge(at)
         return
     }
+    if !@task_check_gate(at) { return }
     // task 192.5: an epic goes to main at any moment; the children not merged yet are only named in the card ("не слиты: ..., останутся отдельно"), they never hold it
     // what the agent changed and did not commit goes into one commit (nothing changed - nothing to commit)
     ro auto = tk_autocommit(s.rt.worktree, s.rt.number, task_slug_of(s.rt.task_id))

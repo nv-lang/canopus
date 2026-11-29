@@ -13,6 +13,7 @@ const CHECK_FAILURE_LIMIT = 3
 type TaskCheckState {
     turn str,
     version str,
+    snapshot str,
     failures int,
     status str,
     reason str,
@@ -21,7 +22,7 @@ type TaskCheckState {
     seen JsonObject
 }
 
-fn task_check_new() -> TaskCheckState => { turn: "", version: "", failures: 0, status: "", reason: "", paused: false, generation: 0, seen: JsonObject.new() }
+fn task_check_new() -> TaskCheckState => { turn: "", version: "", snapshot: "", failures: 0, status: "", reason: "", paused: false, generation: 0, seen: JsonObject.new() }
 
 fn TaskCheckState mut @result(event JsonObject) -> () {
     ro turn = jtext(event, "turn")
@@ -33,13 +34,14 @@ fn TaskCheckState mut @result(event JsonObject) -> () {
         @version = version
         @failures = 0
     }
+    @snapshot = jtext(event, "tree")
     @turn = turn
     @reason = jtext(event, "reason")
     if @status == "failed" { @failures += 1 }
 }
 
 fn TaskCheckState @stop(waiting str, obstruction str) -> str {
-    if @paused { return "Пауза владельца" }
+    if @paused { return waiting_text("task_check_manual", "") }
     if waiting != "" { return waiting }
     if obstruction != "" { return obstruction }
     if @status == "failed" && @failures < CHECK_FAILURE_LIMIT { return "" }
@@ -94,6 +96,40 @@ fn task_check_declared(rt RouteSession, card str) -> bool {
     !readable || criterion_candidate(read_file(card) ?? "")
 }
 
+fn task_check_script() -> str {
+    // D454: resolve the installation-owned policy, outside the task tree.
+    ro installed = with Os = real_os() { with Fs = real_fs() { install_paths() } }
+    "${installed.root}/scripts/task-check.py"
+}
+
+// The owner's existing close and publish actions still own the final decision.
+fn Hub mut @task_check_gate(at int) Proc Detach Time -> bool {
+    ro s = @sessions[at]
+    if !task_check_declared(s.rt, task_check_card(s.rt)) || (s.rt.check.turn == s.turn && s.rt.check.status == "absent") { return true }
+    ro problem = @execution_problem(at)
+    ro waiting = @task_continue_waiting(at)
+    ro reason = if problem != "" { problem } else if waiting != "" { waiting }
+        else if s.rt.check.paused { waiting_text("task_check_manual", "") }
+        else if !@takes_message_at(at) || s.rt.tstate != "ready" || s.rt.check.turn != s.turn || s.rt.check.status != "passed" {
+            "Закрытие ожидает успешную проверку критерия и обязательные шаги маршрута."
+        } else { "" }
+    if reason == "" {
+        mut command = Command.new("python3")
+        for arg in ["-I", task_check_script(), "--verify-receipt", task_check_card(s.rt), s.rt.worktree, s.rt.check.version, s.rt.check.snapshot] {
+            command.arg(arg)
+        }
+        ro verified = command_run_timed(command, 5000)
+        if verified.finished && verified.code == 0 { return true }
+        ro stale = "Проверенный снимок больше не подтверждён. Повторите проверку критерия."
+        @rt_state(at, "active", "")
+        @task_check_stop(at, stale)
+        @tell_error(0, s.id, s.engine.step_number(), s.turn, stale)
+        return false
+    }
+    @tell_error(0, s.id, s.engine.step_number(), s.turn, reason)
+    false
+}
+
 fn Hub mut @task_check_control(at int, action str) Proc Detach Time -> () {
     mut record = JsonObject.new()
     js(record, "action", action)
@@ -134,7 +170,7 @@ fn Hub mut @task_check_collect() Proc Detach Time -> () {
     ro next = if status != "stale" && version != "" && version != s.rt.check.version { 0 } else { s.rt.check.failures }
     ji(report, "failures", next + (if status == "failed" { 1 } else { 0 }))
     if status == "failed" && next + 1 >= CHECK_FAILURE_LIMIT {
-        js(report, "reason", "Пауза: три неуспеха критерия. ${jtext(report, "reason")}")
+        js(report, "reason", "${waiting_text("task_check_failures", "")} ${jtext(report, "reason")}")
     }
     if status == "absent" {
         // An example inside a Markdown fence is not a declared check.
@@ -148,51 +184,76 @@ fn Hub mut @task_check_collect() Proc Detach Time -> () {
     @route_broadcast(at, false)
 }
 
-// Returns true when the ordinary route/continuation must wait. The check
-// itself never closes a task, including fast routes with no result worktree.
+// Persist terminal reasons and dispatch claims before allowing any further route work.
+fn Hub mut @task_check_stop(at int, reason str) Proc Detach Time -> () {
+    ro s = @sessions[at]
+    @task_continue_record(at, s.turn, s.rt.continue_count, reason)
+    @rt_note(at, reason)
+    @route_stop(at)
+    @route_broadcast(at, false)
+}
+
+fn Hub mut @task_check_retry(at int) Proc Detach Time -> () {
+    ro s = @sessions[at]
+    ro limit = @settings.task_check_continue_attempts
+    if s.rt.continue_count >= limit {
+        @task_check_stop(at, "${waiting_text("task_check_budget", "")} (${s.rt.continue_count}/${limit}).")
+        return
+    }
+    // A crash after this claim leaves an uncertain dispatch. The same turn cannot claim again.
+    @task_continue_record(at, s.turn, s.rt.continue_count + 1, "")
+    ro prelude = @route_message_prelude(at)
+    ro reason = s.rt.check.reason
+    @hint_add(at, "критерий закрытия", reason)
+    ro refused = @route_agent_turn(at, "Автопилот: продолжение задачи ${s.rt.number}",
+        "${prelude}\n\n${reason} Продолжи задачу в своём дереве. Соблюдай исходные разрешения и ворота процесса. Если нужно решение владельца или работа заблокирована, укажи причину через step_note.")
+    if refused != "" { @task_check_stop(at, "Автопродолжение не отправлено: ${refused}") }
+    @route_broadcast(at, false)
+}
+
+// The completed turn owns its receipt. A red check owns the next turn;
+// a green check releases the route to its existing completion gates.
 fn Hub mut @task_check_step(at int, waiting str, route_progress bool) Proc Detach Time -> bool {
     ro s = @sessions[at]
-    if !s.rt.task_open || s.rt.task_closed || s.rt.tstate != "active" || s.turn == "" { return false }
+    if !s.rt.task_open || s.rt.task_closed || s.turn == "" { return false }
+    if s.rt.tstate != "active" && s.rt.tstate != "ready" { return false }
+    if s.rt.tstate == "ready" && s.rt.check.turn == s.turn && s.rt.check.status == "passed" { return true }
     if s.rt.check.turn == s.turn && s.rt.check.status == "absent" { return false }
     ro card = task_check_card(s.rt)
     if !task_check_declared(s.rt, card) && s.rt.check.turn != s.turn { return false }
     if s.rt.check.paused || s.rt.continue_reason != "" {
-        if route_progress { @route_stop(at) }
+        @route_stop(at)
+        @route_broadcast(at, false)
         return true
     }
-    if s.rt.continue_turn == s.turn { return true }
     if waiting != "" {
-        @task_continue_record(at, s.turn, s.rt.continue_count, waiting)
-        @rt_note(at, waiting)
-        if route_progress { @route_stop(at) }
+        @task_check_stop(at, waiting)
+        return true
+    }
+    if s.rt.continue_turn == s.turn {
+        @task_check_stop(at, waiting_text("task_check_unconfirmed", ""))
         return true
     }
     if s.rt.check.turn == s.turn {
         ro problem = @execution_problem(at)
-        ro reason = s.rt.check.stop("", problem)
-        if route_progress && problem == "" && (s.rt.check.status == "passed" || reason == "") { return false }
-        if reason != "" {
-            @task_continue_record(at, s.turn, s.rt.continue_count, reason)
-            @rt_note(at, reason)
-            if route_progress { @route_stop(at) }
+        if s.rt.check.status == "passed" && problem == "" {
+            if route_progress { return false }
+            @route_run_finished(at)
         } else {
-            @task_continue_record(at, s.turn, s.rt.continue_count + 1, "")
-            @rt_note(at, s.rt.check.reason)
-            @ct_kick(at, s.rt.focus, "${s.rt.check.reason} Продолжи задачу ${s.rt.number} в своём дереве. Соблюдай исходные разрешения и ворота процесса.")
+            ro reason = s.rt.check.stop("", problem)
+            if reason == "" { @task_check_retry(at) } else { @task_check_stop(at, reason) }
         }
         return true
     }
     if @check_pending { return true }
     ro execution = @execution_problem(at)
     if execution != "" {
-        @task_continue_record(at, s.turn, s.rt.continue_count, execution)
-        @rt_note(at, execution)
-        if route_progress { @route_stop(at) }
+        @task_check_stop(at, execution)
         return true
     }
-    // D454: installation-owned script. Never resolve executable policy in the task tree.
-    ro installed = with Os = real_os() { with Fs = real_fs() { install_paths() } }
-    ro script = "${installed.root}/scripts/task-check.py"
+    if s.rt.tstate == "ready" { @rt_state(at, "active", "") }
+    @route_broadcast(at, false)
+    ro script = task_check_script()
     ro request = TaskCheckRequest { session: s.id, task: s.rt.task_id, turn: s.turn, card, tree: s.rt.worktree,
         generation: s.rt.check.generation,
         stopped_version: if s.rt.check.failures >= CHECK_FAILURE_LIMIT { s.rt.check.version } else { "" } }

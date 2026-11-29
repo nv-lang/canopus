@@ -271,7 +271,7 @@ export function parseRouteState(input) {
   const resultRepo = str(src.result_repo);
   const resultLabel = str(src.result_label);
   const criterion = isObject(src.criterion)
-    ? { criterion: { reason: str(src.criterion.reason), stopped: src.criterion.stopped === true } }
+    ? { criterion: { reason: str(src.criterion.reason), stopped: src.criterion.stopped === true, passed: src.criterion.passed === true } }
     : {};
   if (!routeInfo(route).hasSteps) return { ...criterion, route, stepless: true, steps: [], running: false, useTree, sourceBranch, resultRepo, resultLabel, task: parseTask(src.task), where: parseWhere(src.where), canopus: parseCanopusTask(src), kids: parseKids(src), hints: parseHints(src), context: parseContext(src) };
   const steps = (Array.isArray(src.steps) ? src.steps : []).filter(isObject).map((s, i) => ({

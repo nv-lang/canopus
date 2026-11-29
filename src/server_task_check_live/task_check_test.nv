@@ -4,13 +4,13 @@ module canopus.server_task_check_live
 import std.fs.{Path}
 import std.text
 import std.os.{env}
-import canopus.server.{scenario_task_check_state, scenario_task_check_green, scenario_task_check_restart, scenario_task_check_continuations}
+import canopus.server.{scenario_task_check_state, scenario_task_check_green, scenario_task_check_restart, scenario_task_check_continuations, scenario_task_check_route_retry, scenario_task_check_budget}
 
 test "335: replayed criterion receipts count once, pause survives, changes and explicit resume reset the count" {
     scenario_task_check_state()
 }
 
-test "335 live: owner wait and manual pause inhibit the runner, green keeps the task open" {
+test "335 live: owner wait and manual pause inhibit the runner, green goes to the owner gate" {
     if (env("CANOPUS_TEST_TASK_CHECK_LIVE") ?? "") != "1" { return }
     scenario_task_check_green()
 }
@@ -23,4 +23,14 @@ test "335 live: replay between attempts preserves the count and no failure dispa
 test "335 live: queued wake and provider recovery each own the turn they continue" {
     if (env("CANOPUS_TEST_TASK_CHECK_LIVE") ?? "") != "1" { return }
     scenario_task_check_continuations()
+}
+
+test "335 live: a failed criterion retries the current route step before advancing" {
+    if (env("CANOPUS_TEST_TASK_CHECK_LIVE") ?? "") != "1" { return }
+    scenario_task_check_route_retry()
+}
+
+test "335 live: a spent budget reports the reason without opening a service turn" {
+    if (env("CANOPUS_TEST_TASK_CHECK_LIVE") ?? "") != "1" { return }
+    scenario_task_check_budget()
 }

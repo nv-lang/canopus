@@ -61,9 +61,10 @@ fn install_check_fixture() Proc -> () {
     }
 }
 
-fn check_fixture(mut rig Rig, trace str, expected int) Proc Detach Time -> () {
+fn check_fixture(mut rig Rig, trace str, expected int, route str = "interactive") Proc Detach Time -> () {
     rk_project_page(rig, 1, trace, "{\"name\":\"Проверка критерия\",\"agent\":\"opencode\"}")
-    ro made = rig.hub.route_make_task(trace, "interactive", "Проверка критерия", true)
+    rig.page(1, "session_route", trace, "{\"route\":\"${route}\"}")
+    ro made = rig.hub.route_make_task(trace, route, "Проверка критерия", true)
     assert(made.ok && made.worktree != "")
     mut open = JsonObject.new()
     js(open, "id", made.id)
@@ -99,6 +100,7 @@ export fn scenario_task_check_green() Proc Detach Time Net Fs Os -> () {
     rig.hub.ctl_letter(trace, "Исполнитель", "owner", "Нужно решение", false, "q335", "")
     rig.page(1, "user_message", trace, "{\"text\":\"Проверь критерий\"}")
     assert(rig.until("Ожидается ответ на открытый вопрос.", 15000))
+    assert(rig.hub.takes_message(trace) || rig.until(KIT_DONE, 15000))
     assert(check_receipts(settings, trace, "check_passed") == 0)
     rig.hub.ctl_letter("owner", "Владелец", trace, "Ответ", false, "", "q335")
     rig.page(1, "route_stop", trace, "{}")
@@ -111,11 +113,21 @@ export fn scenario_task_check_green() Proc Detach Time Net Fs Os -> () {
     assert(rig.until("Машинный критерий выполнен", 15000))
     rig.run(400)
     assert(check_receipts(settings, trace, "check_passed") == 1)
-    assert(kit_with(rig.lines_for(1), "\"kind\":\"user_message\"") == 2)
-    assert(rig.hub.sessions[0].rt.task_open && !rig.hub.sessions[0].rt.task_closed)
+    assert(check_receipts(settings, trace, "user_message") == 2)
+    assert(rig.hub.sessions[0].rt.tstate == "ready" && !rig.hub.sessions[0].rt.task_closed)
+    // An edit after the result invalidates the receipt at the owner gate.
+    ro tree = rig.hub.sessions[0].rt.worktree
+    assert(write_file("${tree}/README.md", "# Изменённый снимок\n"))
+    rig.page(1, "route_task_close", trace, "{}")
+    assert(!rig.hub.sessions[0].rt.task_closed)
+    assert(rig.until("Проверенный снимок больше не подтверждён.", 5000))
+    rig.forget()
+    rig.page(1, "route_run", trace, "{}")
+    assert(rig.until("Машинный критерий выполнен", 15000))
+    rig.run(400)
+    assert(check_receipts(settings, trace, "check_passed") == 2)
     // The owner can accept from the existing task gate without another agent turn.
     rig.page(1, "route_task_close", trace, "{}")
-    rig.run(200)
     assert(rig.hub.sessions[0].rt.task_closed)
     assert(check_receipts(settings, trace, "user_message") == 2)
     rig.shut()
@@ -159,7 +171,9 @@ export fn scenario_task_check_continuations() Proc Detach Time Net Fs Os -> () {
         rig.attach(1)
         ro trace = "s-check-continuations"
         check_fixture(rig, trace, 0)
-        rig.page(1, "user_message", trace, "{\"text\":\"${input}\"}")
+        ro message = "{\"text\":\"${input}\"}"
+        rig.page_id(1, "user_message", trace, message, "delivery-335")
+        rig.page_id(1, "user_message", trace, message, "delivery-335")
         if input != "provider-query" {
             rig.hub.ctl_letter("", "Хаб", trace, "Запланированное пробуждение", true, "", "")
         }
@@ -170,4 +184,37 @@ export fn scenario_task_check_continuations() Proc Detach Time Net Fs Os -> () {
         assert(check_receipts(settings, trace, "check_failed") == 0)
         rig.shut()
     }
+}
+
+export fn scenario_task_check_route_retry() Proc Detach Time Net Fs Os -> () {
+    install_check_fixture()
+    ro settings = kit_routes_git("task-check-route-retry")
+    mut rig = rig_open(settings)
+    rig.attach(1)
+    ro trace = "s-check-route-retry"
+    check_fixture(rig, trace, 1, route: "fast")
+    rig.page(1, "route_run", trace, "{}")
+    assert(rig.until("Пауза: три неуспеха критерия.", 25000))
+    ro rt = rig.hub.sessions[0].rt
+    assert(rt.step_state(1) == "pending" && !rt.task_closed)
+    assert(rt.check.failures == 3 && rt.continue_reason != "")
+    assert(check_receipts(settings, trace, "user_message") == 3)
+    rig.shut()
+}
+
+export fn scenario_task_check_budget() Proc Detach Time Net Fs Os -> () {
+    install_check_fixture()
+    ro base = kit_routes_git("task-check-budget")
+    ro settings = ServerSettings { ...base, task_check_continue_attempts: 0 }
+    mut rig = rig_open(settings)
+    rig.attach(1)
+    ro trace = "s-check-budget"
+    check_fixture(rig, trace, 1)
+    rig.page(1, "user_message", trace, "{\"text\":\"Проверь бюджет\"}")
+    assert(rig.until("исчерпан бюджет автопилота (0/0)", 15000))
+    rig.run(300)
+    assert(check_receipts(settings, trace, "check_failed") == 1)
+    assert(check_receipts(settings, trace, "user_message") == 1)
+    assert(!rig.hub.sessions[0].rt.task_closed)
+    rig.shut()
 }

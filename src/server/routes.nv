@@ -698,6 +698,7 @@ export fn RouteSession mut @apply(name str, text str) -> () {
             @check.reason = ""
             @check.status = ""
             @continue_turn = ""
+            @continue_count = 0
             @continue_reason = ""
         }
         return

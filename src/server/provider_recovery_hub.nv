@@ -50,6 +50,8 @@ fn Hub mut @provider_recover(at int) Proc Detach Time -> () {
     ro failed_turn = s.turn
     if failure == "" || failed_turn == "" || !@takes_message_at(at) || @interrupt_pending(s.id) { return }
     if !provider_task_open(s) || !@work_allowed(at, "execute") { return }
+    // A completed turn with a criterion receipt belongs to the autopilot.
+    if s.rt.check.turn == failed_turn && s.rt.check.status != "absent" { return }
     if s.dispatch.provider_turn == failed_turn {
         if s.dispatch.provider_pause == "" {
             // An intent can outlive a hub crash. The previous dispatch now has an uncertain outcome.
