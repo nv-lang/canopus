@@ -57,7 +57,10 @@ if [ -f "$root/scripts/checks.toml" ]; then
     cp "$root/scripts/$asset" "$kit/scripts/" || exit 1
   done
   policy=$("$PYTHON" -I "$root/scripts/task-check.py" --policy-paths) || exit 1
+  # Windows Python writes CRLF even when the caller is Git Bash.
+  cr=$(printf '\r')
   while IFS= read -r asset; do
+    asset=${asset%"$cr"}
     mkdir -p "$(dirname "$kit/scripts/$asset")" || exit 1
     cp "$root/scripts/$asset" "$kit/scripts/$asset" || exit 1
   done <<EOF
