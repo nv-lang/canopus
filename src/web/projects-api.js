@@ -62,6 +62,7 @@ export function createProjectsApi(fetchFn, failText = 'Нет связи с се
       if (!response.ok) return response;
       const body = response.body || {};
       return { ok: true, path: normalizePath(body.path), branch: typeof body.branch === 'string' ? body.branch : '', dirty: body.dirty === true,
+        isRepo: body.is_repo === true,
         sources: Array.isArray(body.sources) ? body.sources.filter(source => typeof source === 'string') : [],
         worktrees: Array.isArray(body.worktrees) ? body.worktrees.filter(path => typeof path === 'string') : [],
       };

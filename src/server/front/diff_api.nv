@@ -123,6 +123,7 @@ fn resolved_workspace_diff(root str, state_dir str, session str, path str) -> Op
     ro entries = with Fs = real_fs(), Journal = file_replay_journal(root, session) { Journal.read_all() }
     mut folder = ""
     mut daemon = ""
+    mut base = ""
     for entry in entries {
         if entry.event.code != "event_accepted" { continue }
         ro kind = entry.event.value_of("name") ?? ""
@@ -130,13 +131,14 @@ fn resolved_workspace_diff(root str, state_dir str, session str, path str) -> Op
         ro input = (Json.parse(entry.event.value_of("input") ?? "") ?? JsonValue.null()).object() ?? JsonObject.new()
         daemon = diff_jtext(input, if kind == "session_created" { "daemon_id" } else { "to_daemon" })
         folder = diff_jtext(input, "workspace_cwd")
+        base = diff_jtext(input, "workspace_base")
     }
     if folder == "" || daemon == "" { return None }
     ro endpoint = match with Fs = real_fs() { daemon_endpoint(state_dir, daemon) } {
         Ok(Some(value)) => value
         _ => return Some(diff_error(503, "Демон рабочей папки недоступен."))
     }
-    match with Net = real_net() { daemon_workspace_diff(endpoint, folder, path) } {
+    match with Net = real_net() { daemon_workspace_diff(endpoint, folder, path, base: base) } {
         Err(reason) => Some(diff_error(503, reason))
         Ok(data) => Some(diff_reply_of(path, TreeDiff { ok: true, patch: diff_jtext(data, "patch"),
             truncated: (data.get("truncated") ?? JsonValue.bool(false)).bool() ?? false, err: "" }))

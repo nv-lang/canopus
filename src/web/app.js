@@ -19,7 +19,7 @@ import { uploadImages, messageInput } from './attachments.js';
 import { chooseMode, createTransport, parseAgentRegistry, loadModelMetadata } from './transport.js';
 import { createDaemonSettings, daemonRequest } from './daemon-settings.js';
 import { createProjectsApi } from './projects-api.js';
-import { hasMachineSource, missingMachineSource } from './projects.js';
+import { environmentDaemon, hasMachineSource, missingMachineSource } from './projects.js';
 import { routeSignal, normalizeRoute, parseRouteState } from './routes.js';
 import { canopusSignal } from './canopus-task.js';
 import { createLoading } from './loading.js';
@@ -780,6 +780,8 @@ const handlers = {
       if (!delivery.add(event, savedSession(trace))) { flash(t('delivery.storage')); return false; }
       reserved = { id: event.id, clientTurn: event.input.turn };
       // первое сообщение черновика: сначала создаётся сессия (проект, папка, агент), потом уходит сообщение
+      const daemonId = environmentDaemon(project, ui.daemonMachines, draft.daemonId);
+      const remote = Boolean(project && daemonId && daemonId !== 'local');
       const folderInfo = (((ui.projects || []).find((p) => p.id === draft.projectId) || { folders: [] }).folders).find((f) => f.path === draft.folder);
       const treeOk = !(folderInfo && folderInfo.repo === false); // папка не git: сессия создаётся без дерева
       const input = { name: nameFromText(text) || t('sessions.new_name_placeholder'), agent: draft.agent, route: normalizeRoute(draft.route), worktree: draft.worktree !== false && treeOk };
@@ -788,12 +790,13 @@ const handlers = {
       input.workspace_explicit = true; // new UI always states the chosen place, unlike old journal defaults
       if (draft.projectId && draft.sourceBranch) input.source_branch = draft.sourceBranch;
       if (draft.preset) input.preset = draft.preset;
-      if (draft.daemonId) input.daemon_id = draft.daemonId;
+      if (draft.daemonId || remote) input.daemon_id = daemonId;
       if (draft.projectId && draft.environmentPath) {
         input.environment_mode = 'reuse';
         input.environment_path = draft.environmentPath;
-      } else if (draft.projectId && draft.daemonId && draft.daemonId !== 'local') {
-        input.environment_mode = draft.worktree ? 'worktree' : 'checkout';
+      } else if (remote) {
+        input.worktree = draft.worktree === true && input.route !== 'planning';
+        input.environment_mode = input.worktree ? 'worktree' : 'checkout';
       }
       if (draft.approvals) input.approvals = draft.approvals;
       if (draft.projectId) {

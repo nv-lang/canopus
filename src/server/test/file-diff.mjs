@@ -1,12 +1,14 @@
 // Task 327. A temporary hub and a real worktree feed the production reducer and view.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { initialModel, reduce } from "../../web/state.js";
 import { createView } from "../../web/view.js";
@@ -21,6 +23,7 @@ const repo = join(dir, "project");
 const config = join(dir, "server.json");
 
 let front;
+let daemon;
 let exited;
 let page;
 let log = "";
@@ -141,6 +144,74 @@ try {
     await waitFor(() => events.find((event) => event.trace === projectless && event.kind === "session_created"), "projectless session");
     assert.deepEqual(await turn(projectless, "create-file"), []);
     console.log("PASS file_diff counters, turn isolation, history and live feed cards");
+
+    const checkout = join(dir, "selectel-checkout");
+    git("clone", "--branch", "main", repo, checkout);
+    const remoteGit = (...args) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
+    remoteGit("switch", "-c", "selected");
+    await writeFile(join(checkout, "one.txt"), "selected branch\n");
+    remoteGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-am", "Selected branch");
+    remoteGit("switch", "main");
+    const state = join(dir, "state");
+    await mkdir(join(state, "daemon-keys"), { recursive: true });
+    const key = join(state, "daemon-keys", "selectel.key");
+    await writeFile(key, randomBytes(32).toString("hex"), { mode: 0o600 });
+    daemon = spawn(program, ["daemon", "--id", "selectel", "--port", "0", "--key-file", key],
+        { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+    daemon.stderr.on("data", (chunk) => { log += chunk; });
+    const lines = createInterface({ input: daemon.stdout });
+    const ready = await Promise.race([once(lines, "line").then(([line]) => line), delay(5000).then(() => "")]);
+    lines.close();
+    const daemonPort = Number(ready.match(/127\.0\.0\.1:(\d+)$/)?.[1]);
+    assert.ok(daemonPort, ready || log);
+    await writeFile(join(state, "daemon.json"), JSON.stringify({
+        daemons: [{ id: "selectel", host: "127.0.0.1", port: daemonPort }],
+    }));
+    await mkdir(join(repo, ".canopus"));
+    await writeFile(join(repo, ".canopus", "config.json"), JSON.stringify({ daemon_sources: { selectel: checkout } }));
+    const catalog = await fetch(`${url}/api/projects/${body.id}/daemons/selectel/git`).then((res) => res.json());
+    assert.ok(catalog.sources?.includes("refs/heads/selected"), JSON.stringify(catalog));
+
+    const startRemote = async (trace, environment = {}) => {
+        send("session_created", trace, { name: trace, agent: "opencode", project_id: body.id, folder: repo,
+            daemon_id: "selectel", environment_mode: "worktree", source_branch: "refs/heads/selected", worktree: true, ...environment });
+        return waitFor(() => events.find((event) => event.trace === trace && ["session_created", "error"].includes(event.kind)), trace);
+    };
+    const remoteTrace = "selectel-tree";
+    const created = await startRemote(remoteTrace);
+    assert.equal(created.kind, "session_created", JSON.stringify(created));
+    const tree = created.input.workspace_cwd;
+    assert.ok(tree && tree !== checkout, JSON.stringify(created));
+    assert.equal(await readFile(join(tree, "one.txt"), "utf8"), "selected branch\n");
+    assert.deepEqual(await turn(remoteTrace, "edit-two"), [["one.txt", 1, 1], ["two.txt", 2, 1]]);
+    assert.deepEqual(await turn(remoteTrace, "no-edits"), []);
+    const remoteModel = events.reduce((state, event) => reduce(state, event), initialModel());
+    view.render(remoteModel, { selected: remoteTrace, projects: [], pins: {}, theme: "system" }, { state: "connected" });
+    const remoteButton = refs.main.querySelector(".diff-view-btn");
+    assert.ok(remoteButton);
+    remoteButton.click();
+    const remotePatch = await waitFor(() => refs.main.querySelector(".diff-patch"), "patch from Selectel");
+    assert.match(remotePatch.textContent, /-selected branch/);
+    assert.equal(remoteGit("status", "--porcelain"), "");
+    assert.equal(remoteGit("branch", "--show-current"), "main");
+    send("session_delete", remoteTrace, {});
+    await waitFor(() => events.find((e) => e.trace === remoteTrace && e.kind === "session_deleted"), "delete dirty session");
+    assert.match(await readFile(join(tree, "one.txt"), "utf8"), /first change/);
+
+    const cleanTrace = "selectel-clean";
+    const clean = await startRemote(cleanTrace);
+    assert.equal(clean.kind, "session_created", JSON.stringify(clean));
+    const binding = join(repo, ".canopus", "config.json");
+    await writeFile(binding, JSON.stringify({ daemon_sources: { selectel: join(dir, "moved-source") } }));
+    send("session_delete", cleanTrace, {});
+    await waitFor(() => events.find((e) => e.trace === cleanTrace && e.kind === "session_deleted"), "delete clean session");
+    await assert.rejects(readFile(join(clean.input.workspace_cwd, "one.txt")), { code: "ENOENT" });
+    assert.equal(remoteGit("status", "--porcelain"), "");
+    await writeFile(binding, JSON.stringify({ daemon_sources: { selectel: checkout } }));
+    const invalid = await startRemote("selectel-invalid-ref", { source_branch: "refs/heads/selected~0" });
+    assert.equal(invalid.kind, "error", JSON.stringify(invalid));
+    assert.doesNotMatch(remoteGit("worktree", "list", "--porcelain"), /selectel-(clean|invalid-ref)/);
+    console.log("PASS Selectel worktree, selected branch, ACP edits, diff and cleanup");
 } finally {
     page?.close();
     if (front && front.exitCode === null) {
@@ -150,6 +221,11 @@ try {
             front.kill("SIGKILL");
             await exited;
         }
+    }
+    if (daemon && daemon.exitCode === null && daemon.signalCode === null) {
+        const stopped = once(daemon, "exit");
+        daemon.kill();
+        await stopped;
     }
     await rm(dir, { recursive: true, force: true });
 }

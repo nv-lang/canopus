@@ -31,6 +31,7 @@ fn Hub @migration_pending(trace str) -> bool {
 
 fn Hub mut @start_migration(at int, target str) Proc Detach Time -> CtlRes {
     ro s = @sessions[at]
+    if s.workspace_base != "" { return ctl_err("Рабочее дерево закреплено за демоном этой сессии.") }
     if !@takes_message_at(at) || s.engine.open_ids().len() > 0 || @interrupt_pending(s.id) {
         return ctl_err("Ход ещё открыт. Сначала остановите его через cancel и дождитесь завершения.")
     }

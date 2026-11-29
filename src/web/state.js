@@ -484,7 +484,7 @@ function apply(session, event) {
       const daemonId = str(input.to_daemon);
       if (!daemonId) return session;
       const text = t('chat.session_migrated', { from: str(input.from_daemon), to: daemonId });
-      return { ...session, daemonId, workspaceCwd: str(input.workspace_cwd), usage: null,
+      return { ...session, daemonId, workspaceCwd: str(input.workspace_cwd), workspaceBase: '', usage: null,
         messages: [...session.messages, { role: 'service_note', key: `service:${event.id}`, text }] };
     }
 
@@ -702,6 +702,7 @@ export function reduce(model, event) {
       projectId: str(event.input.project_id),
       folder: str(event.input.folder),
       workspaceCwd: str(event.input.workspace_cwd),
+      workspaceBase: str(event.input.workspace_base),
       branch: str(event.input.branch),
       parent: str(event.input.parent),
       pinned: event.input.pinned === true,

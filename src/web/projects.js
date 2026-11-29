@@ -127,6 +127,12 @@ export function makeFolder(raw) {
 }
 
 export const missingMachineSource = 'У проекта нет рабочей папки на этом демоне.';
+export function environmentDaemon(project, machines, selected) {
+  const eligible = machines.filter(machine => hasMachineSource(project, machine.id));
+  return selected || eligible.find(machine => machine.id === project?.defaultDaemon)?.id ||
+    eligible[0]?.id || machines[0]?.id || '';
+}
+
 export function hasMachineSource(project, machineId) {
   return !project || (project.daemonSources ? Object.hasOwn(project.daemonSources, machineId) : machineId === 'local');
 }

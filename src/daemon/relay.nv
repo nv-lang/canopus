@@ -160,7 +160,7 @@ fn exchange_once(address SocketAddr, body JsonObject, limit int = WIRE_LIMIT) Ne
 fn exchange(endpoint DaemonEndpoint, body JsonObject) Net Time -> Result[JsonObject, str] {
     with Fs = real_fs() { daemon_revocation(endpoint.state_dir, endpoint.id) }?
     // A revocation written while this socket waits takes effect before its reply is delivered.
-    ro reply = supervised(timeout: SOCKET_MS.to_millis(), on_timeout: |_e| Err("daemon request timed out")) {
+    ro reply = supervised(timeout: request_timeout(body).to_millis(), on_timeout: |_e| Err("daemon request timed out")) {
         exchange_once(endpoint.address, body)
     }
     with Fs = real_fs() { daemon_revocation(endpoint.state_dir, endpoint.id) }?
@@ -180,26 +180,60 @@ export fn daemon_project_git(endpoint DaemonEndpoint, cwd str, existing str = ""
     Ok(reply)
 }
 
-export fn daemon_prepare_workspace(endpoint DaemonEndpoint, cwd str, mode str, choice str, session str) Net Time -> Result[str, str] {
-    mut body = request_for(RelayAgent { endpoint, session, owner: "", instance: "" }, "project_workspace")
+fn workspace_rpc(endpoint DaemonEndpoint, op str, cwd str, session str = "") -> JsonObject {
+    mut body = request_for(RelayAgent { endpoint, session, owner: "", instance: "" }, op)
     put(body, "cwd", JsonValue.str(cwd))
-    put(body, "mode", JsonValue.str(mode))
-    put(body, "choice", JsonValue.str(choice))
-    ro reply = exchange(endpoint, body)?
-    if text(reply, "error") != "" { return Err(text(reply, "message")) }
-    ro path = text(reply, "path")
-    if number(reply, "version") != Some(VERSION) || path == "" { return Err("invalid daemon workspace response") }
-    Ok(path)
+    body
 }
 
-export fn daemon_workspace_diff(endpoint DaemonEndpoint, cwd str, file str) Net Time -> Result[JsonObject, str] {
-    mut body = request_for(RelayAgent { endpoint, session: "", owner: "", instance: "" }, "project_diff")
-    put(body, "cwd", JsonValue.str(cwd))
-    put(body, "choice", JsonValue.str(file))
+fn workspace_exchange(endpoint DaemonEndpoint, body JsonObject) Net Time -> Result[JsonObject, str] {
     ro reply = exchange(endpoint, body)?
     if text(reply, "error") != "" { return Err(text(reply, "message")) }
-    if number(reply, "version") != Some(VERSION) || reply.get("patch").is_none() { return Err("invalid daemon diff response") }
+    if number(reply, "version") != Some(VERSION) { return Err("invalid daemon workspace response") }
     Ok(reply)
+}
+
+export type PreparedWorkspace { path str, checkout str, base str }
+
+export fn daemon_prepare_workspace(endpoint DaemonEndpoint, cwd str, mode str, choice str, session str) Net Time -> Result[PreparedWorkspace, str] {
+    mut body = workspace_rpc(endpoint, "project_workspace", cwd, session: session)
+    // Older daemons reject this mode before creating a tree they cannot manage.
+    put(body, "mode", JsonValue.str(if mode == "worktree" { "owned_worktree" } else { mode }))
+    put(body, "choice", JsonValue.str(choice))
+    ro reply = workspace_exchange(endpoint, body)?
+    ro path = text(reply, "path")
+    ro checkout = text(reply, "checkout")
+    ro base = text(reply, "base")
+    if path == "" || (mode == "worktree" && (checkout == "" || !workspace_oid(base))) {
+        return Err("Обновите демон: он не вернул данные созданного рабочего дерева.")
+    }
+    Ok(PreparedWorkspace { path, checkout, base })
+}
+
+export fn daemon_workspace_diff(endpoint DaemonEndpoint, cwd str, file str, base str = "") Net Time -> Result[JsonObject, str] {
+    mut body = workspace_rpc(endpoint, "project_diff", cwd)
+    put(body, "choice", JsonValue.str(file))
+    if base != "" { put(body, "base", JsonValue.str(base)) }
+    ro reply = workspace_exchange(endpoint, body)?
+    if reply.get("patch").is_none() { return Err("invalid daemon diff response") }
+    Ok(reply)
+}
+
+export fn daemon_remove_worktree(endpoint DaemonEndpoint, workspace PreparedWorkspace, session str, force bool) Net Time -> Result[(), str] {
+    mut body = workspace_rpc(endpoint, "project_worktree_remove", workspace.checkout, session: session)
+    put(body, "tree", JsonValue.str(workspace.path))
+    put(body, "base", JsonValue.str(workspace.base))
+    put(body, "force", JsonValue.bool(force))
+    ro reply = workspace_exchange(endpoint, body)?
+    Ok(())
+}
+
+export fn daemon_workspace_snapshot(endpoint DaemonEndpoint, cwd str, action str, snapshot JsonObject = JsonObject.new()) Net Time -> Result[JsonObject, str] {
+    mut body = workspace_rpc(endpoint, "project_snapshot", cwd)
+    put(body, "mode", JsonValue.str(action))
+    put(body, "token", JsonValue.str(text(snapshot, "token")))
+    put(body, "before", JsonValue.str(text(snapshot, "before")))
+    workspace_exchange(endpoint, body)
 }
 
 fn daemon_reply(agent RelayAgent, body JsonObject) Net Time -> Result[JsonObject, str] {

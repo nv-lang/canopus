@@ -10,6 +10,7 @@ import * as attention from '../attention.js';
 import * as strings from '../strings.js';
 import * as queue from '../queue.js';
 import * as loading from '../loading.js';
+import { environmentDaemon, hasMachineSource, missingMachineSource } from '../projects.js';
 import * as attachments from '../attachments.js';
 import * as routes from '../routes.js';
 import * as crew from '../canopus-task.js';
@@ -32,7 +33,7 @@ async function app(storage = memory(), sendResult = true, hash = '#s=s', session
   const renderedDelivery = [];
   const context = {
     ...state, ...attention, ...strings, ...queue, ...attachments, ...routes, ...crew, ...delivery, ...loading,
-    chooseMode, parseAgentRegistry, daemonRequest, isHubCommand,
+    chooseMode, parseAgentRegistry, daemonRequest, isHubCommand, environmentDaemon, hasMachineSource, missingMachineSource,
     console, URL, URLSearchParams, AbortSignal, Date, Math, Promise,
     crypto: { randomUUID: () => `client-${sent.length}-${Math.random()}` },
     localStorage: storage, sessionStorage: memory(),
@@ -44,7 +45,7 @@ async function app(storage = memory(), sendResult = true, hash = '#s=s', session
       ? wire.postImage(url, options)
       : ({ ok: true, json: async () => url === '/api/sessions-index' ? sessionIndex : url.startsWith('/api/session-history/') ? preview[url.split('/').at(-1)] : ({ agents: [{ id: 'agent', label: 'Agent' }] }) }),
     createNotifier: () => ({ bellOn: () => false, soundOn: () => false, update() {} }),
-    createProjectsApi: () => ({ list: async () => ({ ok: true, projects: [] }) }),
+    createProjectsApi: () => ({ list: async () => ({ ok: true, projects: wire.projects || [] }) }),
     createView: () => ({ render() { renderedDelivery.push(JSON.parse(storage.getItem(delivery.DELIVERY_KEY) || '[]')); }, tick() {}, setAgents() {} }),
     createTransport(deps) {
       callbacks = deps;
@@ -154,6 +155,25 @@ test('329: выбранная машина отправляется при со�
 
   const restored = await app(first.storage, true, '');
   assert.equal(restored.getModel().sessions[id].daemonId, 'server-b');
+});
+
+test('340: черновик отправляет выбранную ветку на проектный демон по умолчанию', async () => {
+  const storage = memory();
+  storage.setItem('canopus-console-draft-worktree', '1');
+  const project = { id: 'project', name: 'Project', defaultDaemon: 'selectel',
+    folders: [{ path: '/hub/project', repo: false }],
+    daemonSources: { local: '/hub/project', selectel: '/daemon/project' } };
+  const appState = await app(storage, true, '#s=s', undefined, {}, { projects: [project] });
+  appState.getUI().daemonMachines = [{ id: 'local' }, { id: 'selectel' }];
+  appState.handlers.onNewToggle(true, project.id);
+  const draft = Object.values(appState.getModel().sessions).find(session => session.draft);
+  appState.handlers.onDraftEnvironmentBranch(draft.id, 'refs/heads/selectel-only');
+  assert.equal(appState.handlers.onSend(draft.id, 'Измени файл'), true);
+  const { input } = appState.sent.find(event => event.kind === 'session_created');
+  assert.equal(input.daemon_id, 'selectel');
+  assert.equal(input.environment_mode, 'worktree');
+  assert.equal(input.worktree, true);
+  assert.equal(input.source_branch, 'refs/heads/selectel-only');
 });
 
 test('260: связанный отказ сервера остаётся рядом с конкретной локальной копией', async () => {

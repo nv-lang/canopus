@@ -2,6 +2,65 @@
 module canopus.server
 
 import std.encoding.json.{Json, JsonValue, JsonObject}
+import canopus.daemon.{DaemonEndpoint, PreparedWorkspace, TurnDiff, TurnDiffStat, daemon_endpoint, daemon_remove_worktree, daemon_workspace_snapshot, discard_turn_diff, turn_diff_stats}
+import std.fs.{Fs, real_fs}
+import std.net.{Net, real_net}
+import std.os.{real_proc}
+
+type RemoteTurnDiff { endpoint DaemonEndpoint, cwd str, saved JsonObject }
+type SessionTurnDiff { local Option[TurnDiff], remote Option[RemoteTurnDiff] }
+
+fn remote_turn_diff(state str, daemon str, cwd str) Time -> Option[RemoteTurnDiff] {
+    // D454: the real relay and endpoint belong to the instance, outside the simulated hub.
+    ro endpoint = (with Fs = real_fs() { daemon_endpoint(state, daemon) } ?? None)?
+    ro saved = with Net = real_net() { daemon_workspace_snapshot(endpoint, cwd, "begin") }
+    match saved {
+        Ok(value) => Some(RemoteTurnDiff { endpoint, cwd, saved: value })
+        Err(_) => None
+    }
+}
+
+fn discard_session_diff(snapshot SessionTurnDiff) Time -> () {
+    with Fs = real_fs() { discard_turn_diff(snapshot.local) }
+    match snapshot.remote {
+        Some(remote) => {
+            ro ignored = with Net = real_net() { daemon_workspace_snapshot(remote.endpoint, remote.cwd, "discard", snapshot: remote.saved) }
+        }
+        None => ()
+    }
+}
+
+fn session_diff_stats(snapshot SessionTurnDiff) Time -> []TurnDiffStat {
+    match snapshot.local {
+        Some(saved) => return with Proc = real_proc(), Fs = real_fs() { turn_diff_stats(saved) }
+        None => ()
+    }
+    mut stats = []TurnDiffStat.new()
+    ro remote = snapshot.remote ?? return stats
+    ro result = with Net = real_net() { daemon_workspace_snapshot(remote.endpoint, remote.cwd, "finish", snapshot: remote.saved) }
+    for value in ((result ?? JsonObject.new()).get("stats") ?? JsonValue.null()).array() ?? []JsonValue.new() {
+        ro row = value.object() ?? JsonObject.new()
+        stats.push(TurnDiffStat { path: jtext(row, "path"), added: jnumber(row, "added"), removed: jnumber(row, "removed") })
+    }
+    stats
+}
+
+fn Hub mut @remove_session_worktree(s Dialog, decision str) Time -> () {
+    if s.workspace_base == "" || decision == "keep" { return }
+    for other in @sessions {
+        if other.id != s.id && other.daemon_id == s.daemon_id && other.workspace_cwd == s.workspace_cwd { return }
+    }
+    ro removed = with Fs = real_fs(), Net = real_net() {
+        remove_remote_worktree(@settings.layout.state, s, decision == "drop")
+    }
+    match removed { Err(reason) => @say_log("Рабочее дерево сессии ${s.id} сохранено: ${reason}"), Ok(_) => () }
+}
+
+fn remove_remote_worktree(state str, s Dialog, force bool) Fs Net Time -> Result[(), str] {
+    ro endpoint = daemon_endpoint(state, s.daemon_id)?.ok_or("Демон рабочего дерева недоступен.")?
+    ro workspace = PreparedWorkspace { path: s.workspace_cwd, checkout: s.workspace_checkout, base: s.workspace_base }
+    daemon_remove_worktree(endpoint, workspace, s.id, force)
+}
 
 // Shared by prompt dispatch and every cold/ready client path (including other UI settings).
 fn Hub @workspace_agent_ready(at int) -> bool {
@@ -11,7 +70,7 @@ fn Hub @workspace_agent_ready(at int) -> bool {
 }
 
 fn remote_workspace_unavailable(daemon str) -> str =>
-    "На демоне ${daemon} пока доступна только зарегистрированная папка проекта. Выбор ветки и отдельное рабочее дерево недоступны."
+    "Чтобы выбрать ветку и рабочее дерево на демоне ${daemon}, создайте новую сессию через пикер среды."
 
 fn workspace_problem(project str, folder str, source str, tree bool) Proc -> str {
     if project.byte_len() == 0 || folder.byte_len() == 0 {
@@ -28,7 +87,7 @@ fn Hub mut @workspace_set(trace str, input JsonObject) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 || !@work_require(at, "workspace") { return }
     ro s = @sessions[at]
-    ro locked = (s.rt.task_open && s.rt.task_id != "draft") || s.rt.wip_tree.byte_len() > 0 || s.rt.worktree.byte_len() > 0 || (s.rt.wip_prep != 0 && !s.rt.workspace_failed) || wip_had_message(s.lines) || s.rt.result_repo.byte_len() > 0
+    ro locked = s.workspace_cwd != "" || (s.rt.task_open && s.rt.task_id != "draft") || s.rt.wip_tree.byte_len() > 0 || s.rt.worktree.byte_len() > 0 || (s.rt.wip_prep != 0 && !s.rt.workspace_failed) || wip_had_message(s.lines) || s.rt.result_repo.byte_len() > 0
     ro available = s.project_id.byte_len() > 0 && s.folder.byte_len() > 0 && tk_is_repo(s.folder)
     if !workspace_allows(@work_mode, s.rt.route, locked, available) {
         @tell_error(0, trace, s.engine.step_number(), "", if available { "исполнение уже началось: исходная ветка и рабочая папка закреплены" } else { "выбор исходной ветки и Git-папки доступен только в проекте с Git" })

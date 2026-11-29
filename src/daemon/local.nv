@@ -7,7 +7,7 @@ import canopus.projects.{EnvEntry, normalize_folder_path}
 import canopus.process.{command_run_timed}
 import canopus.storage.{valid_session_name}
 import std.fs.{metadata, create_dir_all}
-import std.os.{Command}
+import std.os.{Command, Os, real_os, temp_dir}
 import std.text
 import std.concurrency.nvchan.{Chan, ChanRx, ChanTx}
 import std.encoding.base64.{Base64}
@@ -215,13 +215,13 @@ fn workspace_has(values []str, desired str) -> bool {
     false
 }
 
-fn project_git_command(cwd str, args []str, accepts_changes bool = false) Proc Time -> Result[str, str] {
+fn project_git_command(cwd str, args []str, accepts_changes bool = false, timeout int = 1800) Proc Time -> Result[str, str] {
     mut command = Command.new("git")
     command.arg("-C")
     command.arg(cwd)
     for arg in args { command.arg(arg) }
     command.env("GIT_TERMINAL_PROMPT", "0")
-    ro run = command_run_timed(command, 1800)
+    ro run = command_run_timed(command, timeout)
     if !run.finished || (run.code != 0 && !(accepts_changes && run.code == 1)) { return Err("Git не смог выполнить операцию в папке проекта на демоне.") }
     match run.out.to_str() {
         Ok(value) => Ok(value)
@@ -261,7 +261,8 @@ fn project_git_reply(raw str, existing str) Fs Proc Time -> str {
     if existing != "" {
         match prepare_project_workspace(cwd, "reuse", existing, "") {
             Err(reason) => return error("invalid_workspace", reason)
-            Ok(path) => {
+            Ok(place) => {
+                ro path = place.path
                 ro changes = match project_git_command(path, ["status", "--porcelain", "--untracked-files=normal"]) {
                     Ok(value) => value
                     Err(reason) => return error("git_failed", reason)
@@ -302,54 +303,151 @@ fn project_git_reply(raw str, existing str) Fs Proc Time -> str {
     JsonValue.object(reply).to_str()
 }
 
-fn prepare_project_workspace(raw str, mode str, choice str, session str) Fs Proc Time -> Result[str, str] {
+fn prepare_project_workspace(raw str, mode str, choice str, session str) Fs Proc Time -> Result[PreparedWorkspace, str] {
     ro root = workspace_root(raw)?
-    if mode == "checkout" { return Ok(root) }
+    if mode == "checkout" { return Ok(PreparedWorkspace { path: root, checkout: "", base: "" }) }
     if project_git_command(root, ["rev-parse", "--is-inside-work-tree"]).is_err() { return Err("В папке проекта на демоне нет Git.") }
     if mode == "reuse" {
         ro path = workspace_root(choice)?
         ro available = project_worktrees(root)?
         if !workspace_has(available, path) { return Err("Рабочее дерево не принадлежит копии проекта на демоне.") }
-        return Ok(path)
+        return Ok(PreparedWorkspace { path, checkout: "", base: "" })
     }
-    if mode != "worktree" || !valid_session_name(session) { return Err("Неверный выбор среды.") }
+    if (mode != "worktree" && mode != "owned_worktree") || !valid_session_name(session) { return Err("Неверный выбор среды.") }
     ro source = if choice == "" { "HEAD" } else { choice }
-    if source != "HEAD" && !source.starts_with("refs/heads/") && !source.starts_with("refs/remotes/") {
-        return Err("Выберите исходную ветку на этом демоне.")
+    if source != "HEAD" {
+        if !(source.starts_with("refs/heads/") || source.starts_with("refs/remotes/")) ||
+            project_git_command(root, ["check-ref-format", source]).is_err() {
+            return Err("Выберите исходную ветку на этом демоне.")
+        }
     }
     ro commit = project_git_command(root, ["rev-parse", "--verify", "--end-of-options", "${source}^{commit}"])?.trim_ascii()
     ro parent = "${root}.canopus-worktrees"
     if create_dir_all(Path.from_bytes(parent.bytes())).is_err() { return Err("Не удалось создать каталог рабочих деревьев на демоне.") }
     ro target = "${parent}/${session}"
+    ro place = PreparedWorkspace { path: target, checkout: root, base: commit }
     if (try_exists(Path.from_bytes(target.bytes())) ?? false) {
         ro available = project_worktrees(root)?
         if !workspace_has(available, target) { return Err("Путь рабочего дерева уже занят.") }
         ro head = project_git_command(target, ["rev-parse", "HEAD"])?.trim_ascii()
-        if head != commit { return Err("Путь рабочего дерева уже занят другой версией проекта.") }
-        return Ok(target)
+        if head != commit || project_git_command(target, ["rev-parse", "--abbrev-ref", "HEAD"])?.trim_ascii() != "HEAD" {
+            return Err("Путь рабочего дерева уже занят другой версией проекта.")
+        }
+        if workspace_changes(target)? != "" { return Err("В рабочем дереве с этим именем уже есть изменения.") }
+        return Ok(place)
     }
-    ro created = project_git_command(root, ["worktree", "add", "--detach", "--", target, commit])?
-    Ok(target)
+    ro created = project_git_command(root, ["worktree", "add", "--detach", "--", target, commit], timeout: 15000)?
+    Ok(place)
 }
 
 fn project_workspace_reply(cwd str, mode str, choice str, session str) Fs Proc Time -> str {
     match prepare_project_workspace(cwd, mode, choice, session) {
         Err(reason) => error("workspace_failed", reason)
-        Ok(path) => {
+        Ok(place) => {
             mut reply = JsonObject.new()
             put(reply, "version", JsonValue.int(VERSION))
-            put(reply, "path", JsonValue.str(path))
+            put(reply, "path", JsonValue.str(place.path))
+            if place.base != "" {
+                put(reply, "base", JsonValue.str(place.base))
+                put(reply, "checkout", JsonValue.str(place.checkout))
+            }
             JsonValue.object(reply).to_str()
         }
     }
 }
 
-fn workspace_diff_patch(raw str, file str) Fs Proc Time -> Result[str, str] {
+fn workspace_changes(tree str) Proc Time -> Result[str, str] =>
+    project_git_command(tree, ["status", "--porcelain", "--untracked-files=normal", "--ignored=matching"])
+
+fn worktree_remove(request JsonObject) Fs Proc Time -> Result[JsonObject, str] {
+    ro cwd = workspace_root(text(request, "cwd"))?
+    ro session = text(request, "session")
+    ro tree = text(request, "tree")
+    ro base = text(request, "base")
+    if !valid_session_name(session) || tree != "${cwd}.canopus-worktrees/${session}" || !workspace_oid(base) {
+        return Err("Рабочее дерево не принадлежит сессии.")
+    }
+    if !(try_exists(Path.from_bytes(tree.bytes())) ?? true) { return Ok(JsonObject.new()) }
+    if !workspace_has(project_worktrees(cwd)?, tree) { return Err("Рабочее дерево не принадлежит проекту.") }
+    mut args = ["worktree", "remove"]
+    if (request.get("force") ?? JsonValue.bool(false)).bool() ?? false {
+        args.push("--force")
+    } else {
+        ro head = project_git_command(tree, ["rev-parse", "--verify", "HEAD"])?
+        ro detached = project_git_command(tree, ["rev-parse", "--abbrev-ref", "HEAD"])?.trim_ascii() == "HEAD"
+        if head.trim_ascii() != base || !detached || workspace_changes(tree)? != "" { return Ok(JsonObject.new()) }
+    }
+    args.push("--")
+    args.push(tree)
+    ro removed = project_git_command(cwd, args, timeout: 15000)?
+    Ok(JsonObject.new())
+}
+
+fn workspace_oid(value str) -> bool =>
+    (value.byte_len() == 40 || value.byte_len() == 64) && workspace_hex(value)
+
+fn workspace_hex(value str) -> bool {
+    for byte in value.bytes() {
+        ro b = byte as int
+        if !(b >= 48 && b <= 57) && !(b >= 97 && b <= 102) { return false }
+    }
+    true
+}
+
+const SNAPSHOT_PREFIX = "canopus-turn-diff-"
+
+fn workspace_snapshot(request JsonObject) Fs Proc Os Time -> Result[JsonObject, str] {
+    ro action = text(request, "mode")
+    ro tree = text(request, "cwd")
+    mut reply = JsonObject.new()
+    if action == "begin" {
+        ro saved = begin_turn_diff(workspace_root(tree)?).ok_or("Не удалось снять состояние рабочего дерева.")?
+        ro path = saved.scratch.display().replace("\\", "/")
+        ro at = (path.rfind("/") ?? -1) + 1
+        put(reply, "token", JsonValue.str(path[at..]))
+        put(reply, "before", JsonValue.str(saved.before))
+        return Ok(reply)
+    }
+    ro token = text(request, "token")
+    ro before = text(request, "before")
+    ro suffix = token.strip_prefix(SNAPSHOT_PREFIX) ?? ""
+    if suffix.byte_len() != 32 || !workspace_hex(suffix) || !workspace_oid(before) {
+        return Err("Недействительный снимок рабочего дерева.")
+    }
+    ro saved = TurnDiff { tree, scratch: temp_dir().join(token), before }
+    if action == "discard" {
+        discard_turn_diff(Some(saved))
+    } else if action == "finish" {
+        mut stats = []JsonValue.new()
+        for stat in turn_diff_stats(saved) {
+            mut row = JsonObject.new()
+            put(row, "path", JsonValue.str(stat.path))
+            put(row, "added", JsonValue.int(stat.added))
+            put(row, "removed", JsonValue.int(stat.removed))
+            stats.push(JsonValue.object(row))
+        }
+        put(reply, "stats", JsonValue.array(stats))
+    } else { return Err("Неизвестная операция со снимком рабочего дерева.") }
+    Ok(reply)
+}
+
+fn workspace_operation_reply(result Result[JsonObject, str]) -> str {
+    match result {
+        Err(reason) => error("workspace_failed", reason)
+        Ok(mut reply) => {
+            put(reply, "version", JsonValue.int(VERSION))
+            JsonValue.object(reply).to_str()
+        }
+    }
+}
+
+fn workspace_diff_patch(raw str, file str, base str) Fs Proc Time -> Result[str, str] {
     ro cwd = workspace_root(raw)?
     if file.starts_with("/") || file.contains("\\") || file.contains(":") || workspace_has(workspace_fields(file, "/"), "..") {
         return Err("Путь файла должен быть относительным к рабочей папке.")
     }
-    mut args = ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "HEAD", "--"]
+    ro from = if workspace_oid(base) { base } else { "HEAD" }
+    mut args = ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", from, "--"]
     if file != "" { args.push(file) }
     mut patch = project_git_command(cwd, args)?
     mut files = ["--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard", "--"]
@@ -364,8 +462,8 @@ fn workspace_diff_patch(raw str, file str) Fs Proc Time -> Result[str, str] {
     Ok(patch)
 }
 
-fn project_diff_reply(cwd str, file str) Fs Proc Time -> str {
-    match workspace_diff_patch(cwd, file) {
+fn project_diff_reply(cwd str, file str, base str) Fs Proc Time -> str {
+    match workspace_diff_patch(cwd, file, base) {
         Err(reason) => error("diff_failed", reason)
         Ok(patch) => {
             mut bounded = ""
@@ -450,7 +548,7 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
         match inbox.try_recv() {
             Some(request) => {
                 ro verb = text(request.body, "op")
-                if verb == "project_git" || verb == "project_workspace" || verb == "project_diff" {
+                if ["project_git", "project_workspace", "project_diff", "project_snapshot", "project_worktree_remove"].contains(verb) {
                     match daemon_request_problem(request.body, access) {
                         Some(problem) => { ro told = request.reply.try_send(problem) }
                         None => {
@@ -458,11 +556,15 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                             ro mode = text(request.body, "mode")
                             ro choice = text(request.body, "choice")
                             ro session = text(request.body, "session")
+                            ro body = request.body
                             ro reply = request.reply
                             detach {
                                 ro result = if verb == "project_git" { project_git_reply(cwd, choice) }
                                     else if verb == "project_workspace" { project_workspace_reply(cwd, mode, choice, session) }
-                                    else { project_diff_reply(cwd, choice) }
+                                    else if verb == "project_diff" { project_diff_reply(cwd, choice, text(body, "base")) }
+                                    else if verb == "project_worktree_remove" { workspace_operation_reply(worktree_remove(body)) }
+                                    // D454: a snapshot uses the daemon machine's actual temporary directory.
+                                    else { with Os = real_os() { workspace_operation_reply(workspace_snapshot(body)) } }
                                 ro told = reply.try_send(result)
                             }
                         }
@@ -503,17 +605,35 @@ fn read_daemon_message(mut conn TcpStream, limit int = WIRE_LIMIT) Net -> Option
     None
 }
 
-fn accept_request(mut conn TcpStream, inbox ChanTx[DaemonRequest]) Net -> str {
-    ro body = read_daemon_message(conn) ?? return error("invalid_request", "expected one JSON object")
+fn request_timeout(body JsonObject) -> int {
+    ro op = text(body, "op")
+    ro mode = text(body, "mode")
+    if op == "project_snapshot" || op == "project_worktree_remove" ||
+        (op == "project_workspace" && (mode == "worktree" || mode == "owned_worktree")) {
+        return 25000
+    }
+    SOCKET_MS
+}
+
+fn accept_request(body JsonObject, inbox ChanTx[DaemonRequest]) Net -> str {
     ro reply = Chan[str].new(1)
     if !inbox.try_send(DaemonRequest { body, reply: reply.tx }) { return error("overloaded", "daemon request queue is full") }
     reply.rx.recv() ?? error("unavailable", "daemon did not answer")
 }
 
 fn serve_connection(consume conn TcpStream, inbox ChanTx[DaemonRequest], slots ChanTx[int]) Net Time -> () {
-    supervised(timeout: SOCKET_MS.to_millis()) {
-        ro result = accept_request(conn, inbox)
-        ro written = conn.write_all("${result}\n".bytes())
+    ro body = supervised(timeout: SOCKET_MS.to_millis(), on_timeout: |_e| {
+        ro missing Option[JsonObject] = None
+        missing
+    }) { read_daemon_message(conn) }
+    match body {
+        Some(request) => supervised(timeout: request_timeout(request).to_millis()) {
+            ro result = accept_request(request, inbox)
+            ro written = conn.write_all("${result}\n".bytes())
+        }
+        None => supervised(timeout: SOCKET_MS.to_millis()) {
+            ro written = conn.write_all("${error("invalid_request", "expected one JSON object")}\n".bytes())
+        }
     }
     conn.close()
     ro released = slots.try_send(1)

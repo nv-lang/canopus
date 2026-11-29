@@ -879,7 +879,7 @@ fn Hub mut @route_agent_turn(at int, label str, prelude str, source Option[JsonO
                 }
                 job.client.set_prelude(prelude)
                 @req_service(at, label, prelude)
-                feed_turn(@settings.store == "pg", @settings.data_dir, s, job.client, Incoming.signal("user_message", label))
+                feed_turn(@settings.store == "pg", @settings.data_dir, @settings.layout.state, s, job.client, Incoming.signal("user_message", label))
                 job.prompt = job.client.held_handoff_prompt()
                 if job.prompt.is_none() {
                     job.client.close()
@@ -909,7 +909,7 @@ fn Hub mut @route_agent_turn(at int, label str, prelude str, source Option[JsonO
     s.clients[0].set_prelude(prelude)
     @req_service(at, label, prelude)
     if context != "" { s.clients[0].set_handoff_context(context) }
-    feed_turn(@settings.store == "pg", @settings.data_dir, s, s.clients[0], Incoming.signal("user_message", label))
+    feed_turn(@settings.store == "pg", @settings.data_dir, @settings.layout.state, s, s.clients[0], Incoming.signal("user_message", label))
     s.rt.awaiting = true
     @sessions[at] = s
     @drain(at)

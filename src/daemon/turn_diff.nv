@@ -1,6 +1,6 @@
 // The working-tree contents at the two boundaries of a turn, including staged and untracked files.
 // Both the index and any new Git objects live in a private scratch directory.
-module canopus.server
+module canopus.daemon
 
 import canopus.process.{command_run_timed}
 import std.encoding.hex.{Hex}
@@ -8,6 +8,10 @@ import std.fs.{Fs, Path, Permissions, copy_file, create_dir, create_dir_all, rem
 import std.os.{Command, Os, Proc, temp_dir}
 import std.prelude.effects.{real_random}
 import std.time.{Time}
+
+export type TurnDiff { tree str, scratch Path, before str }
+
+export type TurnDiffStat { path str, added int, removed int }
 
 fn turn_diff_command(tree str) -> Command {
     mut command = Command.new("git")
@@ -62,14 +66,14 @@ fn drop_turn_diff(scratch Path) Fs -> () {
     ro removed = remove_dir_all(scratch)
 }
 
-fn discard_turn_diff(snapshot Option[TurnDiff]) Fs -> () {
+export fn discard_turn_diff(snapshot Option[TurnDiff]) Fs -> () {
     match snapshot {
         Some(saved) => drop_turn_diff(saved.scratch)
         None => ()
     }
 }
 
-fn begin_turn_diff(tree str) Proc Os Fs Time -> Option[TurnDiff] {
+export fn begin_turn_diff(tree str) Proc Os Fs Time -> Option[TurnDiff] {
     if tree == "" { return None }
     ro objects = turn_diff_path(tree, "objects")?
     ro bytes = with Random = real_random() { Random.bytes(16) }
@@ -88,7 +92,7 @@ fn begin_turn_diff(tree str) Proc Os Fs Time -> Option[TurnDiff] {
     }
 }
 
-fn turn_diff_stats(snapshot TurnDiff) Proc Fs Time -> []DiffStat {
+export fn turn_diff_stats(snapshot TurnDiff) Proc Fs Time -> []TurnDiffStat {
     ro after = turn_diff_snapshot(snapshot.tree, snapshot.scratch, "end")
     ro stats = match after {
         Some(tree) => if tree == snapshot.before { "" } else {
@@ -100,7 +104,7 @@ fn turn_diff_stats(snapshot TurnDiff) Proc Fs Time -> []DiffStat {
     }
     drop_turn_diff(snapshot.scratch)
 
-    mut out = []DiffStat.new()
+    mut out = []TurnDiffStat.new()
     ro nul = [0 as u8].to_str_lossy()
     for row in stats.split(nul) {
         ro first = row.find("\t") ?? -1
@@ -110,7 +114,7 @@ fn turn_diff_stats(snapshot TurnDiff) Proc Fs Time -> []DiffStat {
         if second < 0 { continue }
         ro added = row[..first].to_int() ?? 0
         ro removed = rest[..second].to_int() ?? 0
-        out.push(DiffStat { path: rest[second + 1..], added, removed })
+        out.push(TurnDiffStat { path: rest[second + 1..], added, removed })
     }
     out
 }

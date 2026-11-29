@@ -19,7 +19,7 @@ import { createDictation, speechCtor, createMicPress, micTitleKey, clockText } f
 import { createLocalDictation } from './recorder.js';
 import { createToast } from './toast.js';
 import { h, icon } from './dom.js';
-import { hasMachineSource, missingMachineSource, samePath } from './projects.js';
+import { environmentDaemon, hasMachineSource, missingMachineSource, samePath } from './projects.js';
 import { createProjectsUi } from './projects-ui.js';
 import { isAskTool, displayQuestions, expiredReplyPrefix, moveInOrder, byOrder, branchGlyph } from './lists.js';
 import { createSideKit } from './session-row.js';
@@ -1177,7 +1177,7 @@ export function createView(doc, refs, deps) {
     const worktree = currentSession?.draft && currentSession.worktree;
     const reuse = currentSession?.environmentPath;
     const sources = remoteGit?.sources || [];
-    daemonBranch.hidden = !worktree || !remoteGit?.ok;
+    daemonBranch.hidden = !worktree || currentSession.route === 'planning' || !remoteGit?.ok || remoteGit.isRepo === false;
     if (!daemonBranch.hidden) {
       daemonBranch.replaceChildren(h(doc, 'option', { value: '', text: 'Создать от текущей ветки' }),
         ...sources.map(source => h(doc, 'option', { value: source, text: 'Создать от ' + source.replace(/^refs\/(heads|remotes)\//, '') })));
@@ -1328,14 +1328,18 @@ export function createView(doc, refs, deps) {
       menu.dataset.side = 'left';
       const rows = daemonMachines().flatMap(machine => {
         const unavailable = !hasMachineSource(daemonProject, machine.id);
+        const remoteWithoutGit = machine.id === selectedDaemon && remoteGit?.isRepo === false;
         const treeSupported = machine.id === 'local' ? daemonProject?.folders
-          .some(folder => folder.path === currentSession?.folder && folder.repo !== false) : Boolean(projectsApi?.daemonGit);
+          .some(folder => folder.path === currentSession?.folder && folder.repo !== false)
+          : Boolean(projectsApi?.daemonGit) && !remoteWithoutGit && currentRoute === 'interactive';
         const heading = h(doc, 'div', { class: 'menu-head' },
           machine.id, ' · ', daemonStatus(machine.status));
         const choices = (daemonProject ? [false, true] : [false]).map(worktree => {
           const disabled = unavailable || (worktree && !treeSupported);
           const reason = unavailable ? missingMachineSource
-            : disabled ? (machine.id === 'local' ? 'В выбранной папке нет Git' : 'Рабочие деревья на этом демоне пока недоступны') : '';
+            : disabled ? (machine.id === 'local' || remoteWithoutGit ? 'В выбранной папке нет Git'
+              : currentRoute === 'planning' ? 'Рабочее дерево недоступно в режиме подготовки'
+              : 'Рабочие деревья на этом демоне пока недоступны') : '';
           return menuRow({
             name: daemonProject ? (worktree ? 'Рабочее дерево' : 'Папка проекта') : machine.id,
             machine: disabled ? { ...machine, status: 'offline' } : machine,
@@ -2412,7 +2416,7 @@ export function createView(doc, refs, deps) {
     const all = open.has(key);
     // у сессии без дерева (projectless, use_tree false) диффа нет — кнопки прячутся; остальные отказы хаба честно показываются
     const rs = current.session?.routeState;
-    const hasTree = !rs || rs.useTree !== false;
+    const hasTree = Boolean(current.session?.workspaceBase) || !rs || rs.useTree !== false;
     const rows = all ? item.rows : item.rows.slice(0, FOLD_DIFFS);
     const list = h(doc, 'ul', { class: 'diff-list' }, ...rows.map((d) => {
       const fp = fileParts(d.path);
@@ -2895,9 +2899,7 @@ export function createView(doc, refs, deps) {
     const machines = daemonMachines();
     const project = ui.projects?.find((p) => p.id === session.projectId);
     daemonProject = project;
-    const eligible = machines.filter(machine => hasMachineSource(project, machine.id));
-    const preferred = eligible.find(machine => machine.id === project?.defaultDaemon);
-    selectedDaemon = session.daemonId || preferred?.id || eligible[0]?.id || machines[0]?.id || '';
+    selectedDaemon = environmentDaemon(project, machines, session.daemonId);
     const machine = machines.find((entry) => entry.id === selectedDaemon);
     if (selectedDaemon && selectedDaemon !== 'local') {
       worktreeButton.disabled = true;

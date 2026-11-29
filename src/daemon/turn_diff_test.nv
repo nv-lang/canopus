@@ -1,4 +1,4 @@
-module canopus.server
+module canopus.daemon
 
 import std.encoding.hex.{Hex}
 import std.fs.{Fs, Path, real_fs, create_dir, read, remove_dir_all, try_exists, write_text}
