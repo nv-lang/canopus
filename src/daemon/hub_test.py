@@ -414,7 +414,7 @@ def migration(canopus, hub_binary, root):
     keys = root / "state/daemon-keys"
     keys.mkdir(parents=True, mode=0o700)
     config = root / "config.json"
-    config.write_text(json.dumps({"agents": [{
+    config.write_text(json.dumps({"parent_notifications": "off", "agents": [{
         "id": "fixture", "label": "Fixture", "program": sys.executable,
         "args": [str(Path(__file__).resolve()), "--agent"], "ask": "off",
     }]}))
@@ -564,10 +564,13 @@ def migration(canopus, hub_binary, root):
             subprocess.run(["git", "init", "-b", "fixture", str(bound_dir)], check=True, capture_output=True)
             subprocess.run(["git", "-C", str(bound_dir), "-c", "user.name=Test", "-c", "user.email=test@example.com",
                             "commit", "--allow-empty", "-m", "fixture"], check=True, capture_output=True)
-            page("session_created", _trace="remote-tree", name="Remote tree", daemon_id="selectel",
+            page("session_created", _trace="remote-tree", name="Remote child tree", parent="both-fixture",
                  environment_mode="worktree", source_branch="refs/heads/fixture", **dict(project, worktree=True))
             page("user_message", _trace="remote-tree", text="Run in this separate tree")
-            assert read_event(lines, "session_created")["trace"] == "remote-tree"
+            created = read_event(lines, "session_created")
+            assert created["trace"] == "remote-tree"
+            assert created["input"]["parent"] == "both-fixture"
+            assert created["input"]["daemon_id"] == "selectel"
             prepared = read_event(lines, "session_workspace_prepared")["input"]
             path = Path(prepared["path"])
             assert path != bound_dir and path.is_dir(), prepared

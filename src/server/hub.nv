@@ -2017,12 +2017,21 @@ fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> ()
         return
     }
     if @find(trace) >= 0 { return }
+    ro parent = jtext(input, "parent")
+    ro parent_at = @find(parent)
+    if parent != "" && parent_at < 0 {
+        @send(conn, event_line("srv-new", trace, 0, "session_created", created_input(name, agent, @workdir), now_millis()))
+        @tell_coded_error(conn, trace, 1, "", "invalid_parameter", "Родительская сессия недоступна.")
+        return
+    }
+    mut inherited Option[str] = None
+    if parent_at >= 0 { inherited = Some(@sessions[parent_at].daemon_id) }
     ro began = now_millis()
     ro launch = @launch_for(project_id, jtext(input, "folder"))
-    ro selected = if launch.is_ok() && @settings.agent(agent).is_some() { @new_session_daemon(project_id, jtext(input, "daemon_id"), None) } else { Ok("") }
+    ro selected = if launch.is_ok() && @settings.agent(agent).is_some() { @new_session_daemon(project_id, jtext(input, "daemon_id"), inherited) } else { Ok("") }
     ro folder = match launch { Ok(l) => l.folder, Err(_) => "" }
     ro daemon_id = match selected { Ok(id) => id, Err(_) => "" }
-    ro at = @register_session(trace, name, agent, folder, project, project_id, daemon_id)
+    ro at = @register_session(trace, name, agent, folder, project, project_id, daemon_id, parent)
     @setup_event(at, "directory", started: began)
     if @settings.agent(agent).is_none() {
         @setup_event(at, "agent", status: "blocked", reason: "Выбранный агент не настроен.")
@@ -2184,13 +2193,13 @@ fn Hub mut @finish_create(at int, conn int, input JsonObject, tree bool) Proc De
     }
 }
 
-fn Hub mut @register_session(trace str, name str, agent str, folder str, project str, project_id str, daemon_id str) Time -> int {
+fn Hub mut @register_session(trace str, name str, agent str, folder str, project str, project_id str, daemon_id str, parent str) Time -> int {
     ro pg = @settings.store == "pg"
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, trace)
     ro engine = begin_session_engine(pg, root, world, @machine, trace)
     mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
-    accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, "", "", daemon_id)))
+    accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, parent, if parent == "" { "" } else { "session" }, daemon_id)))
     @add_session(s)
     ro at = @sessions.len() - 1
     @drain(at)

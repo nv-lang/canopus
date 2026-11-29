@@ -76,6 +76,7 @@ export const S = Object.freeze({
   'sessions.agents_retry': 'Повторить',
   'sessions.new_name_placeholder': 'Без названия',
   'projects.create_failed': 'Проект не создан: {reason}',
+  'session.menu_new_child': 'Новая дочерняя сессия',
   'chat.rename': 'Переименовать',
   'chat.draft_project': 'Проект новой сессии',
   'chat.draft_folder': 'Папка',

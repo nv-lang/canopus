@@ -176,6 +176,24 @@ test('340: черновик отправляет выбранную ветку �
   assert.equal(input.source_branch, 'refs/heads/selectel-only');
 });
 
+test('344: a child of a remote Git session uses the existing worktree flow', async () => {
+  const project = { id: 'project', name: 'Project',
+    folders: [{ path: '/hub/project', repo: true }],
+    daemonSources: { local: '/hub/project', selectel: '/daemon/project' } };
+  const appState = await app(memory(), true, '#s=s', undefined, {}, { projects: [project] });
+  appState.getUI().daemonMachines = [{ id: 'local' }, { id: 'selectel' }];
+  appState.event('session_created', { name: 'Parent', agent: 'opencode', project_id: project.id, folder: '/hub/project', daemon_id: 'selectel' }, { trace: 'parent' });
+  appState.handlers.onNewChild('parent');
+  const draft = appState.getModel().sessions[appState.getUI().selected];
+  assert.equal(draft.parent, 'parent');
+  assert.equal(appState.handlers.onSend(draft.id, 'Work in a new tree'), true);
+  const { input } = appState.sent.find(event => event.kind === 'session_created');
+  assert.equal(input.parent, 'parent');
+  assert.equal(input.project_id, project.id);
+  assert.equal(input.daemon_id, 'selectel');
+  assert.equal(input.environment_mode, 'worktree');
+});
+
 test('260: связанный отказ сервера остаётся рядом с конкретной локальной копией', async () => {
   const first = await app();
   first.handlers.onSend('s', 'не терять');

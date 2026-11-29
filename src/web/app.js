@@ -345,7 +345,7 @@ function send(kind, trace, step, input) {
 function savedSession(trace) {
   const s = model.sessions[trace];
   return s ? { id: trace, agent: s.agent, projectId: s.projectId, project: s.project, folder: s.folder, branch: s.branch,
-    daemonId: s.daemonId,
+    daemonId: s.daemonId, parent: s.parent || '',
     route: normalizeRoute(s.route), worktree: s.worktree === true, sourceBranch: s.sourceBranch || '', environmentPath: s.environmentPath || '', source: s.source || null, preset: s.preset || '', approvals: s.approvals || {}, createdAt: s.createdAt } : null;
 }
 function sendMessage(trace, text, images = [], reserved = null, urgent = false, asText = false) {
@@ -643,7 +643,11 @@ const handlers = {
   },
   onBack() { ui.pane = 'list'; render(); },
   // «+» у проекта: пустой чат новой сессии; на сервер она уходит с первым сообщением (задача 192)
-  onNewToggle(open, projectId = '') {
+  onNewChild(trace) {
+    const parent = model.sessions[trace];
+    if (parent && !parent.draft) handlers.onNewToggle(true, parent.projectId, parent);
+  },
+  onNewToggle(open, projectId = '', parent = null) {
     if (open && picked.mode === 'ws') {
       refreshDaemons().catch(() => {});
       loadProjects();
@@ -655,11 +659,12 @@ const handlers = {
       return;
     }
     const project = (ui.projects || []).find((p) => p.id === projectId);
-    const folder = project && project.folders[0] ? project.folders[0] : null;
+    const folder = project?.folders.find(item => item.path === parent?.folder) || project?.folders[0];
     const agent = (agentList.find((a) => !a.disabled) || { id: '' }).id;
     const id = newId();
     model = addDraft(dropDrafts(model), {
-      id, agent, projectId: project ? project.id : '', project: project ? project.name : '', folder: folder ? folder.path : '', branch: folder && folder.branch ? folder.branch : '', worktree: Boolean(project) && readWorktreePref(), now: Date.now(),
+      id, agent, projectId: project ? project.id : '', project: project ? project.name : '', folder: folder ? folder.path : '', branch: folder && folder.branch ? folder.branch : '', worktree: Boolean(project) && (Boolean(parent) || readWorktreePref()), parent: parent?.id || '',
+      daemonId: parent?.daemonId || '', now: Date.now(),
     });
     ui.awaiting = null;
     ui.selected = id;
@@ -785,12 +790,13 @@ const handlers = {
       const folderInfo = (((ui.projects || []).find((p) => p.id === draft.projectId) || { folders: [] }).folders).find((f) => f.path === draft.folder);
       const treeOk = !(folderInfo && folderInfo.repo === false); // папка не git: сессия создаётся без дерева
       const input = { name: nameFromText(text) || t('sessions.new_name_placeholder'), agent: draft.agent, route: normalizeRoute(draft.route), worktree: draft.worktree !== false && treeOk };
+      if (draft.parent) input.parent = draft.parent;
       if (draft.source) input.source = draft.source;
       input.worktree = Boolean(draft.projectId && draft.folder) && input.worktree;
       input.workspace_explicit = true; // new UI always states the chosen place, unlike old journal defaults
       if (draft.projectId && draft.sourceBranch) input.source_branch = draft.sourceBranch;
       if (draft.preset) input.preset = draft.preset;
-      if (draft.daemonId || remote) input.daemon_id = daemonId;
+      if (draft.daemonId || remote || (draft.parent && daemonId)) input.daemon_id = daemonId;
       if (draft.projectId && draft.environmentPath) {
         input.environment_mode = 'reuse';
         input.environment_path = draft.environmentPath;

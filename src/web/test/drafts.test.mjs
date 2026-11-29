@@ -56,7 +56,7 @@ test('выбор/снятие проекта сохраняет черновик
 });
 
 test('новый чат без проекта не наследует worktree, папку или ветку; закрепления переживают перезапуск', () => {
-  assert.match(appSrc, /worktree: Boolean\(project\) && readWorktreePref\(\)/);
+  assert.match(appSrc, /worktree: Boolean\(project\) && \(Boolean\(parent\) \|\| readWorktreePref\(\)\)/);
   assert.match(appSrc, /projectId: project \? project\.id : '', project: project \? project\.name : '', folder: folder \? folder\.path : '', branch: folder && folder\.branch \? folder\.branch : '', worktree: Boolean\(project\)/);
   assert.match(appSrc, /const PINS_KEY = 'canopus-console-session-pins'/);
   assert.match(appSrc, /pins: readPins\(\)/);
@@ -91,7 +91,7 @@ test('переименование: событие session_renamed меняет 
 test('кнопки «Новая сессия» и её формы нет; «+» открывает черновик, сессия создаётся с первой отправкой', () => {
   assert.ok(!/newButton|newForm|new-form|new-btn/.test(viewSrc), 'в списке нет формы новой сессии');
   assert.ok(!/onCreate\b/.test(appSrc), 'прежнего onCreate нет');
-  assert.match(appSrc, /onNewToggle\(open, projectId = ''\)[\s\S]*addDraft\(dropDrafts\(model\)/);
+  assert.match(appSrc, /onNewToggle\(open, projectId = '', parent = null\)[\s\S]*addDraft\(dropDrafts\(model\)/);
   assert.match(appSrc, /if \(draft && draft\.draft\) \{[\s\S]*send\('session_created', trace, 0, input\)/);
   assert.match(viewSrc, /\.filter\(\(x\) => !x\.draft\)/, 'черновик не показывается в списке слева');
 });
@@ -136,7 +136,7 @@ test('Worktree новой сессии: по умолчанию выключен
   assert.equal(m.sessions.d9.worktree, false);
   assert.equal(addDraft(initialModel(), { id: 'd8', agent: 'codex', worktree: true, now: 1 }).sessions.d8.worktree, true);
   const app = fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  assert.match(app, /worktree: Boolean\(project\) && readWorktreePref\(\), now: Date\.now\(\)/);
+  assert.match(app, /worktree: Boolean\(project\) && \(Boolean\(parent\) \|\| readWorktreePref\(\)\)/);
   assert.match(app, /onDraftWorktree\(trace, on\) \{ saveWorktreePref\(on === true\)/);
   assert.match(app, /try \{ return globalThis\.localStorage\.getItem\(WORKTREE_KEY\) === '1'; \} catch/);
   assert.equal(t('where.draft_off'), 'работа пойдёт прямо в папке проекта');
