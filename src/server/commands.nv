@@ -6,7 +6,11 @@ import canopus.daemon.{valid_daemon_id}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.fs.{Fs, Path, read_text}
 
-type PageCommand { name str, description str, arguments str, source str }
+type PageCommandAction enum
+    | PageTask
+    | PageMove
+
+type PageCommand { name str, description str, arguments str, source str, action PageCommandAction }
 
 fn page_command_name(name str) -> bool {
     if name.byte_len() == 0 || name.byte_len() > 48 { return false }
@@ -18,8 +22,16 @@ fn page_command_name(name str) -> bool {
 }
 
 fn page_commands(layout ConfigLayout) Fs -> []PageCommand {
-    ro task = PageCommand { name: "task", description: "Задачи проекта", arguments: "[номер]", source: "canopus" }
-    mut commands = [task, PageCommand { name: "move", description: "Перенести сессию на другой демон", arguments: "<демон>", source: "canopus" }]
+    ro builtins = [
+        PageCommand { name: "task", description: "Задачи проекта", arguments: "[номер]", source: "canopus", action: PageTask },
+        PageCommand { name: "move", description: "Перенести сессию на другой демон", arguments: "<демон>", source: "canopus", action: PageMove }
+    ]
+    mut commands = []PageCommand.new()
+    mut used = []str.new()
+    for command in builtins {
+        commands.push(command)
+        used.push(command.name)
+    }
     if layout.config == "" { return commands }
     ro text = match read_text(Path.from_bytes("${layout.config}/commands.json".bytes())) {
         Ok(s) => s
@@ -29,13 +41,17 @@ fn page_commands(layout ConfigLayout) Fs -> []PageCommand {
         Ok(v) => v.array() ?? []JsonValue.new()
         Err(e) => return commands
     }
-    mut used = ["task", "move"]
     for item in data {
         ro name = mtext_of(item, "name")
-        if !page_command_name(name) || used.contains(name) || mtext_of(item, "target") != task.name { continue }
-        ro description = mtext_of(item, "description").trim_ascii()
-        commands.push(PageCommand { ...task, name, description: if description == "" { task.description } else { description }, source: "user" })
-        used.push(name)
+        if !page_command_name(name) || used.contains(name) { continue }
+        ro target = mtext_of(item, "target")
+        for command in builtins {
+            if command.name != target { continue }
+            ro description = mtext_of(item, "description").trim_ascii()
+            commands.push(PageCommand { ...command, name, description: if description == "" { command.description } else { description }, source: "user" })
+            used.push(name)
+            break
+        }
     }
     commands
 }
@@ -66,19 +82,23 @@ fn Hub mut @run_page_command(at int, text str) Fs Proc Detach Time -> CtlRes {
     }
     ro name = body[..end]
     ro args = body[end..].trim_ascii()
-    if name == "move" {
-        if !valid_daemon_id(args) { return ctl_err("Укажите идентификатор демона: /move <демон>.") }
-        return @start_migration(at, args)
-    }
     ro commands = page_commands(@settings.layout)
     for command in commands {
         if command.name != name { continue }
-        mut input = JsonObject.new()
-        if args == "" { return @ctl_task_list(at, input) }
-        ro number = match args.to_int() { Ok(n) => n, Err(e) => 0 }
-        if number <= 0 { return ctl_err("Укажите номер задачи: /${name} [номер].") }
-        ji(input, "n", number)
-        return @ctl_task_show(at, input, project_only: true)
+        match command.action {
+            PageMove => {
+                if !valid_daemon_id(args) { return ctl_err("Укажите идентификатор демона: /${name} <демон>.") }
+                return @start_migration(at, args)
+            }
+            PageTask => {
+                mut input = JsonObject.new()
+                if args == "" { return @ctl_task_list(at, input) }
+                ro number = match args.to_int() { Ok(n) => n, Err(e) => 0 }
+                if number <= 0 { return ctl_err("Укажите номер задачи: /${name} [номер].") }
+                ji(input, "n", number)
+                return @ctl_task_show(at, input, project_only: true)
+            }
+        }
     }
     ctl_err("Неизвестная команда /${name}. Исправьте команду или отправьте её как текст.")
 }

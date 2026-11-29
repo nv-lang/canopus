@@ -69,6 +69,8 @@ try {
   }));
   await writeFile(join(temp, 'commands.json'), JSON.stringify([
     { name: 'work', target: 'task', description: 'Мои задачи' },
+    { name: 'relocate', target: 'move' },
+    { name: 'other', target: 'relocate' },
     { name: 'task', target: 'task', description: 'Перезапись встроенной команды' },
   ]));
   await start();
@@ -124,7 +126,9 @@ try {
   console.log('PASS MCP → journal → composer preview → Tab → Enter');
 
   const commands = await wait('command catalog', () => events.find(e => e.kind === 'composer_commands')?.commands);
-  assert.deepEqual(commands.map(({ name, source }) => [name, source]), [['task', 'canopus'], ['move', 'canopus'], ['work', 'user']]);
+  assert.deepEqual(commands.map(({ name, source }) => [name, source]), [['task', 'canopus'], ['move', 'canopus'], ['work', 'user'], ['relocate', 'user']]);
+  assert.equal(commands.find(command => command.name === 'relocate').arguments, '<демон>');
+  assert.equal(commands.find(command => command.name === 'task').description, 'Задачи проекта');
   const commandOffset = events.length;
   const localReceipt = id => pick('message_delivery', commandOffset).find(e => e.input.client_id === id && e.input.command && e.input.accepted);
   send('user_message', { text: '/task' }, 'task-command');
@@ -134,6 +138,8 @@ try {
   send('user_message', { text: '/work' }, 'user-command');
   await wait('alias receipt', () => localReceipt('user-command'));
   assert.equal(pick('agent_chunk', commandOffset).filter(e => e.input.text.includes('Открытых задач нет.')).length, 2);
+  send('user_message', { text: '/relocate /' }, 'move-alias');
+  await wait('move alias dispatch', () => pick('error', commandOffset).find(e => e.input.client_id === 'move-alias' && e.input.message.includes('/relocate <демон>')));
   send('user_message', { text: '/xyz' }, 'unknown-command');
   await wait('unknown command', () => pick('error', commandOffset).find(e => e.input.client_id === 'unknown-command' && e.input.message.includes('Исправьте')));
   assert.equal(pick('user_message', commandOffset).length, 0);
