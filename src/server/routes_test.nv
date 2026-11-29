@@ -7,6 +7,13 @@ import std.fs.{Fs, real_fs, read_text}
 import alula.engine.{Incoming}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 
+test "335: a prepared draft does not start automatic continuation" {
+    mut rt = route_session_new()
+    rt.task_open = true
+    rt.task_id = "draft"
+    assert(task_continue_action(rt, true, false, 0) == "wait")
+}
+
 test "315: explaining the context counter does not finish task 311" {
     mut rt = route_session_new()
     rt.task_open = true

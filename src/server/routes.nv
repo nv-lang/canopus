@@ -25,7 +25,7 @@ export fn route_valid(route str) -> bool => route == "interactive" || route == "
 /// A completed model turn is not proof that the assigned task is complete.
 /// Only a real wait or recorded obstruction permits a stop; the count is diagnostic.
 export fn task_continue_action(rt RouteSession, succeeded bool, waiting bool, count int) -> str {
-    if !rt.task_open || rt.task_closed || rt.tstate != "active" || rt.route != "interactive" { return "wait" }
+    if !rt.task_open || rt.task_id == "draft" || rt.task_closed || rt.tstate != "active" || rt.route != "interactive" { return "wait" }
     if !succeeded || waiting || rt.continue_reason.byte_len() > 0 { return "wait" }
     "continue"
 }
