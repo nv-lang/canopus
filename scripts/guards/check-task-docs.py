@@ -46,7 +46,8 @@
     «Результат и куда он попадает», «Связи», «Границы» есть все и в этом порядке (пояснение в скобках после названия допустимо),
     ни один не пуст и «нет:» в них — с причиной (message-section), в разделе слов владельца есть дата ГГГГ-ММ-ДД в заголовке или
     теле, если раздел не «нет: …» (message-owner). Малая форма (малый маршрут, задача 191; признак — вторая строка «T: …»):
-    три непустые строки — заголовок, «T: <оценка>» непустая, слова владельца с датой ГГГГ-ММ-ДД (message-small, message-owner).
+    новая папка с постановкой без датированной записи log.md получает task-log-required и проходит проверку формы задания.
+    Три непустые строки малой формы — заголовок, «T: <оценка>» непустая, слова владельца с датой ГГГГ-ММ-ДД (message-small, message-owner).
     дочерние задачи эпика (ADR-0014; владелец, 2026-10-27): если первая непустая строка input/message.md — «Эпик: NNN» (по методике; старая
     «Родитель: NNN» читается; номер голый, без ссылки и пояснений), в docs/tasks есть папка этого номера (parent-missing), а если у неё есть input/children.md — в таблице есть
     строка этого ребёнка (children-row); сам input/children.md — таблица по форме хаба: шапка «Номер, Тип, Название, Папка, Ветка,
@@ -741,11 +742,18 @@ def judge(source, args, rep):
             if by_path is None:
                 by_path = dict((e.path, e) for e in source.entries())
             since = task_started(mm.group(1), by_path, source, started)
-            data = source.read(entry) if since is not None and since >= MESSAGE_FROM else None
+            baseline = source.commit + "^" if source.mode == "commit" else "HEAD"
+            new_without_log = since is None and TASK_FOLDER.match(entry.path) and not guardlib.git(
+                source.root, "rev-parse", "--verify", "--quiet", baseline + ":" + mm.group(1), check=False
+            ).strip()
+            if new_without_log:
+                rep.add(mm.group(1) + "/log.md", None, "task-log-required",
+                        "новой задаче нужна датированная запись в log.md (Канон, task-folder.md)")
+            whole = source.read(entry)
+            data = whole if new_without_log or (since is not None and since >= MESSAGE_FROM) else None
             if data is not None:
                 count += 1
                 check_message(entry.path, data.decode("utf-8", "replace"), rep)
-            whole = source.read(entry)
             if whole is not None:
                 check_parent_line(entry.path, whole.decode("utf-8", "replace"), source, by_path, rep)
             continue

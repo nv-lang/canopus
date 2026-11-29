@@ -781,6 +781,16 @@ def main():
         stlib.expect(proc, 1, "FAIL: check-task-docs: 1 нарушений")
         assert stlib.has_line(proc, "FAIL %s: message-section:" % mm_msg), proc.out
 
+    def mm_missing_log_mode():
+        repo = fresh(good)
+        sha = stlib.commit_file(repo, env, mm_msg, "# Неверное задание\n", "new task")
+        proc = check(repo, "--commit", sha)
+        assert proc.returncode == 1, proc.out
+        assert stlib.has_line(proc, "FAIL %slog.md: task-log-required:" % mm), proc.out
+        assert stlib.has_line(proc, "FAIL %s: message-title:" % mm_msg), proc.out
+
+    pr.probe("красная", "новая задача без журнала: проверяются журнал и форма задания", mm_missing_log_mode)
+
     def mm_message_names_rule():
         files = dict(mm_good)
         files[mm_msg] = mm_text.replace("## Связи\n\nнет: задача одна\n\n", "")
