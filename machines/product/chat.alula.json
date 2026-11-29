@@ -1,6 +1,6 @@
 {
   "kind": "machine",
-  "alula_version": "0.32",
+  "alula_version": "0.33",
   "machine": "ChatSession",
   "revision": 1,
   "title": "A chat session with an agent: the machine of src/chat written as data",
@@ -34,7 +34,7 @@
   ],
   "includes": [
     {
-      "name": "call_cancel", "hash": "6bef98b024ee", "file": "libs/call_cancel.alula.md", "heading": "Отмена запроса",
+      "name": "call_cancel", "hash": "07fca70510f0", "file": "libs/call_cancel.alula.md", "heading": "Отмена запроса",
       "brings": { "common_events": 1, "signals": [ "cancel_request" ] }
     }
   ],

@@ -22,8 +22,8 @@ src = "src"
 [dependencies]
 postgres = { git = "https://github.com/nv-lang/nova-postgres", version = "0.1" }
 polaris = { git = "https://github.com/nv-lang/nova-polaris", version = "0.2" }
-http = { git = "https://github.com/nv-lang/nova-http", version = "0.2" }
-tls = { git = "https://github.com/nv-lang/nova-tls", version = "0.2" }
+http = { git = "https://github.com/nv-lang/nova-http", version = "0.3" }
+tls = { git = "https://github.com/nv-lang/nova-tls", version = "0.3" }
 # The core of the machines as data (task 144, published as nv-lang/nova-alula): the package `alula`. Version 0.2 (task 148) is the language under the name Alula, the format 2.14, the modules
 # `alula.alula_cli`, `alula.alula_scenarios`, `alula.alula_eq` and the program `alula`; version 0.3 (tasks 149, 151 and 152, published once) is Alula 2.22: the rules of 2.13, the semantics of the formats
 # 2.15 - 2.17 (the JSON names built by themselves and the section `## Имена`, a party of a free input, the `иначе` of a fork only where the type does not prove the exhaustion) and the syntax of the
@@ -62,7 +62,7 @@ tls = { git = "https://github.com/nv-lang/nova-tls", version = "0.2" }
 # the nodes, the wire keys and the 13 tool signatures stay, the text of the files stays (its words are already `строка`/`str` and `вещественное`/`f64`); the seam 2.25 keeps `text`/`float`
 # (version-aware emission), the check against the registry normalizes `str` as `text` and `f64` as `float`; the package reads only the format 0.32, the tables of `machines/` are moved to it
 # by its script `tools/migrate-alula-232.py` (task 321).
-alula = { git = "https://github.com/nv-lang/nova-alula", version = "0.32.0" }
+alula = { git = "https://github.com/nv-lang/nova-alula", version = "0.33.0" }
 
 [package]
 name = "canopus"
