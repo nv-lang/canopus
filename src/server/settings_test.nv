@@ -41,12 +41,20 @@ test "settings: an empty object has the defaults, opencode acp among them" {
     assert(s.store == "files")
     assert(s.data_dir == "canopus-data")
     assert(s.idle_term_ms == 900000)
+    assert(s.parent_notifications == "auto")
     assert(s.web_dir == "src/web")
     assert(s.agents.len() == 1)
     assert(s.agents[0].id == "opencode")
     assert(s.agents[0].program == default_opencode_program())
     assert(s.agents[0].args.len() == 1)
     assert(s.agents[0].args[0] == "acp")
+}
+
+test "settings: parent notification modes have a closed set of values" {
+    for mode in ["auto", "stuck", "off"] {
+        assert(must_settings("{\"parent_notifications\":\"${mode}\"}").parent_notifications == mode)
+    }
+    assert(is_error(parse_server_settings("{\"parent_notifications\":\"on\"}")))
 }
 
 test "settings: every key of a file is read" {

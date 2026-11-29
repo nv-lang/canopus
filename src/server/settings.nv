@@ -1,4 +1,4 @@
-// Runtime settings: five public fields, layered files and adjacent secrets.json.
+// Runtime settings: public fields, layered files and adjacent secrets.json.
 // Named internal defaults preserve the full resolved structure and its consumers.
 // Pure parsers accept explicit resolved input for internal callers; runtime files reject removed keys.
 // The selected config parent owns data and tools. No environment/--set/positional-file runtime layer.
@@ -8,7 +8,7 @@ import canopus.pgdb.{PgConfig, parse_pg_config}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.fs.{Fs, read_text, Path}
 import std.os.{Os, env}
-import canopus.config.{ConfigLayout, Layer, ConfigSelection, parse_database_url, install_paths, layout_for_config, legacy_layout, layout_in, layout_with_data_dir, canopus_home, work_dir_now, find_project_dir, file_layers, policy_layer, retired_env_problem, env_layer, arg_layer, merge_layers, normalize_layer, file_text}
+import canopus.config.{ConfigLayout, Layer, ConfigSelection, parse_database_url, install_paths, layout_for_config, legacy_layout, layout_in, layout_with_data_dir, canopus_home, work_dir_now, find_project_dir, file_layers, policy_layer, typed_value, retired_env_problem, env_layer, arg_layer, merge_layers, normalize_layer, file_text}
 
 /// AgentSpec: an agent the page can choose: the id the page names it by, the label, the command, and how it asks the owner (task 192i): `native` (its own
 /// tool of questions, over `elicitation/create`; the default), `mcp` (the hub gives it the MCP tool `ask_user_question` and a hint), `off` (nothing).
@@ -59,7 +59,8 @@ export type ServerSettings {
     layout ConfigLayout,
     preset str,
     auto_extend_confidence str,
-    task_scope str
+    task_scope str,
+    parent_notifications str
 }
 
 fn st_text(o JsonObject, key str, fallback str) -> Result[str, str] {
@@ -272,6 +273,8 @@ export fn parse_server_settings(text str) -> Result[ServerSettings, str] {
     ro preset = st_text(o, "preset", "default")?
     ro auto_extend_confidence = st_text(o, "auto_extend_confidence", "off")?
     if auto_extend_confidence != "high" && auto_extend_confidence != "medium" && auto_extend_confidence != "off" { return Err("auto_extend_confidence must be high, medium or off") }
+    ro parent_notifications = st_text(o, "parent_notifications", "auto")?
+    ro mode_value = typed_value("parent_notifications", parent_notifications)?
     ro task_scope = st_text(o, "task_scope", "session")?
     if task_scope != "session" { return Err("task_scope must be session (the tasks of the session and its relatives; other values are not supported)") }
     mut hub_program = "target/canopus-hub.exe"
@@ -287,7 +290,7 @@ export fn parse_server_settings(text str) -> Result[ServerSettings, str] {
         }
         None => ()
     }
-    Ok(ServerSettings { port, data_dir, store, pg, agents, idle_term_ms: idle_seconds * 1000, provider_resume_attempts, workdir, web_dir, machines_dir, hub_program, hub_args, acp_trace, ask_form, ask_timeout_ms: ask_seconds * 1000, stt_url, stt_language, max_image_bytes, routes_dir, route_reviewer_order, route_task_limit, route_task_messages, route_fix_attempts, route_worktree_ask, route_overlap_seconds, route_keep_days, context_drop_percent, route_confirm_word, route_over_limit_word, route_max_active, route_tool, route_auto_propose, route_children, route_wip, wip_timeout_ms: wip_timeout_seconds * 1000, agent_start_ms: agent_start_seconds * 1000, agent_silent_minutes, layout: legacy_layout(data_dir), preset, auto_extend_confidence, task_scope })
+    Ok(ServerSettings { port, data_dir, store, pg, agents, idle_term_ms: idle_seconds * 1000, provider_resume_attempts, workdir, web_dir, machines_dir, hub_program, hub_args, acp_trace, ask_form, ask_timeout_ms: ask_seconds * 1000, stt_url, stt_language, max_image_bytes, routes_dir, route_reviewer_order, route_task_limit, route_task_messages, route_fix_attempts, route_worktree_ask, route_overlap_seconds, route_keep_days, context_drop_percent, route_confirm_word, route_over_limit_word, route_max_active, route_tool, route_auto_propose, route_children, route_wip, wip_timeout_ms: wip_timeout_seconds * 1000, agent_start_ms: agent_start_seconds * 1000, agent_silent_minutes, layout: legacy_layout(data_dir), preset, auto_extend_confidence, task_scope, parent_notifications: mode_value.str() ?? "auto" })
 }
 
 fn st_env(key str) Os -> Option[str] {
@@ -381,7 +384,7 @@ export fn server_settings_selected(file str, home str, sets []str, config_file s
         route_task_limit: parsed.route_task_limit, route_task_messages: parsed.route_task_messages, route_fix_attempts: parsed.route_fix_attempts, route_worktree_ask: parsed.route_worktree_ask,
         route_overlap_seconds: parsed.route_overlap_seconds, route_keep_days: parsed.route_keep_days, context_drop_percent: parsed.context_drop_percent, route_confirm_word: parsed.route_confirm_word,
         route_over_limit_word: parsed.route_over_limit_word, route_max_active: parsed.route_max_active, route_tool: parsed.route_tool, route_auto_propose: parsed.route_auto_propose,
-        route_children: parsed.route_children, route_wip: parsed.route_wip, wip_timeout_ms: parsed.wip_timeout_ms, agent_start_ms: parsed.agent_start_ms, agent_silent_minutes: parsed.agent_silent_minutes, layout, preset: parsed.preset, auto_extend_confidence: parsed.auto_extend_confidence, task_scope: parsed.task_scope
+        route_children: parsed.route_children, route_wip: parsed.route_wip, wip_timeout_ms: parsed.wip_timeout_ms, agent_start_ms: parsed.agent_start_ms, agent_silent_minutes: parsed.agent_silent_minutes, layout, preset: parsed.preset, auto_extend_confidence: parsed.auto_extend_confidence, task_scope: parsed.task_scope, parent_notifications: parsed.parent_notifications
     }
     ro pg = base.pg
     ro agents = base.agents
@@ -436,7 +439,8 @@ export fn server_settings_selected(file str, home str, sets []str, config_file s
         layout: base.layout,
         preset: base.preset,
         auto_extend_confidence: base.auto_extend_confidence,
-        task_scope: base.task_scope
+        task_scope: base.task_scope,
+        parent_notifications: base.parent_notifications
     }
     if merged.store != "files" && merged.store != "pg" { return Err("the store must be files or pg") }
     if merged.port < 1 || merged.port > 65535 { return Err("the port must be 1 to 65535") }

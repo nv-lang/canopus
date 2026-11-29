@@ -1,0 +1,41 @@
+module canopus.server
+
+import std.fs.{Fs, real_fs}
+import std.os.{Os, Proc, real_os, real_proc}
+
+fn check_parent_notifications(mode str) Proc Detach Time Net Fs Os -> str {
+    mut c = kit_check()
+    ro base = kit_chat_files("parent-notifications-${mode}", 30000)
+    mut rig = rig_open(ServerSettings { ...base, parent_notifications: mode })
+    rig.attach(1)
+    rig.page(1, "session_created", "parent", "{\"name\":\"Родитель\",\"agent\":\"opencode\"}")
+    ro child = rig.hub.cs_make_session("child", "Ребёнок", "opencode", base.workdir, "", "parent", "epic", "fast", "")
+    rig.forget()
+    c.expect(kit_ask(rig, "child", "итог ребёнка") == "Echo: итог ребёнка", "${mode}: the child completes a real turn")
+    if mode == "auto" {
+        c.expect(rig.until("Echo: итог ребёнка", 5000), "the final answer arrived")
+    }
+    rig.run(350)
+    c.expect(ctl_turns_with(rig, "parent", "Echo: итог ребёнка") == if mode == "auto" { 1 } else { 0 }, "${mode}: exactly the expected successful-turn letters")
+    rig.forget()
+    rig.page(1, "user_message", "child", "{\"text\":\"refuse\"}")
+    c.expect(rig.until("\"kind\":\"agent_refused\"", 10000), "${mode}: the child ends a turn with an error")
+    if mode != "off" {
+        c.expect(rig.until("Ход завершился ошибкой", 5000), "${mode}: the error was reported")
+    }
+    rig.run(350)
+    c.expect(ctl_turns_with(rig, "parent", "Ход завершился ошибкой") == if mode == "off" { 0 } else { 1 }, "${mode}: exactly the expected failed-turn letters")
+    rig.shut()
+    c.report()
+}
+
+test "parent notifications: auto reports successful and failed child turns, stuck only failures, off neither" {
+    with Proc = real_proc(), Fs = real_fs(), Os = real_os() {
+        mut problems = []str.new()
+        for mode in ["auto", "stuck", "off"] {
+            ro failures = check_parent_notifications(mode)
+            if failures != "" { problems.push(failures) }
+        }
+        if problems.len() > 0 { panic(joined(problems, "\n")) }
+    }
+}

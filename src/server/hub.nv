@@ -662,11 +662,12 @@ fn Hub mut @drain(at int) Time -> () {
                     if recovery_expected { @send_interrupt_pending(0, at, true) }
                     s.lines.push(line)
                     @send(0, line)
+                    if was_running && s.list_status != "running" && s.engine.open_ids().len() == 0 {
+                        @ctl_report_turn(s, line)
+                        finish_turn_diff(@settings.store == "pg", @settings.data_dir, s)
+                    }
                 }
                 None => ()
-            }
-            if was_running && s.list_status != "running" && s.engine.open_ids().len() == 0 {
-                finish_turn_diff(@settings.store == "pg", @settings.data_dir, s)
             }
         }
         events = s.engine.take_events()
@@ -900,18 +901,20 @@ export fn Hub @session_index() -> str {
     array_text(entries)
 }
 
+fn Dialog @creation_input() -> JsonObject {
+    if @lines.len() == 0 { return JsonObject.new() }
+    ro first = jobject(@lines[0]) ?? JsonObject.new()
+    if jtext(first, "kind") != "session_created" { return JsonObject.new() }
+    jchild(first, "input") ?? JsonObject.new()
+}
+
 fn session_index_entry(s Dialog, task_indexes JsonObject, task_states JsonObject) -> str {
     mut input = JsonObject.new()
-    if s.lines.len() > 0 {
-        ro first = jobject(s.lines[0]) ?? JsonObject.new()
-        if jtext(first, "kind") == "session_created" {
-            ro created = jchild(first, "input") ?? JsonObject.new()
-            for key in ["project", "parent", "parent_kind"] {
-                match created.get(key) {
-                    Some(value) => jput(input, key, value)
-                    None => ()
-                }
-            }
+    ro created = s.creation_input()
+    for key in ["project", "parent", "parent_kind"] {
+        match created.get(key) {
+            Some(value) => jput(input, key, value)
+            None => ()
         }
     }
     jput(input, "name", JsonValue.str(s.name))

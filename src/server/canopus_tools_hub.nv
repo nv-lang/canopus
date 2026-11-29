@@ -108,6 +108,26 @@ fn Hub @ctl_session_text(i int) -> str {
 
 // ----- the letters -----
 
+// The live closing event uses the same mailbox as send_message.
+fn Hub mut @ctl_report_turn(child Dialog, closing_line str) Time -> () {
+    ro mode = @settings.parent_notifications
+    if mode == "off" { return }
+    ro outcome = line_field(closing_line, "kind")
+    if outcome != "agent_refused" && (mode != "auto" || outcome != "agent_done") { return }
+    ro parent = jtext(child.creation_input(), "parent")
+    if parent == "" || parent == child.id { return }
+    if @find(parent) < 0 && @restoring.get(parent).is_none() { return }
+    mut text = "Автоотчёт. Ход завершён."
+    if outcome == "agent_refused" {
+        ro reason = line_input(closing_line, "reason")
+        text = "Автоотчёт. Ход завершился ошибкой (${reason})."
+    } else {
+        ro answer = answer_of(child.lines, child.turn)
+        if answer.trim_ascii() != "" { text = "${text}\n\n${answer}" }
+    }
+    @ctl_letter(child.id, child.name, parent, text, true, "", "")
+}
+
 fn Hub mut @ctl_letter(from str, from_name str, to str, text str, wake bool, qid str, reply_to str) -> () {
     @ctl_serial += 1
     @ctl_letters.push(CtlLetter { id: @ctl_serial, qid, reply_to, from, from_name, to, text, wake, at: now_millis(), taken: false })
@@ -303,6 +323,9 @@ fn Hub mut @ctl_check_waits() Proc Detach Time -> () {
 fn Hub mut @ctl_pump() Proc Detach Time -> () {
     if @ctl_waits.len() > 0 { @ctl_check_waits() }
     if @ctl_letters.len() == 0 { return }
+    for letter in @ctl_letters {
+        if letter.wake && !letter.taken && @restoring.get(letter.to).is_some() { @start_restore(letter.to) }
+    }
     mut at = 0
     while at < @sessions.len() {
         @ctl_deliver(at)

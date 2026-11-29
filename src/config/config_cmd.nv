@@ -28,11 +28,12 @@ export fn policy_keys() -> []KeySpec => [
     ks("route_tool", "b", "true"), ks("route_auto_propose", "b", "false"), ks("route_children", "b", "true"), ks("route_wip", "b", "true"),
     ks("wip_timeout_seconds", "i", "300"), ks("agent_start_timeout_seconds", "i", "60"), ks("agent_silent_minutes", "i", "5"), ks("auto_extend_confidence", "s", "\"off\""), ks("task_scope", "s", "\"session\""),
     ks("voice.url", "s", "\"http://127.0.0.1:8178/inference\""), ks("voice.language", "s", "\"auto\""), ks("voice.managed", "b", "true"), ks("voice.dir", "s", "\"\""), ks("voice.model", "s", "\"small\""),
-    ks("preset", "s", "\"default\""), ks("tools_dir", "s", "\"\"")
+    ks("preset", "s", "\"default\""), ks("tools_dir", "s", "\"\""),
+    ks("parent_notifications", "parent_notifications", "\"auto\"")
 ]
 
 /// The complete public schema: internal policy does not appear in config get/list/set.
-export fn public_key(key str) -> bool => key == "port" || key == "store" || key == "agents" || key == "voice.language" || key == "voice.model"
+export fn public_key(key str) -> bool => key == "port" || key == "store" || key == "agents" || key == "voice.language" || key == "voice.model" || key == "parent_notifications"
 
 export fn known_keys() -> []KeySpec {
     mut out = []KeySpec.new()
@@ -95,6 +96,7 @@ export fn defaults_layer() -> Layer {
 // ----- the check of a file -----
 
 fn kind_ok(kind str, v JsonValue) -> bool {
+    if kind == "parent_notifications" { return ["auto", "stuck", "off"].contains(v.str() ?? "") }
     if kind == "s" { return v.is_str() }
     if kind == "i" { return v.int().is_some() }
     if kind == "b" { return v.bool().is_some() }
@@ -104,6 +106,7 @@ fn kind_ok(kind str, v JsonValue) -> bool {
 }
 
 fn kind_word(kind str) -> str {
+    if kind == "parent_notifications" { return "auto, stuck or off" }
     if kind == "s" { return "text" }
     if kind == "i" { return "a whole number" }
     if kind == "b" { return "true or false" }
@@ -261,6 +264,10 @@ export fn typed_value(key str, text str) -> Result[JsonValue, str] {
     }
     if spec.kind == "a" || spec.kind == "o" { return Err("${key} is ${kind_word(spec.kind)}: edit the file") }
     if spec.kind == "s" { return Ok(JsonValue.str(text)) }
+    if spec.kind == "parent_notifications" {
+        ro value = JsonValue.str(text)
+        return if kind_ok(spec.kind, value) { Ok(value) } else { Err("${key} must be ${kind_word(spec.kind)}") }
+    }
     if spec.kind == "v" { return if text == "false" { Ok(JsonValue.bool(false)) } else { Err("voice: use false to disable, or edit language/model in the file") } }
     if spec.kind == "i" {
         return match text.to_int() {
