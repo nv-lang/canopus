@@ -533,7 +533,8 @@ test "routes: the prelude of the planning holds its instruction first" {
     ro doc = parse_route_doc("planning", rt_repo_file("planning.md"))
     ro text = route_prelude(doc, true, "docs/tasks/007-x/input", 1, "")
     assert(doc.instruction.byte_len() > 500)
-    assert(text.starts_with("[canopus] Режим «Подготовка задачи»"))
+    assert(doc.instruction.contains("Режим «Подготовка задачи»"))
+    assert(text.starts_with("[canopus] ${doc.instruction}"))
     assert(text.contains("Подзадача 1"))
 }
 

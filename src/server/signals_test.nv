@@ -164,8 +164,7 @@ fn sg_known() -> []CodeSignal {
 // ----- the dictionary and the table -----
 
 test "sg the dictionary lists the code signals, including the criterion receipts" {
-    assert(signals_given_by_code().len() == 36)
-    for name in ["check_passed", "check_failed", "task_check_control"] {
+    for name in ["check_passed", "check_failed", "task_check_control", "task_continuation", "session_setup", "session_first_request", "session_workspace_prepared"] {
         assert(sg_in_dictionary(name))
     }
     mut receipts = 0

@@ -491,11 +491,11 @@ test "taskwt diff patch (323): the patch of a file and of the tree, the uncommit
 test "taskwt: a git call that does not finish in time comes back as a failure" {
     ro w = tt_world("timeout")
     ro t0 = Time.now().unix_millis()
-    ro r = tw_exec(w.main, ["-c", "alias.slow=!ping -n 5 127.0.0.1 >/dev/null", "slow"], 700)
+    ro r = tw_exec(w.main, ["-c", "alias.slow=!sleep 3", "slow"], 700)
     ro elapsed = Time.now().unix_millis() - t0
     assert(r.code == -1)
     assert(r.err.contains("did not finish"))
-    // git itself is cut at once; a grandchild that holds the pipes (the ping of the alias) may keep the call until it ends
+    // git itself is cut at once; a grandchild that holds the pipes (the sleep of the alias) may keep the call until it ends
     assert(elapsed < 15000)
     tt_rm(w.root)
 }

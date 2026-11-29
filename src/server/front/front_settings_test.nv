@@ -27,14 +27,14 @@ test "front public config: custom basename and instance folders" {
     ro file = front_file("custom.json", "{\"port\":8123,\"voice\":{\"language\":\"ru\",\"model\":\"medium\"}}")
     ro root = file.parent().unwrap().display().replace("\\", "/")
     mut state = MockOs.new()
-    state.set_cwd_str("C:/work/repo")
-    state.push_arg("C:/work/install/target/canopus.exe")
+    state.set_cwd_str(root)
+    state.push_arg("${root}/install/target/canopus.exe")
     match with Os = mock_os(state), Fs = real_fs() { front_settings_selected("", root, []str.new(), file.display()) } {
         Ok(cfg) => {
             assert(cfg.port == 8123 && cfg.stt_language == "ru" && cfg.stt_model == "medium")
             assert(cfg.layout.config_file.replace("\\", "/").ends_with("/custom.json"))
             assert(cfg.data_dir == "${root}/data/sessions" && cfg.stt_dir == "${root}/tools/whisper")
-            assert(cfg.web_dir == "C:/work/install/src/web" && cfg.hub_program == "C:/work/install/target/canopus-hub.exe")
+            assert(cfg.web_dir == "${root}/install/src/web" && cfg.hub_program == "${root}/install/target/canopus-hub.exe")
         }
         Err(e) => assert(false)
     }

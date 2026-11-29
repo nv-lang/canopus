@@ -138,6 +138,11 @@ async function prompt(id, params) {
     }
     return respond(id, { stopReason: "end_turn" });
   }
+  // A multiline mode instruction can leave unprefixed paragraphs before the fixture command.
+  if (text.startsWith("[canopus]") && plain.includes("\n\n")) {
+    const last = plain.slice(plain.lastIndexOf("\n\n") + 2);
+    if (last === "pwd" || /^(?:tasklist|tasktool) \{[^\n]*\}$/.test(last)) plain = last;
+  }
   const providerCommand = /(?:^|\n)(provider-[a-z]+)$/.exec(plain)?.[1];
   const word = providerCommand || plain.split(" ")[0];
   if (args.includes("--handoff-overflow") && (plain.startsWith("Это служебная передача истории.") || plain.startsWith("Ниже история текущего чата."))) {
