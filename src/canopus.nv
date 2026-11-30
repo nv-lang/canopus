@@ -8,7 +8,7 @@ import canopus.config.{split_cli_args, canopus_home, layout_in, find_project_dir
 import std.os.{args, exit_process}
 import std.io.{stderr, stdin}
 import std.time.{Time}
-import canopus.daemon.{DaemonHttps, run_local_daemon, enroll_direct_daemon, hub_local_daemon_id, managed_daemon_key, DAEMON_CLI_LIMIT}
+import canopus.daemon.{DaemonHttps, run_local_daemon, enroll_direct_daemon, hub_local_daemon_id, managed_daemon_key, DAEMON_CLI_LIMIT, plugin_worker, plugin_worker_read}
 import canopus.relay.{run_relay}
 import canopus.daemon_https.{real_daemon_https}
 import canopus.daemon_cli_http.{run_direct_daemon, run_managed_daemon}
@@ -17,7 +17,7 @@ import std.fs.{Path, read}
 import http.{Http}
 import http.transport.{real_http}
 
-import canopus.cli.{Invocation, CliOutput, cli_output, cli_json, cli_path, cli_help, cli_invocation, cli_completion, cli_text, cli_flag, cli_int, cli_turn_command, remote_tool, remote_daemons, remote_command, remote_stop_daemon}
+import canopus.cli.{Invocation, CliOutput, cli_output, cli_json, cli_path, cli_help, cli_invocation, cli_completion, cli_text, cli_flag, cli_int, cli_turn_command, remote_tool, remote_daemons, remote_command, remote_stop_daemon, remote_plugin_catalog}
 import canopus.server.{git_run}
 import std.encoding.json.{JsonObject, JsonValue}
 
@@ -317,6 +317,14 @@ fn execute(cli CliArgs, call Invocation, daemon str) Os Fs Proc Net Time Detach 
 
 fn main() Os Fs Proc Net Time Detach Io Random -> () {
     ro argv = args()
+    if argv.len() == 4 && (argv[1] == "__plugin-describe" || argv[1] == "__plugin-invoke") {
+        exit_process(plugin_worker(argv[2], argv[3], argv[1] == "__plugin-describe"))
+        return
+    }
+    if argv.len() == 4 && argv[1] == "__plugin-read" {
+        exit_process(plugin_worker_read(argv[2], argv[3]))
+        return
+    }
     if argv.len() == 3 && argv[1] == "__managed-daemon" {
         ro result = with Http = real_http(), DaemonHttps = real_daemon_https() { run_managed_daemon(argv[2]) }
         match result {
@@ -368,7 +376,19 @@ fn main() Os Fs Proc Net Time Detach Io Random -> () {
     }
     if via_option { return finish(cli_output(2, "--via needs an instance ID"), json) }
     if cli.error != "" { return finish(cli_output(2, cli.error), json) }
-    ro catalog = cli_commands()
+    mut catalog = cli_commands()
+    ro plugin_command = words.len() > 0 && words[0] == "plugin"
+    if plugin_command || words.len() == 0 || (words.len() == 2 && words[0] == "completion" && words[1] == "list") {
+        ro plugins = remote_plugin_catalog(via)
+        catalog.append(plugins.0)
+        if plugin_command && plugins.1.code != 0 { return finish(plugins.1, json) }
+        if plugin_command && plugins.0.len() == 0 {
+            ro body = plugins.1.data.object() ?? JsonObject.new()
+            ro rejected = (body.get("rejected") ?? JsonValue.null()).array() ?? []JsonValue.new()
+            ro text = if rejected.len() == 0 { "no external commands are registered" } else { rejected[0].str() ?? "external plugin rejected" }
+            return finish(cli_output(4, text, error_code: "plugin_unavailable", data: JsonValue.array(rejected)), json)
+        }
+    }
     ro path = cli_path(catalog, words)
     if path.command.is_none() {
         if path.consumed == words.len() { return finish(cli_output(0, cli_help(catalog, path.path)), json) }

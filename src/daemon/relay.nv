@@ -557,3 +557,16 @@ fn relay_link(agent RelayAgent, pid int, after int, terminal_auth bool) Net Time
     detach { keep_relay(agent, after, incoming_tx, outgoing_rx, killing_rx, ack_rx, receipt_tx, from_terminal.tx, to_terminal.rx, terminal_auth) }
     AgentLink { out: outgoing.tx, inb: incoming.rx, kill: killing.tx, pid, managed: true, ticket: Some(DaemonTicket { daemon_id: agent.endpoint.id, session: agent.thread, instance: agent.instance, pid }), direct: agent.endpoint.direct, daemon_ack: acks.tx, command_ack: receipts.rx, auth_out: to_terminal.tx, auth_in: from_terminal.rx, terminal_auth }
 }
+
+export fn daemon_external_plugin(endpoint DaemonEndpoint, tree str, project str, thread str, plugin ExternalPlugin, payload JsonObject) Net Time -> Result[JsonObject, str] {
+    mut body = workspace_rpc(endpoint, "project_plugin", tree, thread: thread)
+    put(body, "project_id", JsonValue.str(project))
+    put(body, "plugin_id", JsonValue.str(plugin.id))
+    put(body, "plugin_digest", JsonValue.str(plugin.digest))
+    put(body, "timeout_ms", JsonValue.int(plugin.timeout_ms))
+    mut grants = []JsonValue.new()
+    for grant in plugin.grants { grants.push(JsonValue.str(grant)) }
+    put(body, "grants", JsonValue.array(grants))
+    put(body, "payload", JsonValue.object(payload))
+    workspace_exchange(endpoint, body)
+}

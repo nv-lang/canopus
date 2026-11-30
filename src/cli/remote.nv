@@ -1,6 +1,7 @@
 // Native client of the selected daemon's loopback listener.
 module canopus.cli
 
+import canopus.server.{CliCommand, CliParameter}
 import canopus.daemon.{DaemonCliInstance, DAEMON_CLI_TIMEOUT_MS, daemon_cli_instances, daemon_process_birth, valid_daemon_id}
 import http.{Http, HttpConfig}
 import http.client.{HttpClient, RedirectPolicy}
@@ -256,4 +257,25 @@ export fn remote_stop_daemon(id str, key str) Fs Os Time Proc Net Detach -> Resu
         50.to_millis().sleep()
     }
     Err("daemon ${id} accepted the stop but did not exit within 12 seconds")
+}
+
+export fn remote_plugin_catalog(via str) Fs Os Proc Net Time Detach Io -> ( []CliCommand, CliOutput ) {
+    mut request = JsonObject.new()
+    ro field = request.insert("op", JsonValue.str("plugin_catalog"))
+    ro output = remote_command(via, request, timeout_ms: 5000)
+    mut commands = []CliCommand.new()
+    if output.code != 0 { return (commands, output) }
+    ro body = output.data.object() ?? JsonObject.new()
+    for item in (body.get("commands") ?? JsonValue.null()).array() ?? []JsonValue.new() {
+        ro row = item.object() ?? JsonObject.new()
+        mut parameters = []CliParameter.new()
+        for value in (row.get("parameters") ?? JsonValue.null()).array() ?? []JsonValue.new() {
+            ro param = value.object() ?? JsonObject.new()
+            ro name = cli_text(param, "name")
+            parameters.push(CliParameter { key: name, name, kind: cli_text(param, "kind"), positional: false,
+                required: cli_flag(param, "required"), choices: []JsonValue.new(), description: cli_text(param, "description") })
+        }
+        commands.push(CliCommand { path: cli_text(row, "path"), summary: cli_text(row, "summary"), tool: cli_text(row, "tool"), action: "", parameters })
+    }
+    (commands, output)
 }

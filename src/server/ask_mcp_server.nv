@@ -197,7 +197,7 @@ fn id_of(text str) -> JsonValue {
 fn mcp_thread_token(master str, thread str) -> str => HmacSha256.compute_str(master.bytes(), "mcp:${thread}".bytes())
 
 // What to write back for one request.
-fn answer_request(request HttpRequest, token str, timeout_ms int, call int, inbox ChanTx[McpMsg], layout ConfigLayout, scoped bool) Time -> str {
+fn answer_request(request HttpRequest, token str, timeout_ms int, call int, inbox ChanTx[McpMsg], layout ConfigLayout, scoped bool, plugins []RegisteredPluginCommand) Time -> str {
     if request.origin.byte_len() > 0 { return http_answer(403, "{\"error\":\"a request from a page is not accepted\"}") }
     ro thread = match thread_of(request.path) {
         Some(s) => s
@@ -216,7 +216,7 @@ fn answer_request(request HttpRequest, token str, timeout_ms int, call int, inbo
         ro profile = await_answer(lookup.rx, 5000) ?? ""
         if profile != requested { return http_answer(403, "{\"error\":\"tool profile is unavailable for this thread\"}") }
     }
-    ro out = mcp_handle_with(request.body, requested, tool_descriptions(layout))
+    ro out = mcp_handle_with(request.body, requested, tool_descriptions(layout), plugins: plugins)
     if out.kind == "none" { return "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
     if out.kind == "reply" { return http_answer(200, out.text) }
     // a call of the tool: the hub is told and the owner is waited for
@@ -234,10 +234,10 @@ fn answer_request(request HttpRequest, token str, timeout_ms int, call int, inbo
     }
 }
 
-fn serve_connection(consume conn TcpStream, token str, timeout_ms int, call int, inbox ChanTx[McpMsg], layout ConfigLayout, scoped bool) Net Time -> () {
+fn serve_connection(consume conn TcpStream, token str, timeout_ms int, call int, inbox ChanTx[McpMsg], layout ConfigLayout, scoped bool, plugins []RegisteredPluginCommand) Net Time -> () {
     match read_request(conn) {
         Some(request) => {
-            ro written = conn.write_all(answer_request(request, token, timeout_ms, call, inbox, layout, scoped).bytes())
+            ro written = conn.write_all(answer_request(request, token, timeout_ms, call, inbox, layout, scoped, plugins).bytes())
         }
         None => ()
     }
@@ -245,7 +245,7 @@ fn serve_connection(consume conn TcpStream, token str, timeout_ms int, call int,
 }
 
 // The loop of the listener: connections until it is cancelled.
-fn listen_loop(consume listener TcpListener, token str, timeout_ms int, inbox ChanTx[McpMsg], stop CancelToken, layout ConfigLayout, scoped bool) Net Time Detach -> () {
+fn listen_loop(consume listener TcpListener, token str, timeout_ms int, inbox ChanTx[McpMsg], stop CancelToken, layout ConfigLayout, scoped bool, plugins []RegisteredPluginCommand) Net Time Detach -> () {
     mut calls = 0
     supervised(cancel: stop) {
         mut serving = true
@@ -254,7 +254,7 @@ fn listen_loop(consume listener TcpListener, token str, timeout_ms int, inbox Ch
                 Ok(consume conn) => {
                     calls += 1
                     ro call = calls
-                    detach consume conn { serve_connection(conn, token, timeout_ms, call, inbox, layout, scoped) }
+                    detach consume conn { serve_connection(conn, token, timeout_ms, call, inbox, layout, scoped, plugins) }
                 }
                 Err(e) => { serving = false }
             }
@@ -264,14 +264,14 @@ fn listen_loop(consume listener TcpListener, token str, timeout_ms int, inbox Ch
 }
 
 // The keeper: makes the listener, tells the starter its port (-1 - it could not be made), then takes connections.
-fn keep_mcp(token str, timeout_ms int, inbox ChanTx[McpMsg], ready ChanTx[int], stop CancelToken, layout ConfigLayout, scoped bool) Net Time Detach -> () {
+fn keep_mcp(token str, timeout_ms int, inbox ChanTx[McpMsg], ready ChanTx[int], stop CancelToken, layout ConfigLayout, scoped bool, plugins []RegisteredPluginCommand) Net Time Detach -> () {
     match TcpListener.bind(SocketAddr.loopback(0)) {
         Err(e) => {
             ro told = ready.send(-1)
         }
         Ok(consume bound) => {
             ro told = ready.send(bound.local_port())
-            listen_loop(bound, token, timeout_ms, inbox, stop, layout, scoped)
+            listen_loop(bound, token, timeout_ms, inbox, stop, layout, scoped, plugins)
         }
     }
 }
@@ -295,11 +295,11 @@ fn tool_descriptions(layout ConfigLayout) -> []str {
 }
 
 /// The same; the descriptions of the tools can be replaced by the files of the layers of `layout`.
-export fn start_mcp_server_in(token str, timeout_ms int, layout ConfigLayout, scoped bool = false) Net Detach Time -> Result[McpServer, str] {
+export fn start_mcp_server_in(token str, timeout_ms int, layout ConfigLayout, scoped bool = false, plugins []RegisteredPluginCommand = []RegisteredPluginCommand.new(cap: 0)) Net Detach Time -> Result[McpServer, str] {
     ro inbox = Chan[McpMsg].new(256)
     ro ready = Chan[int].new(1)
     ro stop = CancelToken.new()
-    detach { keep_mcp(token, timeout_ms, inbox.tx, ready.tx, stop, layout, scoped) }
+    detach { keep_mcp(token, timeout_ms, inbox.tx, ready.tx, stop, layout, scoped, plugins) }
     match ready.rx.recv() {
         Some(port) => {
             if port < 0 { return Err("the MCP server cannot listen on 127.0.0.1") }

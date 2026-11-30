@@ -1,0 +1,219 @@
+module canopus.server
+
+import canopus.daemon.{ExternalPlugin, external_plugins, invoke_external_plugin, daemon_external_plugin, daemon_endpoint, DaemonEndpoint, plugin_name, PLUGIN_LIMIT}
+import std.concurrency.nvchan.{ChanTx}
+import std.encoding.json.{JsonObject, JsonValue}
+import std.fs.{Fs, real_fs}
+import std.net.{real_net}
+
+type RegisteredPluginCommand { plugin ExternalPlugin, id str, cli CliCommand, schema JsonValue }
+
+fn plugin_argument(value JsonValue) -> Result[CliParameter, str] {
+    ro input = value.object().ok_or("plugin argument must be an object")?
+    ro key = jtext(input, "name")
+    ro kind = jtext(input, "type")
+    if !plugin_name(key) || ["from-thread", "via", "json", "help", "config"].contains(key) ||
+        !["string", "boolean", "integer", "array", "object"].contains(kind) {
+        return Err("unsupported external command argument: ${key}")
+    }
+    if input.contains("required") && (input.get("required") ?? JsonValue.null()).bool().is_none() {
+        return Err("required must be a boolean")
+    }
+    if input.contains("description") && (input.get("description") ?? JsonValue.null()).str().is_none() {
+        return Err("argument description must be text")
+    }
+    Ok(CliParameter { name: key, key, kind, positional: false, required: jflag(input, "required"),
+        choices: []JsonValue.new(), description: jtext(input, "description") })
+}
+
+fn describe_external_plugin(plugin ExternalPlugin, commands []RegisteredPluginCommand) Fs Proc Time -> Result[[]RegisteredPluginCommand, str] {
+    ro descriptor = invoke_external_plugin(plugin, JsonObject.new(), describe: true)?
+    if jint(descriptor, "version") != 1 || jtext(descriptor, "plugin_id") != plugin.id {
+        return Err("external plugin descriptor has an incompatible version or identity")
+    }
+    ro operations = (descriptor.get("commands") ?? JsonValue.null()).array().ok_or("external plugin descriptor requires commands")?
+    if operations.len() == 0 || operations.len() > 64 { return Err("external plugin must describe 1 to 64 commands") }
+    mut result = []RegisteredPluginCommand.new()
+    mut paths = []str.new()
+    mut names = tool_names()
+    for builtin in cli_commands() { paths.push(builtin.path) }
+    for old in commands { paths.push(old.cli.path); names.push(old.cli.tool) }
+    for value in operations {
+        ro command = value.object().ok_or("external command descriptor must be an object")?
+        ro id = jtext(command, "id")
+        ro summary = jtext(command, "description")
+        if !plugin_name(id) || summary.trim_ascii() == "" || summary.byte_len() > 500 {
+            return Err("invalid external command ID or description")
+        }
+        ro path = "plugin ${plugin.id} ${id}"
+        ro name = "plugin_${plugin.id}_${id}"
+        if paths.contains(path) || names.contains(name) { return Err("external command name collision: ${path}") }
+        paths.push(path)
+        names.push(name)
+
+        mut parameters = []CliParameter.new()
+        mut properties = JsonObject.new()
+        mut required = []JsonValue.new()
+        ro fields = if command.contains("arguments") {
+            (command.get("arguments") ?? JsonValue.null()).array().ok_or("command arguments must be an array")?
+        } else { []JsonValue.new() }
+        if fields.len() > 32 { return Err("at most 32 command arguments are supported") }
+        for value in fields {
+            ro parameter = plugin_argument(value)?
+            if properties.contains(parameter.key) { return Err("duplicate external command argument: ${parameter.key}") }
+            mut field = JsonObject.new()
+            js(field, "type", parameter.kind)
+            js(field, "description", parameter.description)
+            jput(properties, parameter.key, JsonValue.object(field))
+            if parameter.required { required.push(JsonValue.str(parameter.key)) }
+            parameters.push(parameter)
+        }
+        mut grants = []str.new()
+        for value in jlist(command, "grants") {
+            ro grant = value.str() ?? ""
+            if !plugin.grants.contains(grant) || grants.contains(grant) {
+                return Err("unapproved or duplicate grant for ${id}: ${grant}")
+            }
+            grants.push(grant)
+        }
+        ro allowed = ExternalPlugin { id: plugin.id, program: plugin.program, digest: plugin.digest, profiles: plugin.profiles,
+            timeout_ms: plugin.timeout_ms, grants }
+        mut input_schema = JsonObject.new()
+        js(input_schema, "type", "object")
+        jput(input_schema, "properties", JsonValue.object(properties))
+        jput(input_schema, "required", JsonValue.array(required))
+        jput(input_schema, "additionalProperties", JsonValue.bool(false))
+        mut schema = JsonObject.new()
+        js(schema, "name", name)
+        js(schema, "description", summary)
+        jput(schema, "inputSchema", JsonValue.object(input_schema))
+        result.push(RegisteredPluginCommand { plugin: allowed, id,
+            cli: CliCommand { path, summary, tool: name, action: "", parameters },
+            schema: JsonValue.object(schema) })
+    }
+    Ok(result)
+}
+
+fn load_external_commands(root str) Fs Proc Time -> ( []RegisteredPluginCommand, []str ) {
+    mut commands = []RegisteredPluginCommand.new()
+    mut failures = []str.new()
+    match external_plugins(root) {
+        Err(reason) => failures.push(reason)
+        Ok(plugins) => for plugin in plugins {
+            match describe_external_plugin(plugin, commands) {
+                Ok(registered) => commands.append(registered)
+                Err(reason) => failures.push("${plugin.id}: ${reason}")
+            }
+        }
+    }
+    (commands, failures)
+}
+
+fn Hub @plugin_cli_catalog(reply ChanTx[str]) -> () {
+    mut commands = []CliCommand.new()
+    for entry in @plugin_commands { commands.push(entry.cli) }
+    mut rows = []JsonValue.new()
+    for command in commands {
+        mut item = JsonObject.new()
+        js(item, "path", command.path)
+        js(item, "summary", command.summary)
+        js(item, "tool", command.tool)
+        mut parameters = []JsonValue.new()
+        for p in command.parameters {
+            mut field = JsonObject.new()
+            js(field, "name", p.name)
+            js(field, "kind", p.kind)
+            js(field, "description", p.description)
+            jput(field, "required", JsonValue.bool(p.required))
+            parameters.push(JsonValue.object(field))
+        }
+        jput(item, "parameters", JsonValue.array(parameters))
+        rows.push(JsonValue.object(item))
+    }
+    mut data = JsonObject.new()
+    jput(data, "commands", JsonValue.array(rows))
+    mut failures = []JsonValue.new()
+    for failure in @plugin_failures { failures.push(JsonValue.str(failure)) }
+    jput(data, "rejected", JsonValue.array(failures))
+    cli_answer(reply, 200, "", JsonValue.object(data))
+}
+
+fn plugin_access(entry RegisteredPluginCommand, profile str) -> bool => entry.plugin.profiles.contains(profile)
+
+fn Hub mut @plugin_invoke(msg McpMsg) Proc Detach Time -> () {
+    ro request = jobject(msg.text) ?? JsonObject.new()
+    ro name = jtext(request, "tool")
+    ro at = @find(msg.thread)
+    if at < 0 { ro sent = msg.reply.send("denied:external commands require a caller thread"); return }
+    ro s = @threads[at]
+    if !@work_allowed(at, "execute") || s.workspace_state != "" || s.workspace_cwd == "" || s.workspace_base == "" || s.daemon_id == "" {
+        ro sent = msg.reply.send("denied:external commands require an open worktree of the caller thread")
+        return
+    }
+    for entry in @plugin_commands {
+        if entry.cli.tool != name { continue }
+        if !plugin_access(entry, @tool_profile_for(s.id)) {
+            ro sent = msg.reply.send("denied:the external command is unavailable for this profile")
+            return
+        }
+        ro args = jchild(request, "arguments") ?? JsonObject.new()
+        ro reason = plugin_arguments_problem(entry, args)
+        if reason != "" { ro sent = msg.reply.send("invalid:${reason}"); return }
+        // D454: resolve the endpoint using the real machine registration.
+        ro endpoint = with Fs = real_fs() { daemon_endpoint(@settings.layout.state, s.daemon_id) }
+        ro target = match endpoint {
+            Ok(Some(value)) => value
+            _ => { ro sent = msg.reply.send("unavailable:the worktree daemon is unavailable"); return }
+        }
+        ro id = entry.id
+        ro plugin = entry.plugin
+        ro thread = s.id
+        ro project = s.project_id
+        ro tree = s.workspace_cwd
+        detach {
+            // D454: perform the remote invocation on the resolved daemon.
+            ro result = with Net = real_net() {
+                run_external_command(target, tree, project, thread, plugin, id, args)
+            }
+            match result {
+                Ok(value) => {
+                    if msg.call < 0 { cli_answer(msg.reply, 200, if value.is_null() { "" } else { value.to_str() }, value) }
+                    else { ro sent = msg.reply.send("ok:${value.to_str()}") }
+                }
+                Err(reason) => {
+                    ro split = reason.find(":") ?? 0
+                    ro code = if reason.starts_with("plugin_") && split > 0 { reason[..split] } else { "plugin_failed" }
+                    if msg.call < 0 { cli_problem(msg.reply, if code == "plugin_timeout" { 504 } else { 422 }, code, reason) }
+                    else { ro sent = msg.reply.send("err:${reason}") }
+                }
+            }
+        }
+        return
+    }
+    ro sent = msg.reply.send("denied:unknown external command")
+}
+
+fn plugin_arguments_problem(entry RegisteredPluginCommand, make JsonObject) -> str {
+    ro schema = mget(entry.schema, "inputSchema") ?? JsonValue.null()
+    for key in make.keys() {
+        mut declared = false
+        for parameter in entry.cli.parameters {
+            if parameter.key == key { declared = true; break }
+        }
+        if !declared { return "unexpected external command argument: ${key}" }
+    }
+    schema_problem(schema, JsonValue.object(make), entry.cli.path)
+}
+
+fn run_external_command(endpoint DaemonEndpoint, tree str, project str, thread str, plugin ExternalPlugin, command str, args JsonObject) Net Time -> Result[JsonValue, str] {
+    mut payload = JsonObject.new()
+    ji(payload, "version", 1)
+    js(payload, "command", command)
+    js(payload, "thread_id", thread)
+    jput(payload, "arguments", JsonValue.object(args))
+    if JsonValue.object(payload).to_str().byte_len() > PLUGIN_LIMIT { return Err("external command input exceeds its limit") }
+    ro response = daemon_external_plugin(endpoint, tree, project, thread, plugin, payload)?
+    ro result = jchild(response, "plugin_output").ok_or("the daemon omitted the external command response")?
+    if result.contains("error") { return Err(jtext(result, "error")) }
+    result.get("result").ok_or("external command omitted the result")
+}

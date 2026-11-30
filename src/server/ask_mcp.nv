@@ -249,7 +249,7 @@ export fn tool_names() -> []str {
 export fn mcp_handle_for(body str, tools str) -> McpOut => mcp_handle_with(body, tools, []str.new())
 
 /// The same with the descriptions of the tools from the files of the layers (`descs`: name, text, name, text ...).
-export fn mcp_handle_with(body str, tools str, descs []str) -> McpOut {
+export fn mcp_handle_with(body str, tools str, descs []str, plugins []RegisteredPluginCommand = []RegisteredPluginCommand.new(cap: 0)) -> McpOut {
     ro message = match Json.parse(body) {
         Ok(v) => v
         Err(e) => return mout("reply", mcp_error_reply(JsonValue.null(), -32700, "parse error"))
@@ -275,7 +275,11 @@ export fn mcp_handle_with(body str, tools str, descs []str) -> McpOut {
     if method == "ping" { return mout("reply", rpc_ok(id, JsonValue.object(JsonObject.new()))) }
     if method == "tools/list" {
         mut result = JsonObject.new()
-        mput(result, "tools", JsonValue.array(tools_of(tools, descs)))
+        mut schemas = tools_of(tools, descs)
+        for registered in plugins {
+            if plugin_access(registered, tools) { schemas.push(registered.schema) }
+        }
+        mput(result, "tools", JsonValue.array(schemas))
         return mout("reply", rpc_ok(id, JsonValue.object(result)))
     }
     if method == "tools/call" {
@@ -283,7 +287,18 @@ export fn mcp_handle_with(body str, tools str, descs []str) -> McpOut {
             Some(a) => a
             None => JsonValue.null()
         }
-        ro call = prepare_tool_call(canonical_tool_name(mtext_of(params, "name")), arguments, tools)
+        ro name = canonical_tool_name(mtext_of(params, "name"))
+        for registered in plugins {
+            if registered.cli.tool != name || !plugin_access(registered, tools) { continue }
+            if !arguments.is_null() && arguments.object().is_none() {
+                return mout("reply", mcp_text_reply(id, "external command arguments must be an object", true))
+            }
+            ro args = arguments.object() ?? JsonObject.new()
+            ro reason = plugin_arguments_problem(registered, args)
+            if reason != "" { return mout("reply", mcp_text_reply(id, reason, true)) }
+            return { kind: "plugin", text: "", id: id.to_str(), questions: ctl_message_text(name, JsonValue.object(args)) }
+        }
+        ro call = prepare_tool_call(name, arguments, tools)
         if call.kind == "invalid" || call.kind == "denied" { return mout("reply", mcp_text_reply(id, call.text, true)) }
         return { kind: call.kind, text: "", id: id.to_str(), questions: call.questions }
     }

@@ -1,0 +1,220 @@
+module canopus.daemon
+
+import std.concurrency.nvchan.{Chan}
+import std.crypto.sha256.{Sha256}
+import std.encoding.json.{Json, JsonObject, JsonValue}
+import std.fs.{Fs, Path, read, try_exists}
+import std.os.{Command, Signal, Stdio, Tree}
+
+extern "C" fn canopus_plugin_sandbox_available() -> int
+extern "C" fn canopus_plugin_sandbox_exec(program *u8, program_len int, workspace *u8, workspace_len int, describe int) -> int
+extern "C" fn canopus_plugin_read_stdout(workspace *u8, workspace_len int, path *u8, path_len int) -> int
+
+export const PLUGIN_LIMIT = 256 * 1024
+
+export type ExternalPlugin { id str, program str, digest str, grants []str, profiles []str, timeout_ms int }
+
+export fn plugin_worker(program str, workspace str, describe bool) -> int {
+    ro file = program.bytes()
+    ro tree = workspace.bytes()
+    unsafe { canopus_plugin_sandbox_exec(file.ptr(), file.len(), tree.ptr(), tree.len(), if describe { 1 } else { 0 }) }
+}
+
+export fn plugin_worker_read(workspace str, path str) -> int {
+    ro tree = workspace.bytes()
+    ro location = path.bytes()
+    unsafe { canopus_plugin_read_stdout(tree.ptr(), tree.len(), location.ptr(), location.len()) }
+}
+
+export fn plugin_name(id str) -> bool {
+    if id == "" || id.byte_len() > 40 { return false }
+    for byte in id.bytes() {
+        ro n = byte as int
+        if !(n >= 97 && n <= 122) && !(n >= 48 && n <= 57) && n != 45 { return false }
+    }
+    true
+}
+
+fn plugin_strings(value JsonValue, allowed []str) -> Result[[]str, str] {
+    mut values = []str.new()
+    for item in value.array().ok_or("expected an array")? {
+        ro name = item.str() ?? ""
+        if name == "" || !allowed.contains(name) || values.contains(name) { return Err("invalid or duplicate declaration: ${name}") }
+        values.push(name)
+    }
+    Ok(values)
+}
+
+export fn external_plugins(root str) Fs -> Result[[]ExternalPlugin, str] {
+    ro path = Path.from_bytes(root.bytes()).join("external-plugins.json")
+    mut entries = []ExternalPlugin.new()
+    if !try_exists(path).map_err(|_| "cannot inspect external-plugins.json")? { return Ok(entries) }
+    ro body = json_file(path)?
+    if number(body, "version") != Some(1) { return Err("unsupported external plugin allowlist version") }
+    ro plugins = (body.get("plugins") ?? JsonValue.null()).array().ok_or("external-plugins.json requires plugins")?
+    if plugins.len() > 16 { return Err("at most 16 external plugins can be registered") }
+    mut seen = []str.new()
+    for value in plugins {
+        ro row = value.object().ok_or("plugin allowlist entry must be an object")?
+        ro id = text(row, "id")
+        ro program = text(row, "program")
+        ro digest = text(row, "sha256")
+        ro timeout_ms = number(row, "timeout_ms") ?? 5000
+        if !plugin_name(id) || seen.contains(id) { return Err("invalid or duplicate plugin ID: ${id}") }
+        if !Path.from_bytes(program.bytes()).is_absolute() || !fixed_hex(digest, 64) || timeout_ms < 100 || timeout_ms > 30000 {
+            return Err("invalid executable, SHA-256 or timeout for ${id}")
+        }
+        ro grants = plugin_strings(row.get("grants") ?? JsonValue.array([]JsonValue.new()), ["read-file", "direct-read"] )?
+        ro profiles = plugin_strings(row.get("profiles") ?? JsonValue.array([]JsonValue.new()), ["all", "task", "list", "asklist"])?
+        entries.push(ExternalPlugin { id, program, digest, grants, profiles, timeout_ms })
+        seen.push(id)
+    }
+    Ok(entries)
+}
+
+fn isolated_plugin_run(program str, tree str, verb str, data str, timeout_ms int) Proc -> Result[(int, str), str] {
+    mut command = Command.new("/proc/self/exe")
+    command.args([verb, program, tree])
+    command.tree(Tree.Group)
+    command.stdin(Stdio.Piped)
+    command.stdout(Stdio.Piped)
+    command.stderr(Stdio.Null)
+    consume child = match command.start() {
+        Ok(consume started) => started
+        Err(_) => return Err("cannot launch isolated external command")
+    }
+    consume input = match child.take_stdin() {
+        Some(consume pipe) => pipe
+        None => return Err("external command stdin unavailable")
+    }
+    consume output = match child.take_stdout() {
+        Some(consume pipe) => pipe
+        None => return Err("external command stdout unavailable")
+    }
+    // Drain both sides of the protocol while the parent watches the process group.
+    ro written = Chan[bool].new(1)
+    ro received = Chan[[]u8].new(1)
+    ro read_error = Chan[str].new(1)
+    mut code = -1
+    supervised {
+        spawn consume input {
+            ro ok = data == "" || input.write(data.bytes()).is_ok()
+            input.close()
+            ro sent = written.tx.send(ok)
+        }
+        spawn consume output {
+            mut body = []u8.new()
+            mut buffer = []u8.new(cap: 8192)
+            buffer.resize(8192, 0 as u8)
+            mut problem = ""
+            while problem == "" {
+                match output.read(buffer) {
+                    Ok(0) => break
+                    Ok(count) => {
+                        if body.len() + count > PLUGIN_LIMIT { problem = "external command exceeded the output limit" }
+                        else { body.append(buffer[..count]) }
+                    }
+                    Err(_) => { problem = "cannot read external command output" }
+                }
+            }
+            output.close()
+            ro status = read_error.tx.send(problem)
+            ro sent = received.tx.send(body)
+        }
+        match child.wait_timeout(timeout_ms.to_millis()) {
+            Ok(Some(status)) => { code = status.code() }
+            Ok(None) => {
+                ro killed = child.kill(Signal.Kill)
+                code = -124
+            }
+            Err(_) => { ro killed = child.kill(Signal.Kill) }
+        }
+    }
+    if code == -124 { return Err("plugin_timeout: external command timed out") }
+    if code == 0 && !(written.rx.recv() ?? false) { return Err("external command did not accept its input") }
+    ro problem = read_error.rx.recv() ?? "external command output is unavailable"
+    if problem != "" { return Err(problem) }
+    ro body = received.rx.recv() ?? []u8.new()
+    ro result = body.to_str().map_err(|_| "external command must use UTF-8 output")?
+    Ok((code, result))
+}
+
+fn read_plugin_file(tree str, path str, timeout_ms int) Proc -> Result[str, str] {
+    ro answer = isolated_plugin_run(tree, path, "__plugin-read", "", timeout_ms)?
+    if answer.0 != 0 { return Err("the daemon could not read that worktree file") }
+    Ok(answer.1)
+}
+
+export fn invoke_external_plugin(plugin ExternalPlugin, payload JsonObject, tree str = "", describe bool = false) Fs Proc Time -> Result[JsonObject, str] {
+    ro isolated = canopus_plugin_sandbox_available()
+    if isolated == 0 {
+        return Err("plugin_isolation_unavailable: native process isolation is unavailable on this daemon")
+    }
+    ro bytes = read(Path.from_bytes(plugin.program.bytes())).map_err(|_| "cannot read approved plugin executable")?
+    if Sha256.hash_str(bytes) != plugin.digest { return Err("plugin executable no longer matches the approved SHA-256") }
+    ro verb = if describe { "__plugin-describe" } else { "__plugin-invoke" }
+    ro direct = if !describe && plugin.grants.contains("direct-read") { tree } else { "" }
+    mut input = JsonObject.new()
+    for (key, value) in payload { put(input, key, value) }
+    mut records = []JsonValue.new()
+    ro started = Time.now().unix_millis()
+    while records.len() < 8 {
+        ro remaining = started + plugin.timeout_ms - Time.now().unix_millis()
+        if remaining <= 0 { return Err("plugin_timeout: external command timed out") }
+        ro args = if describe { "" } else { JsonValue.object(input).to_str() }
+        if args.byte_len() > PLUGIN_LIMIT { return Err("external command exceeded the input limit") }
+        ro answer = isolated_plugin_run(plugin.program, direct, verb, args, remaining)?
+        if answer.0 != 0 {
+            if answer.0 == 125 { return Err("plugin_isolation_unavailable: failed to install process restrictions") }
+            return Err("plugin_process_failed: external command exited with code ${answer.0}")
+        }
+        ro message = Json.parse(answer.1).map_err(|_| "external command did not produce one JSON record")?
+        ro body = message.object().ok_or("external command output must be a JSON object")?
+        if describe { return Ok(body) }
+        ro request = (body.get("request") ?? JsonValue.null()).object()
+        if request.is_none() { return Ok(body) }
+        if tree == "" || !plugin.grants.contains("read-file") || text(request.unwrap(), "operation") != "read-file" {
+            return Err("plugin_operation_denied: the daemon did not grant the requested operation")
+        }
+        ro path = text(request.unwrap(), "path")
+        ro operation_ms = started + plugin.timeout_ms - Time.now().unix_millis()
+        if operation_ms <= 0 { return Err("plugin_timeout: external command timed out") }
+        ro content = read_plugin_file(tree, path, operation_ms)?
+        mut record = JsonObject.new()
+        put(record, "path", JsonValue.str(path))
+        put(record, "content", JsonValue.str(content))
+        records.push(JsonValue.object(record))
+        put(input, "operations", JsonValue.array(records))
+    }
+    Err("external command exceeded the operation limit")
+}
+
+fn external_plugin_reply(body JsonObject, state str, thread str) Fs Proc Time -> Result[JsonObject, str] {
+    if state == "" { return Err("external commands require an enrolled daemon") }
+    ro workspace = managed_worktree(state, thread)?.ok_or("the daemon has no worktree for the thread")?
+    ro actual = workspace_canonical_path(workspace.path)?
+    if actual != workspace.path || actual != text(body, "cwd") || workspace.project != text(body, "project_id") {
+        return Err("the requested workspace does not belong to this thread")
+    }
+    ro plugins = external_plugins(state)?
+    for plugin in plugins {
+        if plugin.id != text(body, "plugin_id") { continue }
+        if plugin.digest != text(body, "plugin_digest") { return Err("the installed plugin differs from the hub registration") }
+        ro deadline = number(body, "timeout_ms") ?? 0
+        if deadline < 100 { return Err("invalid external command timeout") }
+        ro payload = (body.get("payload") ?? JsonValue.null()).object().ok_or("missing external command payload")?
+        ro offered = plugin_strings(body.get("grants") ?? JsonValue.array([]JsonValue.new()), ["read-file", "direct-read"])?
+        mut permitted = []str.new()
+        for grant in offered {
+            if !plugin.grants.contains(grant) { return Err("the daemon did not grant ${grant} to this plugin") }
+            permitted.push(grant)
+        }
+        ro selected = ExternalPlugin { id: plugin.id, program: plugin.program, digest: plugin.digest, grants: permitted,
+            profiles: plugin.profiles, timeout_ms: if deadline < plugin.timeout_ms { deadline } else { plugin.timeout_ms } }
+        ro body = invoke_external_plugin(selected, payload, tree: actual)?
+        mut response = JsonObject.new()
+        put(response, "plugin_output", JsonValue.object(body))
+        return Ok(response)
+    }
+    Err("the external plugin is not allowed on this daemon")
+}

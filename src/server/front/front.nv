@@ -464,6 +464,7 @@ fn daemon_cli_handler(hub ChanTx[HubCommand], admin ChanTx[DaemonAdminRequest], 
             ro result = supervised(timeout: 3000.to_millis()) { reply.rx.recv() }
             return result ?? cli_reply(503, api_error_json("daemon_admin_unavailable", "daemon management did not reply"))
         }
+        if op == "plugin_catalog" { return cli_dispatch(input, hub, 5000) }
         if op == "thread" {
             ro command = cli_field(input, "command")
             ro keys = if command == "thread spawn" { ["op", "command", "caller", "agent", "pool", "title", "text", "request_id", "daemon", "project", "folder", "parent_thread", "new_environment", "base_branch", "environment"] }

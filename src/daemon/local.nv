@@ -633,6 +633,7 @@ fn workspace_contains_path(tree str, raw str) Fs -> bool {
 fn workspace_request(verb str, body JsonObject, cwd str, mode str, choice str, thread str, mutation bool, state str, instance_root str) Fs Proc Time -> str {
     if verb == "project_git" { return project_git_reply(cwd, choice) }
     if verb == "project_checkout" { return workspace_operation_reply(project_checkout(body)) }
+    if verb == "project_plugin" { return workspace_operation_reply(external_plugin_reply(body, state, thread)) }
     ro common = if mutation {
         match repository_lock_path(cwd) {
             Ok(path) => path
@@ -719,7 +720,7 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                         Err(reason) => { ro told = request.reply.try_send(error("command_storage", reason)); continue }
                     }
                 }
-                if ["project_checkout", "project_git", "project_workspace", "project_diff", "project_diff_review", "project_snapshot", "project_worktree_remove", "project_worktree_lifecycle"].contains(verb) {
+                if ["project_checkout", "project_git", "project_workspace", "project_diff", "project_diff_review", "project_snapshot", "project_worktree_remove", "project_worktree_lifecycle", "project_plugin"].contains(verb) {
                     match daemon_request_problem(request.body, access) {
                         Some(problem) => { ro told = request.reply.try_send(problem) }
                         None => {
@@ -790,6 +791,7 @@ fn request_timeout(body JsonObject) -> int {
     ro op = text(body, "op")
     ro mode = text(body, "mode")
     if op == "project_worktree_lifecycle" || op == "project_checkout" { return 120000 }
+    if op == "project_plugin" { return 35000 }
     if op == "project_snapshot" || op == "project_worktree_remove" || op == "project_diff" || op == "project_diff_review" ||
         (op == "project_workspace" && (mode == "worktree" || mode == "owned_worktree")) {
         return 25000
