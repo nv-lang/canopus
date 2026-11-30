@@ -17,7 +17,7 @@ const folder = name => path.join(root, name);
 const fixture = path.join(repo, 'src/daemon/hub_test.py');
 const machine = 'fixture-remote';
 const managed = 'fixture-hub';
-const env = { ...process.env, HOME: folder('profile'), USERPROFILE: folder('profile') };
+const env = { ...process.env, HOME: folder('profile'), USERPROFILE: folder('profile'), PYTHONDONTWRITEBYTECODE: '1' };
 if (process.platform === 'win32') env.PROGRAMDATA = folder('program-data');
 delete env.CANOPUS_DAEMON_ID;
 const children = [];
