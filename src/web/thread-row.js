@@ -108,6 +108,7 @@ export function createSideKit(doc, deps) {
         onPick: () => { menu = null; render(); handlers.onUnread(session.id, !ctx.unread); },
       }),
       ...(handlers.onNewChild ? [menuRow({ label: t('session.menu_new_child'), iconId: 'i-plus', onPick: () => { closeMenu(); handlers.onNewChild(session.id); } })] : []),
+      ...(handlers.onContinueThread ? [menuRow({ label: 'Продолжить в новом потоке', iconId: 'i-plus', onPick: () => { closeMenu(); handlers.onContinueThread(session.id); } })] : []),
       menuRow({ label: t('session.menu_rename'), iconId: 'i-pencil', onPick: () => { if (ctx.rename) { menu = null; render(); ctx.rename(); } else startRename(session); } }),
       separator(),
       menuRow({

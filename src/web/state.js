@@ -749,6 +749,8 @@ export function reduce(model, event) {
       workspaceState: str(event.input.workspace_state),
       branch: str(event.input.branch),
       parent: str(event.input.parent),
+      sourceThread: str(event.input.source_thread),
+      originKind: str(event.input.origin_kind),
       pinned: event.input.pinned === true,
       rank: Number.isFinite(event.input.rank) ? event.input.rank : undefined,
       usage: null,
@@ -845,10 +847,10 @@ export function splitBlocks(text) {
 // ---- черновик новой сессии (задача 192): живёт только на странице, на сервер уходит с первым сообщением ----
 
 /** Добавить в модель черновик: обычная сессия без событий, помеченная draft; id станет настоящим id сессии при отправке. */
-export function addDraft(model, { id, agent, daemonId = '', projectId = '', project = '', folder = '', branch = '', parent = '', worktree = false, now }) {
+export function addDraft(model, { id, agent, daemonId = '', projectId = '', project = '', folder = '', branch = '', parent = '', sourceThread = '', originKind = '', worktree = false, now }) {
   const next = reduce(model, {
     id: `draft-${id}`, trace: id, step: 0, kind: 'session_created', time: now,
-    input: { name: '', agent, daemon_id: daemonId, project, project_id: projectId, folder, branch, parent },
+    input: { name: '', agent, daemon_id: daemonId, project, project_id: projectId, folder, branch, parent, source_thread: sourceThread, origin_kind: originKind },
   });
   const session = next.sessions[id];
   if (!session) return model;

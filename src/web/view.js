@@ -692,7 +692,10 @@ export function createView(doc, refs, deps) {
   const crumb = h(doc, 'button', { type: 'button', class: 'title-parent', hidden: true });
   const crumbSep = h(doc, 'span', { class: 'title-sep', 'aria-hidden': 'true', text: '›', hidden: true });
   crumb.addEventListener('click', () => { if (crumb.dataset.parent) handlers.onSelect(crumb.dataset.parent); });
+  const continuationLink = h(doc, 'button', { type: 'button', class: 'title-parent', hidden: true });
+  continuationLink.addEventListener('click', () => { if (!current.session?.draft && current.session?.sourceThread) handlers.onSelect(current.session.sourceThread); });
   const title = h(doc, 'h2', { class: 'title' }, crumb, crumbSep, taskNo, titleText, titleInput);
+  title.append(continuationLink);
   let renaming = false;
   function finishRename(save) {
     if (!renaming) return;
@@ -1439,6 +1442,9 @@ export function createView(doc, refs, deps) {
       const family = familyFilter.hidden ? '' : familyFilter.value;
       const query = menuQuery.trim().toLocaleLowerCase();
       const rows = [];
+      if (!query && !currentThread?.draft && handlers.onContinueThread) {
+        rows.push(menuRow({ name: 'Продолжить в новом потоке', onPick: () => { closeMenu(); handlers.onContinueThread(currentTrace); } }));
+      }
       const sourceInfo = presets() || {};
       const preset = (sourceInfo.presets || []).find((p) => p.name === (currentThread && currentThread.preset || sourceInfo.active || 'default'));
       const pools = preset && preset.pools && typeof preset.pools === 'object' ? preset.pools : {};
@@ -3012,7 +3018,12 @@ export function createView(doc, refs, deps) {
       closeMenu();
       remindUnmerged(session);
     }
-    title.hidden = Boolean(session.draft);
+    title.hidden = Boolean(session.draft && !session.sourceThread);
+    titleText.hidden = Boolean(session.draft);
+    continuationLink.hidden = !session.sourceThread;
+    continuationLink.disabled = session.draft || !model.sessions[session.sourceThread];
+    continuationLink.textContent = session.sourceThread
+      ? 'Продолжение ' + (model.sessions[session.sourceThread]?.name || session.sourceThread) : '';
     headMenu.hidden = Boolean(session.draft);
     headCtx = session.draft ? null : { session, pinned: effectivePins(threadList(model).filter((x) => !x.draft), ui.pins).has(session.id), unread: Boolean(ui.unread && ui.unread[session.id] === true) };
     syncHeadMenu();

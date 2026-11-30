@@ -91,7 +91,7 @@ test('переименование: событие session_renamed меняет 
 test('кнопки «Новая сессия» и её формы нет; «+» открывает черновик, сессия создаётся с первой отправкой', () => {
   assert.ok(!/newButton|newForm|new-form|new-btn/.test(viewSrc), 'в списке нет формы новой сессии');
   assert.ok(!/onCreate\b/.test(appSrc), 'прежнего onCreate нет');
-  assert.match(appSrc, /onNewToggle\(open, projectId = '', parent = null\)[\s\S]*addDraft\(dropDrafts\(model\)/);
+  assert.match(appSrc, /onNewToggle\(open, projectId = '', parent = null, continuation = null\)[\s\S]*addDraft\(dropDrafts\(model\)/);
   assert.match(appSrc, /if \(draft && draft\.draft\) \{[\s\S]*send\('session_created', trace, 0, input\)/);
   assert.match(viewSrc, /\.filter\(\(x\) => !x\.draft\)/, 'черновик не показывается в списке слева');
 });

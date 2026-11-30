@@ -176,6 +176,26 @@ test('340: черновик отправляет выбранную ветку �
   assert.equal(input.source_branch, 'refs/heads/selectel-only');
 });
 
+test('361: продолжение остаётся отдельным черновиком и сохраняет запрос при занятом источнике', async () => {
+  const appState = await app();
+  appState.handlers.onContinueThread('s');
+  const trace = appState.getUI().selected;
+  assert.notEqual(trace, 's');
+  assert.equal(appState.getModel().sessions[trace].sourceThread, 's');
+  assert.equal(appState.handlers.onSend(trace, 'Продолжи разговор'), true);
+  const created = appState.sent.find(event => event.trace === trace && event.kind === 'session_created');
+  const request = appState.sent.find(event => event.trace === trace && event.kind === 'user_message');
+  assert.equal(created.input.continuation_from, 's');
+  assert.equal(created.input.parent, undefined);
+  assert.equal(created.input.creation_client, request.id);
+  const reason = 'Дождитесь завершения хода в исходном потоке.';
+  appState.event('error', { code: 'continuation_unavailable', message: reason, client_id: request.id }, { trace });
+  assert.equal(appState.handlers.deliveryItems(trace)[0].reason, reason);
+  const reopened = await app(appState.storage);
+  assert.equal(reopened.getModel().sessions[trace].sourceThread, 's');
+  assert.equal(reopened.handlers.deliveryItems(trace)[0].text, 'Продолжи разговор');
+});
+
 test('353: a draft can only launch a family available on its selected instance', async () => {
   const appState = await app(memory(), true);
   const worker = { id: 'worker', transport: 'direct', status: 'online', agents: [] };

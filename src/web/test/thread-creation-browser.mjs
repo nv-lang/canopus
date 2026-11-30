@@ -102,9 +102,9 @@ try {
   const origin = `http://127.0.0.1:${port}`;
   await waited(async () => (await fetch(origin).catch(() => null))?.ok);
   const projects = new Map();
-  for (const name of ['Local library', 'Clone library', 'Attach library', 'Offline library']) {
+  for (const name of ['Local library', 'Continuation library', 'Clone library', 'Attach library', 'Offline library']) {
     await gitRemote('git', ['clone', remote, folder(name)], { timeout: 10000 });
-    if (name === 'Local library') {
+    if (name === 'Local library' || name === 'Continuation library') {
       mkdirSync(folder(name + '/.canopus'));
       json(name + '/.canopus/config.json', { daemon_sources: { [managed]: folder(name) }, default_daemon: managed });
     }
@@ -150,6 +150,17 @@ try {
   await send();
   await assertPrompt(folder('Local library'), '361 Chromium local prompt');
   await prompt.waitFor({ state: 'hidden' });
+  const sourceRow = page.locator('.session-item').filter({ hasText: '361 Chromium local prompt' });
+  await sourceRow.locator('.session-glyph[data-state=idle]').waitFor();
+  await sourceRow.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Продолжить в новом потоке' }).click();
+  await page.getByRole('option', { name: /Continuation library/ }).click();
+  await prompt.fill('361 Chromium continuation prompt');
+  await send();
+  await assertPrompt(folder('Continuation library'), '361 Chromium continuation prompt');
+  await assertPrompt(folder('Continuation library'), '361 Chromium local prompt');
+  await page.getByRole('button', { name: /Продолжение 361 Chromium local prompt/ }).click();
+  await sourceRow.locator('.session-glyph[data-state=idle]').waitFor();
 
   await draft('Clone library', '361 Chromium clone prompt');
   await chooseRemote();
@@ -212,7 +223,7 @@ try {
   await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
   assert.equal(await prompt.inputValue(), '361 offline draft');
   assert.deepEqual(errors, []);
-  console.log('Chromium: local launch, clone, cancel, reload, remote access denied, retry, remote browse, offline daemon and original prompts');
+  console.log('Chromium: local launch, continuation, clone, cancel, reload, remote access denied, retry, remote browse, offline daemon and original prompts');
 } finally {
   await browser?.close();
   spawnSync(binary, ['--config', folder('config.json'), 'daemon', 'stop', '--id', managed],
