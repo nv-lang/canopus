@@ -33,8 +33,8 @@ name = "polaris"
 source = "git"
 git = "https://github.com/nv-lang/nova-polaris"
 pin = "version:>=0.2.0, <0.3.0"
-version = "0.2.5"
-commit = "80eba592f524676d976995de00d06abbb046b10c"
+version = "0.2.6"
+commit = "03904eef98fcc732c94c0d28683318ceb8de32dc"
 
 [[package]]
 name = "postgres"
