@@ -122,7 +122,7 @@ def main(binary, caddy, expiry_only=False):
             return proc
 
         def start_front():
-            proc = spawn([binary, "serve", "--config", str(config)], stderr=subprocess.PIPE)
+            proc = spawn([binary, "hub", "start", "--config", str(config)], stderr=subprocess.PIPE)
             Lines(proc.stderr).until(lambda line: "listening on http" in line)
             return proc
 
@@ -130,7 +130,7 @@ def main(binary, caddy, expiry_only=False):
         legacy_key = state / "daemon.key"
         legacy_key.write_text(secrets.token_hex(32))
         legacy_key.chmod(0o600)
-        legacy = spawn([binary, "daemon", "--port", "0", "--key-file", str(legacy_key)], stdout=subprocess.PIPE)
+        legacy = spawn([binary, "daemon", "start", "--port", "0", "--key-file", str(legacy_key)], stdout=subprocess.PIPE)
         message, _ = Lines(legacy.stdout).until(lambda line: "listening on" in line)
         (state / "daemon.json").write_text(json.dumps(dict(port=int(message.rsplit(":", 1)[1]))))
         assert api(port, "/api/daemons")["daemons"] == ["local"]

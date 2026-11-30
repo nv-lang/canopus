@@ -372,7 +372,7 @@ export fn doctor(layout ConfigLayout, server_file str, home_source str, work str
         warnings += 1
     }
     if layout.legacy {
-        lines.push("layout: OLD (flat) - data_dir ${layout.data} holds sessions, projects, state and cache together; `canopus migrate --from ${layout.data}` moves them into the new folders")
+        lines.push("layout: OLD (flat) - data_dir ${layout.data} holds sessions, projects, state and cache together; `canopus config migrate --from ${layout.data}` moves them into the new folders")
         warnings += 1
     }
     lines.push("folders:")
@@ -424,7 +424,7 @@ export fn doctor(layout ConfigLayout, server_file str, home_source str, work str
         old += 1
     }
     if work.byte_len() > 0 && is_present("${work}/canopus-data") && !layout.legacy {
-        lines.push("  ${work}/canopus-data  (the default data folder of an old start; `canopus migrate --from ${work}/canopus-data`)")
+        lines.push("  ${work}/canopus-data  (the default data folder of an old start; `canopus config migrate --from ${work}/canopus-data`)")
         old += 1
     }
     if old == 0 { lines.push("  none") }

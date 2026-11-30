@@ -1,10 +1,10 @@
-// ask.nv - the client of `canopus ask` (task 328): a thin client of the hub over the same WebSocket `/ws`
+// ask.nv - the client of `canopus thread ask` (task 328): a thin client of the hub over the same WebSocket `/ws`
 // that the page of the panel uses. No process logic of its own (ADR-0018): the hub runs the turn (the machine,
 // the journal, the deadlines); the client only connects, sends the message and streams the answer.
 //
 // The flow: connect (an own timeout: a hub that is not up is an error, not a hang) -> the WebSocket handshake
 // (`/ws?history=lazy`: no full history dump, the client needs only `sessions_ready` and the live events) ->
-// the session is chosen (`--session`) or made (`session_created`) -> the source (`--model`, `session_source`)
+// the thread is chosen by its ID or made (`session_created`) -> the source (`--model`, `session_source`)
 // -> `user_message` -> the events of the session are printed as they come (`agent_chunk`) until `agent_done`
 // (exit 0) or a refusal (a nonzero exit with the reason).
 module canopus.ask
@@ -18,7 +18,7 @@ import std.net.{TcpStream}
 import std.prelude.effects.{real_random}
 import std.time.{Time}
 
-// The exit codes of `canopus ask`.
+// The exit codes for thread operations.
 export const ASK_OK = 0
 // the hub cannot be reached (not up, the handshake failed, no answer in time)
 export const ASK_CONNECT = 3
@@ -30,53 +30,13 @@ export const ASK_FAILED = 5
 const HANDSHAKE_TIMEOUT_MS = 10000
 const READY_TIMEOUT_MS = 30000
 
-export type AskArgs { agent str, model str, session str, text str }
+export type AskArgs { agent str, model str, thread str, name str, text str }
 
-export type AskOutcome { code int, reason str }
+export type AskOutcome { code int, reason str, thread str, text str }
 
 /// Where the answer goes: `emit` - the text of the agent (stdout), `note` - a line for the owner (stderr).
 /// The functions are effect-free; the caller puts its IO behind a boundary (`with Io = real_io()`).
 export type AskSink { emit fn(str) -> (), note fn(str) -> () }
-
-/// `canopus ask --agent <id> [--model <m>] [--session <id>] "text"`: the words after `ask`. An unknown flag
-/// is an error. An explicit agent for an existing session must match its configured family.
-export fn parse_ask_args(words []str) -> Result[AskArgs, str] {
-    mut agent = ""
-    mut model = ""
-    mut session = ""
-    mut parts = []str.new()
-    mut i = 0
-    while i < words.len() {
-        ro w = words[i]
-        if w == "--agent" || w == "--model" || w == "--session" {
-            if i + 1 >= words.len() || words[i + 1].byte_len() == 0 || words[i + 1].starts_with("-") { return Err("the flag ${w} needs a value") }
-            if w == "--agent" {
-                if agent != "" { return Err("duplicate flag: ${w}") }
-                agent = words[i + 1]
-            }
-            if w == "--model" {
-                if model != "" { return Err("duplicate flag: ${w}") }
-                model = words[i + 1]
-            }
-            if w == "--session" {
-                if session != "" { return Err("duplicate flag: ${w}") }
-                session = words[i + 1]
-            }
-            i += 2
-        } else if w.byte_len() > 1 && w.starts_with("-") {
-            return Err("unknown flag: ${w}")
-        } else {
-            parts.push(w)
-            i += 1
-        }
-    }
-    ro joined = parts.join(" ")
-    if joined.byte_len() == 0 { return Err("the text of the message is empty") }
-    if session.byte_len() == 0 && agent.byte_len() == 0 { return Err("--agent <id> is required for a new session") }
-    Ok(AskArgs { agent, model, session, text: joined })
-}
-
-// ----- the events of the hub, as the client reads them -----
 
 export type AskEvent enum
     // an event of another session or one the client does not need
@@ -85,6 +45,7 @@ export type AskEvent enum
     | AskReady([]str)
     // the session asked for by `session_created` exists now (the event from the journal, not the `srv-` echo of a refusal)
     | AskCreated(str)
+    | AskSetupReady
     | AskSource(str, str)
     | AskDelivery(bool, str)
     | AskChunk(str, str)
@@ -122,6 +83,14 @@ fn classify_one(o JsonObject, session str, client_id str) -> AskEvent {
     if kind == "session_created" {
         if jstr(o, "id").starts_with("srv-") { return AskIgnore }
         return AskCreated(jstr(input, "agent"))
+    }
+    if kind == "session_setup" && client_id == "" {
+        ro status = jstr(input, "status")
+        if status == "ready" { return AskSetupReady }
+        if status == "blocked" || status == "failed" {
+            ro reason = jstr(input, "reason")
+            return AskFailed(if reason == "" { "thread setup failed" } else { reason })
+        }
     }
     if kind == "session_source" { return AskSource(jstr(input, "family"), jstr(input, "model")) }
     if kind == "agent_chunk" { return AskChunk(turn, jstr(input, "text")) }
@@ -204,6 +173,7 @@ export fn source_msg(trace str, agent str, model str) -> str {
 export fn user_message_msg(trace str, client_id str, text str) -> str {
     mut input = JsonObject.new()
     ro t = input.insert("text", JsonValue.str(text))
+    ro literal = input.insert("as_text", JsonValue.bool(true))
     mut o = JsonObject.new()
     ro i = o.insert("id", JsonValue.str(client_id))
     ro k = o.insert("kind", JsonValue.str("user_message"))
@@ -456,13 +426,14 @@ fn session_agent(line str, session str) -> str {
     ""
 }
 
-fn transport_failure(code int, reason str) -> AskOutcome => { code, reason }
+fn transport_failure(code int, reason str) -> AskOutcome => { code, reason, thread: "", text: "" }
 
 fn setup_session(mut wire AskWire, args AskArgs, session str) Net Time -> Result[str, AskOutcome] {
     mut agent = args.agent
-    if args.session == "" {
-        if !ws_send_text(wire, session_created_msg(session, agent, session)) {
-            return Err(transport_failure(ASK_CONNECT, "cannot send the session creation request"))
+    mut created = ""
+    if args.thread == "" {
+        if !ws_send_text(wire, session_created_msg(session, agent, if args.name == "" { session } else { args.name })) {
+            return Err(transport_failure(ASK_CONNECT, "cannot send the thread creation request"))
         }
     }
     ro started = Time.now().unix_millis()
@@ -472,22 +443,26 @@ fn setup_session(mut wire AskWire, args AskArgs, session str) Net Time -> Result
             WsGone => return Err(transport_failure(ASK_CONNECT, "the hub closed the connection"))
             WsQuiet => break
             WsText(line) => {
-                if args.session != "" {
+                if args.thread != "" {
                     ro family = session_agent(line, session)
                     if family != "" {
                         if args.agent != "" && args.agent != family {
-                            return Err(transport_failure(ASK_REFUSED, "invalid_parameter: session ${session} uses agent ${family}"))
+                            return Err(transport_failure(ASK_REFUSED, "invalid_parameter: thread ${session} uses agent ${family}"))
                         }
                         agent = family
                     }
                 }
                 for event in classify_frame(line, session, "") {
                     match event {
-                        AskReady(ids) => if args.session != "" {
-                            if !ids.contains(session) { return Err(transport_failure(ASK_REFUSED, "not_found: no session ${session}")) }
+                        AskReady(ids) => if args.thread != "" {
+                            if !ids.contains(session) { return Err(transport_failure(ASK_REFUSED, "not_found: no thread ${session}")) }
                             return Ok(agent)
                         }
-                        AskCreated(family) => if args.session == "" { return Ok(family) }
+                        AskCreated(family) => if args.thread == "" {
+                            if args.text != "" { return Ok(family) }
+                            created = family
+                        }
+                        AskSetupReady => if args.thread == "" && created != "" { return Ok(created) }
                         AskFailed(reason) => return Err(transport_failure(ASK_REFUSED, reason))
                         _ => ()
                     }
@@ -495,11 +470,11 @@ fn setup_session(mut wire AskWire, args AskArgs, session str) Net Time -> Result
             }
         }
     }
-    Err(transport_failure(ASK_CONNECT, "timeout: the hub did not confirm the session"))
+    Err(transport_failure(ASK_CONNECT, "timeout: the hub did not confirm thread creation"))
 }
 
 fn select_model(mut wire AskWire, session str, family str, model str) Net Time -> Result[(), AskOutcome] {
-    if family == "" { return Err(transport_failure(ASK_REFUSED, "invalid_parameter: the session has no known agent")) }
+    if family == "" { return Err(transport_failure(ASK_REFUSED, "invalid_parameter: the thread has no known agent")) }
     if !ws_send_text(wire, source_msg(session, family, model)) {
         return Err(transport_failure(ASK_CONNECT, "cannot send the model selection"))
     }
@@ -522,23 +497,25 @@ fn select_model(mut wire AskWire, session str, family str, model str) Net Time -
 }
 
 /// One ask against the loopback hub. The delivery receipt binds the stream to this client's turn.
-export fn ask_run(port int, args AskArgs, sink AskSink) Net Time Detach -> AskOutcome {
+export fn ask_run(port int, args AskArgs, sink AskSink, collect bool = false) Net Time Detach -> AskOutcome {
     consume wire = match ws_open(port, "/ws?history=lazy") {
         Ok(consume w) => w
         Err(reason) => return transport_failure(ASK_CONNECT, reason)
     }
-    ro session = if args.session == "" { ask_session_id() } else { args.session }
+    ro session = if args.thread == "" { ask_session_id() } else { args.thread }
     ro family = match setup_session(wire, args, session) {
         Ok(agent) => agent
         Err(outcome) => return outcome
     }
-    if args.session == "" { (sink.note)("session ${session}") }
+    if args.thread == "" && args.text != "" { (sink.note)("thread ${session}") }
     if args.model != "" {
         match select_model(wire, session, family, args.model) {
             Ok(done) => ()
             Err(outcome) => return outcome
         }
     }
+    if args.text == "" { return { code: ASK_OK, reason: "", thread: session, text: "" } }
+    mut chunks = []str.new()
     ro client_id = ask_client_id()
     if !ws_send_text(wire, user_message_msg(session, client_id, args.text)) {
         return transport_failure(ASK_CONNECT, "cannot send the message")
@@ -565,7 +542,7 @@ export fn ask_run(port int, args AskArgs, sink AskSink) Net Time Detach -> AskOu
                         if accepted {
                             turn = receipt_turn
                             for queued in buffered {
-                                match emit_turn(queued, turn, sink) { Some(outcome) => return outcome, None => () }
+                                match emit_turn(queued, turn, sink, collect, chunks, session) { Some(outcome) => return outcome, None => () }
                             }
                             buffered = []AskEvent.new()
                         } else if pending {
@@ -578,7 +555,7 @@ export fn ask_run(port int, args AskArgs, sink AskSink) Net Time Detach -> AskOu
                     AskIgnore => ()
                     _ => {
                         if turn != "" {
-                            match emit_turn(event, turn, sink) { Some(outcome) => return outcome, None => () }
+                            match emit_turn(event, turn, sink, collect, chunks, session) { Some(outcome) => return outcome, None => () }
                         } else if pending {
                             buffered.push(event)
                         }
@@ -590,11 +567,17 @@ export fn ask_run(port int, args AskArgs, sink AskSink) Net Time Detach -> AskOu
     transport_failure(ASK_FAILED, "the turn did not finish")
 }
 
-fn emit_turn(event AskEvent, turn str, sink AskSink) -> Option[AskOutcome] {
+fn emit_turn(event AskEvent, turn str, sink AskSink, collect bool, mut chunks []str, thread str) -> Option[AskOutcome] {
     match event {
-        AskChunk(id, text) => if id == turn { (sink.emit)(text) }
+        AskChunk(id, text) => if id == turn {
+            if collect { chunks.push(text) } else { (sink.emit)(text) }
+        }
         AskNote(id, note) => if id == turn { (sink.note)(note) }
-        AskDone(id) => if id == turn { return Some(transport_failure(ASK_OK, "")) }
+        AskDone(id) => if id == turn {
+            consume output = StringBuilder.new()
+            for chunk in chunks { output.append(chunk) }
+            return Some(AskOutcome { code: ASK_OK, reason: "", thread, text: output.into_str() })
+        }
         AskRefused(id, reason) => if id == turn { return Some(transport_failure(ASK_FAILED, reason)) }
         _ => ()
     }

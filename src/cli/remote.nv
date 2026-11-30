@@ -1,0 +1,77 @@
+// Native client of the loopback control panel. Scoped calls are resolved by the hub.
+module canopus.cli
+
+import http.{Http, HttpConfig}
+import http.client.{HttpClient, RedirectPolicy}
+import http.transport.{real_http}
+import std.encoding.json.{Json, JsonValue, JsonObject}
+
+fn exchange(port int, path str, json str, timeout_ms int) Time Proc Net Detach -> CliOutput {
+    ro url = "http://127.0.0.1:${port}${path}"
+    mut cfg = HttpConfig.new()
+    cfg.connect_timeout = 5.to_seconds()
+    cfg.total_timeout = timeout_ms.to_millis()
+    mut builder = HttpClient.builder()
+    builder.redirect(RedirectPolicy.NoFollow)
+    builder.no_decompress()
+    builder.config(cfg)
+    ro client = match builder.into_client() {
+        Ok(c) => c
+        Err(e) => return cli_output(3, "invalid hub HTTP configuration")
+    }
+    mut request = if json == "" { client.get(url) } else { client.post(url) }
+    if json != "" {
+        request.header("Content-Type", "application/json")
+        request.body(json.bytes())
+    }
+    with Http = real_http() {
+        consume response = match request.send() {
+            Ok(consume r) => r
+            Err(e) => return cli_output(3, "cannot reach ${url}: ${e}")
+        }
+        ro status = response.status().code()
+        ro text = match response.into_text() {
+            Ok(value) => value
+            Err(e) => return cli_output(3, "cannot read the hub response: ${e}")
+        }
+        ro value = match Json.parse(text) {
+            Ok(v) => v
+            Err(e) => return cli_output(3, "invalid response from ${url} (HTTP ${status})")
+        }
+        ro body = value.object() ?? return cli_output(3, "the hub response is not an object")
+        if status == 200 {
+            if json == "" { return cli_output(0, value.to_str(), data: value) }
+            return cli_output(0, cli_text(body, "text"), data: body.get("data") ?? JsonValue.null())
+        }
+        ro message = cli_text(body, "text")
+        ro reason = if message != "" { message } else { cli_text(body, "error") }
+        ro code = if status == 400 { 2 } else if status == 403 || status == 422 { 4 } else { 3 }
+        return cli_output(code, if reason != "" { reason } else { "hub response HTTP ${status}" })
+    }
+}
+
+export fn remote_tool(port int, timeout_ms int, call Invocation, project_root str) Time Proc Net Detach -> CliOutput {
+    mut request = JsonObject.new()
+    ro tool = request.insert("tool", JsonValue.str(call.command.tool))
+    ro arguments = request.insert("arguments", JsonValue.object(call.arguments))
+    ro caller = request.insert("caller", JsonValue.str(call.caller))
+    ro root = request.insert("project_root", JsonValue.str(project_root))
+    exchange(port, "/api/cli", JsonValue.object(request).to_str(), timeout_ms)
+}
+
+export fn remote_daemons(port int) Time Proc Net Detach -> CliOutput {
+    ro response = exchange(port, "/api/daemons", "", 10000)
+    if response.code != 0 { return response }
+    ro body = response.data.object() ?? JsonObject.new()
+    ro machines = (body.get("machines") ?? JsonValue.null()).array() ?? []JsonValue.new()
+    if machines.len() == 0 { return cli_output(0, "No registered daemons.", data: response.data) }
+    consume text = StringBuilder.new()
+    mut first = true
+    for machine in machines {
+        ro row = machine.object() ?? JsonObject.new()
+        if !first { text.append("\n") }
+        first = false
+        text.append("${cli_text(row, "id")}  ${cli_text(row, "status")}")
+    }
+    cli_output(0, text.into_str(), data: response.data)
+}

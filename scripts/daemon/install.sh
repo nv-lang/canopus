@@ -78,7 +78,7 @@ Description=Canopus daemon ($id)
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=$(systemd_path "$root/canopus") daemon --instance $(systemd_path "$root")
+ExecStart=$(systemd_path "$root/canopus") daemon start --instance $(systemd_path "$root")
 Restart=on-failure
 RestartSec=3s
 UMask=0077
@@ -89,7 +89,7 @@ WantedBy=default.target
 UNIT
 install -m 600 -- "$tmp/$unit" "$units/$unit"
 systemctl --user daemon-reload
-"$root/canopus" daemon --instance "$root" --hub "$hub" --id "$id" --enroll-key-file "$tmp/enroll.key"
+"$root/canopus" daemon enroll --instance "$root" --hub "$hub" --id "$id" --enroll-key-file "$tmp/enroll.key"
 rm -f -- "$tmp/enroll.key"
 systemctl --user enable --now "$unit"
 systemctl --user is-active --quiet "$unit"

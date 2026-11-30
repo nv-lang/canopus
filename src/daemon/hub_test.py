@@ -206,7 +206,7 @@ def daemon_endpoint(canopus, root, key_file, remote, agent_dir, daemon_id="local
         return
     key_file.write_text(secrets.token_hex(32))
     with subprocess.Popen(
-        [canopus, "daemon", "--id", daemon_id, "--port", "0", "--key-file", key_file],
+        [canopus, "daemon", "start", "--id", daemon_id, "--port", "0", "--key-file", key_file],
         stdout=subprocess.PIPE, cwd=root,
     ) as daemon:
         try:

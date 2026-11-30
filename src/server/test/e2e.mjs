@@ -120,7 +120,7 @@ let frontLog = "";
 async function startFront() {
   // the password of the database is in the environment of the front (and of the hub it starts), not in a file or on a command line
   const env = mode === "files" ? process.env : { ...process.env, CANOPUS_PG_PASSWORD: pg.password };
-  front = spawn(exe("canopus"), ["serve", configFile], { stdio: ["ignore", "pipe", "pipe"], cwd: root, env });
+  front = spawn(exe("canopus"), ["hub", "start", "--config", configFile], { stdio: ["ignore", "pipe", "pipe"], cwd: root, env });
   let exited = false;
   front.once("exit", () => { exited = true; });
   front.stderr.on("data", (d) => { frontLog += d.toString(); });

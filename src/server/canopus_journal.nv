@@ -502,9 +502,9 @@ export fn journal_build_usage(code str, result_raw str, session str, agent str, 
 fn jp(name str, value JsonValue) -> CtlProp => { name, value }
 
 /// The definitions of the three tools for `tools/list`.
-export fn journal_tools_json() -> []JsonValue {
-    mut out = []JsonValue.new()
-    out.push(ctl_def("progress_line", "The way to write the progress journal of the task (progress.log in the folder of the task of THIS session): name the KIND of the line and the numbers, the hub builds the line itself - keyword, pass number, stop kind, date and time of the machine - and checks it against the earlier lines of the same session in the file (never write these lines by hand). Kinds: start {n, pass for a review session С2/С4/С6, text optional} -> '<code> 0/N [time] старт заход P — text', written BEFORE reading or work, creates the file if missing; one start per session; step {k, n, text} -> '<code> k/N [time] text', one line right after EACH finished unit, k = previous + 1 (when n is the number of the boxes of progress.md, the k-th box of the checklist of the mode is marked too); done {text optional} -> '<code> N/N [time] готово — text', the last line of a finished session (k at least N of the start line; with k below it: next units, stop, or done {text: 'N завышено: <reason>'}); stop {stop: вопрос|план|ревизия|требования|ворота, text = reason}; correction {to = the start of the signature of the wrong line of the same session, text = what is wrong} keeps k and is not a unit. The launch line is not written by the agent. The whole signature (all but the time) is at most 80 characters. A refusal names the rule, the expected form and an example; nothing is written. The session has to have a task (the folder of the task); only the journals of its own task can be written. Example: {code: 'С2', kind: 'start', n: 34, pass: 1, text: 'опись 34 источника'}, then {code: 'С2', kind: 'step', k: 1, n: 34, text: 'spec.md прочитан целиком'}.", [
+fn journal_tools() -> []McpTool {
+    mut out = []McpTool.new()
+    out.push(mcp_tool(ctl_def("progress_line", "The way to write the progress journal of the task (progress.log in the folder of the task of THIS session): name the KIND of the line and the numbers, the hub builds the line itself - keyword, pass number, stop kind, date and time of the machine - and checks it against the earlier lines of the same session in the file (never write these lines by hand). Kinds: start {n, pass for a review session С2/С4/С6, text optional} -> '<code> 0/N [time] старт заход P — text', written BEFORE reading or work, creates the file if missing; one start per session; step {k, n, text} -> '<code> k/N [time] text', one line right after EACH finished unit, k = previous + 1 (when n is the number of the boxes of progress.md, the k-th box of the checklist of the mode is marked too); done {text optional} -> '<code> N/N [time] готово — text', the last line of a finished session (k at least N of the start line; with k below it: next units, stop, or done {text: 'N завышено: <reason>'}); stop {stop: вопрос|план|ревизия|требования|ворота, text = reason}; correction {to = the start of the signature of the wrong line of the same session, text = what is wrong} keeps k and is not a unit. The launch line is not written by the agent. The whole signature (all but the time) is at most 80 characters. A refusal names the rule, the expected form and an example; nothing is written. The session has to have a task (the folder of the task); only the journals of its own task can be written. Example: {code: 'С2', kind: 'start', n: 34, pass: 1, text: 'опись 34 источника'}, then {code: 'С2', kind: 'step', k: 1, n: 34, text: 'spec.md прочитан целиком'}.", [
         jp("code", cp("string", "session code exactly from the 'Сессия:' line, e.g. С2 or С5д")),
         jp("kind", cp_enum("kind of the line; step when omitted", ["start", "step", "done", "stop", "correction"])),
         jp("k", cp("integer", "step: number of the finished unit, previous + 1")),
@@ -515,16 +515,22 @@ export fn journal_tools_json() -> []JsonValue {
         jp("to", cp("string", "correction: the start of the signature after the time of the wrong line (no code, k/N or time); 10 to 30 characters")),
         jp("unit", cp("string", "old form of k and n for a step: 'k/N', e.g. 4/13")),
         jp("file", cp("string", "optional: progress.log of the task folder of THIS session; any other path is refused"))
-    ], ["code"]))
-    out.push(ctl_def("log_line", "The way to write an entry of the task log (log.md in the folder of the task of THIS session): appends ONE line 'YYYY-MM-DD HH:MM <kind>: <text>' with the date and time of the machine (never type the time by hand). kind is one of: решение владельца, заседание, ворота, документ, пуск, слияние, находка. One entry - one call, one line, up to 2000 characters. The launch record is not written by the agent. Example: {kind: 'решение владельца', text: 'владелец, 2026-10-15, чат: «по рекомендации»'}.", [
+    ], ["code"]), McpControl, false, [cli_binding("task journal progress", "Write a line to the progress journal", ["code"])]))
+    out.push(mcp_tool(ctl_def("log_line", "The way to write an entry of the task log (log.md in the folder of the task of THIS session): appends ONE line 'YYYY-MM-DD HH:MM <kind>: <text>' with the date and time of the machine (never type the time by hand). kind is one of: решение владельца, заседание, ворота, документ, пуск, слияние, находка. One entry - one call, one line, up to 2000 characters. The launch record is not written by the agent. Example: {kind: 'решение владельца', text: 'владелец, 2026-10-15, чат: «по рекомендации»'}.", [
         jp("kind", cp_enum("kind of the entry", log_kinds())),
         jp("text", cp("string", "the entry, one line")),
         jp("file", cp("string", "optional: log.md of the task folder of THIS session; any other path is refused"))
-    ], ["kind", "text"]))
-    out.push(ctl_def("usage_line", "Append ONE JSON line with the accounting of this session to usage.log of the folder of the task (format version v:1). Call it once, when the session is finished. The hub fills everything itself (time, session, agent, duration, last commit of the folder); you pass the session code and the result. Only next to an existing progress.log of the same task. Example: {code: 'С5д', result: 'готово: 13 из 13 шагов, тесты зелёные'}.", [
+    ], ["kind", "text"]), McpControl, false, [cli_binding("task journal log", "Write an entry to the task log", ["kind", "text"])]))
+    out.push(mcp_tool(ctl_def("usage_line", "Append ONE JSON line with the accounting of this session to usage.log of the folder of the task (format version v:1). Call it once, when the session is finished. The hub fills everything itself (time, session, agent, duration, last commit of the folder); you pass the session code and the result. Only next to an existing progress.log of the same task. Example: {code: 'С5д', result: 'готово: 13 из 13 шагов, тесты зелёные'}.", [
         jp("code", cp("string", "session code, e.g. С5д")),
         jp("result", cp("string", "outcome of the session, one line, up to 200 characters")),
         jp("file", cp("string", "optional: usage.log of the task folder of THIS session; any other path is refused"))
-    ], ["code", "result"]))
+    ], ["code", "result"]), McpControl, false, [cli_binding("task journal usage", "Record the thread's usage for its task", ["code", "result"])]))
     out
+}
+
+export fn journal_tools_json() -> []JsonValue {
+    mut schemas = []JsonValue.new()
+    for tool in journal_tools() { schemas.push(tool.schema) }
+    schemas
 }

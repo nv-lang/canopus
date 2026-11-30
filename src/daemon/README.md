@@ -18,7 +18,7 @@
    {"port": 38242, "artifacts": "/srv/canopus/daemon-release"}
    ```
 
-3. Запустите `canopus serve --config <файл>`. Хаб слушает вход демонов на `127.0.0.1:38242`. Направьте на этот порт только маршруты демона с HTTPS-прокси на том же компьютере. Порт пульта и порт старой регистрации оставьте в loopback. Пример конфигурации Caddy для публичного DNS-имени.
+3. Запустите `canopus hub start --config <файл>`. Хаб слушает вход демонов на `127.0.0.1:38242`. Направьте на этот порт только маршруты демона с HTTPS-прокси на том же компьютере. Порт пульта и порт старой регистрации оставьте в loopback. Пример конфигурации Caddy для публичного DNS-имени.
 
    ```caddyfile
    daemon.example.org {
@@ -100,7 +100,7 @@ python3 -B src/daemon/direct_network_test.py target/canopus /path/to/caddy
 
 Конфиг этапа 1 `{"port": 39329}` сохраняет ID `local`, адрес `127.0.0.1` и ключ `state/daemon.key`. При переходе на список сохраните этот ID для старых сессий и перенесите ключ в `state/daemon-keys/local.key`.
 
-Демон запускается командой `canopus daemon --id <id> --port <порт> --key-file <файл>`. По умолчанию он использует ID `local` и слушает `127.0.0.1`. Для удалённого запуска передайте `--bind <IPv4>` с конкретным адресом WireGuard. `--port 0` подходит для проб. Демон печатает фактический адрес и порт при запуске.
+Демон запускается командой `canopus daemon start --id <id> --port <порт> --key-file <файл>`. По умолчанию он использует ID `local` и слушает `127.0.0.1`. Для удалённого запуска передайте `--bind <IPv4>` с конкретным адресом WireGuard. `--port 0` подходит для проб. Демон печатает фактический адрес и порт при запуске.
 
 Команда, аргументы и переменные агента из настроек хаба применяются на машине демона. Если пути машин различаются, поле `cwd` в `state/daemon.json` задаёт один существующий абсолютный путь на Linux для всех запусков через этот endpoint. Хаб передаёт его процессу агента и в ACP `session/new`. Для этого режима подготовьте рабочую папку заранее. Файлы хаба, проекты и рабочие деревья автоматически между машинами не переносятся. HTTP MCP на loopback хаба с машины демона недоступен.
 
@@ -124,7 +124,7 @@ Description=Canopus agent daemon on WireGuard
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=%h/.local/libexec/canopus-daemon/canopus daemon --id server-a --bind 10.77.0.1 --port 39329 --key-file %h/.config/canopus-daemon/daemon.key
+ExecStart=%h/.local/libexec/canopus-daemon/canopus daemon start --id server-a --bind 10.77.0.1 --port 39329 --key-file %h/.config/canopus-daemon/daemon.key
 Restart=on-failure
 RestartSec=3s
 
@@ -181,7 +181,7 @@ read -rs enroll_key
 printf '%s\n' "$enroll_key" > ~/.config/canopus-daemon/enroll.key
 unset enroll_key
 
-canopus daemon --id server-a --bind 10.77.0.1 --port 39329 \
+canopus daemon start --id server-a --bind 10.77.0.1 --port 39329 \
   --key-file ~/.config/canopus-daemon/daemon.key \
   --enroll-hub-port 18099 --enroll-key-file ~/.config/canopus-daemon/enroll.key
 ```

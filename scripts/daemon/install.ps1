@@ -93,7 +93,7 @@ public sealed class CanopusService : ServiceBase {
         var data = Path.Combine(Path.GetDirectoryName(bin), "data");
         var info = new ProcessStartInfo {
             FileName = Path.Combine(bin, "canopus-windows-x86_64.exe"),
-            Arguments = "daemon --instance \"" + data + "\"",
+            Arguments = "daemon start --instance \"" + data + "\"",
             WorkingDirectory = data, UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true
         };
@@ -168,7 +168,7 @@ public sealed class CanopusService : ServiceBase {
         $keyFile = Join-Path $tmp 'enroll.key'
         [IO.File]::WriteAllText($keyFile, $Token)
         Remove-Variable Token
-        Invoke-NativeChecked $daemon @('daemon', '--instance', $dataDir, '--hub', $Hub, '--id', $Id, '--enroll-key-file', $keyFile)
+        Invoke-NativeChecked $daemon @('daemon', 'enroll', '--instance', $dataDir, '--hub', $Hub, '--id', $Id, '--enroll-key-file', $keyFile)
         Remove-Item -LiteralPath $keyFile -Force
         Set-Service -Name $service -StartupType Automatic
         Start-Service -Name $service

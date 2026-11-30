@@ -17,12 +17,15 @@ import canopus.storage.{replace_file}
 import std.fs.{Fs, Path}
 import std.os.{env}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
+import std.encoding.json.{JsonObject}
 import std.io.{stdin, stdout, stderr, Stdin, IoError}
 
 export type HubCommand enum
     | HubAttach { conn int, lazy bool }
     | HubRelease { conn int }
     | HubPageMessage { conn int, text str }
+    | HubCliCall { input JsonObject, deadline int, ticket ChanTx[int], reply ChanTx[str] }
+    | HubCliCancel { call int }
     | HubQuit
 
 // ORACLE-WORKAROUND(31): the read of stdin waits in C (`fread`) and, if it were made by a fiber, would keep the worker thread of that fiber and starve the fibers queued on it until a byte comes; `#blocking` sends the call to the thread pool; call `Stdin.read` in the fiber when item 31 is fixed
@@ -103,6 +106,8 @@ fn apply_command(mut hub Hub, cmd HubCommand) Fs Proc Detach Time -> bool {
         }
         HubRelease { conn } => hub.release(conn)
         HubPageMessage { conn, text } => hub.handle(conn, text)
+        HubCliCall { input, deadline, ticket, reply } => hub.cli_call(input, deadline, ticket, reply)
+        HubCliCancel { call } => hub.cli_cancel(call)
         HubQuit => return false
     }
     true

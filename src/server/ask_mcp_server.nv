@@ -1,7 +1,7 @@
 // ask_mcp_server.nv - the sockets of the MCP server of the questions (task 192i); the messages themselves are in `ask_mcp.nv`.
 //
 // A small HTTP/1.1 server on 127.0.0.1 and a port of the system's choosing (one for the hub). One `POST /mcp/<session>` is one JSON-RPC message; the
-// answer is one JSON body and the connection is closed (`Connection: close`). The token of the hub is in the header `Authorization: Bearer <token>`; a
+// answer is one JSON body and the connection is closed (`Connection: close`). The token bound to the calling thread is in the header `Authorization: Bearer <token>`; a
 // request with another token is `401`, a request with an `Origin` header (a page of a browser) is `403`, a `GET` is `405` (no stream is offered).
 //
 // The server does not know the sessions or the owner. A call of the tool is a message to the hub (`McpMsg`, kind `ask`: the session of the path, the questions)
@@ -16,6 +16,7 @@ module canopus.server
 import canopus.config.{ConfigLayout, legacy_layout, pick_prompt}
 import std.fs.{Fs, real_fs}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
+import std.crypto.hmac.{HmacSha256}
 import std.encoding.json.{Json, JsonValue}
 import std.net.{Net, TcpListener, TcpStream, SocketAddr}
 
@@ -90,6 +91,7 @@ fn status_text(code int) -> str {
     if code == 401 { return "Unauthorized" }
     if code == 403 { return "Forbidden" }
     if code == 404 { return "Not Found" }
+    if code == 503 { return "Service Unavailable" }
     if code == 405 { return "Method Not Allowed" }
     if code == 413 { return "Payload Too Large" }
     "Error"
@@ -192,17 +194,29 @@ fn id_of(text str) -> JsonValue {
     }
 }
 
+fn mcp_thread_token(master str, thread str) -> str => HmacSha256.compute_str(master.bytes(), "mcp:${thread}".bytes())
+
 // What to write back for one request.
-fn answer_request(request HttpRequest, token str, timeout_ms int, call int, inbox ChanTx[McpMsg], layout ConfigLayout) Time -> str {
+fn answer_request(request HttpRequest, token str, timeout_ms int, call int, inbox ChanTx[McpMsg], layout ConfigLayout, scoped bool) Time -> str {
     if request.origin.byte_len() > 0 { return http_answer(403, "{\"error\":\"a request from a page is not accepted\"}") }
-    if request.auth != "Bearer ${token}" { return http_answer(401, "{\"error\":\"the token is wrong\"}") }
     ro session = match session_of(request.path) {
         Some(s) => s
         None => return http_answer(404, "{\"error\":\"not found\"}")
     }
     if request.method != "POST" { return http_answer(405, "{\"error\":\"POST only\"}") }
-    ro out = mcp_handle_with(request.body, tools_of_session(session), tool_descriptions(layout))
     ro session_name = session_plain(session)
+    ro credential = if scoped { mcp_thread_token(token, session_name) } else { token }
+    if request.auth != "Bearer ${credential}" { return http_answer(401, "{\"error\":\"the token is wrong\"}") }
+    ro requested = tools_of_session(session)
+    if scoped {
+        ro lookup = Chan[str].new(1)
+        if !inbox.try_send(McpMsg { kind: "profile", call, session: session_name, text: "", reply: lookup.tx }) {
+            return http_answer(503, "{\"error\":\"the hub is busy\"}")
+        }
+        ro profile = await_answer(lookup.rx, 5000) ?? ""
+        if profile != requested { return http_answer(403, "{\"error\":\"tool profile is unavailable for this thread\"}") }
+    }
+    ro out = mcp_handle_with(request.body, requested, tool_descriptions(layout))
     if out.kind == "none" { return "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
     if out.kind == "reply" { return http_answer(200, out.text) }
     // a call of the tool: the hub is told and the owner is waited for
@@ -220,10 +234,10 @@ fn answer_request(request HttpRequest, token str, timeout_ms int, call int, inbo
     }
 }
 
-fn serve_connection(consume conn TcpStream, token str, timeout_ms int, call int, inbox ChanTx[McpMsg], layout ConfigLayout) Net Time -> () {
+fn serve_connection(consume conn TcpStream, token str, timeout_ms int, call int, inbox ChanTx[McpMsg], layout ConfigLayout, scoped bool) Net Time -> () {
     match read_request(conn) {
         Some(request) => {
-            ro written = conn.write_all(answer_request(request, token, timeout_ms, call, inbox, layout).bytes())
+            ro written = conn.write_all(answer_request(request, token, timeout_ms, call, inbox, layout, scoped).bytes())
         }
         None => ()
     }
@@ -231,7 +245,7 @@ fn serve_connection(consume conn TcpStream, token str, timeout_ms int, call int,
 }
 
 // The loop of the listener: connections until it is cancelled.
-fn listen_loop(consume listener TcpListener, token str, timeout_ms int, inbox ChanTx[McpMsg], stop CancelToken, layout ConfigLayout) Net Time Detach -> () {
+fn listen_loop(consume listener TcpListener, token str, timeout_ms int, inbox ChanTx[McpMsg], stop CancelToken, layout ConfigLayout, scoped bool) Net Time Detach -> () {
     mut calls = 0
     supervised(cancel: stop) {
         mut serving = true
@@ -240,7 +254,7 @@ fn listen_loop(consume listener TcpListener, token str, timeout_ms int, inbox Ch
                 Ok(consume conn) => {
                     calls += 1
                     ro call = calls
-                    detach consume conn { serve_connection(conn, token, timeout_ms, call, inbox, layout) }
+                    detach consume conn { serve_connection(conn, token, timeout_ms, call, inbox, layout, scoped) }
                 }
                 Err(e) => { serving = false }
             }
@@ -250,14 +264,14 @@ fn listen_loop(consume listener TcpListener, token str, timeout_ms int, inbox Ch
 }
 
 // The keeper: makes the listener, tells the starter its port (-1 - it could not be made), then takes connections.
-fn keep_mcp(token str, timeout_ms int, inbox ChanTx[McpMsg], ready ChanTx[int], stop CancelToken, layout ConfigLayout) Net Time Detach -> () {
+fn keep_mcp(token str, timeout_ms int, inbox ChanTx[McpMsg], ready ChanTx[int], stop CancelToken, layout ConfigLayout, scoped bool) Net Time Detach -> () {
     match TcpListener.bind(SocketAddr.loopback(0)) {
         Err(e) => {
             ro told = ready.send(-1)
         }
         Ok(consume bound) => {
             ro told = ready.send(bound.local_port())
-            listen_loop(bound, token, timeout_ms, inbox, stop, layout)
+            listen_loop(bound, token, timeout_ms, inbox, stop, layout, scoped)
         }
     }
 }
@@ -281,11 +295,11 @@ fn tool_descriptions(layout ConfigLayout) -> []str {
 }
 
 /// The same; the descriptions of the tools can be replaced by the files of the layers of `layout`.
-export fn start_mcp_server_in(token str, timeout_ms int, layout ConfigLayout) Net Detach Time -> Result[McpServer, str] {
+export fn start_mcp_server_in(token str, timeout_ms int, layout ConfigLayout, scoped bool = false) Net Detach Time -> Result[McpServer, str] {
     ro inbox = Chan[McpMsg].new(256)
     ro ready = Chan[int].new(1)
     ro stop = CancelToken.new()
-    detach { keep_mcp(token, timeout_ms, inbox.tx, ready.tx, stop, layout) }
+    detach { keep_mcp(token, timeout_ms, inbox.tx, ready.tx, stop, layout, scoped) }
     match ready.rx.recv() {
         Some(port) => {
             if port < 0 { return Err("the MCP server cannot listen on 127.0.0.1") }

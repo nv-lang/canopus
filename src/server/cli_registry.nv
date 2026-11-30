@@ -1,0 +1,112 @@
+// CLI metadata attached to the command registry. Wire names stay in the MCP schema.
+module canopus.server
+
+import std.encoding.json.{JsonValue, JsonObject}
+
+type CliBinding { path str, summary str, positional []str, action str }
+
+fn cli_binding(path str, summary str, positional []str) -> CliBinding => { path, summary, positional, action: "" }
+
+fn cli_action(path str, summary str, positional []str, action str) -> CliBinding => { path, summary, positional, action }
+
+export type CliParameter { name str, key str, kind str, positional bool, required bool, choices []JsonValue, description str }
+export type CliCommand { path str, summary str, tool str, action str, parameters []CliParameter }
+
+fn cli_parameter(key str, kind str, positional bool, required bool, choices []JsonValue, description str) -> CliParameter {
+    ro name = if key == "file" { "journal-file" } else if key == "multiSelect" { "multi-select" } else { key.replace("_", "-") }
+    { name, key, kind, positional, required, choices, description }
+}
+
+fn cli_param(key str, kind str, positional bool = false, required bool = false) -> CliParameter =>
+    cli_parameter(key, kind, positional, required, []JsonValue.new(), "")
+
+fn local_cli(path str, summary str, parameters []CliParameter) -> CliCommand =>
+    { path, summary, tool: "", action: "", parameters }
+
+fn cli_task_fields(action str) -> []str {
+    match action {
+        "list" => ["all"]
+        "show" => ["n"]
+        "submit" => ["text"]
+        "push" => ["n", "text"]
+        _ => ["kind", "title", "summary", "extends", "epic", "touches", "confidence", "mode", "reason", "children"]
+    }
+}
+
+fn cli_only_fields(name str, path str, action str, key str) -> bool {
+    if name == "task" { return cli_task_fields(action).contains(key) }
+    if name == "send_message" {
+        return if path == "thread letter reply" { key != "to" } else { key != "reply_to" }
+    }
+    name != "role" || key != "force"
+}
+
+fn cli_argument_description(field JsonValue) -> str {
+    mtext_of(field, "description").replace("sessions", "threads").replace("session", "thread")
+}
+
+fn cli_argument_kind(field JsonValue) -> str {
+    if mget(field, "anyOf").is_some() { return "text-or-array" }
+    mtext_of(field, "type")
+}
+
+fn cli_tool_parameters(tool McpTool, name str, binding CliBinding) -> []CliParameter {
+    ro schema = mget(tool.schema, "inputSchema") ?? JsonValue.null()
+    ro fields = (mget(schema, "properties") ?? JsonValue.null()).object() ?? JsonObject.new()
+    ro required = (mget(schema, "required") ?? JsonValue.null()).array() ?? []JsonValue.new()
+    mut out = []CliParameter.new()
+    for key in binding.positional {
+        ro field = fields.get(key) ?? JsonValue.null()
+        out.push(cli_parameter(key, cli_argument_kind(field), true, true, (mget(field, "enum") ?? JsonValue.null()).array() ?? []JsonValue.new(), cli_argument_description(field)))
+    }
+    for key in fields.keys() {
+        if binding.positional.contains(key) || !cli_only_fields(name, binding.path, binding.action, key) { continue }
+        ro field = fields.get(key) ?? JsonValue.null()
+        mut needed = false
+        for value in required { if (value.str() ?? "") == key { needed = true } }
+        out.push(cli_parameter(key, cli_argument_kind(field), false, needed, (mget(field, "enum") ?? JsonValue.null()).array() ?? []JsonValue.new(), cli_argument_description(field)))
+    }
+    out
+}
+
+export fn cli_commands() -> []CliCommand {
+    mut commands = [
+        local_cli("hub start", "Start the hub and web panel in the foreground", []),
+        local_cli("daemon start", "Start a local or enrolled daemon in the foreground", [
+            cli_param("instance", "string"), cli_param("id", "string"), cli_param("bind", "string"),
+            cli_param("port", "integer"), cli_param("key_file", "string"), cli_param("enroll_hub_port", "integer"), cli_param("enroll_key_file", "string")
+        ]),
+        local_cli("daemon enroll", "Enroll a direct daemon with its hub", [
+            cli_param("instance", "string", required: true), cli_param("hub", "string", required: true),
+            cli_param("id", "string", required: true), cli_param("enroll_key_file", "string", required: true)
+        ]),
+        local_cli("daemon list", "List registered daemons", []),
+        local_cli("thread spawn", "Create a durable thread and return its ID", [
+            cli_param("agent", "string", required: true), cli_param("model", "string"), cli_param("name", "string")
+        ]),
+        local_cli("thread tell", "Send a prompt to an existing thread and wait for its answer", [
+            cli_param("id", "string", positional: true, required: true), cli_param("text", "string", positional: true, required: true), cli_param("model", "string")
+        ]),
+        local_cli("thread ask", "Create a durable thread, send a prompt, and wait for its answer", [
+            cli_param("text", "string", positional: true, required: true), cli_param("agent", "string", required: true),
+            cli_param("model", "string"), cli_param("name", "string")
+        ]),
+        local_cli("config list", "List effective settings", [cli_param("show_origin", "boolean")]),
+        local_cli("config get", "Read an effective setting", [cli_param("key", "string", positional: true, required: true), cli_param("show_origin", "boolean")]),
+        local_cli("config set", "Write a setting in the selected instance or project", [
+            cli_param("key", "string", positional: true, required: true), cli_param("value", "string", positional: true, required: true), cli_param("project", "boolean")
+        ]),
+        local_cli("config migrate", "Migrate an old data layout into the selected instance", [
+            cli_param("from", "string"), cli_param("dry_run", "boolean")
+        ]),
+        local_cli("doctor", "Check instance settings, permissions, and data layout", []),
+        local_cli("completion list", "Print command paths and options as versioned JSON", [])
+    ]
+    for tool in mcp_tools() {
+        ro name = tool_name_of(tool.schema)
+        for binding in tool.cli {
+            commands.push(CliCommand { path: binding.path, summary: binding.summary, tool: name, action: binding.action, parameters: cli_tool_parameters(tool, name, binding) })
+        }
+    }
+    commands
+}

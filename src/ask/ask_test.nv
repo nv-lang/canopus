@@ -4,54 +4,6 @@ module canopus.ask
 
 import std.encoding.json.{Json, JsonValue, JsonObject}
 
-fn words_of(line str) -> []str {
-    mut out = []str.new()
-    for w in line.split_ascii_whitespace() { out.push(w) }
-    out
-}
-
-fn args_ok(line str) -> AskArgs {
-    match parse_ask_args(words_of(line)) {
-        Ok(a) => a
-        Err(reason) => panic("the flags are refused: ${reason}")
-    }
-}
-
-test "ask: the flags of the command line" {
-    ro ok = args_ok("--agent opencode hello world")
-    assert(ok.agent == "opencode")
-    assert(ok.model == "")
-    assert(ok.session == "")
-    assert(ok.text == "hello world")
-    ro full = args_ok("--agent codex --model gpt-5 hi")
-    assert(full.model == "gpt-5")
-    ro cont = args_ok("--session s-1 --model m again")
-    assert(cont.session == "s-1")
-    assert(cont.agent == "")
-}
-
-test "ask: an unknown flag is an error, not a silent ignore" {
-    match parse_ask_args(words_of("--agent opencode --bogus hi")) {
-        Ok(a) => panic("an unknown flag was taken")
-        Err(reason) => assert(reason.contains("--bogus"))
-    }
-    match parse_ask_args(words_of("--agent")) {
-        Ok(a) => panic("a flag without a value was taken")
-        Err(reason) => assert(reason.contains("--agent"))
-    }
-}
-
-test "ask: the text and the agent for a new session are required" {
-    match parse_ask_args(words_of("--agent opencode")) {
-        Ok(a) => panic("an empty text was taken")
-        Err(reason) => assert(reason.contains("text"))
-    }
-    match parse_ask_args(words_of("hello")) {
-        Ok(a) => panic("no agent was taken")
-        Err(reason) => assert(reason.contains("--agent"))
-    }
-    assert(args_ok("--agent opencode --session s-1 hi").agent == "opencode")
-}
 
 test "ask: the frames of the hub are classified" {
     // the marker of the attach

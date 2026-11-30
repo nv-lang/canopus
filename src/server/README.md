@@ -90,7 +90,7 @@ There is no silent ignore: a query parameter the route does not know is refused 
 
 ## Run
 
-Load the Oracle kit environment with its setup-env.ps1, build the executable, then run `target/canopus.exe`. The ordinary launch starts the default instance. `canopus serve` is equivalent; `canopus --help` prints usage. `--config <file>` is the only configuration selector. For example:
+Load the Oracle kit environment with its setup-env.ps1, build the executable, then run `target/canopus.exe hub start` to start the default instance. See the [CLI reference](../../docs/cli.md) for command usage. `--config <file>` is the only configuration selector. For example:
 
 ```powershell
 nova-compat.exe build --mode release src/canopus.nv -o target/canopus.exe

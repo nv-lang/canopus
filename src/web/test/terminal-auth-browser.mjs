@@ -70,14 +70,14 @@ async function scenario(name) {
     await mkdir(join(root, 'state'));
     await writeFile(keyPath, 'a'.repeat(64), { mode: 0o600 });
     await writeFile(join(root, 'state', 'daemon.json'), JSON.stringify({ port: daemonPort, cwd: workspace }));
-    daemon = spawn(binary, ['daemon', '--port', String(daemonPort), '--key-file', keyPath], { cwd: workspace });
+    daemon = spawn(binary, ['daemon', 'start', '--port', String(daemonPort), '--key-file', keyPath], { cwd: workspace });
     daemonExited = new Promise(yes => daemon.on('exit', yes));
     await waitFor(() => new Promise(yes => {
       const socket = net.createConnection(daemonPort, '127.0.0.1');
       socket.on('error', () => yes(false)).on('connect', () => { socket.destroy(); yes(true); });
     }));
   }
-  const hub = spawn(binary, ['serve', '--config', cfg], { cwd: workspace });
+  const hub = spawn(binary, ['hub', 'start', '--config', cfg], { cwd: workspace });
   const hubExited = new Promise(yes => hub.on('exit', yes));
   let logs = '';
   for (const child of [hub, daemon].filter(Boolean)) {

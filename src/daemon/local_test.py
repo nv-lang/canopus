@@ -52,7 +52,7 @@ def probe(binary, root):
     key_file.write_text(key)
     key_file.chmod(0o600)
     with subprocess.Popen(
-        [binary, "daemon", "--port", "0", "--key-file", str(key_file)],
+        [binary, "daemon", "start", "--port", "0", "--key-file", str(key_file)],
         stdout=subprocess.PIPE,
         start_new_session=True,
     ) as daemon:

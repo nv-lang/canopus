@@ -91,7 +91,7 @@ def main(binary, host="127.0.0.1"):
             stack.callback(proc.terminate)
             return proc
 
-        front = spawn([binary, "serve", "--config", str(config)], cwd=repo, stderr=subprocess.PIPE)
+        front = spawn([binary, "hub", "start", "--config", str(config)], cwd=repo, stderr=subprocess.PIPE)
         Lines(front.stderr).until(lambda line: "listening on" in line)
         assert api(port, "/api/daemons")["daemons"] == []
         issue = "/api/daemons/issue"
@@ -134,7 +134,7 @@ def main(binary, host="127.0.0.1"):
         late_key_file = root / "late.key"
         late_key_file.touch(mode=0o600)
         late_key_file.write_text(late_key)
-        late_daemon = spawn([binary, "daemon", "--id", "race", "--bind", host, "--port", str(race["port"]),
+        late_daemon = spawn([binary, "daemon", "start", "--id", "race", "--bind", host, "--port", str(race["port"]),
                              "--key-file", str(late_key_file)], stdout=subprocess.PIPE)
         Lines(late_daemon.stdout).until(lambda line: "listening on" in line)
         wait_for(lambda: wire(host, race["port"], "race", late_key).get("error") == "revoked")
@@ -143,7 +143,7 @@ def main(binary, host="127.0.0.1"):
         bootstrap_file.touch(mode=0o600)
         bootstrap_file.write_text(second["enroll_key"])
         key_file = root / "daemon.key"
-        command = [binary, "daemon", "--id", "fixture", "--bind", host, "--port", str(socket_port), "--key-file", str(key_file)]
+        command = [binary, "daemon", "start", "--id", "fixture", "--bind", host, "--port", str(socket_port), "--key-file", str(key_file)]
         daemon = spawn(command + ["--enroll-hub-port", str(enroll_port), "--enroll-key-file", str(bootstrap_file)], stdout=subprocess.PIPE)
         Lines(daemon.stdout).until(lambda line: "listening on" in line)
         key = key_file.read_text().strip()

@@ -1,4 +1,4 @@
-// config_migrate.nv - `canopus migrate [--from <data_dir>] [--dry-run]`: the old flat folder into the new layout (task 192.12, ADR-0016).
+// config_migrate.nv - `canopus config migrate [--from <data_dir>] [--dry-run]`: the old flat folder into the new layout (task 192.12, ADR-0016).
 //
 // The old layout kept everything in `data_dir`: `projects.json`, `agents.json`, `last_dir.txt`, `stt.pid`, `serve.*.log`, `agent-config/` and a folder per session.
 // The new one: `data/projects.json`, `data/sessions/<id>/`, `state/{last_dir.txt, stt.pid, serve.*.log}`, `cache/{agents.json, agent-config/}`.

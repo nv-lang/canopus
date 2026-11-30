@@ -1,0 +1,231 @@
+// Argument parsing, help and completion use the same catalog.
+module canopus.cli
+
+import canopus.server.{CliCommand, CliParameter}
+import std.encoding.json.{Json, JsonValue, JsonObject}
+
+export type Invocation { command CliCommand, arguments JsonObject, caller str }
+
+fn starts_command(path str, prefix str) -> bool => prefix == "" || path.starts_with("${prefix} ")
+
+export fn cli_help(commands []CliCommand, path str) -> str {
+    for command in commands {
+        if command.path != path { continue }
+        mut usage = "Usage: canopus ${path}"
+        mut options = ""
+        for p in command.parameters {
+            if p.positional {
+                usage = "${usage} <${p.name}>"
+                if p.description != "" { options = "${options}  <${p.name}>  ${p.description}\n" }
+            }
+            else {
+                ro flag = if p.kind == "boolean" { "--${p.name}[=true|false]" } else { "--${p.name} <${p.kind}>" }
+                ro values = if p.choices.len() > 0 { " ${JsonValue.array(p.choices).to_str()}" } else { "" }
+                options = "${options}  ${flag}${values}${if p.required { " (required)" } else { "" }}  ${p.description}\n"
+            }
+        }
+        if command.tool != "" { options = "${options}  --from-thread <id>  Use the caller's role and tool profile\n" }
+        return "${usage} [options]\n\n${command.summary}\n\nOptions:\n${options}  --config <file>\n  --json\n  -h, --help"
+    }
+    ro title = if path == "" { "canopus" } else { "canopus ${path}" }
+    mut text = "Usage: ${title} [options] <command>\n\nCommands:\n"
+    mut seen = []str.new()
+    for command in commands {
+        if !starts_command(command.path, path) { continue }
+        ro offset = if path == "" { 0 } else { path.byte_len() + 1 }
+        ro tail = command.path[offset..]
+        ro child = match tail.find(" ") { Some(at) => tail[..at], None => tail }
+        if seen.contains(child) { continue }
+        seen.push(child)
+        ro summary = if tail == child { "  ${command.summary}" } else { "" }
+        text = "${text}  ${child}${summary}\n"
+    }
+    "${text}\nOptions:\n  --config <file>\n  --json\n  -h, --help"
+}
+
+export fn cli_completion(commands []CliCommand) -> JsonValue {
+    mut rows = []JsonValue.new()
+    for command in commands {
+        mut row = JsonObject.new()
+        ro path_set = row.insert("path", JsonValue.str(command.path))
+        ro summary_set = row.insert("summary", JsonValue.str(command.summary))
+        if command.tool != "" { ro tool_set = row.insert("tool", JsonValue.str(command.tool)) }
+        mut parameters = []JsonValue.new()
+        for p in command.parameters {
+            mut o = JsonObject.new()
+            ro name_set = o.insert("name", JsonValue.str(if p.positional { p.name } else { "--${p.name}" }))
+            ro type_set = o.insert("type", JsonValue.str(p.kind))
+            ro positional_set = o.insert("positional", JsonValue.bool(p.positional))
+            ro required_set = o.insert("required", JsonValue.bool(p.required))
+            ro description_set = o.insert("description", JsonValue.str(p.description))
+            ro choices_set = o.insert("choices", JsonValue.array(p.choices))
+            parameters.push(JsonValue.object(o))
+        }
+        ro params_set = row.insert("parameters", JsonValue.array(parameters))
+        ro flags = if command.tool == "" { ["--help", "--json", "--config"] } else { ["--help", "--json", "--config", "--from-thread"] }
+        mut common = []JsonValue.new()
+        for flag in flags { common.push(JsonValue.str(flag)) }
+        ro flags_set = row.insert("options", JsonValue.array(common))
+        rows.push(JsonValue.object(row))
+    }
+    mut out = JsonObject.new()
+    ro version_set = out.insert("version", JsonValue.int(1))
+    ro commands_set = out.insert("commands", JsonValue.array(rows))
+    JsonValue.object(out)
+}
+
+// Consume command words until the next word would leave the catalog. A leaf takes
+// precedence over its positional arguments except when the path continues to a subcommand.
+export type CliPath { path str, consumed int, command Option[CliCommand] }
+
+export fn cli_path(commands []CliCommand, words []str) -> CliPath {
+    mut path = ""
+    mut consumed = 0
+    mut leaf Option[CliCommand] = None
+    while consumed < words.len() {
+        ro part = words[consumed]
+        ro candidate = if path == "" { part } else { "${path} ${part}" }
+        mut prefix = false
+        mut exact Option[CliCommand] = None
+        for command in commands {
+            if command.path == candidate { exact = Some(command) }
+            if starts_command(command.path, candidate) { prefix = true }
+        }
+        if exact.is_none() && !prefix { break }
+        path = candidate
+        leaf = exact
+        consumed += 1
+    }
+    { path, consumed, command: leaf }
+}
+
+fn cli_json_value(p CliParameter, raw str) -> Result[JsonValue, str] {
+    ro invalid = "${p.name} expects JSON ${p.kind}"
+    match Json.parse(raw) {
+        Ok(v) => {
+            if (p.kind == "array" && v.array().is_none()) || (p.kind == "object" && v.object().is_none()) { return Err(invalid) }
+            Ok(v)
+        }
+        Err(e) => Err(invalid)
+    }
+}
+
+fn cli_value(p CliParameter, raw str) -> Result[JsonValue, str] {
+    ro invalid = "${p.name} expects ${p.kind}"
+    ro value = match p.kind {
+        "boolean" => if raw == "true" { JsonValue.bool(true) } else if raw == "false" { JsonValue.bool(false) } else { return Err(invalid) }
+        "integer" => match raw.to_int() { Ok(n) => JsonValue.int(n), Err(e) => return Err(invalid) }
+        "array" => cli_json_value(p, raw)?
+        "object" => cli_json_value(p, raw)?
+        "text-or-array" => if raw.starts_with("[") {
+            match Json.parse(raw) {
+                Ok(v) => if v.array().is_some() { v } else { return Err(invalid) }
+                Err(e) => return Err(invalid)
+            }
+        } else { JsonValue.str(raw) }
+        _ => JsonValue.str(raw)
+    }
+    if p.required && p.kind == "string" && raw.trim_ascii() == "" { return Err("${p.name} must not be empty") }
+    if p.choices.len() > 0 {
+        mut found = false
+        for choice in p.choices { if choice.to_str() == value.to_str() { found = true } }
+        if !found { return Err("${p.name} must be one of ${JsonValue.array(p.choices).to_str()}") }
+    }
+    Ok(value)
+}
+
+fn parameter_for(parameters []CliParameter, name str) -> Option[CliParameter] {
+    for p in parameters { if !p.positional && p.name == name { return Some(p) } }
+    None
+}
+
+export fn cli_invocation(command CliCommand, words []str) -> Result[Invocation, str] {
+    mut params = []CliParameter.new()
+    for p in command.parameters { params.push(p) }
+    if command.tool != "" {
+        params.push(CliParameter { name: "from-thread", key: "from_thread", kind: "string", positional: false, required: false, choices: []JsonValue.new(), description: "Use the caller thread’s tool profile" })
+    }
+    mut positional = []CliParameter.new()
+    for p in params { if p.positional { positional.push(p) } }
+    mut values = JsonObject.new()
+    mut caller = ""
+    mut index = 0
+    mut position = 0
+    mut literal = false
+    while index < words.len() {
+        ro word = words[index]
+        index += 1
+        if !literal && word == "--" { literal = true; continue }
+        ro value = if !literal && word.starts_with("-") {
+            ro split = word.find("=") ?? word.byte_len()
+            ro flag = word[..split]
+            ro name = if flag.starts_with("--") { flag[2..] } else { "" }
+            ro p = match parameter_for(params, name) {
+                Some(p) => p
+                None => return Err("unknown option ${flag}")
+            }
+            mut raw = "true"
+            if split < word.byte_len() { raw = word[split + 1..] }
+            else if p.kind != "boolean" {
+                if index >= words.len() || (words[index]).starts_with("--") { return Err("${flag} needs a value") }
+                raw = words[index]
+                index += 1
+            }
+            if p.key == "from_thread" {
+                if caller != "" || raw.trim_ascii() == "" { return Err("--from-thread requires one thread ID") }
+                caller = raw
+                continue
+            }
+            ro parsed = cli_value(p, raw)?
+            if values.get(p.key).is_some() { return Err("duplicate option ${flag}") }
+            (p.key, parsed)
+        } else {
+            if position >= positional.len() { return Err("too many positional arguments for ${command.path}") }
+            ro p = positional[position]
+            position += 1
+            (p.key, cli_value(p, word)?)
+        }
+        ro set = values.insert(value.0, value.1)
+    }
+    for p in params {
+        if p.required && values.get(p.key).is_none() { return Err("required argument: ${if p.positional { p.name } else { "--${p.name}" }}") }
+    }
+    if command.action != "" { ro set = values.insert("action", JsonValue.str(command.action)) }
+    Ok(Invocation { command, arguments: values, caller })
+}
+
+export type CliOutput { code int, text str, data JsonValue }
+
+export fn cli_output(code int, text str, data JsonValue = JsonValue.null()) -> CliOutput => { code, text, data }
+
+export fn cli_text(o JsonObject, key str) -> str => (o.get(key) ?? JsonValue.null()).str() ?? ""
+export fn cli_flag(o JsonObject, key str) -> bool => (o.get(key) ?? JsonValue.null()).bool() ?? false
+export fn cli_int(o JsonObject, key str, fallback int) -> int => (o.get(key) ?? JsonValue.null()).int() ?? fallback
+
+fn error_name(code int) -> str {
+    match code {
+        1 => "operation_failed"
+        2 => "invalid_arguments"
+        3 => "hub_unavailable"
+        4 => "refused"
+        _ => "turn_failed"
+    }
+}
+
+export fn cli_json(output CliOutput) -> str {
+    mut envelope = JsonObject.new()
+    ro version = envelope.insert("version", JsonValue.int(1))
+    ro ok = envelope.insert("ok", JsonValue.bool(output.code == 0))
+    mut body = JsonObject.new()
+    if output.code == 0 {
+        ro result = body.insert("text", JsonValue.str(output.text))
+        if !output.data.is_null() { ro data = body.insert("data", output.data) }
+        ro set = envelope.insert("result", JsonValue.object(body))
+    } else {
+        ro name = body.insert("code", JsonValue.str(error_name(output.code)))
+        ro message = body.insert("message", JsonValue.str(output.text))
+        if !output.data.is_null() { ro data = body.insert("data", output.data) }
+        ro set = envelope.insert("error", JsonValue.object(body))
+    }
+    JsonValue.object(envelope).to_str()
+}

@@ -106,7 +106,7 @@ $config = Join-Path $dir 'server.json'
 
 # the front is started DETACHED (a hidden window, output to files): started through an agent's pipe, an attached front
 # inherits the pipe's handles and the caller is blocked until the contour stops (the acceptance of 191)
-$proc = Start-Process -FilePath $front -ArgumentList 'serve', "`"$config`"" -WorkingDirectory $tree -PassThru -WindowStyle Hidden `
+$proc = Start-Process -FilePath $front -ArgumentList 'hub', 'start', '--config', "`"$config`"" -WorkingDirectory $tree -PassThru -WindowStyle Hidden `
     -RedirectStandardOutput (Join-Path $dir 'front.out.log') -RedirectStandardError (Join-Path $dir 'front.err.log')
 Start-Sleep -Milliseconds 800
 if ($proc.HasExited) {

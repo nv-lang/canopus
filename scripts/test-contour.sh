@@ -112,7 +112,7 @@ json.dump({
 }, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 EOF
 
-"$front" serve "$config" >"$dir/front.out.log" 2>"$dir/front.err.log" &
+"$front" hub start --config "$config" >"$dir/front.out.log" 2>"$dir/front.err.log" &
 pid=$!
 sleep 1
 if ! kill -0 "$pid" 2>/dev/null; then

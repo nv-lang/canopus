@@ -97,7 +97,7 @@ try {
         port, store: database ? "pg" : "files", voice: false,
         agents: [{ id: "opencode", label: "Fixture", program: process.execPath, args: [fixture, "--live", "--file-diff-fixture"] }],
     }));
-    front = spawn(program, ["--config", config, "serve"], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+    front = spawn(program, ["--config", config, "hub", "start"], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
     exited = once(front, "exit");
     front.stdout.on("data", (chunk) => { log += chunk; });
     front.stderr.on("data", (chunk) => { log += chunk; });
@@ -172,7 +172,7 @@ try {
     await mkdir(join(state, "daemon-keys"), { recursive: true });
     const key = join(state, "daemon-keys", "selectel.key");
     await writeFile(key, randomBytes(32).toString("hex"), { mode: 0o600 });
-    daemon = spawn(program, ["daemon", "--id", "selectel", "--port", "0", "--key-file", key],
+    daemon = spawn(program, ["daemon", "start", "--id", "selectel", "--port", "0", "--key-file", key],
         { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
     daemon.stderr.on("data", (chunk) => { log += chunk; });
     const lines = createInterface({ input: daemon.stdout });

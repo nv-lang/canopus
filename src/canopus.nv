@@ -1,23 +1,14 @@
-// canopus.nv - the entry point of the canopus binary (task 099): the session server, its front. It serves the page
-// of src/web/ and the WebSocket /ws on 127.0.0.1, with an in-process session hub.
-//   canopus [serve] [--config <file>]
-//   canopus ask --agent <id> [--model <m>] [--session <id>] "text"
-//   canopus config list [--show-origin] | get <key> [--show-origin] | set <key> <value> [--project]
-//   canopus doctor
-//   canopus migrate [--from <data_dir>] [--dry-run]
-//   canopus                            starts the default application instance
-// The selected config parent is the instance root; default ~/.canopus/config.json.
-// Build: nova build src/canopus.nv -o target/canopus.exe
+// Entry point of the application and its registry-driven command line.
 module canopus.canopus
 
-import canopus.server.{server_settings_selected}
+import canopus.server.{server_settings_selected, cli_commands}
 import canopus.server.front.{run_front_with_metadata, front_settings_selected, FrontSettings}
-import canopus.model_metadata.{MetadataInput, MetadataHook, static_hook, default_opencode_program}
+import canopus.model_metadata.{MetadataInput, static_hook, default_opencode_program}
 import canopus.config.{split_cli_args, canopus_home, layout_in, find_project_dir, work_dir_now, config_list, config_get, config_set, doctor, command_layers, effective_entries, plan_migration, plan_text, run_migration, ConfigLayout, ConfigSelection, claim_instance, retired_env_problem, select_config, layout_for_config, CliArgs}
-import std.os.{args, exit_process, env}
+import std.os.{args, exit_process}
 import std.io.{stderr, stdout, real_io}
 import std.time.{Time}
-import canopus.ask.{AskSink, parse_ask_args, ask_run}
+import canopus.ask.{AskSink, AskArgs, ask_run}
 import canopus.daemon.{DaemonHttps, run_local_daemon, run_direct_daemon, enroll_direct_daemon}
 import canopus.daemon_https.{real_daemon_https}
 import canopus.acp.{LEGACY_DAEMON_ID}
@@ -25,47 +16,9 @@ import std.fs.{Path}
 import http.{Http}
 import http.transport.{real_http}
 
-const USAGE = "canopus 0.1.0 - usage:\n  canopus [serve] [--config <file>]\n  canopus daemon [--id <id>] [--bind <IPv4>] --port <port> --key-file <file> [--enroll-hub-port <port> --enroll-key-file <file>]\n  canopus daemon --instance <absolute-directory> [--hub <https-origin> --id <id> --enroll-key-file <file>]\n  canopus ask --agent <id> [--model <m>] [--session <id>] \"text\"\n  canopus config list [--show-origin]\n  canopus config get <key> [--show-origin]\n  canopus config set <key> <value> [--project]\n  canopus doctor\n  canopus migrate [--from <data_dir>] [--dry-run]\n(default config: ~/.canopus/config.json; its parent owns secrets.json and instance data)"
-
-
-fn fail(text str) Os Io -> () {
-    mut err = stderr()
-    ro written = err.write("canopus: ${text}\n".bytes())
-    exit_process(2)
-}
-
-// Where the root came from, for `doctor`.
-fn home_source(arg_home str) Os -> str => "the folder of the user"
-
-/// OptionTaken: the value of `--name value` ("" - none) and the words without it.
-type OptionTaken { value str, rest []str }
-
-fn take_option(words []str, name str) -> OptionTaken {
-    mut value = ""
-    mut rest = []str.new()
-    mut i = 0
-    while i < words.len() {
-        if words[i] == name && i + 1 < words.len() {
-            value = words[i + 1]
-            i += 1
-        } else {
-            rest.push(words[i])
-        }
-        i += 1
-    }
-    OptionTaken { value, rest }
-}
-
-type FlagTaken { found bool, rest []str }
-
-fn take_flag(words []str, name str) -> FlagTaken {
-    mut found = false
-    mut rest = []str.new()
-    for w in words {
-        if w == name { found = true } else { rest.push(w) }
-    }
-    FlagTaken { found, rest }
-}
+import canopus.cli.{Invocation, CliOutput, cli_output, cli_json, cli_path, cli_help, cli_invocation, cli_completion, cli_text, cli_flag, cli_int, remote_tool, remote_daemons}
+import canopus.server.{git_run}
+import std.encoding.json.{JsonObject, JsonValue}
 
 // The catalog observer input of this instance: the OpenCode agent among the configured ones (its
 // program, or the platform default), its id as the family, the working directory of this process
@@ -84,33 +37,7 @@ fn metadata_input_of(settings FrontSettings) Os Fs -> Option[MetadataInput] {
     Some(MetadataInput { program, family, cwd: work_dir_now(), state_dir: settings.layout.state })
 }
 
-fn cmd_serve(cli CliArgs) Proc Net Time Detach Io Os Fs -> () {
-    if cli.rest.len() > 2 { return fail("serve no longer takes a settings file; use --config <file>") }
-    ro selected = if cli.config.byte_len() > 0 {
-        match select_config(cli.config, work_dir_now(), "") { Ok(s) => s, Err(reason) => return fail(reason) }
-    } else { ConfigSelection { file: "", root: canopus_home(cli.home) } }
-    ro file = if selected.file.byte_len() == 0 && cli.rest.len() > 2 { cli.rest[2] } else { "" }
-    match front_settings_selected(file, selected.root, cli.sets, selected.file) {
-        Err(reason) => fail(reason)
-        Ok(settings) => {
-            match claim_instance(settings.layout.home, "app") { Ok(done) => (), Err(reason) => return fail(reason) }
-            // the effects of metadata_input_of are already in this signature; the handler comes
-            // from the caller (one with at the entry, the module-conventions rule)
-            ro input = metadata_input_of(settings)
-            // the effect is in this signature already; the handler comes from the caller
-            // (one with at the entry - the module-conventions rule), no per-call wrapper
-            ro hook = match input { Some(i) => static_hook(i), None => None }
-            match server_settings_selected(file, selected.root, cli.sets, selected.file) {
-                Ok(hub_settings) => run_front_with_metadata(settings, hub_settings, hook)
-                Err(reason) => fail(reason)
-            }
-        }
-    }
-}
-
-// The sink of the ask client: the answer of the agent to stdout as it comes, the notes to stderr. The
-// functions of the sink are effect-free; the IO is behind the boundary (as the routes of the front do).
-fn ask_sink() -> AskSink {
+fn ask_sink(quiet bool) -> AskSink {
     AskSink {
         emit: fn(t str) -> () {
             // D454: boundary override inside non-test code, see module-conventions (the sink of the page protocol is effect-free)
@@ -122,197 +49,219 @@ fn ask_sink() -> AskSink {
         },
         note: fn(t str) -> () {
             // D454: boundary override inside non-test code, see module-conventions (the sink of the page protocol is effect-free)
+            if quiet { return }
             with Io = real_io() {
                 mut err = stderr()
-                ro written = err.write("canopus ask: ${t}\n".bytes())
+                ro written = err.write("canopus: ${t}\n".bytes())
             }
         }
     }
 }
 
-// `canopus ask --agent <id> [--model <m>] [--session <id>] "text"` (task 328): a thin client of the hub
-// over the WebSocket of the page; the port and the agents come from the same config the hub runs with.
-fn cmd_ask(cli CliArgs) Os Fs Proc Net Time Detach Io -> () {
-    mut words = []str.new()
-    mut i = 2
-    while i < cli.rest.len() {
-        words.push(cli.rest[i])
-        i += 1
-    }
-    ro ask_args = match parse_ask_args(words) {
-        Ok(a) => a
-        Err(reason) => return fail("ask: ${reason}")
-    }
-    ro selected = if cli.config.byte_len() > 0 {
-        match select_config(cli.config, work_dir_now(), "") {
-            Ok(s) => s
-            Err(reason) => return fail(reason)
-        }
-    } else {
-        ConfigSelection { file: "", root: canopus_home(cli.home) }
-    }
-    ro settings = match front_settings_selected("", selected.root, cli.sets, selected.file) {
-        Ok(s) => s
-        Err(reason) => return fail(reason)
-    }
-    ro outcome = ask_run(settings.port, ask_args, ask_sink())
-    if outcome.code != 0 {
+fn finish(output CliOutput, json bool) Os Io -> () {
+    if json { println(cli_json(output)) }
+    else if output.code == 0 { if output.text != "" { println(output.text) } }
+    else {
         mut err = stderr()
-        ro written = err.write("canopus ask: ${outcome.reason}\n".bytes())
-        exit_process(outcome.code)
+        ro written = err.write("canopus: ${output.text}\n".bytes())
+    }
+    if output.code != 0 { exit_process(output.code) }
+}
+
+fn config_selection(cli CliArgs) Os Fs -> Result[ConfigSelection, str] {
+    if cli.config != "" { return select_config(cli.config, work_dir_now(), "") }
+    Ok(ConfigSelection { file: "", root: canopus_home(cli.home) })
+}
+
+fn layout_now(selected ConfigSelection) Os Fs -> Result[ConfigLayout, str] {
+    claim_instance(selected.root, "app")?
+    ro project = find_project_dir(work_dir_now(), selected.root)
+    if selected.file == "" { return Ok(layout_in(selected.root, project)) }
+    Ok(layout_for_config(selected, project))
+}
+
+fn output_text(result Result[str, str]) -> CliOutput {
+    match result {
+        Ok(text) => cli_output(0, text)
+        Err(reason) => cli_output(1, reason)
     }
 }
 
-fn layout_now(cli CliArgs) Os Fs -> Result[ConfigLayout, str] {
-    if cli.config.byte_len() > 0 {
-        ro selected = select_config(cli.config, work_dir_now(), "")?
-        claim_instance(selected.root, "app")?
-        return Ok(layout_for_config(selected, find_project_dir(work_dir_now(), selected.root)))
+fn cmd_config(cli CliArgs, selected ConfigSelection, call Invocation) Os Fs Time -> CliOutput {
+    ro layout = match layout_now(selected) {
+        Ok(value) => value
+        Err(reason) => return cli_output(1, reason)
     }
-    ro home = canopus_home(cli.home)
-    claim_instance(home, "app")?
-    Ok(layout_in(home, find_project_dir(work_dir_now(), home)))
-}
-
-fn cmd_config(cli CliArgs) Os Fs Io -> () {
-    ro layout = match layout_now(cli) { Ok(l) => l, Err(reason) => return fail(reason) }
-    mut words = []str.new()
-    mut i = 2
-    while i < cli.rest.len() {
-        words.push(cli.rest[i])
-        i += 1
+    ro a = call.arguments
+    ro path = call.command.path
+    if path == "doctor" {
+        ro report = doctor(layout, "", if selected.file == "" { "the folder of the user" } else { "--config" }, work_dir_now())
+        mut counts = JsonObject.new()
+        ro errors = counts.insert("errors", JsonValue.int(report.errors))
+        ro warnings = counts.insert("warnings", JsonValue.int(report.warnings))
+        return cli_output(if report.errors == 0 { 0 } else { 1 }, report.text, data: JsonValue.object(counts))
     }
-    ro file = take_option(words, "--file")
-    ro origin = take_flag(file.rest, "--show-origin")
-    ro project = take_flag(origin.rest, "--project")
-    ro local = take_flag(project.rest, "--local")
-    if local.found { return fail("--local was removed; use --project or the selected global config") }
-    ro scope = if project.found { "project" } else { "user" }
-    ro w = local.rest
-    if w.len() == 0 { return fail("config needs list, get or set\n${USAGE}") }
-    if w[0] == "list" {
-        match config_list(layout, file.value, cli.sets, origin.found) {
-            Ok(text) => println(text)
-            Err(reason) => fail(reason)
-        }
-    } else if w[0] == "get" && w.len() == 2 {
-        match config_get(layout, file.value, cli.sets, w[1], origin.found) {
-            Ok(text) => println(text)
-            Err(reason) => fail(reason)
-        }
-    } else if w[0] == "set" && w.len() == 3 {
-        match config_set(layout, scope, work_dir_now(), w[1], w[2]) {
-            Ok(text) => println(text)
-            Err(reason) => fail(reason)
-        }
-    } else {
-        fail("config: wrong arguments\n${USAGE}")
-    }
-}
-
-fn cmd_doctor(cli CliArgs) Os Fs Io -> () {
-    ro layout = match layout_now(cli) { Ok(l) => l, Err(reason) => return fail(reason) }
-    ro file = take_option(cli.rest, "--file")
-    ro report = doctor(layout, file.value, if cli.config.byte_len() > 0 { "--config" } else { home_source(cli.home) }, work_dir_now())
-    println(report.text)
-    if report.errors > 0 { exit_process(1) }
-}
-
-fn cmd_migrate(cli CliArgs) Os Fs Time Io -> () {
-    ro layout = match layout_now(cli) { Ok(l) => l, Err(reason) => return fail(reason) }
-    ro from = take_option(cli.rest, "--from")
-    ro dry = take_flag(from.rest, "--dry-run")
-    ro file = take_option(dry.rest, "--file")
-    // the old folder: --from, else the data_dir of the settings (a file, CANOPUS_SERVER_DATA_DIR), else ./canopus-data
-    mut old = from.value
-    if old.byte_len() == 0 {
-        match command_layers(layout, file.value, cli.sets) {
-            Ok(layers) => {
-                for e in effective_entries(layers) {
-                    if e.key == "data_dir" && e.origin != "default" { old = e.value.str() ?? "" }
+    if path == "config migrate" {
+        mut from = cli_text(a, "from")
+        if from == "" {
+            match command_layers(layout, "", cli.sets) {
+                Ok(layers) => {
+                    for entry in effective_entries(layers) {
+                        if entry.key == "data_dir" && entry.origin != "default" { from = entry.value.str() ?? "" }
+                    }
                 }
+                Err(reason) => return cli_output(1, reason)
             }
-            Err(reason) => return fail(reason)
         }
+        if from == "" { from = "${work_dir_now()}/canopus-data" }
+        ro plan = plan_migration(from, layout)
+        if plan.error != "" { return cli_output(1, plan.error) }
+        if cli_flag(a, "dry_run") { return cli_output(0, plan_text(plan, true)) }
+        ro result = run_migration(plan, layout, "${Time.now().unix_millis()}")
+        mut counts = JsonObject.new()
+        ro moved = counts.insert("moved", JsonValue.int(result.moved))
+        ro failed = counts.insert("failed", JsonValue.int(result.failed))
+        return cli_output(if result.failed == 0 { 0 } else { 1 }, result.text, data: JsonValue.object(counts))
     }
-    if old.byte_len() == 0 { old = "${work_dir_now()}/canopus-data" }
-    ro plan = plan_migration(old, layout)
-    if plan.error.byte_len() > 0 { return fail(plan.error) }
-    if dry.found {
-        println(plan_text(plan, true))
-        return
-    }
-    ro stamp = "${Time.now().unix_millis()}"
-    ro result = run_migration(plan, layout, stamp)
-    println(result.text)
-    if result.failed > 0 { exit_process(1) }
+    ro key = cli_text(a, "key")
+    ro origin = cli_flag(a, "show_origin")
+    if path == "config list" { return output_text(config_list(layout, "", cli.sets, origin)) }
+    if path == "config get" { return output_text(config_get(layout, "", cli.sets, key, origin)) }
+    ro scope = if cli_flag(a, "project") { "project" } else { "user" }
+    output_text(config_set(layout, scope, work_dir_now(), key, cli_text(a, "value")))
 }
 
-fn cmd_daemon(cli CliArgs) Os Fs Proc Net Time Detach Io Random -> () {
-    ro instance = take_option(cli.rest[2..cli.rest.len()], "--instance")
-    if instance.value != "" {
-        if !Path.from_bytes(instance.value.bytes()).is_absolute() { return fail("daemon instance path must be absolute") }
-        ro hub = take_option(instance.rest, "--hub")
-        ro id = take_option(hub.rest, "--id")
-        ro token = take_option(id.rest, "--enroll-key-file")
-        if token.rest.len() != 0 { return fail("unexpected direct daemon arguments") }
-        ro result = with Http = real_http(), DaemonHttps = real_daemon_https() {
-            if hub.value != "" && id.value != "" && token.value != "" {
-                enroll_direct_daemon(instance.value, hub.value, id.value, token.value)
-            } else if instance.rest.len() == 0 { run_direct_daemon(instance.value) }
-            else { Err("enrollment requires --hub, --id and --enroll-key-file") }
+fn cmd_daemon(cli CliArgs, call Invocation) Os Fs Proc Net Time Detach Io Random -> CliOutput {
+    ro a = call.arguments
+    ro instance = cli_text(a, "instance")
+    if cli.config != "" { return cli_output(2, "daemon start and enroll use --instance or a key file") }
+    if instance != "" {
+        if !Path.from_bytes(instance.bytes()).is_absolute() { return cli_output(2, "daemon instance path must be absolute") }
+        if call.command.path == "daemon start" && a.keys().len() != 1 { return cli_output(2, "--instance cannot be combined with local daemon options") }
+        ro result = if call.command.path == "daemon enroll" {
+            with Http = real_http(), DaemonHttps = real_daemon_https() {
+                enroll_direct_daemon(instance, cli_text(a, "hub"), cli_text(a, "id"), cli_text(a, "enroll_key_file"))
+            }
+        } else {
+            with Http = real_http(), DaemonHttps = real_daemon_https() { run_direct_daemon(instance) }
         }
-        match result { Ok(done) => (), Err(reason) => fail(reason) }
-        return
+        return match result { Ok(done) => cli_output(0, ""), Err(reason) => cli_output(1, reason) }
     }
-    ro port_option = take_option(cli.rest[2..cli.rest.len()], "--port")
-    ro key_option = take_option(port_option.rest, "--key-file")
-    ro bind_option = take_option(key_option.rest, "--bind")
-    ro id_option = take_option(bind_option.rest, "--id")
-    ro hub_option = take_option(id_option.rest, "--enroll-hub-port")
-    ro bootstrap = take_option(hub_option.rest, "--enroll-key-file")
-    if bootstrap.rest.len() != 0 || key_option.value == "" || cli.config.byte_len() > 0 { return fail("usage: canopus daemon [--id <id>] [--bind <IPv4>] --port <port> --key-file <file> [--enroll-hub-port <port> --enroll-key-file <file>]") }
-    ro port = port_option.value.to_int() ?? -1
-    if port < 0 || port > 65535 { return fail("daemon port must be between 0 and 65535") }
-    ro hub_port = hub_option.value.to_int() ?? 0
-    if hub_option.value != "" || bootstrap.value != "" {
-        if hub_port < 1 || hub_port > 65535 || bootstrap.value == "" || port == 0 {
-            return fail("enrollment requires a hub port, an enroll key file and a fixed daemon port")
+    ro port = cli_int(a, "port", -1)
+    ro key = cli_text(a, "key_file")
+    if port < 0 || port > 65535 || key == "" { return cli_output(2, "daemon start requires --port (0..65535) and --key-file, or --instance") }
+    ro hub_port = cli_int(a, "enroll_hub_port", 0)
+    ro bootstrap = cli_text(a, "enroll_key_file")
+    if a.get("enroll_hub_port").is_some() || bootstrap != "" {
+        if hub_port < 1 || hub_port > 65535 || bootstrap == "" || port == 0 {
+            return cli_output(2, "local enrollment requires --enroll-hub-port, --enroll-key-file and a fixed daemon port")
         }
     }
-    ro host = if bind_option.value == "" { "127.0.0.1" } else { bind_option.value }
-    ro daemon_id = if id_option.value == "" { LEGACY_DAEMON_ID } else { id_option.value }
-    match run_local_daemon(host, port, Path.from_bytes(key_option.value.bytes()), daemon_id, hub_port, bootstrap.value) {
-        Ok(done) => ()
-        Err(reason) => fail(reason)
+    ro host = cli_text(a, "bind")
+    ro id = cli_text(a, "id")
+    match run_local_daemon(if host == "" { "127.0.0.1" } else { host }, port, Path.from_bytes(key.bytes()), if id == "" { LEGACY_DAEMON_ID } else { id }, hub_port, bootstrap) {
+        Ok(done) => cli_output(0, "")
+        Err(reason) => cli_output(1, reason)
     }
+}
+
+fn cmd_thread(settings FrontSettings, call Invocation, json bool) Io Net Time Detach -> CliOutput {
+    ro a = call.arguments
+    ro request = AskArgs { agent: cli_text(a, "agent"), model: cli_text(a, "model"), thread: cli_text(a, "id"), name: cli_text(a, "name"), text: cli_text(a, "text") }
+    if request.agent != "" {
+        mut known = false
+        for agent in settings.agents { if agent.id == request.agent { known = true } }
+        if !known { return cli_output(4, "unknown agent: ${request.agent}") }
+    }
+    ro outcome = ask_run(settings.port, request, ask_sink(json), collect: json)
+    if outcome.code != 0 { return cli_output(outcome.code, outcome.reason) }
+    mut data = JsonObject.new()
+    ro id = data.insert("thread", JsonValue.str(outcome.thread))
+    ro text = if call.command.path == "thread spawn" { outcome.thread } else { outcome.text }
+    cli_output(0, text, data: JsonValue.object(data))
+}
+
+fn execute(cli CliArgs, call Invocation, json bool) Os Fs Proc Net Time Detach Io Random -> CliOutput {
+    ro path = call.command.path
+    if path == "daemon start" || path == "daemon enroll" { return cmd_daemon(cli, call) }
+    ro selected = match config_selection(cli) {
+        Ok(value) => value
+        Err(reason) => return cli_output(2, reason)
+    }
+    if path == "doctor" || path.starts_with("config ") { return cmd_config(cli, selected, call) }
+    ro settings = match front_settings_selected("", selected.root, cli.sets, selected.file) {
+        Ok(value) => value
+        Err(reason) => return cli_output(2, reason)
+    }
+    if path == "hub start" {
+        match claim_instance(settings.layout.home, "app") {
+            Ok(done) => ()
+            Err(reason) => return cli_output(1, reason)
+        }
+        ro hub = match server_settings_selected("", selected.root, cli.sets, selected.file) {
+            Ok(value) => value
+            Err(reason) => return cli_output(2, reason)
+        }
+        ro hook = match metadata_input_of(settings) { Some(input) => static_hook(input), None => None }
+        run_front_with_metadata(settings, hub, hook)
+        return cli_output(0, "")
+    }
+    if path == "daemon list" { return remote_daemons(settings.port) }
+    if path == "thread spawn" || path == "thread tell" || path == "thread ask" { return cmd_thread(settings, call, json) }
+    if call.command.tool == "" { return cli_output(1, "no handler for ${path}") }
+    ro hub = match server_settings_selected("", selected.root, cli.sets, selected.file) {
+        Ok(value) => value
+        Err(reason) => return cli_output(2, reason)
+    }
+    // A recorded task may exist even when it has no attached thread. Resolve its project
+    // from the CLI working tree, as the panel does for the selected workspace.
+    mut project = ""
+    if path == "task show" && call.caller == "" {
+        ro root = git_run(work_dir_now(), ["rev-parse", "--show-toplevel"])
+        project = if root.ok { root.text.trim_ascii() } else { work_dir_now() }
+    }
+    ro timeout = if hub.ask_timeout_ms > 310000 { hub.ask_timeout_ms } else { 310000 }
+    remote_tool(settings.port, timeout + 10000, call, project)
 }
 
 fn main() Os Fs Proc Net Time Detach Io Random -> () {
     ro cli = split_cli_args(args())
-    if cli.error.byte_len() > 0 { return fail(cli.error) }
-    ro old_env = retired_env_problem()
-    if old_env.byte_len() > 0 { return fail(old_env) }
-    if cli.rest.len() < 2 {
-        cmd_serve(cli)
+    mut words = []str.new()
+    mut json = false
+    mut literal = false
+    mut help = false
+    for word in cli.rest[1..] {
+        if !literal && word == "--json" {
+            if json { return finish(cli_output(2, "duplicate option --json"), true) }
+            json = true
+            continue
+        }
+        if !literal && (word == "-h" || word == "--help") { help = true; continue }
+        if word == "--" { literal = true }
+        words.push(word)
+    }
+    if cli.error != "" { return finish(cli_output(2, cli.error), json) }
+    ro catalog = cli_commands()
+    ro path = cli_path(catalog, words)
+    if path.command.is_none() {
+        if path.consumed == words.len() { return finish(cli_output(0, cli_help(catalog, path.path)), json) }
+        return finish(cli_output(2, "unknown command ${words[path.consumed]}\n${cli_help(catalog, path.path)}"), json)
+    }
+    if help {
+        if path.consumed != words.len() { return finish(cli_output(2, "put --help after the command path"), json) }
+        return finish(cli_output(0, cli_help(catalog, path.path)), json)
+    }
+    ro call = match cli_invocation(path.command.unwrap(), words[path.consumed..]) {
+        Ok(value) => value
+        Err(reason) => return finish(cli_output(2, reason), json)
+    }
+    if call.command.path == "completion list" {
+        ro data = cli_completion(catalog)
+        if json { return finish(cli_output(0, "", data: data), true) }
+        println(data.to_str())
         return
     }
-    ro verb = cli.rest[1]
-    if verb == "--help" || verb == "-h" {
-        println(USAGE)
-    } else if verb == "serve" {
-        cmd_serve(cli)
-    } else if verb == "daemon" {
-        cmd_daemon(cli)
-    } else if verb == "ask" {
-        cmd_ask(cli)
-    } else if verb == "config" {
-        cmd_config(cli)
-    } else if verb == "doctor" {
-        cmd_doctor(cli)
-    } else if verb == "migrate" {
-        cmd_migrate(cli)
-    } else {
-        println(USAGE)
-    }
+    ro old_env = retired_env_problem()
+    if old_env != "" { return finish(cli_output(2, old_env), json) }
+    finish(execute(cli, call, json), json)
 }

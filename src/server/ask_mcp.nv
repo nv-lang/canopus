@@ -181,16 +181,22 @@ type McpToolRoute enum
     | McpTask
     | McpTaskList
 
-type McpTool { schema JsonValue, route McpToolRoute, for_next bool }
+type McpTool { schema JsonValue, route McpToolRoute, for_next bool, cli []CliBinding }
+
+fn mcp_tool(schema JsonValue, route McpToolRoute, for_next bool, cli []CliBinding) -> McpTool => { schema, route, for_next, cli }
 
 fn mcp_tools() -> []McpTool {
-    mut entries = [McpTool { schema: tool_json(), route: McpAsk, for_next: false }]
-    for schema in ctl_tools_json() {
-        entries.push(McpTool { schema, route: McpControl, for_next: tool_name_of(schema) == "next_message" })
-    }
-    for schema in journal_tools_json() { entries.push(McpTool { schema, route: McpControl, for_next: false }) }
-    entries.push(McpTool { schema: canopus_task_unified_json(), route: McpTask, for_next: false })
-    entries.push(McpTool { schema: canopus_task_list_tool_json(), route: McpTaskList, for_next: false })
+    mut entries = [mcp_tool(tool_json(), McpAsk, false, [cli_binding("thread question ask", "Ask the owner a question with choices", [])])]
+    for tool in ctl_tools() { entries.push(tool) }
+    for tool in journal_tools() { entries.push(tool) }
+    entries.push(mcp_tool(canopus_task_unified_json(), McpTask, false, [
+        cli_action("task list", "List tasks", [], "list"),
+        cli_action("task show", "Show a task by number", ["n"], "show"),
+        cli_action("task propose", "Send a task proposal for owner confirmation", ["title"], "propose"),
+        cli_action("task submit", "Send the task report to its orchestrator", ["text"], "submit"),
+        cli_action("task push", "Send a reminder to the thread working on a task", ["n"], "push")
+    ]))
+    entries.push(mcp_tool(canopus_task_list_tool_json(), McpTaskList, false, [cli_binding("task proposal list", "Send a list of proposed tasks for owner review", [])]))
     entries
 }
 
@@ -277,50 +283,115 @@ export fn mcp_handle_with(body str, tools str, descs []str) -> McpOut {
             Some(a) => a
             None => JsonValue.null()
         }
-        ro called = canonical_tool_name(mtext_of(params, "name"))
-        for tool in mcp_tools() {
-            if tool_name_of(tool.schema) != called || !offered(tool, tools) { continue }
-            match tool.route {
-                McpAsk => {
-                    match questions_of(arguments) {
-                        Err(reason) => return mout("reply", mcp_text_reply(id, reason, true))
-                        Ok(questions) => return { kind: "ask", text: "", id: id.to_str(), questions: questions.to_str() }
+        ro call = prepare_tool_call(canonical_tool_name(mtext_of(params, "name")), arguments, tools)
+        if call.kind == "invalid" || call.kind == "denied" { return mout("reply", mcp_text_reply(id, call.text, true)) }
+        return { kind: call.kind, text: "", id: id.to_str(), questions: call.questions }
+    }
+    mout("reply", mcp_error_reply(id, -32601, "method not found: ${method}"))
+}
+
+// Validate the schema's types and required values before dispatch. Some older
+// clients send extra keys, so validation only visits declared properties.
+fn schema_problem(field JsonValue, value JsonValue, path str) -> str {
+    ro alternatives = (mget(field, "anyOf") ?? JsonValue.null()).array() ?? []JsonValue.new()
+    if alternatives.len() > 0 {
+        for option in alternatives { if schema_problem(option, value, path) == "" { return "" } }
+        return "${path} does not match any allowed form"
+    }
+    ro kind = mtext_of(field, "type")
+    ro good = match kind {
+        "object" => value.object().is_some()
+        "string" => value.str().is_some()
+        "integer" => value.int().is_some()
+        "boolean" => value.bool().is_some()
+        "array" => value.array().is_some()
+        _ => true
+    }
+    if !good { return "${path} expects ${kind}" }
+    ro choices = (mget(field, "enum") ?? JsonValue.null()).array() ?? []JsonValue.new()
+    if choices.len() > 0 {
+        mut found = false
+        for good_value in choices { if value.to_str() == good_value.to_str() { found = true } }
+        if !found { return "${path} must be one of ${JsonValue.array(choices).to_str()}" }
+    }
+    match value.object() {
+        Some(object) => {
+            ro required = (mget(field, "required") ?? JsonValue.null()).array() ?? []JsonValue.new()
+            for key in required {
+                ro name = key.str() ?? ""
+                if object.get(name).is_none() { return "${path}: missing argument ${name}" }
+            }
+            ro props = (mget(field, "properties") ?? JsonValue.null()).object() ?? JsonObject.new()
+            for (name, schema) in props {
+                match object.get(name) {
+                    Some(arg) => {
+                        ro problem = schema_problem(schema, arg, "${path}.${name}")
+                        if problem != "" { return problem }
                     }
-                }
-                McpControl => {
-                    ro reason = ctl_validate(called, arguments)
-                    if reason.byte_len() > 0 { return mout("reply", mcp_text_reply(id, reason, true)) }
-                    return { kind: "ctl", text: "", id: id.to_str(), questions: ctl_message_text(called, arguments) }
-                }
-                McpTask => {
-                    if ctl_task_action(arguments).byte_len() > 0 {
-                        return { kind: "ctl", text: "", id: id.to_str(), questions: ctl_message_text(called, arguments) }
-                    }
-                    if tools == "task" || tools == "all" {
-                        match proposal_of_arguments(arguments) {
-                            Err(reason) => return mout("reply", mcp_text_reply(id, reason, true))
-                            Ok(p) => return { kind: "task", text: "", id: id.to_str(), questions: proposal_arguments_text(p) }
-                        }
-                    }
-                }
-                McpTaskList => {
-                    match proposals_of_list(arguments) {
-                        Err(reason) => return mout("reply", mcp_text_reply(id, reason, true))
-                        Ok(items) => return { kind: "tasklist", text: "", id: id.to_str(), questions: proposals_list_text(items) }
-                    }
+                    None => ()
                 }
             }
         }
-        if called == "canopus_config" && tools != "ask" && tools != "next" {
-            return mout("reply", mcp_text_reply(id, "canopus_config is not available yet: the structure of the configs is being discussed with the owner (2026-10-28). Do not read or write the settings files yourself; ask the owner.", true))
-        }
-        // Explain when owner settings disable proposals instead of reporting an unknown tool.
-        if tools != "next" && (called == CANOPUS_TASK_TOOL || called == CANOPUS_TASK_LIST_TOOL) {
-            return mout("reply", mcp_text_reply(id, "${called} is not offered in this session: the owner's setting route_tool / route_auto_propose keeps it off. Do not ask for the tool and do not treat its absence as an error: write the proposal to the owner as plain text and wait for the owner's word.", true))
-        }
-        return mout("reply", mcp_text_reply(id, "unknown tool: ${called}", true))
+        None => ()
     }
-    mout("reply", mcp_error_reply(id, -32601, "method not found: ${method}"))
+    match mget(field, "items") {
+        Some(item) => for arg in value.array() ?? []JsonValue.new() {
+            ro problem = schema_problem(item, arg, "${path}[]")
+            if problem != "" { return problem }
+        }
+        None => ()
+    }
+    ""
+}
+
+// Resolve the tool once for both transports, before sending anything to the hub.
+fn prepare_tool_call(called str, arguments JsonValue, tools str) -> McpOut {
+    for tool in mcp_tools() {
+        if tool_name_of(tool.schema) != called || !offered(tool, tools) { continue }
+        if tool.route == McpTask && ctl_task_action(arguments) == "" && tools != "task" && tools != "all" { break }
+        if tool.route == McpControl {
+            ro reason = ctl_validate(called, arguments)
+            if reason != "" { return mout("invalid", reason) }
+        }
+        ro input = if arguments.is_null() { JsonValue.object(JsonObject.new()) } else { arguments }
+        ro schema = mget(tool.schema, "inputSchema") ?? JsonValue.null()
+        ro problem = schema_problem(schema, input, called)
+        if problem != "" { return mout("invalid", problem) }
+        match tool.route {
+            McpAsk => {
+                match questions_of(arguments) {
+                    Err(reason) => return mout("invalid", reason)
+                    Ok(questions) => return { kind: "ask", text: "", id: "", questions: questions.to_str() }
+                }
+            }
+            McpControl => return { kind: "ctl", text: "", id: "", questions: ctl_message_text(called, arguments) }
+            McpTask => {
+                if ctl_task_action(arguments).byte_len() > 0 {
+                    return { kind: "ctl", text: "", id: "", questions: ctl_message_text(called, arguments) }
+                }
+                if tools == "task" || tools == "all" {
+                    match proposal_of_arguments(arguments) {
+                        Err(reason) => return mout("invalid", reason)
+                        Ok(p) => return { kind: "task", text: "", id: "", questions: proposal_arguments_text(p) }
+                    }
+                }
+            }
+            McpTaskList => {
+                match proposals_of_list(arguments) {
+                    Err(reason) => return mout("invalid", reason)
+                    Ok(items) => return { kind: "tasklist", text: "", id: "", questions: proposals_list_text(items) }
+                }
+            }
+        }
+    }
+    if called == "canopus_config" && tools != "ask" && tools != "next" {
+        return mout("denied", "canopus_config is not available yet: the structure of the configs is being discussed with the owner (2026-10-28). Do not read or write the settings files yourself; ask the owner.")
+    }
+    // Explain when owner settings disable proposals instead of reporting an unknown tool.
+    if tools != "next" && (called == CANOPUS_TASK_TOOL || called == CANOPUS_TASK_LIST_TOOL) {
+        return mout("denied", "${called} is not offered in this session: the owner's setting route_tool / route_auto_propose keeps it off. Do not ask for the tool and do not treat its absence as an error: write the proposal to the owner as plain text and wait for the owner's word.")
+    }
+    return mout("denied", "unknown tool: ${called}")
 }
 
 fn answer_entry(answer JsonValue, index int) -> JsonValue {

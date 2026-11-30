@@ -78,7 +78,7 @@ def main(binary, caddy):
             "args": [str(Path(__file__).with_name("hub_test.py").resolve()), "--agent"], "ask": "off",
         }])))
         (root / "daemon-ingress.json").write_text(json.dumps(dict(port=ingress, artifacts=str(root))))
-        front = spawn("hub", binary, "serve", "--config", str(root / "config.json"), stderr=subprocess.PIPE)
+        front = spawn("hub", binary, "hub", "start", "--config", str(root / "config.json"), stderr=subprocess.PIPE)
         Lines(front.stderr).until(lambda line: "listening on http" in line)
         caddyfile = root / "Caddyfile"
         caddyfile.write_text(f"""{{
@@ -125,10 +125,10 @@ def main(binary, caddy):
             bootstrap = instance / "enroll.key"
             bootstrap.touch(mode=0o600)
             bootstrap.write_text(token)
-            quiet(*ns_run(kind, binary, "daemon", "--instance", str(instance), "--hub", origins[kind],
+            quiet(*ns_run(kind, binary, "daemon", "enroll", "--instance", str(instance), "--hub", origins[kind],
                           "--id", kind, "--enroll-key-file", str(bootstrap)))
             bootstrap.unlink()
-            spawn(kind, binary, "daemon", "--instance", str(instance), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            spawn(kind, binary, "daemon", "start", "--instance", str(instance), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
         def online():
             return {row["id"] for row in api("/api/daemons")["machines"] if row["status"] == "online"}

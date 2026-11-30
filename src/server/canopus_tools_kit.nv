@@ -3,6 +3,7 @@
 module canopus.server
 
 import std.encoding.json.{Json, JsonValue, JsonObject}
+import std.concurrency.nvchan.{Chan}
 
 /// The settings of the scenario: a repository, the children are sessions of their own, the limit of eight tasks in work.
 export fn kit_canopus_tools(name str) Proc -> ServerSettings => kit_routes_children(name)
@@ -45,6 +46,19 @@ fn ctl_ask(mut rig Rig, trace str, tool str, args str) Proc Detach Time Net Fs O
         attempt += 1
     }
     said
+}
+
+fn ctl_cli_role(mut rig Rig, trace str, role str) Fs Proc Detach Time -> str {
+    mut input = JsonObject.new()
+    mut arguments = JsonObject.new()
+    js(arguments, "role", role)
+    js(input, "caller", trace)
+    js(input, "tool", "role")
+    jput(input, "arguments", JsonValue.object(arguments))
+    ro ticket = Chan[int].new(1)
+    ro reply = Chan[str].new(1)
+    rig.hub.cli_call(input, now_millis() + 5000, ticket.tx, reply.tx)
+    reply.rx.try_recv() ?? ""
 }
 
 // How many non-empty lines a text has.
@@ -128,6 +142,13 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
     c.expect(ctl_ask(rig, p1, "canopus_role", "{}").contains("orchestrator"), "the session with a child is an orchestrator")
     c.expect(ctl_ask(rig, kid, "canopus_role", "{}").contains("executor"), "the child is an executor")
     c.expect(ctl_ask(rig, kid, "canopus_role", "{}").contains(p1), "and knows its orchestrator")
+
+    ro cli_accept = ctl_cli_role(rig, p1, "orchestrator")
+    ro cli_deny = ctl_cli_role(rig, kid, "orchestrator")
+    ro mcp_accept = ctl_ask(rig, p1, "role", "{\"role\":\"orchestrator\"}")
+    ro mcp_deny = ctl_ask(rig, kid, "role", "{\"role\":\"orchestrator\"}")
+    c.expect(cli_accept.starts_with("ok:") && mcp_accept.contains(cli_accept[3..]), "CLI and MCP permit the actual orchestrator")
+    c.expect(cli_deny.starts_with("err:") && mcp_deny.contains(cli_deny[4..]), "CLI and MCP refuse the executor requesting the orchestrator role")
 
     // 3. letters: wake, no wake, the inbox
     ro r_sent = ctl_ask(rig, p1, "canopus_send", "{\"to\":\"${nk}\",\"text\":\"начни с теста\"}")

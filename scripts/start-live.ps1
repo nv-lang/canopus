@@ -8,7 +8,7 @@ $gcBefore = Get-Item -LiteralPath $gcLog -ErrorAction SilentlyContinue
 $gcBeforeModified = if ($gcBefore) { $gcBefore.LastWriteTimeUtc } else { $null }
 $gcBeforeLength = if ($gcBefore) { $gcBefore.Length } else { $null }
 $started = [DateTime]::UtcNow
-$app = Start-Process -FilePath $program -ArgumentList @('serve','--config',('"'+$Config+'"')) -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru
+$app = Start-Process -FilePath $program -ArgumentList @('hub','start','--config',('"'+$Config+'"')) -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru
 $catalog = $null
 try {
   $node = (Get-Command node.exe -ErrorAction Stop).Source

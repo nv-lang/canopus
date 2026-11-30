@@ -108,9 +108,13 @@ export fn split_cli_args(argv []str) -> CliArgs {
     mut rest = []str.new()
     mut error = ""
     mut i = 0
+    mut literal = false
     while i < argv.len() {
         ro w = argv[i]
         if i == 0 {
+            rest.push(w)
+        } else if literal || w == "--" {
+            literal = true
             rest.push(w)
         } else if w == "--config" {
             if config.byte_len() > 0 { error = "--config must be given only once" }

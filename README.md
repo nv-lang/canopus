@@ -74,8 +74,9 @@ with the release verification.
 
 ## Configuration and data
 
-With the application executable on `PATH`, run `canopus` or `canopus serve`.
-Use `canopus serve --config <path>/config.json` to select another instance.
+With the application executable on `PATH`, run `canopus hub start`.
+Use `canopus hub start --config <path>/config.json` to select another instance.
+See the [CLI reference](docs/cli.md) for thread commands, scripts, and tool access.
 The selected configuration file's parent directory defines that instance's data root.
 
 | Component | Global configuration | Project configuration |

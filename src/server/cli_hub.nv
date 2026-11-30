@@ -1,0 +1,138 @@
+// Local control requests use the registered tool profile and the same hub handlers as MCP.
+module canopus.server
+
+import std.encoding.json.{JsonValue, JsonObject}
+import std.concurrency.nvchan.{ChanTx}
+
+fn cli_thread_row(id str, input JsonObject, role str, restoring bool) -> JsonValue {
+    mut row = JsonObject.new()
+    js(row, "id", id)
+    js(row, "name", jtext(input, "name"))
+    js(row, "agent", jtext(input, "agent"))
+    js(row, "project", jtext(input, "project_id"))
+    js(row, "status", if restoring { "restoring" } else { jtext(input, "list_status") })
+    if role != "" { js(row, "role", role) }
+    ro task = jtext(input, "task_number")
+    if task != "" { js(row, "task", task) }
+    JsonValue.object(row)
+}
+
+fn Hub @cli_thread_rows() -> JsonValue {
+    mut rows = []JsonValue.new()
+    mut at = 0
+    for entry in @sessions {
+        ro event = jobject(session_index_entry(entry, @index_tasks, @index_states)) ?? JsonObject.new()
+        rows.push(cli_thread_row(entry.id, jchild(event, "input") ?? JsonObject.new(), @ctl_role(at), false))
+        at += 1
+    }
+    for id in @restoring.keys() {
+        ro event = (@restoring.get(id) ?? JsonValue.null()).object() ?? JsonObject.new()
+        rows.push(cli_thread_row(id, jchild(event, "input") ?? JsonObject.new(), "", true))
+    }
+    JsonValue.array(rows)
+}
+
+fn Hub @cli_list_text(args JsonObject) -> str {
+    ro loaded = @ctl_list(-1, args).text
+    mut restoring = []str.new()
+    for id in @restoring.keys() { restoring.push("  ${id} — восстанавливается") }
+    if restoring.len() == 0 { return loaded }
+    "${joined(restoring, "\n")}\n${loaded}"
+}
+
+fn cli_task_from_files(root str, number str) -> CtlRes {
+    if root == "" || number == "" { return ctl_err("task not found") }
+    ro dir = project_task_directory(root)
+    if dir == "" { return ctl_err("could not resolve the task directory") }
+    mut found = ""
+    for name in dir_names(dir) {
+        if !name.starts_with("${number}-") || !dir_there("${dir}/${name}") { continue }
+        if found != "" { return ctl_err("task ${number} is ambiguous in ${dir}") }
+        found = "${dir}/${name}"
+    }
+    if found == "" { return ctl_err("task ${number} not found") }
+    ro text = read_file("${found}/input/message.md") ?? (read_file("${found}/task/message.md") ?? (read_file("${found}/message.md") ?? ""))
+    ctl_ok("${found}\n${text}")
+}
+
+fn Hub @cli_task_data(number int) -> JsonValue {
+    for entry in @sessions {
+        if !ctl_same_number(entry.rt.number, "${number}") { continue }
+        mut row = JsonObject.new()
+        jput(row, "number", JsonValue.str(entry.rt.number))
+        jput(row, "title", JsonValue.str(entry.rt.title))
+        jput(row, "thread", JsonValue.str(entry.id))
+        jput(row, "directory", JsonValue.str(entry.rt.task_dir))
+        jput(row, "branch", JsonValue.str(entry.rt.branch))
+        return JsonValue.object(row)
+    }
+    JsonValue.null()
+}
+
+fn send_cli_result(reply ChanTx[str], result CtlRes, data JsonValue = JsonValue.null()) -> () {
+    if result.kind != "ok" { ro sent = reply.send("err:${result.text}"); return }
+    mut body = JsonObject.new()
+    jput(body, "text", JsonValue.str(result.text))
+    if !data.is_null() { jput(body, "data", data) }
+    ro sent = reply.send("data:${JsonValue.object(body).to_str()}")
+}
+
+fn Hub mut @cli_owner(tool str, args JsonObject, input JsonObject, reply ChanTx[str]) Proc Time -> () {
+    if tool == "list_sessions" {
+        send_cli_result(reply, ctl_ok(@cli_list_text(args)), data: @cli_thread_rows())
+        return
+    }
+    if tool == "task" && jtext(args, "action") == "show" {
+        ro n = jint(args, "n")
+        if n <= 0 { ro sent = reply.send("invalid:task number must be positive"); return }
+        ro result = @ctl_task_show(-1, args)
+        ro number = task_number_text(n)
+        if result.kind == "ok" {
+            send_cli_result(reply, result, data: @cli_task_data(n))
+        } else {
+            mut data = JsonObject.new()
+            jput(data, "number", JsonValue.str(number))
+            send_cli_result(reply, cli_task_from_files(jtext(input, "project_root"), number), data: JsonValue.object(data))
+        }
+        return
+    }
+    if tool == "task" && jtext(args, "action") == "list" {
+        send_cli_result(reply, @ctl_task_list(-1, args))
+        return
+    }
+    ro sent = reply.send("denied:a caller thread is required; use --from-thread <id>")
+}
+
+fn Hub mut @cli_call(input JsonObject, deadline int, ticket ChanTx[int], reply ChanTx[str]) Fs Proc Detach Time -> () {
+    ro caller = jtext(input, "caller")
+    ro tool = jtext(input, "tool")
+    ro args = jchild(input, "arguments") ?? JsonObject.new()
+    @serial += 1
+    ro call_id = 0 - @serial
+    if now_millis() >= deadline || !ticket.try_send(call_id) { return }
+    if caller == "" {
+        @cli_owner(tool, args, input, reply)
+        return
+    }
+    if @find(caller) < 0 && @restoring.get(caller).is_some() {
+        @start_restore(caller)
+        ro sent = reply.send("unavailable:the caller thread is being restored; retry when it is ready")
+        return
+    }
+    ro profile = @tool_profile_for(caller)
+    if profile == "" {
+        ro sent = reply.send("denied:unknown caller thread ${caller}")
+        return
+    }
+    ro call = prepare_tool_call(tool, JsonValue.object(args), profile)
+    if call.kind == "denied" || call.kind == "invalid" {
+        ro sent = reply.send("${call.kind}:${call.text}")
+        return
+    }
+    @mcp_message(McpMsg { kind: call.kind, call: call_id, session: caller, text: call.questions, reply })
+}
+
+fn Hub mut @cli_cancel(call int) Proc Detach Time -> () {
+    @ctl_gone(call)
+    @mcp_mark_late(call)
+}

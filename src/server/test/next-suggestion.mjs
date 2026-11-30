@@ -41,7 +41,7 @@ async function wait(label, until) {
 }
 async function start() {
   events = [];
-  processHandle = spawn(join(install, program), ['--config', config, 'serve'], { cwd: temp, stdio: ['ignore', 'pipe', 'pipe'] });
+  processHandle = spawn(join(install, program), ['--config', config, 'hub', 'start'], { cwd: temp, stdio: ['ignore', 'pipe', 'pipe'] });
   exit = once(processHandle, 'exit');
   for (const stream of [processHandle.stdout, processHandle.stderr]) stream.on('data', chunk => logs += chunk);
   await wait('health', () => fetch('http://127.0.0.1:' + port + '/health', { signal: AbortSignal.timeout(250) }).then(r => r.ok).catch(() => false));

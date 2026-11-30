@@ -24,7 +24,7 @@ fs.writeFileSync(configFile, JSON.stringify({
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let log = "";
-const front = spawn(path.join(root, "target", "canopus.exe"), ["serve", configFile], { stdio: ["ignore", "pipe", "pipe"], cwd: root });
+const front = spawn(path.join(root, "target", "canopus.exe"), ["hub", "start", "--config", configFile], { stdio: ["ignore", "pipe", "pipe"], cwd: root });
 front.stderr.on("data", (d) => { log += d.toString(); });
 front.stdout.on("data", (d) => { log += d.toString(); });
 

@@ -1,4 +1,4 @@
-// config_migrate_test.nv - `canopus migrate`: the plan, the dry run, the move on a temporary folder (task 192.12).
+// config_migrate_test.nv - `canopus config migrate`: the plan, the dry run, the move on a temporary folder (task 192.12).
 module canopus.config
 
 import std.os.{Os, real_os, temp_dir, pid}

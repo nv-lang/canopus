@@ -357,14 +357,14 @@ fn Hub mut @ctl_gone(call int) -> () {
 
 // ----- the tools -----
 
-fn Hub mut @ctl_list(at int, a JsonObject) -> CtlRes {
-    ro me = @sessions[at]
-    ro every = jflag(a, "all")
+fn Hub @ctl_list(at int, a JsonObject) -> CtlRes {
+    ro project = if at < 0 { "" } else { @sessions[at].project_id }
+    ro every = at < 0 || jflag(a, "all")
     mut rows = []str.new()
     mut i = 0
     while i < @sessions.len() {
         ro s = @sessions[i]
-        if every || s.project_id == me.project_id {
+        if every || s.project_id == project {
             mut line = "${if i == at { "* " } else { "  " }}${s.id} — «${s.name}», роль ${@ctl_role(i)}, ${if @ctl_busy(i) { "занята" } else { "свободна" }}, агент ${s.agent}"
             // task 263: a session that waits for the answer of the owner to a question of the tool names the blocker
             ro waiting = @mcp_waiting(s.id)
@@ -377,7 +377,7 @@ fn Hub mut @ctl_list(at int, a JsonObject) -> CtlRes {
     }
     mut tasks = []str.new()
     for s in @sessions {
-        if (every || s.project_id == me.project_id) && s.rt.task_open && !s.rt.task_closed && s.rt.number.byte_len() > 0 {
+        if (every || s.project_id == project) && s.rt.task_open && !s.rt.task_closed && s.rt.number.byte_len() > 0 {
             tasks.push("  ${s.rt.number} «${s.rt.title}» — ${if s.rt.epic { "эпик" } else if s.rt.tstate == "ready" { "готово" } else { "идёт" }}, сессия ${s.id}")
         }
     }
@@ -549,11 +549,11 @@ fn Hub mut @ctl_spawn(at int, a JsonObject) Proc Detach Time -> CtlRes {
 }
 
 fn Hub @ctl_task_list(at int, a JsonObject) -> CtlRes {
-    ro me = @sessions[at]
+    ro project = if at < 0 { "" } else { @sessions[at].project_id }
     ro all = jflag(a, "all")
     mut rows = []str.new()
     for s in @sessions {
-        if s.project_id != me.project_id || s.rt.number.byte_len() == 0 { continue }
+        if (at >= 0 && s.project_id != project) || s.rt.number.byte_len() == 0 { continue }
         if !all && (!s.rt.task_open || s.rt.task_closed) { continue }
         rows.push("${s.rt.number} «${s.rt.title}» — ${if s.rt.task_closed { "закрыта" } else if s.rt.epic { "эпик" } else if s.rt.tstate == "ready" { "готово" } else { "идёт" }}${if s.rt.parent.byte_len() > 0 { ", дочерняя к ${s.rt.parent_no}" } else { "" }}, сессия ${s.id}")
     }

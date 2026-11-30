@@ -1,0 +1,48 @@
+module canopus.cli
+
+import canopus.server.{cli_commands, tool_names}
+import std.encoding.json.{JsonValue}
+
+test "CLI help and completion include every MCP tool and use each registered path" {
+    ro commands = cli_commands()
+    ro completion = cli_completion(commands).to_str()
+    mut paths = []str.new()
+    mut tools = []str.new()
+    for command in commands {
+        assert(!paths.contains(command.path))
+        paths.push(command.path)
+        ro words = command.path.split(" ").collect()
+        assert(cli_path(commands, words).command.unwrap().path == command.path)
+        assert(cli_help(commands, command.path).contains(command.summary))
+        assert(!cli_help(commands, command.path).contains("--session"))
+        assert(completion.contains(JsonValue.str(command.path).to_str()))
+        if command.tool != "" && !tools.contains(command.tool) { tools.push(command.tool) }
+    }
+    ro registered = tool_names()
+    assert(tools.len() == registered.len())
+    for name in registered { assert(tools.contains(name)) }
+    assert(!completion.contains("--session"))
+}
+
+test "CLI paths, typed arguments and flags are checked before dispatch" {
+    ro commands = cli_commands()
+    ro show = cli_path(commands, ["task", "show", "345"])
+    assert(show.consumed == 2)
+    ro invoke = cli_invocation(show.command.unwrap(), ["345"])
+    assert(invoke.is_ok())
+    ro args = invoke.unwrap().arguments
+    assert(cli_int(args, "n", 0) == 345)
+    assert(cli_text(args, "action") == "show")
+    assert(cli_invocation(show.command.unwrap(), ["a"]).is_err())
+
+    ro list = cli_path(commands, ["thread", "list"]).command.unwrap()
+    assert(cli_invocation(list, ["--all=false", "--all"]).is_err())
+    assert(cli_flag(cli_invocation(list, ["--all"]).unwrap().arguments, "all"))
+    assert(cli_invocation(list, ["--all=yes"]).is_err())
+
+    ro tell = cli_path(commands, ["thread", "tell"]).command.unwrap()
+    assert(cli_invocation(tell, ["--session", "id", "text"]).is_err())
+    assert(cli_invocation(tell, ["id"]).is_err())
+    ro literal = cli_invocation(tell, ["id", "--", "--help"]).unwrap()
+    assert(cli_text(literal.arguments, "text") == "--help")
+}
