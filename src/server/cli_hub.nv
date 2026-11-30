@@ -111,6 +111,13 @@ fn Hub mut @cli_call(input JsonObject, deadline int, ticket ChanTx[int], reply C
     ro call_id = 0 - @serial
     if now_millis() >= deadline || !ticket.try_send(call_id) { return }
     if caller == "" {
+        if tool == "list_sessions" || (tool == "task" && ["show", "list"].contains(jtext(args, "action"))) {
+            ro call = prepare_tool_call(tool, JsonValue.object(args), "all")
+            if call.kind == "denied" || call.kind == "invalid" {
+                ro sent = reply.send("${call.kind}:${call.text}")
+                return
+            }
+        }
         @cli_owner(tool, args, input, reply)
         return
     }

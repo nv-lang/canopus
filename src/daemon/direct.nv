@@ -174,7 +174,7 @@ export fn enroll_direct_daemon(root str, origin str, id str, token_file str) Fs 
     write_private(marker, "${id}\n")
 }
 
-fn daemon_direct_link(root str, row JsonObject, inbox ChanTx[DaemonRequest], instance DaemonInstance) Fs Net Time Io DaemonHttps -> Result[(), str] {
+fn daemon_direct_link(root str, row JsonObject, inbox ChanTx[DaemonRequest], instance DaemonInstance, cli ChanRx[DaemonCliRequest]) Fs Net Time Io Random DaemonHttps -> Result[(), str] {
     ro id = text(row, "id")
     ro origin = text(row, "hub")
     ro key = text(row, "key")
@@ -184,8 +184,10 @@ fn daemon_direct_link(root str, row JsonObject, inbox ChanTx[DaemonRequest], ins
     mut outgoing = direct_body(id, key, "exchange")
     mut delay = 100
     mut last_error = "connecting"
+    mut pending = []DaemonCliPending.new()
     while true {
         instance_capabilities(outgoing, instance)
+        cli_send(outgoing, cli, pending)
         match direct_post(origin, outgoing, ca) {
             Ok(response) => {
                 ro code = text(response, "code")
@@ -197,12 +199,18 @@ fn daemon_direct_link(root str, row JsonObject, inbox ChanTx[DaemonRequest], ins
                     return Ok(())
                 }
                 if code != "" {
+                    cli_link_failed(cli, pending, text(response, "error"))
+                    clear_cli_fields(outgoing)
                     if last_error != code { direct_log("canopus daemon: ${text(response, "error")}") }
                     last_error = code
                     1.to_seconds().sleep()
                     continue
                 }
                 if last_error != "" || delay != 100 { direct_log("canopus daemon ${id}: connected") }
+                if pending.len() > 0 && number(response, "cli_version") != Some(1) {
+                    cli_link_failed(cli, pending, "the connected hub does not support this daemon CLI protocol")
+                }
+                cli_receive(response, pending)
                 last_error = ""
                 delay = 100
                 outgoing = direct_body(id, key, "exchange")
@@ -215,10 +223,12 @@ fn daemon_direct_link(root str, row JsonObject, inbox ChanTx[DaemonRequest], ins
                         put(outgoing, "result_id", JsonValue.str(command_id))
                         put(outgoing, "result", JsonValue.str(result))
                     }
-                    None => ()
+                    None => if pending.len() > 0 && !response.contains("cli_results") { 100.to_millis().sleep() }
                 }
             }
             Err(reason) => {
+                cli_link_failed(cli, pending, "the local daemon lost its hub connection; check the outcome before repeating the call")
+                clear_cli_fields(outgoing)
                 if last_error != reason { direct_log("canopus daemon: ${reason}") }
                 last_error = reason
                 delay.to_millis().sleep()
@@ -229,17 +239,27 @@ fn daemon_direct_link(root str, row JsonObject, inbox ChanTx[DaemonRequest], ins
     Ok(())
 }
 
-export fn run_direct_daemon(root str) Fs Net Time Random Proc Io Detach DaemonHttps -> Result[(), str] {
+export type DirectDaemon { id str, priv root str, priv row JsonObject, priv instance DaemonInstance }
+
+export fn open_direct_daemon(root str) Fs Proc Time -> Result[DirectDaemon, str] {
     ro row = json_file(direct_file(root))?
     ro id = text(row, "id")
-    ro key = text(row, "key")
+    if !valid_daemon_id(id) || !fixed_hex(text(row, "key"), 64) { return Err("invalid daemon instance identity") }
     ro instance = instance_settings(root)?
+    Ok(DirectDaemon { id, root, row, instance })
+}
+
+export fn DirectDaemon @run(cli ChanRx[DaemonCliRequest]) Fs Net Time Random Proc Io Detach DaemonHttps -> Result[(), str] {
+    ro root = @root
+    ro id = @id
+    ro key = text(@row, "key")
+    ro instance = @instance
     ro inbox = Chan[DaemonRequest].new(32)
     ro rx = inbox.rx
     ro tx = inbox.tx
     direct_log("canopus daemon ${id}: connecting")
     detach { drive(rx, key, id, direct_file(root), direct_root: root, instance: Some(instance)) }
-    daemon_direct_link(root, row, tx, instance)
+    daemon_direct_link(root, @row, tx, instance, cli)
 }
 
 type DirectWork { id str, command_id str, body JsonObject, reply ChanTx[DaemonAdminReply], expires int }
@@ -325,7 +345,7 @@ fn secure_equal(left str, right str) -> bool {
     changed == 0
 }
 
-fn direct_ingress(state_dir str, input JsonObject, mut health JsonObject, mut broker DirectBroker) Fs Time Random -> DaemonAdminReply {
+fn direct_ingress(state_dir str, input JsonObject, mut health JsonObject, mut broker DirectBroker, mut cli_calls []HubDaemonCliCall, cli_handler Option[DaemonCliHandler]) Fs Time Random Detach -> DaemonAdminReply {
     ro id = text(input, "id")
     ro key = text(input, "key")
     if !valid_daemon_id(id) || !fixed_hex(key, 64) { return admin_error(403, "unauthorized", "invalid daemon identity") }
@@ -389,7 +409,11 @@ fn direct_ingress(state_dir str, input JsonObject, mut health JsonObject, mut br
     put(observed, "update_mode", JsonValue.str("manual"))
     put(observed, "agents", JsonValue.array(agents))
     put(health, id, JsonValue.object(observed))
-    direct_reply(id, input, broker)
+    ro reply = direct_reply(id, input, broker)
+    if reply.status != 200 { return reply }
+    mut response = parse_object(reply.body) ?? JsonObject.new()
+    cli_exchange(id, input, response, cli_calls, cli_handler)
+    admin_ok(response)
 }
 
 fn direct_bridge(state_dir str, command JsonObject) Fs Net -> Result[JsonObject, str] {

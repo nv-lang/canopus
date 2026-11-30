@@ -105,17 +105,25 @@ def main(binary, caddy):
             return subprocess.check_output(ns_run(kind, "curl", "--silent", "--show-error", "--max-time", "8",
                                                   "--cacert", str(ca), *args, url))
 
-        def api(path, body=None):
+        def api(path, body=None, method=None):
             args = ["--fail"]
+            if method:
+                args += ["--request", method]
             if body is not None:
                 args += ["--header", "Content-Type: application/json", "--data", json.dumps(body)]
             return json.loads(curl("hub", f"http://127.0.0.1:{port}{path}", *args))
 
+        def isolated_home(kind):
+            return root / f"home-{kind}"
+
+        project = api("/api/projects", dict(name="CLI fixture", folders=[dict(path=str(repo))]))["id"]
         for kind in sockets:
+            isolated_home(kind).mkdir()
             status = curl(kind, origins[kind] + "/api/daemons", "-o", "/dev/null", "-w", "%{http_code}")
             assert status == b"404"
             work = root / f"work-{kind}"
             work.mkdir()
+            quiet("git", "init", "-q", work)
             registered = api("/api/daemons/issue", dict(id=kind, hub=origins[kind], platform="linux", cwd=str(work)))
             command = registered["install_command"]
             token = command.split("CANOPUS_DAEMON_ENROLL_KEY='", 1)[1].split("'", 1)[0]
@@ -128,12 +136,17 @@ def main(binary, caddy):
             quiet(*ns_run(kind, binary, "daemon", "enroll", "--instance", str(instance), "--hub", origins[kind],
                           "--id", kind, "--enroll-key-file", str(bootstrap)))
             bootstrap.unlink()
-            spawn(kind, binary, "daemon", "start", "--instance", str(instance), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            spawn(kind, "env", f"HOME={isolated_home(kind)}", binary, "daemon", "start", "--instance", str(instance),
+                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
         def online():
             return {row["id"] for row in api("/api/daemons")["machines"] if row["status"] == "online"}
 
         wait_for(lambda: online() == set(sockets), timeout=20)
+        for kind in sockets:
+            work = root / f"work-{kind}"
+            binding = api(f"/api/projects/{project}/daemons/{kind}/checkout", dict(path=str(work)), method="PUT")
+            assert binding["path"] == str(work)
         handshakes = subprocess.check_output(ns_run("wg", "wg", "show", "wg0", "latest-handshakes", root=True))
         assert int(handshakes.split()[-1]) > 0
         node = shutil.which("node")
@@ -160,12 +173,29 @@ def main(binary, caddy):
             assert event("agent_done", trace)["input"]["turn"] == started["turn"]
             assert (root / f"work-{kind}" / "agent-prompts").exists()
 
+        def cli(kind, *args):
+            call = subprocess.run(ns_run(
+                kind, "env", f"HOME={isolated_home(kind)}", binary, "--daemon", kind, "--json", *args,
+            ), cwd=root / f"work-{kind}", timeout=40, capture_output=True, text=True)
+            assert call.returncode == 0, (call.returncode, call.stdout, call.stderr)
+            result = json.loads(call.stdout)
+            assert result["ok"], result
+            return result["result"]
+
+        for kind in sockets:
+            trace = f"network-{kind}"
+            assert any(row["id"] == trace for row in cli(kind, "thread", "list")["data"])
+            prompt = f"CLI prompt via {kind}"
+            assert "daemon-echo" in cli(kind, "thread", "tell", trace, prompt)["text"]
+            assert prompt in (root / f"work-{kind}" / "agent-prompts").read_text()
+            assert "345-daemon-workspaces" in cli(kind, "task", "show", "345")["text"]
+
         api("/api/daemons/revoke", dict(id="wg"))
         wait_for(lambda: online() == {"plain"})
         send("user_message", trace="network-plain", turn="after-revoke", text="other daemon still works")
         started = event("agent_chunk", "network-plain")["input"]
         assert event("agent_done", "network-plain")["input"]["turn"] == started["turn"]
-    print("two independent networks, WireGuard, isolated HTTPS ingress and work after selective revoke: OK")
+    print("two independent networks, WireGuard, CLI list/tell/show, isolated HTTPS ingress and work after selective revoke: OK")
 
 
 if __name__ == "__main__":

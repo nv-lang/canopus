@@ -6,6 +6,9 @@ import std.encoding.json.{Json, JsonValue, JsonObject}
 
 export type Invocation { command CliCommand, arguments JsonObject, caller str }
 
+fn uses_daemon(command CliCommand) -> bool =>
+    command.tool != "" || command.path.starts_with("thread ") || command.path == "daemon list"
+
 fn starts_command(path str, prefix str) -> bool => prefix == "" || path.starts_with("${prefix} ")
 
 export fn cli_help(commands []CliCommand, path str) -> str {
@@ -25,6 +28,7 @@ export fn cli_help(commands []CliCommand, path str) -> str {
             }
         }
         if command.tool != "" { options = "${options}  --from-thread <id>  Use the caller's role and tool profile\n" }
+        if uses_daemon(command) { options = "${options}  --daemon <id>  Select a local daemon instance\n" }
         return "${usage} [options]\n\n${command.summary}\n\nOptions:\n${options}  --config <file>\n  --json\n  -h, --help"
     }
     ro title = if path == "" { "canopus" } else { "canopus ${path}" }
@@ -65,6 +69,7 @@ export fn cli_completion(commands []CliCommand) -> JsonValue {
         ro flags = if command.tool == "" { ["--help", "--json", "--config"] } else { ["--help", "--json", "--config", "--from-thread"] }
         mut common = []JsonValue.new()
         for flag in flags { common.push(JsonValue.str(flag)) }
+        if uses_daemon(command) { common.push(JsonValue.str("--daemon")) }
         ro flags_set = row.insert("options", JsonValue.array(common))
         rows.push(JsonValue.object(row))
     }

@@ -10,7 +10,9 @@ module canopus.server.front
 
 import canopus.server.{HubCommand, Outgoing, ServerSettings, run_hub_loop}
 import canopus.config.{ConfigLayout, presets_reply, work_dir_now}
-import canopus.daemon.{DaemonAdminRequest, DaemonAdminReply, run_daemon_admin, serve_enrollment, daemon_ingress, daemon_dispatch_key, daemon_relay, run_relay_client}
+import canopus.ask.{AskArgs, AskSink, ask_run}
+import canopus.projects.{projects_load, project_daemon_sources, normalize_folder_path}
+import canopus.daemon.{DaemonAdminRequest, DaemonAdminReply, DaemonCliHandler, run_daemon_admin, serve_enrollment, daemon_ingress, daemon_dispatch_key, daemon_relay, run_relay_client}
 import canopus.model_metadata.{MetadataHook, model_metadata_reply, read_metadata_snapshot}
 import http.{HeaderMap}
 import polaris.{Router, MethodRouter, ServerRequest, ServerResponse, StreamBody, WebSocketUpgrade, StatusCode, HttpError}
@@ -379,56 +381,147 @@ fn daemon_admin_route(admin ChanTx[DaemonAdminRequest], port int, op str) -> fn(
     }
 }
 
-// The CLI is a local control client, with the same trust boundary as the panel.
-fn cli_route(hub ChanTx[HubCommand], port int, timeout_ms int) -> fn(ServerRequest) -> ServerResponse {
-    fn(req ServerRequest) -> ServerResponse {
-        ro host = req.header("Host") ?? ""
-        if req.header("Origin").is_some() || (host != "127.0.0.1:${port}" && !(port == 80 && host == "127.0.0.1")) {
-            return json_reply(403, api_error_json("forbidden", "the CLI endpoint accepts local native clients"))
-        }
-        ro bytes = req.body_bytes()
-        if (req.header("Content-Type") ?? "") != "application/json" || bytes.len() > 1048576 {
-            return json_reply(400, api_error_json("invalid_body", "expected JSON up to 1 MiB"))
-        }
-        ro input = match Json.parse(bytes[..bytes.len()].to_str_lossy()) {
-            Ok(value) => value.object() ?? return json_reply(400, api_error_json("invalid_body", "expected a JSON object"))
-            Err(e) => return json_reply(400, api_error_json("invalid_body", "expected a JSON object"))
-        }
-        ro ticket = Chan[int].new(1)
-        ro reply = Chan[str].new(1)
-        if !hub.try_send(HubCommand.HubCliCall { input, deadline: Time.now().unix_millis() + 5000, ticket: ticket.tx, reply: reply.tx }) {
-            return json_reply(503, api_error_json("busy", "the hub is busy"))
-        }
-        ro id = supervised(timeout: 5000.to_millis()) { ticket.rx.recv() }
-        if id.is_none() { return json_reply(503, api_error_json("busy", "the hub did not start this call")) }
-        ro answer = supervised(timeout: timeout_ms.to_millis()) { reply.rx.recv() }
-        match answer {
-            Some(line) => {
-                ro sep = line.find(":") ?? line.byte_len()
-                ro kind = line[..sep]
-                ro body = if sep < line.byte_len() { line[sep + 1..] } else { "" }
-                if kind == "data" { return json_reply(200, body) }
-                mut result = JsonObject.new()
-                ro text_set = result.insert("text", JsonValue.str(body))
-                ro status = match kind {
-                    "ok" => 200
-                    "invalid" => 400
-                    "denied" => 403
-                    "unavailable" => 503
-                    _ => 422
-                }
-                json_reply(status, JsonValue.object(result).to_str())
+fn cli_reply(status int, body str) -> DaemonAdminReply => { status, body }
+
+fn cli_dispatch(input JsonObject, hub ChanTx[HubCommand], timeout_ms int) -> DaemonAdminReply {
+    ro ticket = Chan[int].new(1)
+    ro reply = Chan[str].new(1)
+    if !hub.try_send(HubCommand.HubCliCall { input, deadline: Time.now().unix_millis() + 5000, ticket: ticket.tx, reply: reply.tx }) {
+        return cli_reply(503, api_error_json("busy", "the hub is busy"))
+    }
+    ro id = supervised(timeout: 5000.to_millis()) { ticket.rx.recv() }
+    if id.is_none() { return cli_reply(503, api_error_json("busy", "the hub did not start this call")) }
+    ro answer = supervised(timeout: timeout_ms.to_millis()) { reply.rx.recv() }
+    match answer {
+        Some(line) => {
+            ro sep = line.find(":") ?? line.byte_len()
+            ro kind = line[..sep]
+            ro body = if sep < line.byte_len() { line[sep + 1..] } else { "" }
+            if kind == "data" { return cli_reply(200, body) }
+            mut result = JsonObject.new()
+            ro text_set = result.insert("text", JsonValue.str(body))
+            ro status = match kind {
+                "ok" => 200
+                "invalid" => 400
+                "denied" => 403
+                "unavailable" => 503
+                _ => 422
             }
-            None => {
-                match id {
-                    Some(call) => { ro sent = hub.try_send(HubCommand.HubCliCancel { call }) }
-                    None => ()
-                }
-                json_reply(504, api_error_json("timeout", "the hub did not complete the tool call in time"))
+            cli_reply(status, JsonValue.object(result).to_str())
+        }
+        None => {
+            match id {
+                Some(call) => { ro sent = hub.try_send(HubCommand.HubCliCancel { call }) }
+                None => ()
             }
+            cli_reply(504, api_error_json("timeout", "the hub did not complete the tool call in time"))
         }
     }
 }
+
+fn cli_field(input JsonObject, key str) -> str => (input.get(key) ?? JsonValue.null()).str() ?? ""
+
+fn cli_project_root(daemon str, path str, settings FrontSettings, hub_root str) -> str {
+    ro checkout = normalize_folder_path(path) ?? ""
+    if checkout == "" { return "" }
+    // D454: resolve only roots already trusted by the hub's project configuration.
+    ro projects = with Fs = real_fs() { projects_load(settings.layout.data) }
+    mut root = ""
+    match projects {
+        Ok(list) => for project in list {
+            ro sources = match project_daemon_sources(project, settings.layout.home, data_dir: settings.layout.data) {
+                Ok(value) => value
+                Err(_) => { continue }
+            }
+            if cli_field(sources, daemon) != checkout { continue }
+            ro local = cli_field(sources, "local")
+            ro candidate = if local != "" { local } else if project.folders.len() > 0 { project.folders[0].path } else { "" }
+            if candidate == "" { continue }
+            if root != "" && root != candidate { return "" }
+            root = candidate
+        }
+        Err(_) => ()
+    }
+    if root != "" { return root }
+    if checkout == (normalize_folder_path(hub_root) ?? "") { return hub_root }
+    ""
+}
+
+fn cli_thread_event(events ChanTx[DaemonAdminReply], key str, value str) -> () {
+    mut event = JsonObject.new()
+    ro field = event.insert(key, JsonValue.str(value))
+    ro sent = events.send(cli_reply(206, JsonValue.object(event).to_str()))
+}
+
+fn cli_thread(input JsonObject, settings FrontSettings, events ChanTx[DaemonAdminReply]) -> DaemonAdminReply {
+    ro command = cli_field(input, "command")
+    for field in ["agent", "model", "id", "name", "text"] {
+        if input.contains(field) && (input.get(field) ?? JsonValue.null()).str().is_none() {
+            return cli_reply(400, api_error_json("invalid_arguments", "${field} must be text"))
+        }
+    }
+    ro args = AskArgs { agent: cli_field(input, "agent"), model: cli_field(input, "model"), thread: cli_field(input, "id"), name: cli_field(input, "name"), text: cli_field(input, "text") }
+    if !["thread tell", "thread spawn", "thread ask"].contains(command) ||
+        (command == "thread tell" && (args.thread == "" || args.agent != "")) ||
+        (command != "thread tell" && (args.thread != "" || args.agent == "")) ||
+        (command != "thread spawn" && args.text.trim_ascii() == "") ||
+        (command == "thread spawn" && args.text != "") {
+        return cli_reply(400, api_error_json("invalid_arguments", "invalid thread command arguments"))
+    }
+    if args.agent != "" {
+        mut known = false
+        for agent in settings.agents { if agent.id == args.agent { known = true } }
+        if !known { return cli_reply(403, api_error_json("unknown_agent", "unknown agent: ${args.agent}")) }
+    }
+    ro stream = (input.get("stream") ?? JsonValue.null()).bool() ?? false
+    ro sink = AskSink {
+        emit: fn(chunk str) -> () { if stream { cli_thread_event(events, "chunk", chunk) } },
+        note: fn(note str) -> () { if stream { cli_thread_event(events, "note", note) } }
+    }
+    // D454: this effect-free callback runs the existing native panel client inside the hub process.
+    ro outcome = with Net = real_net() { ask_run(settings.port, args, sink, collect: !stream) }
+    if outcome.code != 0 {
+        ro status = if outcome.code == 3 { 503 } else if outcome.code == 4 { 403 } else { 409 }
+        return cli_reply(status, api_error_json("thread_call_failed", outcome.reason))
+    }
+    mut data = JsonObject.new()
+    ro thread = data.insert("thread", JsonValue.str(outcome.thread))
+    mut result = JsonObject.new()
+    ro value = result.insert("data", JsonValue.object(data))
+    ro message = result.insert("text", JsonValue.str(if args.text == "" { outcome.thread } else { outcome.text }))
+    cli_reply(200, JsonValue.object(result).to_str())
+}
+
+fn daemon_cli_handler(hub ChanTx[HubCommand], admin ChanTx[DaemonAdminRequest], settings FrontSettings, hub_root str, timeout_ms int) -> DaemonCliHandler {
+    DaemonCliHandler { run: fn(daemon str, raw JsonObject, events ChanTx[DaemonAdminReply]) -> DaemonAdminReply {
+        mut input = JsonObject.new()
+        for (key, value) in raw { ro field = input.insert(key, value) }
+        ro op = cli_field(input, "op")
+        if op == "daemon_list" {
+            ro reply = Chan[DaemonAdminReply].new(1)
+            if !admin.try_send(DaemonAdminRequest { op: "list", input: JsonObject.new(), reply: reply.tx }) {
+                return cli_reply(503, api_error_json("daemon_admin_busy", "daemon management is busy"))
+            }
+            ro result = supervised(timeout: 3000.to_millis()) { reply.rx.recv() }
+            return result ?? cli_reply(503, api_error_json("daemon_admin_unavailable", "daemon management did not reply"))
+        }
+        if op == "thread" { return cli_thread(input, settings, events) }
+        if op != "tool" { return cli_reply(400, api_error_json("invalid_request", "unknown CLI operation")) }
+        ro args = (input.get("arguments") ?? JsonValue.null()).object()
+        for key in ["caller", "project_root"] {
+            if input.contains(key) && (input.get(key) ?? JsonValue.null()).str().is_none() {
+                return cli_reply(400, api_error_json("invalid_body", "${key} must be text"))
+            }
+        }
+        if cli_field(input, "tool") == "" || args.is_none() {
+            return cli_reply(400, api_error_json("invalid_body", "expected a tool and its arguments"))
+        }
+        ro root = cli_project_root(daemon, cli_field(input, "project_root"), settings, hub_root)
+        ro replaced = input.insert("project_root", JsonValue.str(root))
+        cli_dispatch(input, hub, timeout_ms)
+    } }
+}
+
 
 // ----- the raw exchange of a turn: GET /api/session-trace/<session>?from=&to= (task 192.11, trace_api.nv) -----
 
@@ -837,7 +930,6 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
     ro r2 = router.get("/health", fn(req ServerRequest) -> ServerResponse => ServerResponse.text(StatusCode.OK, "ok"))?
     ro r3 = router.get("/ws", strict_query(["history"], ws_route(hub_tx, reg_tx, port)))?
     ro r4 = router.get("/api/agents", strict_query([]str.new(), agents_route(agents)))?
-    ro cli = router.post("/api/cli", strict_query([]str.new(), cli_route(hub_tx, port, cli_timeout_ms)))?
     ro daemons = router.get("/api/daemons", strict_query([]str.new(), daemon_admin_route(admin, port, "list")))?
     ro daemon_issue = router.post("/api/daemons/issue", strict_query([]str.new(), daemon_admin_route(admin, port, "issue")))?
     ro daemon_revoke = router.post("/api/daemons/revoke", strict_query([]str.new(), daemon_admin_route(admin, port, "revoke")))?
@@ -927,8 +1019,10 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
     detach consume enrollment {
         serve_enrollment(enrollment, daemon_admin.tx, dispatch_key: dispatch_key)
     }
+    ro cli_timeout = if hub_settings.ask_timeout_ms > 310000 { hub_settings.ask_timeout_ms } else { 310000 }
+    ro cli_handler = daemon_cli_handler(commands.tx, daemon_admin.tx, settings, work_dir_now(), cli_timeout)
     detach {
-        with Random = real_random() { run_daemon_admin(settings.layout.state, enroll_port, daemon_admin.rx, dispatch_key: dispatch_key) }
+        with Random = real_random() { run_daemon_admin(settings.layout.state, enroll_port, daemon_admin.rx, dispatch_key: dispatch_key, cli_handler: Some(cli_handler)) }
     }
     if direct.port > 0 {
         ro router = match daemon_ingress_router(direct, daemon_admin.tx) {
@@ -950,7 +1044,7 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
         None => ()
     }
     ro diff_source = ReviewSource { data: settings.data_dir, state: settings.layout.state, store: hub_settings.store, pg: hub_settings.pg }
-    match build_router(settings.web_dir, settings.port, daemon_admin.tx, commands.tx, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, settings.stt_model, stt_asks.tx, stt_mgr.tx, settings.data_dir, settings.max_image_bytes, settings.layout, settings.preset, settings.reviewer_order, meta_source, work_dir_now(), diff_source, cli_timeout_ms: if hub_settings.ask_timeout_ms > 310000 { hub_settings.ask_timeout_ms } else { 310000 }) {
+    match build_router(settings.web_dir, settings.port, daemon_admin.tx, commands.tx, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, settings.stt_model, stt_asks.tx, stt_mgr.tx, settings.data_dir, settings.max_image_bytes, settings.layout, settings.preset, settings.reviewer_order, meta_source, work_dir_now(), diff_source) {
         Err(e) => {
             log_line("the routes cannot be set: ${e}")
             exit_process(2)

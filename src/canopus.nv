@@ -6,18 +6,18 @@ import canopus.server.front.{run_front_with_metadata, front_settings_selected, F
 import canopus.model_metadata.{MetadataInput, static_hook, default_opencode_program}
 import canopus.config.{split_cli_args, canopus_home, layout_in, find_project_dir, work_dir_now, config_list, config_get, config_set, doctor, command_layers, effective_entries, plan_migration, plan_text, run_migration, ConfigLayout, ConfigSelection, claim_instance, retired_env_problem, select_config, layout_for_config, existing_threads_layout, CliArgs}
 import std.os.{args, exit_process}
-import std.io.{stderr, stdout, real_io}
+import std.io.{stderr}
 import std.time.{Time}
-import canopus.ask.{AskSink, AskArgs, ask_run}
-import canopus.daemon.{DaemonHttps, run_local_daemon, run_direct_daemon, enroll_direct_daemon}
+import canopus.daemon.{DaemonHttps, run_local_daemon, enroll_direct_daemon}
 import canopus.relay.{run_relay}
 import canopus.daemon_https.{real_daemon_https}
+import canopus.daemon_cli_http.{run_direct_daemon}
 import canopus.acp.{LEGACY_DAEMON_ID}
 import std.fs.{Path}
 import http.{Http}
 import http.transport.{real_http}
 
-import canopus.cli.{Invocation, CliOutput, cli_output, cli_json, cli_path, cli_help, cli_invocation, cli_completion, cli_text, cli_flag, cli_int, remote_tool, remote_daemons}
+import canopus.cli.{Invocation, CliOutput, cli_output, cli_json, cli_path, cli_help, cli_invocation, cli_completion, cli_text, cli_flag, cli_int, remote_tool, remote_daemons, remote_command}
 import canopus.server.{git_run}
 import std.encoding.json.{JsonObject, JsonValue}
 
@@ -36,27 +36,6 @@ fn metadata_input_of(settings FrontSettings) Os Fs -> Option[MetadataInput] {
     if family.byte_len() == 0 { return None }
     if program.byte_len() == 0 { program = default_opencode_program() }
     Some(MetadataInput { program, family, cwd: work_dir_now(), state_dir: settings.layout.state })
-}
-
-fn ask_sink(quiet bool) -> AskSink {
-    AskSink {
-        emit: fn(t str) -> () {
-            // D454: boundary override inside non-test code, see module-conventions (the sink of the page protocol is effect-free)
-            with Io = real_io() {
-                mut out = stdout()
-                ro written = out.write(t.bytes())
-                ro flushed = out.flush()
-            }
-        },
-        note: fn(t str) -> () {
-            // D454: boundary override inside non-test code, see module-conventions (the sink of the page protocol is effect-free)
-            if quiet { return }
-            with Io = real_io() {
-                mut err = stderr()
-                ro written = err.write("canopus: ${t}\n".bytes())
-            }
-        }
-    }
 }
 
 fn finish(output CliOutput, json bool) Os Io -> () {
@@ -166,23 +145,7 @@ fn cmd_daemon(cli CliArgs, call Invocation) Os Fs Proc Net Time Detach Io Random
     }
 }
 
-fn cmd_thread(settings FrontSettings, call Invocation, json bool) Io Net Time Detach -> CliOutput {
-    ro a = call.arguments
-    ro request = AskArgs { agent: cli_text(a, "agent"), model: cli_text(a, "model"), thread: cli_text(a, "id"), name: cli_text(a, "name"), text: cli_text(a, "text") }
-    if request.agent != "" {
-        mut known = false
-        for agent in settings.agents { if agent.id == request.agent { known = true } }
-        if !known { return cli_output(4, "unknown agent: ${request.agent}") }
-    }
-    ro outcome = ask_run(settings.port, request, ask_sink(json), collect: json)
-    if outcome.code != 0 { return cli_output(outcome.code, outcome.reason) }
-    mut data = JsonObject.new()
-    ro id = data.insert("thread", JsonValue.str(outcome.thread))
-    ro text = if call.command.path == "thread spawn" { outcome.thread } else { outcome.text }
-    cli_output(0, text, data: JsonValue.object(data))
-}
-
-fn execute(cli CliArgs, call Invocation, json bool) Os Fs Proc Net Time Detach Io Random -> CliOutput {
+fn execute(cli CliArgs, call Invocation, daemon str, json bool) Os Fs Proc Net Time Detach Io Random -> CliOutput {
     ro path = call.command.path
     if path == "daemon start" || path == "daemon enroll" { return cmd_daemon(cli, call) }
     if path == "relay start" {
@@ -192,34 +155,40 @@ fn execute(cli CliArgs, call Invocation, json bool) Os Fs Proc Net Time Detach I
             Err(reason) => cli_output(1, reason)
         }
     }
-    ro selected = match config_selection(cli) {
-        Ok(value) => value
-        Err(reason) => return cli_output(2, reason)
+    if path == "daemon list" { return remote_daemons(daemon) }
+    if path == "thread spawn" || path == "thread tell" || path == "thread ask" {
+        mut request = JsonObject.new()
+        for (key, value) in call.arguments { ro field = request.insert(key, value) }
+        ro op = request.insert("op", JsonValue.str("thread"))
+        ro command = request.insert("command", JsonValue.str(path))
+        ro stream = !json && path != "thread spawn"
+        ro streaming = request.insert("stream", JsonValue.bool(stream))
+        return remote_command(daemon, request, stream: stream)
     }
-    if path == "doctor" || path.starts_with("config ") { return cmd_config(cli, selected, call) }
-    ro settings = match front_settings_selected("", selected.root, cli.sets, selected.file) {
-        Ok(value) => value
-        Err(reason) => return cli_output(2, reason)
-    }
-    if path == "hub start" {
-        match claim_instance(settings.layout.home, "app") {
-            Ok(done) => ()
-            Err(reason) => return cli_output(1, reason)
-        }
-        ro hub = match server_settings_selected("", selected.root, cli.sets, selected.file) {
+    if call.command.tool == "" {
+        ro selected = match config_selection(cli) {
             Ok(value) => value
             Err(reason) => return cli_output(2, reason)
         }
-        ro hook = match metadata_input_of(settings) { Some(input) => static_hook(input), None => None }
-        run_front_with_metadata(settings, hub, hook)
-        return cli_output(0, "")
-    }
-    if path == "daemon list" { return remote_daemons(settings.port) }
-    if path == "thread spawn" || path == "thread tell" || path == "thread ask" { return cmd_thread(settings, call, json) }
-    if call.command.tool == "" { return cli_output(1, "no handler for ${path}") }
-    ro hub = match server_settings_selected("", selected.root, cli.sets, selected.file) {
-        Ok(value) => value
-        Err(reason) => return cli_output(2, reason)
+        if path == "doctor" || path.starts_with("config ") { return cmd_config(cli, selected, call) }
+        ro settings = match front_settings_selected("", selected.root, cli.sets, selected.file) {
+            Ok(value) => value
+            Err(reason) => return cli_output(2, reason)
+        }
+        if path == "hub start" {
+            match claim_instance(settings.layout.home, "app") {
+                Ok(done) => ()
+                Err(reason) => return cli_output(1, reason)
+            }
+            ro hub = match server_settings_selected("", selected.root, cli.sets, selected.file) {
+                Ok(value) => value
+                Err(reason) => return cli_output(2, reason)
+            }
+            ro hook = match metadata_input_of(settings) { Some(input) => static_hook(input), None => None }
+            run_front_with_metadata(settings, hub, hook)
+            return cli_output(0, "")
+        }
+        return cli_output(1, "no handler for ${path}")
     }
     // A recorded task may exist even when it has no attached thread. Resolve its project
     // from the CLI working tree, as the panel does for the selected workspace.
@@ -228,8 +197,7 @@ fn execute(cli CliArgs, call Invocation, json bool) Os Fs Proc Net Time Detach I
         ro root = git_run(work_dir_now(), ["rev-parse", "--show-toplevel"])
         project = if root.ok { root.text.trim_ascii() } else { work_dir_now() }
     }
-    ro timeout = if hub.ask_timeout_ms > 310000 { hub.ask_timeout_ms } else { 310000 }
-    remote_tool(settings.port, timeout + 10000, call, project)
+    remote_tool(daemon, call, project)
 }
 
 fn main() Os Fs Proc Net Time Detach Io Random -> () {
@@ -238,7 +206,24 @@ fn main() Os Fs Proc Net Time Detach Io Random -> () {
     mut json = false
     mut literal = false
     mut help = false
+    mut daemon = ""
+    mut daemon_option = false
     for word in cli.rest[1..] {
+        if daemon_option {
+            if word == "" || word.starts_with("--") { return finish(cli_output(2, "--daemon needs an instance ID"), json) }
+            daemon = word
+            daemon_option = false
+            continue
+        }
+        if !literal && (word == "--daemon" || word.starts_with("--daemon=")) {
+            if daemon != "" { return finish(cli_output(2, "duplicate option --daemon"), json) }
+            if word == "--daemon" { daemon_option = true }
+            else {
+                daemon = word[9..]
+                if daemon == "" { return finish(cli_output(2, "--daemon needs an instance ID"), json) }
+            }
+            continue
+        }
         if !literal && word == "--json" {
             if json { return finish(cli_output(2, "duplicate option --json"), true) }
             json = true
@@ -248,6 +233,7 @@ fn main() Os Fs Proc Net Time Detach Io Random -> () {
         if word == "--" { literal = true }
         words.push(word)
     }
+    if daemon_option { return finish(cli_output(2, "--daemon needs an instance ID"), json) }
     if cli.error != "" { return finish(cli_output(2, cli.error), json) }
     ro catalog = cli_commands()
     ro path = cli_path(catalog, words)
@@ -271,5 +257,5 @@ fn main() Os Fs Proc Net Time Detach Io Random -> () {
     }
     ro old_env = retired_env_problem()
     if old_env != "" { return finish(cli_output(2, old_env), json) }
-    finish(execute(cli, call, json), json)
+    finish(execute(cli, call, daemon, json), json)
 }

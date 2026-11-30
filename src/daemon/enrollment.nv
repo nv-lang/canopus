@@ -118,7 +118,7 @@ export type DaemonAdminReply { status int, body str }
 
 fn admin_ok(body JsonObject) -> DaemonAdminReply => { status: 200, body: JsonValue.object(body).to_str() }
 
-fn admin_error(status int, code str, reason str) -> DaemonAdminReply {
+export fn admin_error(status int, code str, reason str) -> DaemonAdminReply {
     mut body = JsonObject.new()
     put(body, "code", JsonValue.str(code))
     put(body, "error", JsonValue.str(reason))
@@ -394,11 +394,12 @@ fn admin_request(state_dir str, enroll_port int, op str, input JsonObject, healt
 }
 
 /// Serialize token redemption and revocation. Network probes run independently of registry writes.
-export fn run_daemon_admin(state_dir str, enroll_port int, requests ChanRx[DaemonAdminRequest], dispatch_key str = "") Fs Net Time Random Detach -> () {
+export fn run_daemon_admin(state_dir str, enroll_port int, requests ChanRx[DaemonAdminRequest], dispatch_key str = "", cli_handler Option[DaemonCliHandler] = None) Fs Net Time Random Detach -> () {
     ro probes = Chan[DaemonProbe].new(256)
     mut health = JsonObject.new()
     mut relay Option[JsonObject] = None
     mut broker = DirectBroker { pending: []DirectWork.new(), waits: []DirectWait.new(), local_key: dispatch_key, enabled: dispatch_key != "" }
+    mut cli_calls = []HubDaemonCliCall.new()
     mut next_probe = 0
     while true {
         match requests.try_recv() {
@@ -408,7 +409,7 @@ export fn run_daemon_admin(state_dir str, enroll_port int, requests ChanRx[Daemo
                         ro sent = request.reply.try_send(admin_error(503, "dispatch_unavailable", "daemon dispatch is unavailable"))
                     }
                 } else if request.op == "direct" {
-                    ro answer = direct_ingress(state_dir, request.input, health, broker)
+                    ro answer = direct_ingress(state_dir, request.input, health, broker, cli_calls, cli_handler)
                     direct_wait(request, answer, broker)
                 } else if request.op == "relay" {
                     mut row = JsonObject.new()
@@ -420,7 +421,11 @@ export fn run_daemon_admin(state_dir str, enroll_port int, requests ChanRx[Daemo
                     ro answer = admin_request(state_dir, enroll_port, request.op, request.input, health, broker.enabled, relay: relay)
                     if answer.status == 200 && request.op != "list" { next_probe = 0 }
                     if answer.status == 200 && request.op == "issue" { put(health, text(request.input, "id"), JsonValue.null()) }
-                    if answer.status == 200 && request.op == "revoke" { revoke_direct_work(text(request.input, "id"), broker) }
+                    if answer.status == 200 && request.op == "revoke" {
+                        ro id = text(request.input, "id")
+                        revoke_direct_work(id, broker)
+                        expire_cli_calls(cli_calls, now_ms(), revoked: id)
+                    }
                     ro sent = request.reply.try_send(answer)
                 }
             }
@@ -432,6 +437,7 @@ export fn run_daemon_admin(state_dir str, enroll_port int, requests ChanRx[Daemo
         }
         ro now = now_ms()
         expire_direct_work(broker, now)
+        expire_cli_calls(cli_calls, now)
         if now >= next_probe {
             next_probe = now + PROBE_INTERVAL_MS
             probe_inventory(state_dir, probes.tx)

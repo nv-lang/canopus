@@ -1,66 +1,206 @@
-// Native client of the loopback control panel. Scoped calls are resolved by the hub.
+// Native client of the selected daemon's loopback listener.
 module canopus.cli
 
+import canopus.daemon.{DaemonCliInstance, DAEMON_CLI_TIMEOUT_MS, daemon_cli_instances, valid_daemon_id}
 import http.{Http, HttpConfig}
 import http.client.{HttpClient, RedirectPolicy}
 import http.transport.{real_http}
 import std.encoding.json.{Json, JsonValue, JsonObject}
+import std.net.{TcpStream}
+import std.io.{stdout, stderr}
 
-fn exchange(port int, path str, json str, timeout_ms int) Time Proc Net Detach -> CliOutput {
-    ro url = "http://127.0.0.1:${port}${path}"
+type DaemonHttpReply { status int, body JsonObject }
+
+fn exchange(row DaemonCliInstance, json str, timeout_ms int) Time Proc Net Detach -> Result[DaemonHttpReply, str] {
+    ro path = if json == "" { "/api/cli/identity" } else { "/api/cli" }
+    ro url = "http://127.0.0.1:${row.port}${path}"
     mut cfg = HttpConfig.new()
-    cfg.connect_timeout = 5.to_seconds()
+    cfg.connect_timeout = 1.to_seconds()
     cfg.total_timeout = timeout_ms.to_millis()
+    cfg.encoded_body_bytes = 4 * 1048576
+    cfg.decoded_body_bytes = 4 * 1048576
     mut builder = HttpClient.builder()
     builder.redirect(RedirectPolicy.NoFollow)
     builder.no_decompress()
     builder.config(cfg)
-    ro client = match builder.into_client() {
-        Ok(c) => c
-        Err(e) => return cli_output(3, "invalid hub HTTP configuration")
-    }
+    ro client = builder.into_client().map_err(|_| "invalid daemon HTTP configuration")?
     mut request = if json == "" { client.get(url) } else { client.post(url) }
     if json != "" {
         request.header("Content-Type", "application/json")
+        request.header("X-Canopus-Daemon-Generation", row.generation)
         request.body(json.bytes())
     }
     with Http = real_http() {
         consume response = match request.send() {
             Ok(consume r) => r
-            Err(e) => return cli_output(3, "cannot reach ${url}: ${e}")
+            Err(e) => return Err("cannot reach local daemon ${row.id}: ${e}")
         }
         ro status = response.status().code()
-        ro text = match response.into_text() {
-            Ok(value) => value
-            Err(e) => return cli_output(3, "cannot read the hub response: ${e}")
-        }
-        ro value = match Json.parse(text) {
-            Ok(v) => v
-            Err(e) => return cli_output(3, "invalid response from ${url} (HTTP ${status})")
-        }
-        ro body = value.object() ?? return cli_output(3, "the hub response is not an object")
-        if status == 200 {
-            if json == "" { return cli_output(0, value.to_str(), data: value) }
-            return cli_output(0, cli_text(body, "text"), data: body.get("data") ?? JsonValue.null())
-        }
-        ro message = cli_text(body, "text")
-        ro reason = if message != "" { message } else { cli_text(body, "error") }
-        ro code = if status == 400 { 2 } else if status == 403 || status == 422 { 4 } else { 3 }
-        return cli_output(code, if reason != "" { reason } else { "hub response HTTP ${status}" })
+        ro text = response.into_text().map_err(|_| "cannot read the local daemon response")?
+        ro value = Json.parse(text).map_err(|_| "invalid response from the local daemon (HTTP ${status})")?
+        ro body = value.object().ok_or("the local daemon response is not an object")?
+        Ok(DaemonHttpReply { status, body })
     }
 }
 
-export fn remote_tool(port int, timeout_ms int, call Invocation, project_root str) Time Proc Net Detach -> CliOutput {
+const START_DAEMON_HINT = "Start an enrolled instance with canopus daemon start --instance <absolute-path>, or start its installed service."
+
+fn daemon_live(row DaemonCliInstance) Time Proc Net Detach -> bool {
+    match exchange(row, "", 1000) {
+        Err(_) => false
+        Ok(reply) => reply.status == 200 && cli_text(reply.body, "id") == row.id &&
+            cli_int(reply.body, "port", 0) == row.port && cli_int(reply.body, "started_at", 0) == row.started_at &&
+            cli_text(reply.body, "generation") == row.generation
+    }
+}
+
+fn select_daemon(id str) Fs Os Time Proc Net Detach -> Result[DaemonCliInstance, str] {
+    ro rows = daemon_cli_instances().map_err(|error| "${error}. ${START_DAEMON_HINT}")?
+    mut live = []DaemonCliInstance.new()
+    for row in rows {
+        if (id == "" || row.id == id) && daemon_live(row) { live.push(row) }
+    }
+    if live.len() == 1 { return Ok(live[0]) }
+    if live.len() == 0 {
+        ro selected = if id == "" { "No live local Canopus daemon" } else { "Local daemon ${id} is not running" }
+        return Err("${selected}. ${START_DAEMON_HINT}")
+    }
+    mut listing = "Several local Canopus daemons are running. Select one with --daemon <id>:"
+    for row in live { listing = "${listing}\n  ${row.id}  127.0.0.1:${row.port}" }
+    Err(listing)
+}
+
+// The production Http client buffers a response. Read the private loopback
+// stream incrementally so prompts keep showing agent output during the turn.
+fn fill_cli_stream(mut socket TcpStream, mut buffer []u8) Net -> bool {
+    mut incoming = []u8.new()
+    incoming.resize(16384, 0 as u8)
+    ro size = socket.read(incoming) ?? 0
+    if size <= 0 { return false }
+    buffer.append(incoming[..size])
+    true
+}
+
+fn cli_line(mut socket TcpStream, mut buffer []u8) Net -> Option[str] {
+    while buffer.len() <= 16384 {
+        mut i = 1
+        while i < buffer.len() {
+            if buffer[i - 1] == 13 && buffer[i] == 10 {
+                ro line = buffer[..i - 1].to_str()
+                buffer.remove(0, i + 1)
+                return match line { Ok(value) => Some(value), Err(_) => None }
+            }
+            i += 1
+        }
+        if !fill_cli_stream(socket, buffer) { return None }
+    }
+    None
+}
+
+fn chunk_size(raw str) -> int {
+    mut size = 0
+    for byte in raw.bytes() {
+        ro c = byte as int
+        ro digit = if c >= 48 && c <= 57 { c - 48 } else if c >= 97 && c <= 102 { c - 87 } else if c >= 65 && c <= 70 { c - 55 } else { return 0 }
+        size = size * 16 + digit
+        if size > 32 * 1048576 { return 0 }
+    }
+    size
+}
+
+fn stream_reply(row DaemonCliInstance, body str) Net Time Io -> Result[DaemonHttpReply, str] {
+    consume socket = TcpStream.connect("127.0.0.1:${row.port}").map_err(|_| "cannot reach local daemon ${row.id}")?
+    ro wire = "POST /api/cli HTTP/1.1\r\nHost: 127.0.0.1:${row.port}\r\nContent-Type: application/json\r\nX-Canopus-Daemon-Generation: ${row.generation}\r\nContent-Length: ${body.byte_len()}\r\nConnection: close\r\n\r\n${body}"
+    socket.write_all(wire.bytes()).map_err(|_| "cannot send thread command to the local daemon")?
+    mut buffer = []u8.new()
+    ro line = cli_line(socket, buffer).ok_or("the local daemon closed the thread command")?
+    if !line.starts_with("HTTP/1.1 ") || line.byte_len() < 12 { return Err("invalid local daemon HTTP response") }
+    ro status = line[9..12].to_int() ?? 0
+    mut chunked = false
+    mut length = 0
+    for _ in 0..64 {
+        ro header = cli_line(socket, buffer).ok_or("invalid local daemon HTTP headers")?
+        if header == "" { break }
+        ro lower = header.to_ascii_lower()
+        if lower == "transfer-encoding: chunked" { chunked = true }
+        if lower.starts_with("content-length:") { length = lower[15..].trim_ascii().to_int() ?? 0 }
+    }
+    if !chunked {
+        if length <= 0 || length > 65536 { return Err("local daemon HTTP ${status}") }
+        while buffer.len() < length { if !fill_cli_stream(socket, buffer) { return Err("truncated local daemon response") } }
+        ro value = Json.parse(buffer[..length].to_str() ?? "").map_err(|_| "invalid local daemon response")?
+        return Ok(DaemonHttpReply { status, body: value.object() ?? JsonObject.new() })
+    }
+    while true {
+        ro head = cli_line(socket, buffer).ok_or("the local daemon closed the thread command")?
+        ro size = chunk_size(head)
+        if size == 0 { return Err("the local daemon ended the stream without a result") }
+        while buffer.len() < size + 2 { if !fill_cli_stream(socket, buffer) { return Err("truncated local daemon stream") } }
+        if buffer[size] != 13 || buffer[size + 1] != 10 { return Err("invalid local daemon stream frame") }
+        ro value = Json.parse(buffer[..size].to_str() ?? "").map_err(|_| "invalid local daemon stream frame")?
+        buffer.remove(0, size + 2)
+        ro frame = value.object().ok_or("invalid local daemon stream frame")?
+        ro code = cli_int(frame, "status", 502)
+        ro parsed = Json.parse(cli_text(frame, "body")).map_err(|_| "invalid local daemon message")?
+        ro data = parsed.object().ok_or("invalid local daemon message")?
+        if code != 206 { return Ok(DaemonHttpReply { status: code, body: data }) }
+        ro note = cli_text(data, "note")
+        if note == "" {
+            mut out = stdout()
+            ro written = out.write(cli_text(data, "chunk").bytes())
+            ro flushed = out.flush()
+        } else {
+            mut err = stderr()
+            ro written = err.write("canopus: ${note}\n".bytes())
+        }
+    }
+    Err("the local daemon ended the stream without a result")
+}
+
+export fn remote_command(id str, request JsonObject, raw bool = false, stream bool = false) Fs Os Time Proc Net Detach Io -> CliOutput {
+    if id != "" && !valid_daemon_id(id) { return cli_output(2, "invalid --daemon ID") }
+    ro selected = match select_daemon(id) {
+        Ok(row) => row
+        Err(reason) => return cli_output(3, reason)
+    }
+    ro payload = JsonValue.object(request).to_str()
+    ro timeout = DAEMON_CLI_TIMEOUT_MS + 5000
+    ro response = if stream {
+        supervised(timeout: timeout.to_millis(), on_timeout: |_| Err("timeout waiting for the local daemon")) {
+            stream_reply(selected, payload)
+        }
+    } else { exchange(selected, payload, timeout) }
+    ro reply = match response {
+        Ok(reply) => reply
+        Err(reason) => return cli_output(3, "${reason}. ${START_DAEMON_HINT}")
+    }
+    if reply.status == 200 {
+        if raw { return cli_output(0, "", data: JsonValue.object(reply.body)) }
+        return cli_output(0, cli_text(reply.body, "text"), data: reply.body.get("data") ?? JsonValue.null())
+    }
+    if cli_text(reply.body, "code") == "wrong_instance" {
+        return cli_output(3, "Local daemon ${selected.id} changed during selection. ${START_DAEMON_HINT}")
+    }
+    ro message = cli_text(reply.body, "text")
+    ro reason = if message != "" { message } else { cli_text(reply.body, "error") }
+    ro code = if reply.status == 400 { 2 } else if reply.status == 403 || reply.status == 422 { 4 } else if reply.status == 409 { 5 } else { 3 }
+    cli_output(code, if reason != "" { reason } else { "daemon CLI response HTTP ${reply.status}" })
+}
+
+export fn remote_tool(id str, call Invocation, project_root str) Fs Os Time Proc Net Detach Io -> CliOutput {
     mut request = JsonObject.new()
+    ro op = request.insert("op", JsonValue.str("tool"))
     ro tool = request.insert("tool", JsonValue.str(call.command.tool))
     ro arguments = request.insert("arguments", JsonValue.object(call.arguments))
     ro caller = request.insert("caller", JsonValue.str(call.caller))
     ro root = request.insert("project_root", JsonValue.str(project_root))
-    exchange(port, "/api/cli", JsonValue.object(request).to_str(), timeout_ms)
+    remote_command(id, request)
 }
 
-export fn remote_daemons(port int) Time Proc Net Detach -> CliOutput {
-    ro response = exchange(port, "/api/daemons", "", 10000)
+export fn remote_daemons(id str) Fs Os Time Proc Net Detach Io -> CliOutput {
+    mut request = JsonObject.new()
+    ro op = request.insert("op", JsonValue.str("daemon_list"))
+    ro response = remote_command(id, request, raw: true)
     if response.code != 0 { return response }
     ro body = response.data.object() ?? JsonObject.new()
     ro machines = (body.get("machines") ?? JsonValue.null()).array() ?? []JsonValue.new()

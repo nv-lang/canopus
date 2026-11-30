@@ -1,10 +1,12 @@
-// Tasks 328 and 350. Exercise a built CLI, its hub and an isolated ACP agent.
+// Tasks 328, 350 and 356. Exercise the real CLI, daemon and hub with an isolated ACP agent.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
+import { createServer as createHttpsServer } from "node:https";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,7 +18,106 @@ const dir = await mkdtemp(join(tmpdir(), "canopus-ask-test-"));
 const config = join(dir, "config.json");
 const hubLog = join(dir, "hub.log");
 const streamMarker = join(dir, "agent-streaming");
+const streamAck = join(dir, "cli-saw-stream");
+const agents = [{
+    id: "fixture",
+    label: "Test agent",
+    program: process.execPath,
+    args: [fixture, "--live", "--user-echo", "--ask", `--stream-marker=${streamMarker}`, `--stream-ack=${streamAck}`],
+    ask: "mcp",
+}, {
+    id: "restricted",
+    label: "Native questions",
+    program: process.execPath,
+    args: [fixture, "--live", "--user-echo", "--ask"],
+    ask: "native",
+}];
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
+const env = { ...process.env, HOME: dir, USERPROFILE: dir, ProgramData: dir };
+const registry = process.platform === "win32"
+    ? join(dir, "CanopusDaemon", "daemon-instances")
+    : join(dir, ".canopus", "daemon-instances");
+const daemons = [];
+const exchanges = [];
+let proxy;
+let relay;
+
+async function freePort() {
+    const reserved = await listener();
+    const port = reserved.address().port;
+    await stopListening(reserved);
+    return port;
+}
+
+async function startProxy(ingress) {
+    const key = join(dir, "server.key");
+    const cert = join(dir, "server.pem");
+    execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost,IP:127.0.0.1",
+        "-keyout", key, "-out", cert], { stdio: "ignore" });
+    proxy = createHttpsServer({ key: await readFile(key), cert: await readFile(cert) }, async (req, res) => {
+        if (req.url !== "/daemon/v1/exchange") {
+            res.writeHead(404).end();
+            return;
+        }
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const body = Buffer.concat(chunks);
+        const { id, cli_requests: requests } = JSON.parse(body);
+        for (const { input } of requests ?? []) exchanges.push({ id, op: input.op, tool: input.tool, command: input.command });
+        const upstream = request({ host: "127.0.0.1", port: ingress, path: req.url, method: req.method, headers: req.headers }, reply => {
+            res.writeHead(reply.statusCode, reply.headers);
+            reply.pipe(res);
+        });
+        upstream.on("error", () => res.writeHead(503).end());
+        upstream.end(body);
+    });
+    proxy.listen(0, "127.0.0.1");
+    await once(proxy, "listening");
+    return { httpsPort: proxy.address().port, cert };
+}
+
+async function waitForDaemon(port, id, entry) {
+    for (let attempt = 0; attempt < 200; attempt++) {
+        const list = await fetch(`http://127.0.0.1:${port}/api/daemons`).then(res => res.json());
+        if (list.machines?.some(row => row.id === id && row.status === "online") && existsSync(entry.record)) return;
+        assert.equal(entry.child.exitCode, null, entry.diagnostics());
+        await delay(50);
+    }
+    throw new Error(`Daemon ${id} did not connect: ${entry.diagnostics()}`);
+}
+
+async function startDaemon(port, origin, cert, id) {
+    const response = await fetch(`http://127.0.0.1:${port}/api/daemons/issue`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, hub: origin, platform: "linux", cwd: repo }),
+    });
+    assert.ok(response.ok, await response.clone().text());
+    const command = (await response.json()).install_command;
+    const token = /CANOPUS_DAEMON_ENROLL_KEY='([^']+)'/.exec(command)?.[1];
+    assert.ok(token);
+    const root = join(dir, id);
+    const worktrees = join(root, "worktrees");
+    const tokenFile = join(root, "enroll.key");
+    await mkdir(worktrees, { recursive: true });
+    await writeFile(join(root, "instance.json"), JSON.stringify({
+        worktree_root: worktrees,
+        agents,
+    }));
+    await writeFile(join(root, "hub-ca.pem"), await readFile(cert));
+    await writeFile(tokenFile, token, { mode: 0o600 });
+    const enrolled = await run(["daemon", "enroll", "--instance", root, "--hub", origin,
+        "--id", id, "--enroll-key-file", tokenFile], undefined, dir, false);
+    assert.equal(enrolled.code, 0, enrolled.stderr);
+    const child = spawn(binary, ["daemon", "start", "--instance", root], { cwd: dir, env, stdio: ["ignore", "ignore", "pipe"] });
+    let diagnostics = "";
+    child.stderr.on("data", chunk => { diagnostics += chunk; });
+    const entry = { child, exit: once(child, "close"), record: join(registry, `${id}.json`), diagnostics: () => diagnostics };
+    daemons.push(entry);
+    await waitForDaemon(port, id, entry);
+    return entry;
+}
 
 async function listener(onConnection) {
     const server = createServer(onConnection);
@@ -34,24 +135,13 @@ async function writeConfig(port) {
         port,
         store: "files",
         voice: false,
-        agents: [{
-            id: "fixture",
-            label: "Test agent",
-            program: process.execPath,
-            args: [fixture, "--live", "--user-echo", "--ask", `--stream-marker=${streamMarker}`],
-            ask: "mcp",
-        }, {
-            id: "restricted",
-            label: "Native questions",
-            program: process.execPath,
-            args: [fixture, "--live", "--user-echo", "--ask"],
-            ask: "native",
-        }],
+        agents,
     }));
 }
 
-function run(args, onChunk = () => {}, cwd = dir) {
-    const child = spawn(binary, ["--config", config, ...args], {
+function run(args, onChunk = () => {}, cwd = dir, useConfig = true) {
+    const child = spawn(binary, [...(useConfig ? ["--config", config] : []), ...args], {
+        env,
         cwd,
         stdio: ["ignore", "pipe", "pipe"],
         timeout: 40_000,
@@ -90,6 +180,7 @@ async function terminalCommand(cwd, ...args) {
     const command = [binary, "--config", config, ...args].map(quote).join(" ");
     const child = spawn("script", ["--quiet", "--return", "--command", command, "/dev/null"], {
         cwd,
+        env,
         stdio: ["ignore", "pipe", "inherit"],
         timeout: 40_000,
     });
@@ -173,7 +264,7 @@ try {
     await expectCommand(2, ["task", "show", "abc"], /expects integer/);
     assert.equal((await jsonCommand(2, "thread", "tell", "abc")).code, "invalid_arguments");
     const firstAttempt = Date.now();
-    await expectCommand(3, ["thread", "ask", "--agent", "fixture", "hello"], new RegExp(`127\\.0\\.0\\.1:${port}`));
+    await expectCommand(3, ["thread", "ask", "--agent", "fixture", "hello"], /No live local Canopus daemon.*daemon start/);
     assert.ok(Date.now() - firstAttempt < 5000, "a closed loopback port must fail promptly");
     assert.match((await expectCommand(0, ["--help"])).stdout, /thread/);
     assert.match((await expectCommand(0, ["thread", "--help"])).stdout, /tell/);
@@ -190,31 +281,90 @@ try {
     }
     console.log("PASS help, completion metadata, retired grammar and unavailable hub");
 
+    // A stale row pointing at a silent port fails its identity check promptly.
     const sockets = new Set();
-    const silent = await listener((socket) => {
-        sockets.add(socket);
-        socket.on("close", () => sockets.delete(socket));
-    });
+    const silent = await listener(socket => sockets.add(socket));
+    await mkdir(registry, { recursive: true });
+    const stale = join(registry, "stale.json");
+    await writeFile(stale, JSON.stringify({ id: "stale", port: silent.address().port, started_at: 1, generation: "a".repeat(48) }));
     try {
-        await writeConfig(silent.address().port);
         const started = Date.now();
-        await expectCommand(3, ["thread", "ask", "--agent", "fixture", "hello"], /timeout:.*handshake/);
-        assert.ok(Date.now() - started < 15000, "the silent listener must hit the handshake deadline");
+        await expectCommand(3, ["thread", "list"], /No live local Canopus daemon.*daemon start/);
+        assert.ok(Date.now() - started < 5000, "the silent listener must hit the identity deadline");
     } finally {
         for (const socket of sockets) socket.destroy();
         await stopListening(silent);
     }
-    console.log("PASS silent WebSocket handshake times out");
 
+    const ingress = await freePort();
+    const { httpsPort, cert } = await startProxy(ingress);
+    let origin = `https://127.0.0.1:${httpsPort}`;
+    await writeFile(join(dir, "daemon-ingress.json"), JSON.stringify({ port: ingress, artifacts: dir }));
+    if (process.argv.includes("--relay")) {
+        const relayPort = await freePort();
+        const relayConfig = join(dir, "relay.json");
+        const keyFile = join(dir, "relay.key");
+        const key = "e".repeat(64);
+        origin = `https://localhost:${relayPort}`;
+        await writeFile(keyFile, key, { mode: 0o600 });
+        await writeFile(relayConfig, JSON.stringify({
+            bind: "127.0.0.1", port: relayPort, hubs: [{ id: "test", name: "localhost", key }],
+        }));
+        await writeFile(join(dir, "daemon-relay.json"), JSON.stringify({
+            address: `127.0.0.1:${relayPort}`, origin, id: "test", key_file: keyFile, local: httpsPort,
+        }));
+        relay = spawn(binary, ["relay", "start", "--config", relayConfig], { env, stdio: ["ignore", "pipe", "inherit"] });
+        await once(relay.stdout, "data");
+    }
+    // Keep the fixture's command words independent of per-project agent instructions.
+    await mkdir(join(dir, "modes"));
+    await writeFile(join(dir, "modes", "interactive.md"), "# Fixture mode\n");
     await writeConfig(port);
     logFile = await open(hubLog, "w");
     hub = spawn(binary, ["--config", config, "hub", "start"], {
-        cwd: dir,
+        cwd: repo,
+        env,
         stdio: ["ignore", "ignore", logFile.fd],
         detached: process.platform !== "win32",
     });
     hubExit = once(hub, "close").catch(() => {});
     await waitForHub(port, hub);
+
+    await expectCommand(3, ["thread", "list"], /No live local Canopus daemon.*daemon start/);
+    const direct = await fetch(`http://127.0.0.1:${port}/api/cli`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tool: "list_sessions", arguments: {} }),
+    });
+    assert.ok([404, 405].includes(direct.status), `hub serves /api/cli: HTTP ${direct.status}`);
+    const first = await startDaemon(port, origin, cert, "first");
+    const second = await startDaemon(port, origin, cert, "second");
+    const ambiguity = await expectCommand(3, ["thread", "list"], /Select one with --daemon/);
+    assert.match(ambiguity.stderr, /first/);
+    assert.match(ambiguity.stderr, /second/);
+    await expectCommand(0, ["--daemon", "first", "thread", "list"]);
+    assert.deepEqual(exchanges.at(-1), { id: "first", op: "tool", tool: "list_sessions", command: undefined });
+    await expectCommand(0, ["thread", "list", "--daemon=second"]);
+    assert.deepEqual(exchanges.at(-1), { id: "second", op: "tool", tool: "list_sessions", command: undefined });
+    second.child.kill();
+    await second.exit;
+    await expectCommand(0, ["thread", "list"]);
+    assert.equal(exchanges.at(-1).id, "first");
+    assert.ok(existsSync(second.record), "abrupt stop must exercise a stale record");
+    await expectCommand(3, ["--daemon", "second", "thread", "list"], /second is not running/);
+    const forged = JSON.parse(await readFile(first.record, "utf8"));
+    const beforeBrowser = exchanges.length;
+    const rejected = await fetch(`http://127.0.0.1:${forged.port}/api/cli`, {
+        method: "POST",
+        headers: { "Origin": "https://example.org", "Content-Type": "application/json", "X-Canopus-Daemon-Generation": forged.generation },
+        body: JSON.stringify({ op: "tool", tool: "list_sessions", arguments: {} }),
+    });
+    assert.equal(rejected.status, 403);
+    assert.equal(exchanges.length, beforeBrowser);
+    await writeFile(stale, JSON.stringify({ ...forged, id: "stale", generation: "a".repeat(48) }));
+    await expectCommand(3, ["--daemon", "stale", "thread", "list"], /stale is not running/);
+    await expectCommand(0, ["thread", "list"]);
+    await Promise.all(Array.from({ length: 4 }, () => expectCommand(0, ["--daemon", "first", "thread", "list"])));
+    console.log("PASS live hub without daemon, no hub CLI endpoint, stale/wrong identity, and two-instance selection");
 
     const missing = await expectCommand(4, ["thread", "tell", "missing-328", "hello"], /not_found:.*missing-328/);
     assert.equal(missing.stdout, "");
@@ -236,6 +386,7 @@ try {
     assert.match(resumed.stdout, /model: fake-model /);
     const echoed = await jsonCommand(0, "thread", "tell", thread, "повтор CLI");
     assert.match(echoed.text, /повтор CLI/);
+    assert.deepEqual(exchanges.at(-1), { id: "first", op: "thread", tool: undefined, command: "thread tell" });
     const refused = await expectCommand(5, ["thread", "tell", thread, "refuse"], /ModelRefused/);
     assert.equal(refused.stdout, "");
     console.log("PASS spawn, listing, persisted asks, prompts by thread ID and turn failure");
@@ -260,6 +411,7 @@ try {
 
     const task = await expectCommand(0, ["task", "show", "345"], undefined, repo);
     assert.match(task.stdout, /345-daemon-workspaces/);
+    assert.deepEqual(exchanges.at(-1), { id: "first", op: "tool", tool: "task", command: undefined });
     const machineTask = await expectCommand(0, ["--json", "task", "show", "345"], undefined, repo);
     assert.equal(JSON.parse(machineTask.stdout).result.data.number, "345");
     const doctor = await expectCommand(0, ["doctor"]);
@@ -284,8 +436,8 @@ try {
     assert.ok(existsSync(join(legacy, "last_dir.txt")));
     assert.equal((await jsonCommand(0, "config", "migrate", "--from", legacy)).data.failed, 0);
     assert.ok(existsSync(join(dir, "state", "last_dir.txt")));
-    assert.deepEqual((await jsonCommand(0, "daemon", "list")).data.daemons, []);
-    assert.match((await expectCommand(0, ["daemon", "list"])).stdout, /No registered daemons/);
+    assert.ok((await jsonCommand(0, "daemon", "list")).data.machines.some(row => row.id === "first" && row.status === "online"));
+    assert.match((await expectCommand(0, ["daemon", "list"])).stdout, /first/);
     await expectCommand(2, ["daemon", "start", "--port", "65536", "--key-file", "unused"]);
     const key = join(dir, "daemon.key");
     await writeFile(key, "d".repeat(64) + "\n", { mode: 0o600 });
@@ -302,7 +454,10 @@ try {
 
     let streamed = false;
     const answer = await run(["thread", "tell", thread, "burst"], (_chunk, child) => {
-        if (child.exitCode === null && existsSync(streamMarker)) streamed = true;
+        if (!streamed && child.exitCode === null && existsSync(streamMarker)) {
+            streamed = true;
+            writeFileSync(streamAck, "first chunk received");
+        }
     });
     assert.equal(answer.code, 0, JSON.stringify(answer));
     assert.ok(streamed, "stdout must arrive while the agent is still producing its answer");
@@ -322,18 +477,29 @@ try {
     assert.ok(readTrace(before).some(row => row.method === "session/new"));
     assert.ok(readTrace(before).some(row => row.result?.sessionId === "sess_fake_1"));
     hub = spawn(binary, ["hub", "start", "--config", config], {
-        cwd: dir,
+        cwd: repo,
+        env,
         stdio: ["ignore", "ignore", logFile.fd],
         detached: process.platform !== "win32",
     });
     hubExit = once(hub, "close").catch(() => {});
     await waitForHub(port, hub);
+    await waitForDaemon(port, "first", first);
     assert.ok((await jsonCommand(0, "thread", "list")).data.some(row => row.id === thread));
     await checkWebFeed(port, thread, "browser after restart");
     const restored = readTrace((await readFile(trace, "utf8")).slice(before.length));
     assert.ok(restored.some(row => row.method === "session/prompt" && row.params?.sessionId === "sess_fake_1"));
     assert.ok(!existsSync(current));
     console.log("PASS previous data layout, restored web feed and ACP sessionId after restart");
+
+    first.child.kill();
+    await first.exit;
+    assert.ok(existsSync(first.record));
+    await waitForHub(port, hub);
+    const beforeFailure = exchanges.length;
+    await expectCommand(3, ["thread", "list"], /No live local Canopus daemon.*daemon start/);
+    assert.equal(exchanges.length, beforeFailure, "a stale registry must not reach the hub");
+    console.log("PASS live hub with daemon stopped and stale registry, without hub dispatch");
 } catch (error) {
     console.error(await readFile(hubLog, "utf8").catch(() => ""));
     throw error;
@@ -346,6 +512,16 @@ try {
         }
     }
     await hubExit;
+    for (const { child, exit } of daemons) {
+        if (child.exitCode === null && child.signalCode === null) child.kill();
+        await exit;
+    }
+    if (relay?.exitCode === null) {
+        const stopped = once(relay, "close");
+        relay.kill();
+        await stopped;
+    }
+    if (proxy) await stopListening(proxy);
     await logFile?.close();
     await rm(dir, { recursive: true, force: true });
 }

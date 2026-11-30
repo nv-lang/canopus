@@ -1,10 +1,13 @@
+[CmdletBinding(DefaultParameterSetName='Enroll')]
 param(
-    [Parameter(Mandatory=$true)][string]$Hub,
-    [Parameter(Mandatory=$true)][string]$Id,
-    [Parameter(Mandatory=$true)][string]$Token
+    [Parameter(Mandatory=$true, ParameterSetName='Enroll', Position=0)][string]$Hub,
+    [Parameter(Mandatory=$true, ParameterSetName='Enroll', Position=1)]
+    [Parameter(Mandatory=$true, ParameterSetName='PrepareRegistry')][string]$Id,
+    [Parameter(Mandatory=$true, ParameterSetName='Enroll', Position=2)][string]$Token,
+    [Parameter(Mandatory=$true, ParameterSetName='PrepareRegistry')][switch]$PrepareCliRegistry
 )
 $ErrorActionPreference = 'Stop'
-if ($Hub -cnotmatch '^https://[A-Za-z0-9.:\[\]-]+$' -or $Id -cnotmatch '^[a-z0-9_-]{1,64}$' -or $Token -cnotmatch '^[0-9a-f]{64}$') {
+if ($Id -cnotmatch '^[a-z0-9_-]{1,64}$' -or (!$PrepareCliRegistry -and ($Hub -cnotmatch '^https://[A-Za-z0-9.:\[\]-]+$' -or $Token -cnotmatch '^[0-9a-f]{64}$'))) {
     throw 'Invalid enrollment command.'
 }
 if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Run in Windows PowerShell 5.1.' }
@@ -19,8 +22,10 @@ function Invoke-NativeChecked([string]$Program, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "$Program failed with exit code $LASTEXITCODE." }
 }
 
+if ($Id -eq 'daemon-instances') { throw 'This ID is reserved for the daemon registry.' }
 $service = "CanopusDaemon_$Id"
 $parent = Join-Path $env:ProgramData 'CanopusDaemon'
+$registry = Join-Path $parent 'daemon-instances'
 $root = Join-Path $parent $Id
 $binaryDir = Join-Path $root 'bin'
 $dataDir = Join-Path $root 'data'
@@ -28,9 +33,22 @@ $launcher = Join-Path $binaryDir 'service.exe'
 $artifact = 'canopus-windows-x86_64.exe'
 $daemon = Join-Path $binaryDir $artifact
 
+if ($PrepareCliRegistry) {
+    $null = Get-Service -Name $service -ErrorAction Stop
+}
+
 New-Item -ItemType Directory -Path $parent -Force | Out-Null
 if ((Get-Item -LiteralPath $parent).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected reparse point at the service root.' }
-Invoke-NativeChecked icacls.exe @($parent, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F')
+Invoke-NativeChecked icacls.exe @($parent, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F', '*S-1-5-32-545:(X)')
+New-Item -ItemType Directory -Path $registry -Force | Out-Null
+if ((Get-Item -LiteralPath $registry).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected reparse point at the daemon registry.' }
+Invoke-NativeChecked icacls.exe @($registry, '/grant:r', '*S-1-5-32-545:(OI)(CI)RX')
+if ($PrepareCliRegistry) {
+    $sid = (New-Object Security.Principal.NTAccount("NT SERVICE\$service")).Translate([Security.Principal.SecurityIdentifier]).Value
+    Invoke-NativeChecked icacls.exe @($registry, '/grant:r', "*${sid}:(OI)(CI)M")
+    Write-Output "CLI registry prepared for $service."
+    return
+}
 New-Item -ItemType Directory -Path $root -Force | Out-Null
 if ((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected reparse point at the instance root.' }
 $lock = [IO.File]::Open((Join-Path $root 'install.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
@@ -168,6 +186,7 @@ public sealed class CanopusService : ServiceBase {
         Invoke-NativeChecked sc.exe @('sidtype', $service, 'unrestricted')
         Invoke-NativeChecked sc.exe @('failure', $service, 'reset=', '3600', 'actions=', 'restart/3000/restart/10000/restart/30000')
         $sid = (New-Object Security.Principal.NTAccount("NT SERVICE\$service")).Translate([Security.Principal.SecurityIdentifier]).Value
+        Invoke-NativeChecked icacls.exe @($registry, '/grant:r', "*${sid}:(OI)(CI)M")
         Invoke-NativeChecked icacls.exe @($root, '/grant:r', "*${sid}:(RX)")
         Invoke-NativeChecked icacls.exe @($binaryDir, '/grant:r', "*${sid}:(OI)(CI)RX")
         Invoke-NativeChecked icacls.exe @($dataDir, '/grant:r', "*${sid}:(OI)(CI)M")

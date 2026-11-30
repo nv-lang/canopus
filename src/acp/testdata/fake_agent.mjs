@@ -67,6 +67,8 @@ function configOptions() {
 let mcpServers = [];
 const streamMarkerArg = args.find((arg) => arg.startsWith("--stream-marker="));
 const streamMarker = streamMarkerArg ? streamMarkerArg.slice("--stream-marker=".length) : "";
+const streamAckArg = args.find((arg) => arg.startsWith("--stream-ack="));
+const streamAck = streamAckArg ? streamAckArg.slice("--stream-ack=".length) : "";
 
 const SESSION = "sess_fake_1";
 let clientCaps = null;
@@ -483,6 +485,11 @@ async function prompt(id, params) {
         // backlog while making the producer's unfinished state externally observable to tests.
         for (let i = 0; i < 256; i++) {
           chunk(`b${i};`);
+          if (i === 0 && streamAck) {
+            // A transport test acknowledges the first chunk before production continues.
+            const deadline = Date.now() + 5000;
+            while (!fs.existsSync(streamAck) && Date.now() < deadline) await sleep(10);
+          }
           await sleep(2);
         }
         return respond(id, { stopReason: "end_turn" });
