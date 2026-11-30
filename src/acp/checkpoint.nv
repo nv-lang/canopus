@@ -119,14 +119,6 @@ fn AcpClient @checkpoint(ticket DaemonTicket) -> JsonValue {
     }
     put(o, "phase", JsonValue.str(@phase))
     put(o, "session", JsonValue.str(@session))
-    put(o, "session_open_mode", JsonValue.str(@session_open.mode))
-    put(o, "session_open_source", JsonValue.str(@session_open.source))
-    put(o, "session_open_record", JsonValue.str(@session_open.record))
-    put(o, "session_open_family", JsonValue.str(@session_open.family))
-    put(o, "session_open_machine", JsonValue.str(@session_open.machine))
-    put(o, "session_can_fork", JsonValue.bool(@session_can_fork))
-    put(o, "session_can_resume", JsonValue.bool(@session_can_resume))
-    put(o, "session_can_load", JsonValue.bool(@session_can_load))
     put(o, "agent", JsonValue.str(@agent))
     put(o, "model_name", JsonValue.str(@model_name))
     put(o, "mode_now", JsonValue.str(@mode_now))
@@ -221,16 +213,6 @@ fn AcpClient mut @restore_checkpoint(state JsonValue) -> () {
     }
     @phase = field_text(state, "phase") ?? ""
     @session = field_text(state, "session") ?? ""
-    @session_open = AcpSessionOpen {
-        mode: field_text(state, "session_open_mode") ?? "",
-        source: field_text(state, "session_open_source") ?? "",
-        record: field_text(state, "session_open_record") ?? "",
-        family: field_text(state, "session_open_family") ?? "",
-        machine: field_text(state, "session_open_machine") ?? ""
-    }
-    @session_can_fork = (field(state, "session_can_fork") ?? JsonValue.null()).bool() ?? false
-    @session_can_resume = (field(state, "session_can_resume") ?? JsonValue.null()).bool() ?? false
-    @session_can_load = (field(state, "session_can_load") ?? JsonValue.null()).bool() ?? false
     @agent = field_text(state, "agent") ?? ""
     @model_name = field_text(state, "model_name") ?? ""
     @mode_now = field_text(state, "mode_now") ?? ""

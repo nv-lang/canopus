@@ -1379,6 +1379,11 @@ input[aria-invalid="true"] { border-color: var(--danger); }
    Место ряда занято всегда (высота 24 px, visibility), поэтому лента не дёргается; владельцу ряд виден при наведении, фокусе и касании,
    сообщению в очереди - всегда. Ряд под ответом агента (copy + время) - при наведении на ответ (data-hot ставит страница). */
 .item-user, .item-queued { position: relative; }
+.message-more { position: relative; }
+.message-more > summary { cursor: pointer; list-style: none; }
+.message-more > summary::-webkit-details-marker { display: none; }
+.message-more > .menu { top: 100%; right: 0; min-width: max-content; }
+.msg-actions:has(.message-more[open]), .item-actions:has(.message-more[open]) { visibility: visible; }
 .msg-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-height: 24px; margin-top: 0; padding-top: 4px; color: var(--fg-muted); font-size: 12px; visibility: hidden; }
 .item-user:hover .msg-actions, .item-user:has(:focus-visible) .msg-actions, .item-user[data-tap="on"] .msg-actions, .msg-actions[data-queued="true"] { visibility: visible; }
 .msg-check { display: inline-flex; }

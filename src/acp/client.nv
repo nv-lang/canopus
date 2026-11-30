@@ -78,10 +78,6 @@ export type AcpClient {
     new_rpc int,
     prompt_rpc int,
     session str,
-    session_open AcpSessionOpen,
-    session_can_fork bool,
-    session_can_resume bool,
-    session_can_load bool,
     agent str,
     model_name str,
     modes JsonValue,
@@ -406,7 +402,7 @@ export fn open_client_full(config AcpConfig, trace_path str, trace_limit int, as
             mut client = AcpClient {
                 config, session_cwd: if session_cwd == "" { config.cwd } else { session_cwd },
                 link, phase: "initializing", next_rpc: 0, init_rpc: -1, new_rpc: -1, prompt_rpc: -1,
-                session: "", session_open: fresh_session_open(), session_can_fork: false, session_can_resume: false, session_can_load: false, agent: "", model_name: "", modes: JsonValue.null(), models: JsonValue.null(), choices_cfg: JsonValue.null(), mode_now: "", model_now: "", sets: []AcpSet.new(), queue: []AcpQueued.new(), active: "", cancelling: false, interrupt_rpc: -1, interrupted_rpcs: []str.new(), interrupt_result: None, updates: 0, auth_methods: "", auth_launch: AuthLaunch { program: config.program, args: config.args, cwd: config.cwd, env }, auth_descriptor: "", auth_retried: false, auth_terminals: []AuthTerminal.new(), auth_attempt: "", prompt_before: no_prompt(), prompt_updates: 0, prompt_handoff: "", permissions: []AcpPending.new(), handoff_only: false, handoff_context: "", hold_prompt: false, ask, asks: []AcpAsk.new(), mcp_http: false, hint_due: false,
+                session: "", agent: "", model_name: "", modes: JsonValue.null(), models: JsonValue.null(), choices_cfg: JsonValue.null(), mode_now: "", model_now: "", sets: []AcpSet.new(), queue: []AcpQueued.new(), active: "", cancelling: false, interrupt_rpc: -1, interrupted_rpcs: []str.new(), interrupt_result: None, updates: 0, auth_methods: "", auth_launch: AuthLaunch { program: config.program, args: config.args, cwd: config.cwd, env }, auth_descriptor: "", auth_retried: false, auth_terminals: []AuthTerminal.new(), auth_attempt: "", prompt_before: no_prompt(), prompt_updates: 0, prompt_handoff: "", permissions: []AcpPending.new(), handoff_only: false, handoff_context: "", hold_prompt: false, ask, asks: []AcpAsk.new(), mcp_http: false, hint_due: false,
                 ready, taken: []AcpInboxItem.new(), next_seq: next, processed_wire: 0, frame_wire: 0, frame_output: []str.new(), daemon_outgoing: []JsonValue.new(), daemon_command_seq: 0, checkpoint_writes: 0, stderr: "", exit_code: -2, last_error: "", trace,
                 images_ok: false, attached: []AcpImage.new(), prelude: "", prelude_native: false, presets: []AcpPreset.new(), strict_source: false, dispatch_role: "dev", dispatch_family: "", required_mode: "", settled: []AcpPreset.new(), dropped: []AcpDrop.new(), marker: marker_start(), commands: []str.new()
             }
@@ -553,8 +549,9 @@ fn AcpClient mut @on_result(id JsonValue, result JsonValue) -> () {
                 @note("the tool ask_user_question is not offered: the agent ${@agent} does not take an HTTP MCP server (mcpCapabilities.http)")
             }
         }
-        @session_capabilities(result)
-        @send_session_open(servers)
+        @phase = "opening"
+        @new_rpc = @next_id()
+        @say(rpc_request_line(@new_rpc, "session/new", new_session_params(@session_cwd, servers)))
         return
     }
     if key == "${@new_rpc}" && @phase == "opening" {
@@ -566,7 +563,14 @@ fn AcpClient mut @on_result(id JsonValue, result JsonValue) -> () {
         @models = field(result, "models") ?? JsonValue.null()
         @choices_cfg = field(result, "configOptions") ?? JsonValue.null()
         @model_name = @options_model()
-        @accept_session_open(result)
+        match field_text(result, "sessionId") {
+            Some(session) => {
+                @session = session
+                @phase = "ready"
+                @apply_presets()
+            }
+            None => @fail_handshake("session/new answered without a sessionId")
+        }
         return
     }
     if @prompt_rpc >= 0 && key == "${@prompt_rpc}" {
@@ -636,8 +640,8 @@ fn AcpClient mut @on_failure(id JsonValue, code int, message str) -> () {
         return
     }
     if key == "${@new_rpc}" && @phase == "opening" {
-        if needs_auth && @session_open.mode != "fork" && @wait_for_auth() { return }
-        @refuse_session_open(why)
+        if needs_auth && @wait_for_auth() { return }
+        @fail_handshake("session/new failed: ${why}")
         return
     }
     if @prompt_rpc >= 0 && key == "${@prompt_rpc}" {

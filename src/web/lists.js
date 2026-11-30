@@ -339,7 +339,7 @@ export function timeline(session) {
           urgent: m.urgent === true, turn: m.turn, at: m.at ?? 0 });
         continue;
       }
-      items.push({ type: 'user', key: m.key, text: reply ? t('ask.reply_in_feed', { answer: reply.join(' · ') }) : m.text, ...(answeredQuestion ? { answeredQuestion, choices: reply } : {}), turn: m.turn, images: m.images ?? [], at: m.at ?? 0 });
+      items.push({ type: 'user', key: m.key, text: reply ? t('ask.reply_in_feed', { answer: reply.join(' · ') }) : m.text, ...(answeredQuestion ? { answeredQuestion, choices: reply } : {}), turn: m.turn, images: m.images ?? [], at: m.at ?? 0, forkSequence: m.forkSequence });
     } else if (m.role === 'service_note') {
       items.push({ type: 'text', key: m.key, text: m.text, streaming: false });
     } else if (m.role === 'skipped') {
@@ -440,7 +440,7 @@ export function timeline(session) {
           userText: session.messages.find(u => u.role === 'user' && u.turn === m.turn)?.text ?? '' });
       } else if (m.status === 'done' && m.text.trim().length > 0) {
         const text = m.chunks.filter(c => !notes.has(c.step)).map(c => c.text).join('');
-        if (text.trim()) items.push({ type: 'actions', key: `x:${m.turn}`, text, at: m.doneAt, turn: m.turn });
+        if (text.trim()) items.push({ type: 'actions', key: `x:${m.turn}`, text, at: m.doneAt, turn: m.turn, forkSequence: m.forkSequence });
       }
     }
   }

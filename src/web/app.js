@@ -365,7 +365,7 @@ function send(kind, trace, step, input) {
 function savedThread(trace) {
   const s = model.sessions[trace];
   return s ? { id: trace, agent: s.agent, projectId: s.projectId, project: s.project, folder: s.folder, branch: s.branch,
-    daemonId: s.daemonId, parent: s.parent || '', sourceThread: s.sourceThread || '', originKind: s.originKind || '', lifecycleOwner: s.lifecycleOwner || '',
+    daemonId: s.daemonId, parent: s.parent || '', sourceThread: s.sourceThread || '', originKind: s.originKind || '', forkSequence: s.forkSequence, lifecycleOwner: s.lifecycleOwner || '',
     route: normalizeRoute(s.route), worktree: s.worktree === true, sourceBranch: s.sourceBranch || '', environmentPath: s.environmentPath || '', source: s.source || null, preset: s.preset || '', approvals: s.approvals || {}, createdAt: s.createdAt } : null;
 }
 function sendMessage(trace, text, images = [], reserved = null, urgent = false, asText = false) {
@@ -721,11 +721,11 @@ const handlers = {
     const source = model.sessions[trace];
     if (source && !source.draft) handlers.onNewToggle(true, source.projectId, null, source);
   },
-  onForkThread(trace) {
+  onForkThread(trace, sequence) {
     const source = model.sessions[trace];
     if (!source || source.draft || source.archived) return;
     handlers.onNewToggle(true, source.projectId, null, source);
-    model = patchDraft(model, ui.selected, { originKind: 'fork' });
+    model = patchDraft(model, ui.selected, { originKind: 'fork', forkSequence: sequence });
     render();
   },
   onNewToggle(open, projectId = '', parent = null, continuation = null) {
@@ -914,6 +914,7 @@ const handlers = {
       }
       if (draft.sourceThread && ['handoff', 'fork'].includes(draft.originKind)) {
         input[draft.originKind === 'fork' ? 'fork_from' : 'continuation_from'] = draft.sourceThread;
+        if (draft.originKind === 'fork' && draft.forkSequence) input.source_seq_end = draft.forkSequence;
         input.creation_client = reserved.id;
       }
       if (draft.source) input.source = draft.source;
@@ -1257,8 +1258,7 @@ async function start() {
           saveUnviewedMail();
           ui.interruptPending.delete(event.trace);
         }
-        if (event.kind === 'session_setup' && event.input?.status === 'ready'
-          && model.sessions[event.trace]?.originKind === 'fork') {
+        if (event.kind === 'session_created' && event.input?.origin_kind === 'fork') {
           ui.historyPending.add(event.trace);
           if (ui.selected === event.trace) requestHistory(event.trace);
         }

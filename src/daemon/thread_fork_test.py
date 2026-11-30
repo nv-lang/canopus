@@ -1,7 +1,7 @@
-"""Check the real hub's provider fork with a deterministic ACP conversation store."""
+"""Exercise a durable history fork with an ACP agent that only supports new sessions."""
 
-import json
 from contextlib import ExitStack
+import json
 from pathlib import Path
 import secrets
 import subprocess
@@ -13,48 +13,41 @@ from enroll_test import free_port, hub_test_env, stop_test_daemon
 from hub_test import Lines, daemon_endpoint
 
 
-def agent(root, supported):
-    history_dir = root / "provider-sessions"
-    history_dir.mkdir(exist_ok=True)
-    identity = ""
+def agent(root):
+    identity = secrets.token_hex(8)
     for line in sys.stdin:
         request = json.loads(line)
         method = request["method"]
-        params = request.get("params", {})
-        result = {}
-        error = None
         if method == "initialize":
-            result = dict(protocolVersion=1, agentInfo=dict(name="fork-probe", version="1"))
-            if supported:
-                result["agentCapabilities"] = {"sessionCapabilities": {"fork": {}, "resume": {}}}
-        elif method in ("session/new", "session/fork"):
-            history = []
-            if method == "session/fork":
-                history = json.loads((history_dir / params["sessionId"]).read_text())
-                if any(message.endswith("\n\nrefuse-fork") for message in history):
-                    error = dict(code=-32602, message="the provider declined this source")
-            if error is None:
-                identity = secrets.token_hex(8)
-                (history_dir / identity).write_text(json.dumps(history))
-                result = dict(sessionId=identity)
-        elif method == "session/resume":
-            identity = params["sessionId"]
+            result = dict(protocolVersion=1, agentInfo=dict(name="history-fixture", version="1"))
+        elif method == "session/new":
+            result = dict(sessionId=identity)
         elif method == "session/prompt":
+            params = request["params"]
             assert params["sessionId"] == identity
-            history = json.loads((history_dir / identity).read_text())
-            history.extend(block["text"] for block in params["prompt"] if block["type"] == "text")
-            (history_dir / identity).write_text(json.dumps(history))
+            text = "\n".join(part["text"] for part in params["prompt"] if part["type"] == "text")
+            with (root / "fork-prompts").open("a") as log:
+                log.write(json.dumps(dict(session=identity, text=text), ensure_ascii=False) + "\n")
+
+            def send_update(**update):
+                print(json.dumps(dict(jsonrpc="2.0", method="session/update",
+                                      params=dict(sessionId=identity, update=update))), flush=True)
+
+            if text.endswith("\n\nearly input"):
+                send_update(sessionUpdate="tool_call", toolCallId="old-tool", title="recorded-tool", status="completed")
+                send_update(sessionUpdate="agent_message_chunk", content=dict(type="text", text="early "))
+                send_update(sessionUpdate="agent_message_chunk", content=dict(type="text", text="response"))
+            else:
+                send_update(sessionUpdate="agent_message_chunk", content=dict(type="text", text="fixture reply"))
             result = dict(stopReason="end_turn")
         else:
-            error = dict(code=-32601, message="method not found")
-        call = request.get("id")
-        if call is not None:
-            output = {"jsonrpc": "2.0", "id": call}
-            output["result" if error is None else "error"] = result if error is None else error
-            print(json.dumps(output), flush=True)
+            if "id" in request:
+                print(json.dumps(dict(jsonrpc="2.0", id=request["id"], error=dict(code=-32601, message="method unavailable"))), flush=True)
+            continue
+        print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
 
 
-def check(binary):
+def check(binary, verify_cli=False):
     repo = Path(__file__).resolve().parents[2]
     machine = "fixture-fork-daemon"
     with tempfile.TemporaryDirectory(prefix="canopus-fork-") as directory, ExitStack() as stack:
@@ -69,8 +62,8 @@ def check(binary):
         port = free_port()
         config = root / "config.json"
         config.write_text(json.dumps(dict(port=port, store="files", voice=False, parent_notifications="off", agents=[
-            dict(id=name, label=name, program=sys.executable, args=[str(Path(__file__).resolve()), "--agent", directory, name], ask="off")
-            for name in ("fork-probe", "no-fork-probe")
+            dict(id="history-fixture", label="History fixture", program=sys.executable,
+                 args=[str(Path(__file__).resolve()), "--agent", directory], ask="off")
         ])))
         env = hub_test_env(root, "fixture-fork-gateway")
         stack.callback(stop_test_daemon, binary, env, "fixture-fork-gateway")
@@ -82,57 +75,98 @@ def check(binary):
 
         def event(kind, trace):
             line, _ = events.until(lambda wire: (item := json.loads(wire))["kind"] == kind and item["trace"] == trace)
-            return json.loads(line)["input"]
+            return json.loads(line)
 
-        def create(trace, family="fork-probe", **values):
-            send("session_created", trace=trace, agent=family, daemon_id=machine,
+        def create(trace, **values):
+            send("session_created", trace=trace, agent="history-fixture", daemon_id=machine,
                  name=trace, workspace_explicit=True, **values)
 
         def prompt(trace, text):
             send("user_message", trace=trace, text=text)
-            event("agent_done", trace)
+            return event("agent_done", trace)["step"]
+
+        def history(trace):
+            send("session_history_get", trace=trace)
+            return event("session_history", trace)["entries"]
+
+        def user_text(entries):
+            return [row["input"]["text"] for row in entries if row["kind"] == "user_message"]
 
         create("source")
         event("session_created", "source")
-        prompt("source", "original conversation")
-        create("copy", fork_from="source")
-        meta = event("session_created", "copy")
-        assert meta["origin_kind"] == "fork" and meta["source_thread"] == "source" and "parent" not in meta
-        prompt("copy", "first request in copy")
-        records = sorted((json.loads(path.read_text()) for path in (root / "provider-sessions").iterdir()), key=len)
-        assert [len(history) for history in records] == [1, 2]
-        assert records[0][0] == records[1][0] and records[1][0].endswith("\n\noriginal conversation")
-        assert records[1][1].endswith("\n\nfirst request in copy") and "original conversation" not in records[1][1]
-        send("session_history_get", trace="copy")
-        response, _ = events.until(lambda wire: (item := json.loads(wire))["kind"] == "session_history" and item["trace"] == "copy")
-        messages = [row["input"]["text"] for row in json.loads(response)["entries"] if row["kind"] == "user_message"]
-        assert messages == ["original conversation", "first request in copy"], messages
-        create("copy", fork_from="source")
-        assert len(list((root / "provider-sessions").iterdir())) == 2
+        early = prompt("source", "early input")
+        latest = prompt("source", "late input")
 
-        create("payload-checkpoint", fork_from="source", source_seq_end=10)
-        assert event("error", "payload-checkpoint")["code"] == "fork_unavailable"
-        create("unsupported", "no-fork-probe")
-        event("session_created", "unsupported")
-        prompt("unsupported", "no native copy")
-        create("unsupported-copy", "no-fork-probe", fork_from="unsupported")
-        assert event("error", "unsupported-copy")["code"] == "fork_unavailable"
-        create("refusing")
-        event("session_created", "refusing")
-        prompt("refusing", "refuse-fork")
-        create("refused", fork_from="refusing")
-        event("session_created", "refused")
-        send("user_message", trace="refused", text="must not reach a new conversation")
-        outcome = event("error", "refused")
-        assert "session/fork failed" in outcome["message"], outcome
-        assert len(list((root / "provider-sessions").iterdir())) == 4
+        create("early-copy", fork_from="source", source_seq_end=early)
+        meta = event("session_created", "early-copy")["input"]
+        assert meta["origin_kind"] == "fork" and meta["source_thread"] == "source"
+        assert meta["source_seq_end"] == early and "parent" not in meta
+        prompt("early-copy", "new early input")
+        early_history = history("early-copy")
+        assert user_text(early_history) == ["early input", "new early input"]
+        assert [row["input"]["text"] for row in early_history if row["kind"] == "agent_chunk"][:2] == ["early ", "response"]
+        assert sum(row["kind"] == "tool_call" for row in early_history) == 1
+
+        create("latest-copy", fork_from="source")
+        meta = event("session_created", "latest-copy")["input"]
+        assert meta["source_seq_end"] == latest, meta
+        prompt("latest-copy", "new latest input")
+        assert user_text(history("latest-copy")) == ["early input", "late input", "new latest input"]
+        create("early-copy", fork_from="source", source_seq_end=latest)
+        assert user_text(history("early-copy")) == ["early input", "new early input"]
+
+        records = [json.loads(line) for line in (root / "fork-prompts").read_text().splitlines()]
+        assert len({record["session"] for record in records}) == 3
+        early_request = next(row["text"] for row in records if row["text"].endswith("\n\nnew early input"))
+        assert "early input" in early_request and "early response" in early_request and "recorded-tool" in early_request
+        assert "late input" not in early_request
+        late_request = next(row["text"] for row in records if row["text"].endswith("\n\nnew latest input"))
+        assert "early input" in late_request and "late input" in late_request
+
+        create("invalid", fork_from="source", source_seq_end=latest + 100000)
+        assert event("error", "invalid")["input"]["code"] == "fork_unavailable"
+
+        if verify_cli:
+            def cli(*arguments, success=True):
+                result = subprocess.run([binary, "--config", str(config), "--via", "fixture-fork-gateway", "--json",
+                                         "thread", *arguments], cwd=repo, env=env, text=True, capture_output=True, timeout=30)
+                assert (result.returncode == 0) == success, (result.returncode, result.stdout, result.stderr)
+                return json.loads(result.stdout)
+
+            arguments = ("fork", "source", "--source-seq-end", str(early),
+                         "--prompt", "early CLI fork", "--request-id", "fixture-history-fork")
+            accepted = cli(*arguments)
+            assert cli(*arguments) == accepted
+            assert accepted["thread_id"] != "source" and accepted["turn_id"]
+            waited = cli("wait", accepted["thread_id"], "--turn", accepted["turn_id"], "--timeout", "20s")
+            assert waited["turn_status"] == "completed", waited
+            assert user_text(history(accepted["thread_id"])) == ["early input", "early CLI fork"]
+            changed = list(arguments)
+            changed[3] = str(latest)
+            assert cli(*changed, success=False)["error"]["code"] == "request_id_conflict"
+
+            prompt_file = root / "fork-prompt.txt"
+            prompt_file.write_text("latest CLI fork")
+            tail = cli("fork", "source", "--source-seq-end", str(latest), "--prompt-file", str(prompt_file))
+            assert cli("wait", tail["thread_id"], "--turn", tail["turn_id"], "--timeout", "20s")["turn_status"] == "completed"
+            assert user_text(history(tail["thread_id"])) == ["early input", "late input", "latest CLI fork"]
+
+            detached = cli("fork", "source", "--request-id", "fixture-empty-fork")
+            assert detached["turn_id"] is None, detached
+            prompt("source", "recorded after acceptance")
+            assert cli("fork", "source", "--request-id", "fixture-empty-fork") == detached
+            assert user_text(history(detached["thread_id"])) == ["early input", "late input"]
+            invalid = cli("fork", "source", "--source-seq-end", str(latest + 100000), success=False)
+            assert invalid["error"]["code"] == "fork_unavailable", invalid
+            denied = cli("fork", "source", "--from-thread", "early-copy", success=False)
+            assert denied["error"]["code"] == "refused", denied
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "--agent":
-        agent(Path(sys.argv[2]), sys.argv[3] == "fork-probe")
-    elif len(sys.argv) == 2:
-        check(str(Path(sys.argv[1]).resolve()))
-        print("ACP fork: copied provider state on the same daemon, idempotency, unsupported provider and provider refusal")
+    if len(sys.argv) == 3 and sys.argv[1] == "--agent":
+        agent(Path(sys.argv[2]))
+    elif len(sys.argv) == 2 or (len(sys.argv) == 3 and sys.argv[2] == "--cli"):
+        check(str(Path(sys.argv[1]).resolve()), verify_cli=len(sys.argv) == 3)
+        print("History fork: early and latest boundaries, preserved context and provenance without native ACP fork")
     else:
-        raise SystemExit("usage: thread_fork_test.py <Canopus binary>")
+        raise SystemExit("usage: thread_fork_test.py <Canopus binary> [--cli]")

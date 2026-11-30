@@ -2879,6 +2879,8 @@ export function createView(doc, refs, deps) {
         if (hotTurn === item.turn) node.dataset.hot = 'on';
         else node.removeAttribute('data-hot');
         node.replaceChildren(copy, h(doc, 'span', { class: 'ago', 'data-ago': item.at, text: agoText(item.at) }));
+        const forkMenu = forkMessageMenu(item);
+        if (forkMenu) node.append(forkMenu);
         break;
       }
       default: {
@@ -2946,6 +2948,23 @@ export function createView(doc, refs, deps) {
     input.focus();
     input.setSelectionRange(text.length, text.length);
   }
+  function forkMessageMenu(item) {
+    if (!handlers.onForkThread || !item.forkSequence || current.session?.archived) return null;
+    const label = 'Действия сообщения';
+    const action = h(doc, 'button', { type: 'button', role: 'menuitem', class: 'menu-item', text: 'Ответвить в новый поток' });
+    const details = h(doc, 'details', { class: 'message-more' },
+      h(doc, 'summary', { class: 'icon-btn small', 'aria-label': label, title: label }, icon(doc, 'i-more')),
+      h(doc, 'div', { class: 'menu', role: 'menu' }, action));
+    action.addEventListener('click', () => {
+      details.open = false;
+      handlers.onForkThread(currentTrace, item.forkSequence);
+    });
+    details.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && details.open) { details.open = false; details.querySelector('summary').focus(); }
+    });
+    return details;
+  }
+
   function messageActions(item) {
     const queued = item.type === 'queued';
     const row = h(doc, 'div', { class: 'msg-actions', 'data-queued': queued ? 'true' : undefined });
@@ -2956,7 +2975,7 @@ export function createView(doc, refs, deps) {
         h(doc, 'span', { class: 'msg-time', 'data-at': item.at || undefined, text: timeText(item.at) }));
     }
     row.append(iconButton(doc, 'i-copy', t('msg.copy'), () => handlers.onCopy(item.text)),
-      ...(!queued ? [iconButton(doc, 'i-undo', t('msg.restore'), () => putInField(item.text))] : []));
+      ...(!queued ? [iconButton(doc, 'i-undo', t('msg.restore'), () => putInField(item.text)), forkMessageMenu(item)].filter(Boolean) : []));
     if (queued) {
       row.append(iconButton(doc, 'i-x', t('msg.unqueue'), () => {
         const back = handlers.onUnqueueAt(currentTrace, item.index);

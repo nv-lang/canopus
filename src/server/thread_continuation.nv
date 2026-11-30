@@ -11,7 +11,7 @@ fn Hub @save_continuation(trace str, source str) -> Result[(), str] {
     if source == trace || at < 0 { return Err("Исходный поток недоступен.") }
     ro origin = @threads[at]
     if origin.engine.open_ids().len() > 0 { return Err("Дождитесь завершения хода в исходном потоке.") }
-    ro transfer = build_transfer(origin.lines, origin.agent)
+    ro transfer = build_transfer(@fork_history(origin), origin.agent)
     if transfer.total == 0 { return Err("В исходном потоке ещё нет разговора.") }
     if transfer.text.byte_len() > CONTINUATION_MAX_BYTES { return Err("История исходного потока превышает предел передачи.") }
     ro path = thread_file_made(@settings.data_dir, trace, CONTINUATION_FILE).ok_or("Не удалось подготовить историю продолжения.")?

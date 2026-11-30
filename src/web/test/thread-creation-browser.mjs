@@ -98,8 +98,8 @@ try {
     port, store: 'files', voice: false, parent_notifications: 'off',
     agents: [
       { id: 'fixture', label: 'Fixture', program: process.env.PYTHON || 'python3', args: [fixture, '--agent'], ask: 'off' },
-      { id: 'fork-probe', label: 'Fork fixture', program: process.env.PYTHON || 'python3',
-        args: [path.join(repo, 'src/daemon/thread_fork_test.py'), '--agent', root, 'fork-probe'], ask: 'off' },
+      { id: 'history-fixture', label: 'History fixture', program: process.env.PYTHON || 'python3',
+        args: [path.join(repo, 'src/daemon/thread_fork_test.py'), '--agent', root], ask: 'off' },
     ],
   });
   await start(['hub', 'start', '--config', folder('config.json')], 'stderr', /listening on http/);
@@ -198,28 +198,45 @@ try {
 
   await page.evaluate((daemon) => new Promise((resolve, reject) => {
     const trace = 'browser-fork-source';
+    let completed = 0;
     const socket = new WebSocket(`ws://${location.host}/ws`);
     const deadline = setTimeout(() => { socket.close(); reject(new Error('Fork fixture did not finish')); }, 10000);
     const send = (kind, input) => socket.send(JSON.stringify({ kind, trace, id: crypto.randomUUID(), time: Date.now(), input }));
     socket.addEventListener('open', () => {
-      send('session_created', { name: 'Fork browser fixture', agent: 'fork-probe', daemon_id: daemon, workspace_explicit: true });
-      send('user_message', { text: '361 browser source context' });
+      send('session_created', { name: 'Fork browser fixture', agent: 'history-fixture', daemon_id: daemon, workspace_explicit: true });
+      send('user_message', { text: '361 browser early message' });
     });
     socket.addEventListener('message', ({ data }) => {
       const events = JSON.parse(data);
       if (![events].flat().some(item => item.trace === trace && item.kind === 'agent_done')) return;
+      completed += 1;
+      if (completed === 1) { send('user_message', { text: '361 browser later message' }); return; }
       clearTimeout(deadline);
       socket.close();
       resolve();
     });
   }), machine);
   const forkSource = page.locator('.session-item').filter({ hasText: 'Fork browser fixture' });
-  await threadAction(forkSource, 'Копировать разговор в новый поток');
+  await forkSource.click();
+  const earlyMessage = page.getByRole('log').locator('.item-user').filter({ hasText: '361 browser early message' });
+  await page.getByRole('log').getByText('361 browser later message', { exact: true }).waitFor();
+  await earlyMessage.hover();
+  await earlyMessage.getByLabel('Действия сообщения').click();
+  await earlyMessage.getByRole('menuitem', { name: 'Ответвить в новый поток' }).click();
   await prompt.fill('361 browser fork prompt');
   await send();
   await page.getByRole('button', { name: 'Копия Fork browser fixture' }).waitFor();
-  await page.getByRole('log').getByText('361 browser source context', { exact: true }).waitFor();
+  await page.getByRole('log').getByText('361 browser early message', { exact: true }).waitFor();
   await page.getByRole('log').getByText('361 browser fork prompt', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('log').getByText('361 browser later message', { exact: true }).count(), 0);
+  await waited(() => {
+    const records = readFileSync(folder('fork-prompts'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const fork = records.find(record => record.text.endsWith('\n\n361 browser fork prompt'));
+    if (!fork) return false;
+    assert.ok(fork.text.includes('361 browser early message'));
+    assert.ok(!fork.text.includes('361 browser later message'));
+    return true;
+  });
 
   await draft('Clone library', '361 Chromium clone prompt');
   await chooseRemote();
@@ -284,7 +301,7 @@ try {
   await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
   assert.equal(await prompt.inputValue(), '361 offline draft');
   assert.deepEqual(errors, []);
-  console.log('Chromium: local launch, continuation, provider fork, lifecycle archive and recovery, clone, cancel, reload, remote access denied, retry, remote browse, offline daemon and original prompts');
+  console.log('Chromium: local launch, continuation, early history fork from the message menu, lifecycle archive and recovery, clone, cancel, reload, remote access denied, retry, remote browse, offline daemon and original prompts');
 } finally {
   await browser?.close();
   spawnSync(binary, ['--config', folder('config.json'), 'daemon', 'stop', '--id', managed],

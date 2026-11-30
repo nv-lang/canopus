@@ -360,7 +360,9 @@ function apply(session, event) {
     }
     case 'user_message': {
       const userTurn = str(input.turn, event.id);
-      const user = { key: userKey(userTurn), role: 'user', turn: userTurn, text: str(input.text), images: session.pendingImages ?? [], at: event.time };
+      const inherited = event.id.startsWith('fork/');
+      const user = { key: userKey(userTurn), role: 'user', turn: userTurn, text: str(input.text), images: session.pendingImages ?? [], at: event.time,
+        ...(inherited ? { inherited } : { forkSequence: event.step }) };
       if (session.messages.some((m) => m.key === user.key)) return session;
       const pendingActual = { ...(session.pendingActual || {}) };
       const actual = pendingActual[userTurn] || null;
@@ -376,7 +378,7 @@ function apply(session, event) {
         turnStartedAt: event.time,
         turnPausedAt: null,
         turnPausedMs: 0,
-        messages: [...session.messages, user, newAgentMessage(userTurn, actual)],
+        messages: [...session.messages, user, { ...newAgentMessage(userTurn, actual), inherited }],
       };
     }
 
@@ -387,7 +389,7 @@ function apply(session, event) {
       }
       const pendingActual = session.pendingActual && session.pendingActual[turn];
       const { index, message } = agentMessageFor(session.messages, turn, pendingActual || null);
-      if (message.status !== 'streaming' && message.status !== 'error') return session; // после отмены/отказа/конца — запоздалый
+      if (message.status !== 'streaming' && message.status !== 'error' && !message.inherited) return session; // после отмены/отказа/конца — запоздалый
       const incoming = str(input.text);
       // The ACP adapter emits this billing notice as a standalone message chunk.
       const textWithBreak = incoming.startsWith("**Warning:** We're changing auto mode to no longer charge for classifier requests in ")
@@ -408,13 +410,13 @@ function apply(session, event) {
 
     case 'agent_done': {
       const { index, message } = agentMessageFor(session.messages, turn);
-      if (message.status !== 'streaming' && message.status !== 'error') return session;
+      if (message.status !== 'streaming' && message.status !== 'error' && !message.inherited) return session;
       return {
         ...session,
         state: 'idle',
         pending: null,
         pendingQuestion: null,
-        messages: putMessage(session.messages, index, { ...message, status: 'done', doneAt: event.time }),
+        messages: putMessage(session.messages, index, { ...message, status: 'done', doneAt: event.time, ...(message.inherited ? {} : { forkSequence: event.step }) }),
       };
     }
 
@@ -752,6 +754,7 @@ export function reduce(model, event) {
       parent: str(event.input.parent),
       sourceThread: str(event.input.source_thread),
       originKind: str(event.input.origin_kind),
+      forkSequence: Number.isSafeInteger(event.input.source_seq_end) ? event.input.source_seq_end : undefined,
       lifecycleOwner: str(event.input.lifecycle_owner),
       archived: event.input.archived === true,
       pinned: event.input.pinned === true,
@@ -794,6 +797,14 @@ export function reduce(model, event) {
   }
 
   let changed = apply(session, event);
+  if (event.id.startsWith('fork/')) {
+    const messages = changed.messages.map(message => message.inherited && message.status === 'streaming'
+      ? { ...message, status: 'done' } : message);
+    return { ...model, seen, sessions: { ...model.sessions, [event.trace]: {
+      ...changed, messages, state: session.state, turnStartedAt: session.turnStartedAt,
+      pending: null, pendingQuestion: null,
+    } } };
+  }
   if (session.indexStatus && ['user_message', 'agent_chunk', 'agent_done', 'agent_refused', 'cancel', 'error',
     'permission_request', 'permission_decision', 'question_request', 'question_resolved'].includes(event.kind)) {
     changed = { ...changed, indexStatus: '', indexWaitKey: '', waitingReason: event.kind === 'agent_refused' ? changed.waitingReason : '' };
@@ -850,10 +861,10 @@ export function splitBlocks(text) {
 // ---- черновик новой сессии (задача 192): живёт только на странице, на сервер уходит с первым сообщением ----
 
 /** Добавить в модель черновик: обычная сессия без событий, помеченная draft; id станет настоящим id сессии при отправке. */
-export function addDraft(model, { id, agent, daemonId = '', projectId = '', project = '', folder = '', branch = '', parent = '', sourceThread = '', originKind = '', lifecycleOwner = '', worktree = false, now }) {
+export function addDraft(model, { id, agent, daemonId = '', projectId = '', project = '', folder = '', branch = '', parent = '', sourceThread = '', originKind = '', forkSequence, lifecycleOwner = '', worktree = false, now }) {
   const next = reduce(model, {
     id: `draft-${id}`, trace: id, step: 0, kind: 'session_created', time: now,
-    input: { name: '', agent, daemon_id: daemonId, project, project_id: projectId, folder, branch, parent, source_thread: sourceThread, origin_kind: originKind, lifecycle_owner: lifecycleOwner },
+    input: { name: '', agent, daemon_id: daemonId, project, project_id: projectId, folder, branch, parent, source_thread: sourceThread, origin_kind: originKind, source_seq_end: forkSequence, lifecycle_owner: lifecycleOwner },
   });
   const session = next.sessions[id];
   if (!session) return model;

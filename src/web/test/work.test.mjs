@@ -27,6 +27,25 @@ const base = () => [
   ev('user_message', { turn: 't1', text: 'сделай' }, { step: 1 }),
 ];
 
+test('361: наследуемый ответ остаётся историей и сохраняет все фрагменты', () => {
+  const inherited = (kind, input, step) => ev(kind, { turn: 'fork:old', ...input }, { id: `fork/s1/${step}`, step });
+  const model = run([
+    ev('session_created', { origin_kind: 'fork', source_thread: 'old', source_seq_end: 13 }),
+    inherited('user_message', { text: 'Ранний запрос' }, 1),
+    inherited('agent_chunk', { text: 'Первый ' }, 2),
+    inherited('agent_chunk', { text: 'фрагмент' }, 3),
+  ]);
+  const session = model.sessions.s1;
+  assert.equal(session.state, 'idle');
+  assert.equal(session.lastStep, 0);
+  assert.equal(session.messages[1].text, 'Первый фрагмент');
+  assert.equal(session.messages[1].status, 'done');
+  assert.equal(session.messages[0].forkSequence, undefined);
+  const next = st.reduce(model, ev('user_message', { turn: 'new', text: 'Новый запрос' }, { step: 1 }));
+  assert.equal(next.sessions.s1.state, 'answering');
+  assert.equal(next.sessions.s1.messages.at(-2).forkSequence, 1);
+});
+
 test('виды событий ленты и состояния сессии', () => {
   assert.deepEqual([...st.KINDS].sort(), [
     'agent_actual',
