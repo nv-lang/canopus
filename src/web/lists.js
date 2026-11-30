@@ -1,17 +1,17 @@
-// lists.js — чистые функции вокруг модели вида: список сессий, лента разговора, подписи и числа.
+// lists.js — чистые функции вокруг модели вида: список потоков, лента разговора, подписи и числа.
 // Ни DOM, ни часов (время приходит аргументом). state.js переэкспортирует всё отсюда, поэтому
 // тесты и страница берут их из одного места; view.js только рисует результат.
 
-// ---- список сессий: фильтр, закрепление, группы ------------------------------------------
+// ---- список потоков: фильтр, закрепление, группы ------------------------------------------
 
-const createdAt = (session) => session.createdAt ?? 0;
+const createdAt = (thread) => thread.createdAt ?? 0;
 const byCreation = (a, b) => (createdAt(b) - createdAt(a)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 const hasRank = (s) => Number.isFinite(s.rank);
 
 /**
- * Порядок сессий внутри проекта (задача 192): место, которое владелец задал перетаскиванием (rank, меньше — выше), сильнее
- * сортировки по времени создания; сессии без места стоят над всеми, новые выше.
+ * Порядок потоков внутри проекта (задача 192): место, которое владелец задал перетаскиванием (rank, меньше — выше), сильнее
+ * сортировки по времени создания; потоки без места стоят над всеми, новые выше.
  */
 import { t } from './strings.js';
 import { needsOwnerReason, attention } from './attention.js';
@@ -36,20 +36,20 @@ export function moveInOrder(ids, id, targetId, after) {
 }
 
 /** Сессии, чьё название содержит запрос (без учёта регистра); пустой запрос — все. */
-export function filterThreads(sessions, query) {
+export function filterThreads(threads, query) {
   const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
-  if (!q) return [...sessions];
-  return sessions.filter((s) => String(s.name).toLowerCase().includes(q));
+  if (!q) return [...threads];
+  return threads.filter((s) => String(s.name).toLowerCase().includes(q));
 }
 
 /** Все потомки сессии (дети, дети детей): им обязан сказать удаляющий родителя. Порядок — от ближних к дальним. */
-export function descendantsOf(sessions, id) {
+export function descendantsOf(threads, id) {
   const out = [];
   const seen = new Set([id]);
   let front = [id];
   while (front.length > 0) {
     const next = [];
-    for (const s of sessions) {
+    for (const s of threads) {
       if (s.parent && front.includes(s.parent) && !seen.has(s.id)) {
         seen.add(s.id);
         out.push(s);
@@ -61,10 +61,10 @@ export function descendantsOf(sessions, id) {
   return out;
 }
 
-/** Множество закреплённых id: ручное решение (overrides[id]) важнее данных сессии. */
-export function effectivePins(sessions, overrides = {}) {
+/** Множество закреплённых id: ручное решение (overrides[id]) важнее данных потока. */
+export function effectivePins(threads, overrides = {}) {
   const out = new Set();
-  for (const s of sessions) {
+  for (const s of threads) {
     const manual = overrides[s.id];
     if (typeof manual === 'boolean' ? manual : s.pinned === true) out.add(s.id);
   }
@@ -72,12 +72,12 @@ export function effectivePins(sessions, overrides = {}) {
 }
 
 /** Статус списка: причина из холодного индекса важнее отсутствующего локального хода. */
-export function threadGlyph(session, ctx = {}) {
-  const reason = session.waitingReason || '';
-  const a = attention(session, ctx).state;
+export function threadGlyph(thread, ctx = {}) {
+  const reason = thread.waitingReason || '';
+  const a = attention(thread, ctx).state;
   if (a === 'error' || /сбой транспорта|провайдер отклонил/u.test(reason)) return 'error';
-  if (session.pendingQuestion || reason === 'ждёт ответа владельца') return 'question';
-  if (session.state === 'permission' || reason === 'ждёт разрешения') return 'permission';
+  if (thread.pendingQuestion || reason === 'ждёт ответа владельца') return 'question';
+  if (thread.state === 'permission' || reason === 'ждёт разрешения') return 'permission';
   if (a === 'waiting') return 'question';
   if (a === 'question-timeout' || a === 'silent' || reason.startsWith('провайдер молчит')) return 'silent';
   if (a === 'running' || reason === 'занята другим ходом') return 'running';
@@ -87,8 +87,8 @@ export function threadGlyph(session, ctx = {}) {
 const glyphPriority = { done: 0, running: 1, silent: 2, permission: 3, question: 4, error: 5 };
 
 /** Свёрнутая ветка сохраняет самый требующий внимания статус всех скрытых потомков. */
-export function branchGlyph(session, descendants = [], ctx = {}) {
-  return [session, ...descendants].map(s => threadGlyph(s, ctx))
+export function branchGlyph(thread, descendants = [], ctx = {}) {
+  return [thread, ...descendants].map(s => threadGlyph(s, ctx))
     .reduce((worst, status) => glyphPriority[status] > glyphPriority[worst] ? status : worst, 'done');
 }
 
@@ -140,7 +140,7 @@ function buildTree(list, collapsed = new Set()) {
  * проекта в нём нет (удалён), сессия уходит в «Без проекта». Сессия только с именем project — в группе по имени (id пуст).
  * includeEmpty добавляет известные проекты без сессий (в конец, по имени): у них тоже есть кнопка «+».
  */
-export function groupThreads(sessions, { pinned = new Set(), projects = null, includeEmpty = false, collapsed = new Set() } = {}) {
+export function groupThreads(threads, { pinned = new Set(), projects = null, includeEmpty = false, collapsed = new Set() } = {}) {
   const pinnedList = [];
   const known = projects ? new Map(projects.map((p) => [p.id, p])) : null;
   const byKey = new Map();
@@ -148,7 +148,7 @@ export function groupThreads(sessions, { pinned = new Set(), projects = null, in
     if (!byKey.has(key)) byKey.set(key, { project, id, list: [] });
     return byKey.get(key);
   };
-  for (const s of sessions) {
+  for (const s of threads) {
     if (pinned.has(s.id)) { pinnedList.push(s); continue; }
     if (s.projectId && (!known || known.has(s.projectId))) {
       const real = known ? known.get(s.projectId) : undefined;
@@ -172,7 +172,7 @@ export function groupThreads(sessions, { pinned = new Set(), projects = null, in
     })
     .map(({ project, id, list }) => ({ project, id, rows: buildTree(list, collapsed) }));
   return {
-    pinned: pinnedList.sort(byOrder).map((session) => ({ session, depth: 0, kids: 0, collapsed: false })),
+    pinned: pinnedList.sort(byOrder).map((thread) => ({ session: thread, depth: 0, kids: 0, collapsed: false })),
     projects: groups,
   };
 }
@@ -207,9 +207,9 @@ export function taskSummary(tasks) {
 
 export const isAskTool = title => /^(?:ask[ _-]?user(?:[ _-]?question)?|askuserquestion)$/iu.test(title?.trim() || '');
 
-export function displayQuestions(session, form) {
-  if (session.agent !== 'qoder' || !form.questions.some(q => /^answer questions[?]?$/iu.test(q.question.trim()))) return form.questions;
-  const calls = session.tools.filter(tool => tool.turn === form.turn
+export function displayQuestions(thread, form) {
+  if (thread.agent !== 'qoder' || !form.questions.some(q => /^answer questions[?]?$/iu.test(q.question.trim()))) return form.questions;
+  const calls = thread.tools.filter(tool => tool.turn === form.turn
     && (form.toolCall ? tool.id === form.toolCall : isAskTool(tool.title)));
   let source = [];
   if (calls.length === 1) {
@@ -248,15 +248,15 @@ function replayedReply(questions, text) {
   return selected;
 }
 
-function workRows(session) {
+function workRows(thread) {
   const rows = [];
-  const questionTurns = new Set(session.messages.flatMap(m => m.expiredQuestion || m.role === 'answer' ? [m.turn] : []));
-  if (session.pendingQuestion) questionTurns.add(session.pendingQuestion.turn);
-  for (const x of session.tools) {
+  const questionTurns = new Set(thread.messages.flatMap(m => m.expiredQuestion || m.role === 'answer' ? [m.turn] : []));
+  if (thread.pendingQuestion) questionTurns.add(thread.pendingQuestion.turn);
+  for (const x of thread.tools) {
     if (questionTurns.has(x.turn) && isAskTool(x.title)) continue;
     rows.push({ ...x, type: 'tool', key: `t:${x.id}` });
   }
-  for (const x of session.tasks) rows.push({ ...x, type: 'task', key: `b:${x.id}` });
+  for (const x of thread.tasks) rows.push({ ...x, type: 'task', key: `b:${x.id}` });
   return rows;
 }
 
@@ -296,16 +296,16 @@ export function agentMail(text) {
  * фоновые задачи) сгруппированы подряд, карточка правок хода, заметки об исходе,
  * действия под ответом и строка идущей работы. Ничего не знает о DOM; ключи устойчивы для повторного рисования.
  */
-export function timeline(session) {
+export function timeline(thread) {
   const items = [];
-  const rows = workRows(session);
-  const agentTurns = new Set(session.messages.filter((m) => m.role === 'agent').map((m) => m.turn));
-  const lastAgentTurn = [...session.messages].reverse().find((m) => m.role === 'agent')?.turn;
+  const rows = workRows(thread);
+  const agentTurns = new Set(thread.messages.filter((m) => m.role === 'agent').map((m) => m.turn));
+  const lastAgentTurn = [...thread.messages].reverse().find((m) => m.role === 'agent')?.turn;
   const emitted = new Set();
-  const lastQuestion = [...session.messages].reverse().find(m => m.expiredQuestion || m.role === 'answer');
+  const lastQuestion = [...thread.messages].reverse().find(m => m.expiredQuestion || m.role === 'answer');
 
   let expired = null;
-  for (const m of session.messages) {
+  for (const m of thread.messages) {
     if (m.role === 'user') {
       // ct_pump uses these labels to wake the agent. Keep the underlying turn
       // (including its reply), but do not render the hub's launch as owner speech.
@@ -327,7 +327,7 @@ export function timeline(session) {
         // turn_request is transient; archived journals still use the display line.
         // Request turn ordinals are independent of journal turn IDs. Accept only
         // an unambiguous identity with the same sender, body and question tag.
-        const candidates = (session.requests || []).flatMap(r => r.parts || [])
+        const candidates = (thread.requests || []).flatMap(r => r.parts || [])
           .filter(p => p.kind === 'owner_message' || p.kind === 'hub_note')
           .map(p => agentMail(/(?:^|\n\n)(\[canopus\] Письмо от [\s\S]*)$/u.exec(p.text)?.[1]))
           .filter(p => p && p.sender === mail.sender && (!mail.qid || mail.qid === p.qid)
@@ -346,7 +346,7 @@ export function timeline(session) {
       items.push({ type: 'skipped', key: m.key, agent: m.agent, count: m.count });
     } else if (m.role === 'session_error') {
       items.push({ type: 'note', key: m.key, tone: 'error', reason: m.reason, turn: m.turn,
-        userText: session.messages.find(u => u.role === 'user' && u.turn === m.turn)?.text ?? '' });
+        userText: thread.messages.find(u => u.role === 'user' && u.turn === m.turn)?.text ?? '' });
     } else if (m.role === 'dropped') {
       items.push({ type: 'dropped', key: m.key, setting: m.setting, value: m.value, used: m.used });
     } else if (m.role === 'switch') {
@@ -354,7 +354,7 @@ export function timeline(session) {
     } else if (m.role === 'answer') {
       items.push({ type: 'answer', key: m.key, skipped: m.skipped, lines: m.lines, questions: m.questions });
     } else if (m.role === 'auto_extend') {
-      const x = (session.routeState?.canopus?.extensions ?? []).find((e) => e.id === m.id);
+      const x = (thread.routeState?.canopus?.extensions ?? []).find((e) => e.id === m.id);
       if (x) items.push({ type: 'autoext', key: m.key, id: x.id, task: x.task, title: x.title, text: x.text, undone: x.undone });
     } else if (m.role === 'route_note') {
       items.push({ type: 'routenote', key: m.key, n: m.n, action: m.action });
@@ -427,17 +427,17 @@ export function timeline(session) {
 
       // расход токенов хода (задача 192): строка под ответом агента, только если агент его сообщил
       const used = usageSummary(m.usage);
-      if (used && m.status !== 'streaming') items.push({ type: 'usage', key: `tok:${m.turn}`, turn: m.turn, ...used, context: m.turn === lastAgentTurn && session.usage ? { used: session.usage.used, size: session.usage.size } : null });
+      if (used && m.status !== 'streaming') items.push({ type: 'usage', key: `tok:${m.turn}`, turn: m.turn, ...used, context: m.turn === lastAgentTurn && thread.usage ? { used: thread.usage.used, size: thread.usage.size } : null });
 
-      const diffs = session.diffs.filter((d) => d.turn === m.turn);
+      const diffs = thread.diffs.filter((d) => d.turn === m.turn);
       if (diffs.length > 0) items.push({ type: 'diffs', key: `d:${m.turn}`, turn: m.turn, rows: diffs, totals: diffTotals(diffs) });
 
       if (m.status === 'refused' && m.expiredQuestion) {
-        expired = { type: 'question-timeout', key: `n:${m.turn}`, turn: m.turn, questions: displayQuestions(session, m.expiredQuestion), canReply: m === lastQuestion && !session.pendingQuestion };
+        expired = { type: 'question-timeout', key: `n:${m.turn}`, turn: m.turn, questions: displayQuestions(thread, m.expiredQuestion), canReply: m === lastQuestion && !thread.pendingQuestion };
         items.push(expired);
       } else if (m.status === 'refused' || m.status === 'error' || m.status === 'cancelled') {
         items.push({ type: 'note', key: `n:${m.turn}`, tone: m.status, reason: m.reason, turn: m.turn, partialAnswer: m.text.trim().length > 0,
-          userText: session.messages.find(u => u.role === 'user' && u.turn === m.turn)?.text ?? '' });
+          userText: thread.messages.find(u => u.role === 'user' && u.turn === m.turn)?.text ?? '' });
       } else if (m.status === 'done' && m.text.trim().length > 0) {
         const text = m.chunks.filter(c => !notes.has(c.step)).map(c => c.text).join('');
         if (text.trim()) items.push({ type: 'actions', key: `x:${m.turn}`, text, at: m.doneAt, turn: m.turn, forkSequence: m.forkSequence });
@@ -446,11 +446,11 @@ export function timeline(session) {
   }
 
   const orphans = rows.filter((r) => !emitted.has(r.key) && !agentTurns.has(r.turn)).sort((a, b) => a.step - b.step);
-  if (orphans.length > 0) items.push({ type: 'work', key: `w:orphans:${orphans[0].key}`, rows: orphans, active: session.state === 'answering' || session.state === 'permission' });
+  if (orphans.length > 0) items.push({ type: 'work', key: `w:orphans:${orphans[0].key}`, rows: orphans, active: thread.state === 'answering' || thread.state === 'permission' });
 
-  if (session.state === 'answering' && !session.pendingQuestion && !session.pending) items.push({ type: 'running', key: 'running', since: session.turnStartedAt > 0 ? session.turnStartedAt + (session.turnPausedMs || 0) : 0, last: Math.max(session.updatedAt || 0, session.turnStartedAt || 0) });
+  if (thread.state === 'answering' && !thread.pendingQuestion && !thread.pending) items.push({ type: 'running', key: 'running', since: thread.turnStartedAt > 0 ? thread.turnStartedAt + (thread.turnPausedMs || 0) : 0, last: Math.max(thread.updatedAt || 0, thread.turnStartedAt || 0) });
   // задача 192.14: ход закончен, а агент ждёт ответа обычным текстом или пунктом чек-листа: полоса под его последним сообщением, пока владелец не ответит
-  else if (needsOwnerReason(session) === 'checklist') items.push({ type: 'needs', key: 'needs' });
+  else if (needsOwnerReason(thread) === 'checklist') items.push({ type: 'needs', key: 'needs' });
   return items;
 }
 
