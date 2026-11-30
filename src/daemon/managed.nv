@@ -42,6 +42,17 @@ export fn hub_local_daemon_id(home str) Fs -> Result[str, str] {
     Ok(id)
 }
 
+// Optional worktree root for the hub-managed local daemon; empty means the default under the instance root.
+export fn hub_local_daemon_worktrees(home str) Fs -> Result[str, str] {
+    ro file = Path.from_bytes("${home}/local-daemon.json".bytes())
+    if !try_exists(file).map_err(|_| "cannot inspect local-daemon.json")? { return Ok("") }
+    ro row = json_file(file).map_err(|_| "cannot read local-daemon.json")?
+    ro root = text(row, "worktree_root")
+    if root == "" { return Ok("") }
+    if !Path.from_bytes(root.bytes()).is_absolute() { return Err("local-daemon.json worktree_root must be an absolute path") }
+    Ok(root)
+}
+
 export fn managed_daemon_root(id str) Os -> Result[Path, str] {
     if !valid_daemon_id(id) { return Err("invalid managed daemon ID") }
     ro home = Path.from_bytes(canopus_home("").bytes())

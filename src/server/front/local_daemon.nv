@@ -2,7 +2,7 @@ module canopus.server.front
 
 import canopus.cli.{daemon_live}
 import canopus.config.{work_dir_now}
-import canopus.daemon.{DaemonCliInstance, daemon_cli_instances, daemon_endpoint, daemon_instance_root, daemon_service_running, daemon_user_registry, managed_daemon_root, prepare_managed_daemon, spawn_managed_daemon}
+import canopus.daemon.{DaemonCliInstance, daemon_cli_instances, daemon_endpoint, daemon_instance_root, daemon_service_running, daemon_user_registry, hub_local_daemon_worktrees, managed_daemon_root, prepare_managed_daemon, spawn_managed_daemon}
 import canopus.process.{acquire_workspace_lock, release_workspace_lock}
 import canopus.server.{ServerSettings}
 import std.encoding.json.{JsonObject, JsonValue}
@@ -32,7 +32,8 @@ fn hub_daemon_launch(id str, state str, settings ServerSettings, root Path) Fs O
                 release_workspace_lock(lease)
                 ro cwd = if settings.workdir == "" { work_dir_now() } else { settings.workdir }
                 mut instance = JsonObject.new()
-                ro worktrees = instance.insert("worktree_root", JsonValue.str(root.join("worktrees").display()))
+                ro configured = hub_local_daemon_worktrees(settings.layout.home)?
+                ro worktrees = instance.insert("worktree_root", JsonValue.str(if configured == "" { root.join("worktrees").display() } else { configured }))
                 mut agents = []JsonValue.new()
                 for spec in settings.agents {
                     mut row = JsonObject.new()
