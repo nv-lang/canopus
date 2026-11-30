@@ -52,7 +52,7 @@ test('поздний ответ выбора папки не применяет 
 test('выбор/снятие проекта сохраняет черновик текста и вложения', () => {
   assert.match(viewSrc, /if \(currentTrace\) \{\s*drafts\.set\(currentTrace, input\.value\);\s*attachDrafts\.set\(currentTrace, attach\.take\(\)\);/);
   assert.match(viewSrc, /input\.value = drafts\.get\(session\.id\) \?\? '';\s*attach\.restore\(attachDrafts\.get\(session\.id\)\);/);
-  assert.match(viewSrc, /row\.addEventListener\('click', \(\) => \{\s*invalidateBrowse\(\);[^}]*handlers\.onDraftProject\(trace, id\);/);
+  assert.match(viewSrc, /row\.addEventListener\('click', \(\) => \{\s*invalidateBrowse\(\);\s*const trace = currentTrace;\s*if \(!trace\) return;\s*input\.focus\(\{ preventScroll: true \}\);\s*handlers\.onDraftProject\(trace, id\);/);
 });
 
 test('новый чат без проекта не наследует worktree, папку или ветку; закрепления переживают перезапуск', () => {
