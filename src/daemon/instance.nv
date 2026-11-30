@@ -1,0 +1,143 @@
+// The service owns executable selection and credentials. The hub receives only
+// the public catalog and selects agents by ID.
+module canopus.daemon
+
+import canopus.acp.{acp_launch_env}
+import canopus.config.{resolve_install_program}
+import canopus.projects.{EnvEntry, parse_dotenv, normalize_folder_path}
+import canopus.process.{command_run_timed}
+import std.encoding.json.{JsonObject, JsonValue}
+import std.fs.{Fs, Path, canonicalize, metadata, read_text, try_exists}
+import std.os.{Command, Os, env, real_os}
+
+type InstanceAgent { id str, label str, program str, args []str, available bool }
+type DaemonInstance { worktree_root str, agents []InstanceAgent, env []EnvEntry, project_env []str }
+
+fn instance_strings(row JsonObject, field str, fallback []str) -> Result[[]str, str] {
+    ro value = match row.get(field) { Some(value) => value, None => return Ok(fallback) }
+    ro list = value.array().ok_or("instance agent arguments must be an array")?
+    mut words = []str.new()
+    for word in list { words.push(word.str().ok_or("instance agent arguments must be strings")?) }
+    Ok(words)
+}
+
+fn instance_candidate(id str, label str, program str, args []str, probe []str, cwd str, env []EnvEntry) Proc Time -> InstanceAgent {
+    mut command = Command.new(program)
+    command.dir(Path.from_bytes(cwd.bytes()))
+    for pair in acp_launch_env(env) { command.env(pair.key, pair.value) }
+    for arg in probe { command.arg(arg) }
+    ro result = command_run_timed(command, 3000)
+    InstanceAgent { id, label, program, args, available: result.finished && result.code == 0 }
+}
+
+fn instance_settings(root str) Fs Proc Time -> Result[DaemonInstance, str] {
+    ro row = json_file(Path.from_bytes("${root}/instance.json".bytes())).map_err(|_e| "cannot read instance.json")?
+    ro path = Path.from_bytes(text(row, "worktree_root").bytes())
+    if !path.is_absolute() { return Err("instance.json requires an absolute worktree_root") }
+    ro canonical = canonicalize(path).map_err(|_e| "cannot resolve instance worktree_root")?
+    if !(metadata(canonical).map_err(|_e| "cannot inspect instance worktree_root")?).is_dir() {
+        return Err("instance worktree_root must be a directory")
+    }
+    ro worktree_root = normalize_folder_path(canonical.display())?
+    // D454: discovery and ACP both use the execution account's real environment.
+    ro host_path = with Os = real_os() { env("PATH") ?? "" }
+    ro env_file = Path.from_bytes("${root}/instance.env".bytes())
+    ro env = if try_exists(env_file).map_err(|_e| "cannot inspect instance.env")? {
+        ro source = read_text(env_file).map_err(|_e| "cannot read instance.env")?
+        parse_dotenv(source).map_err(|_e| "invalid instance.env")?
+    } else { []EnvEntry.new() }
+    mut search = host_path
+    for pair in env {
+        if pair.key == "PATH" || (INSTANCE_WINDOWS && pair.key.to_ascii_lower() == "path") { search = pair.value }
+    }
+    mut agents = []InstanceAgent.new()
+    mut seen = []str.new()
+    ro entries = if row.get("agents").is_some() {
+        (row.get("agents") ?? JsonValue.null()).array().ok_or("instance agents must be an array")?
+    } else {
+        (parse_object(default_instance_agents()).unwrap().get("agents") ?? JsonValue.null()).array().unwrap()
+    }
+    if entries.len() > 32 { return Err("instance allows at most 32 agent definitions") }
+    for entry in entries {
+        ro agent = entry.object().ok_or("invalid instance agent definition")?
+        ro id = text(agent, "id")
+        ro label = text(agent, "label")
+        ro program = text(agent, "program")
+        if !valid_daemon_id(id) || seen.contains(id) || label == "" || label.byte_len() > 100 || program == "" {
+            return Err("instance agent requires a unique ID, a label and a program")
+        }
+        seen.push(id)
+        ro args = instance_strings(agent, "args", []str.new())?
+        ro probe = instance_strings(agent, "probe_args", ["--version"])?
+        ro executable = resolve_install_program(program, worktree_root, search, INSTANCE_WINDOWS).display()
+        agents.push(instance_candidate(id, label, executable, args, probe, worktree_root, env))
+    }
+    ro project_env = instance_strings(row, "project_env", []str.new())?
+    Ok(DaemonInstance { worktree_root, agents, env, project_env })
+}
+
+#cfg(target_os = "windows")
+const INSTANCE_WINDOWS = true
+#cfg(!target_os = "windows")
+const INSTANCE_WINDOWS = false
+
+fn default_instance_agents() -> str {
+    ro suffix = if INSTANCE_WINDOWS { ".cmd" } else { "" }
+    "{\"agents\":[{\"id\":\"opencode\",\"label\":\"OpenCode\",\"program\":\"opencode${suffix}\",\"args\":[\"acp\"]},{\"id\":\"kimi\",\"label\":\"Kimi Code\",\"program\":\"kimi${suffix}\",\"args\":[\"acp\"]},{\"id\":\"codex\",\"label\":\"Codex ACP\",\"program\":\"codex-acp${suffix}\"},{\"id\":\"claude\",\"label\":\"Claude Agent ACP\",\"program\":\"claude-agent-acp${suffix}\"}]}"
+}
+
+fn instance_catalog(instance DaemonInstance) -> []JsonValue {
+    mut agents = []JsonValue.new()
+    for agent in instance.agents {
+        mut row = JsonObject.new()
+        put(row, "id", JsonValue.str(agent.id))
+        put(row, "label", JsonValue.str(agent.label))
+        put(row, "available", JsonValue.bool(agent.available))
+        agents.push(JsonValue.object(row))
+    }
+    agents
+}
+
+fn instance_capabilities(mut body JsonObject, instance DaemonInstance) -> () {
+    put(body, "worktree_root", JsonValue.str(instance.worktree_root))
+    put(body, "update_mode", JsonValue.str("manual"))
+    put(body, "agents", JsonValue.array(instance_catalog(instance)))
+}
+
+fn public_instance_agents(input JsonObject) -> Result[[]JsonValue, str] {
+    ro entries = (input.get("agents") ?? JsonValue.null()).array().ok_or("daemon does not publish an instance catalog")?
+    if entries.len() > 32 { return Err("invalid daemon agent catalog") }
+    mut agents = []JsonValue.new()
+    mut ids = []str.new()
+    for entry in entries {
+        ro source = entry.object().ok_or("invalid daemon agent entry")?
+        ro id = text(source, "id")
+        ro label = text(source, "label")
+        ro available = (source.get("available") ?? JsonValue.null()).bool().ok_or("invalid daemon agent availability")?
+        if !valid_daemon_id(id) || ids.contains(id) || label == "" || label.byte_len() > 100 {
+            return Err("invalid daemon agent entry")
+        }
+        ids.push(id)
+        mut public_row = JsonObject.new()
+        put(public_row, "id", JsonValue.str(id))
+        put(public_row, "label", JsonValue.str(label))
+        put(public_row, "available", JsonValue.bool(available))
+        agents.push(JsonValue.object(public_row))
+    }
+    Ok(agents)
+}
+
+fn catalog_allows(row JsonObject, id str) -> bool {
+    for item in (row.get("agents") ?? JsonValue.null()).array() ?? []JsonValue.new() {
+        ro agent = item.object() ?? JsonObject.new()
+        if text(agent, "id") == id { return (agent.get("available") ?? JsonValue.null()).bool() ?? false }
+    }
+    false
+}
+
+fn instance_agent_available(instance DaemonInstance, id str) -> bool {
+    for candidate in instance.agents {
+        if candidate.id == id { return candidate.available }
+    }
+    false
+}

@@ -15,6 +15,11 @@ export function daemonStatus(status) {
   return t(STATUS_LABEL[status] || STATUS_LABEL.checking);
 }
 
+export function daemonAgentAllowed(machine, id) {
+  if (machine?.transport !== 'direct') return true;
+  return machine.status === 'online' && (machine.agents || []).some(agent => agent.id === id && agent.available === true);
+}
+
 export function daemonAddress(machine) {
   return machine.hub || (machine.host && machine.port ? `${machine.host}:${machine.port}` : '');
 }
@@ -123,13 +128,16 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
       relayLine.textContent = '';
     }
     list.replaceChildren(...machines.map((machine) => {
-      const { id, host, port, hub, cwd, status, build, reason, last_contact: lastContact } = machine;
+      const { id, host, port, hub, cwd, status, build, reason, worktree_root: worktreeRoot, update_mode: updateMode, last_contact: lastContact } = machine;
       const statusText = daemonStatus(status);
       const row = h(doc, 'li', { class: 'daemon-machine' },
         h(doc, 'div', {},
           h(doc, 'strong', { text: id }),
           h(doc, 'span', { class: 'muted', text: ` · ${daemonAddress(machine)}` }),
-          h(doc, 'div', { text: [statusText, build && t('daemon.version', { version: build })].filter(Boolean).join(' · ') }),
+          h(doc, 'div', { text: [statusText, build && t('daemon.version', { version: build }), updateMode === 'manual' && 'Обновление вручную'].filter(Boolean).join(' · ') }),
+          worktreeRoot ? h(doc, 'div', { class: 'muted', text: `Корень рабочих деревьев · ${worktreeRoot}` }) : null,
+          machine.agents?.length ? h(doc, 'ul', {}, ...machine.agents.map(agent =>
+            h(doc, 'li', { text: `${agent.label}${agent.available ? '' : ' · недоступен службе'}` }))) : null,
           reason ? h(doc, 'div', { text: reason }) : null,
           h(doc, 'div', { class: 'muted', text: daemonContact(lastContact) }),
           machine.revocation === 'pending' ? h(doc, 'div', { class: 'muted', text: t('daemon.revoke_pending') })

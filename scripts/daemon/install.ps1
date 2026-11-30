@@ -40,6 +40,13 @@ try {
     foreach ($dir in @($binaryDir, $dataDir)) {
         if ((Get-Item -LiteralPath $dir).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected reparse point at the instance directory.' }
     }
+    $instanceConfig = Join-Path $dataDir 'instance.json'
+    if (!(Test-Path -LiteralPath $instanceConfig)) {
+        $worktreeRoot = Join-Path $dataDir 'worktrees'
+        New-Item -ItemType Directory -Path $worktreeRoot -Force | Out-Null
+        $json = @{worktree_root = $worktreeRoot} | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText($instanceConfig, $json, (New-Object System.Text.UTF8Encoding($false)))
+    }
     $tmp = Join-Path $root ('.install-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp | Out-Null
     try {

@@ -3,6 +3,7 @@
 module canopus.daemon
 
 import http.{Url}
+import canopus.projects.{normalize_folder_path}
 import std.concurrency.nvchan.{Chan, ChanRx, ChanTx}
 import std.encoding.hex.{Hex}
 import std.encoding.json.{Json, JsonObject, JsonValue}
@@ -10,11 +11,11 @@ import std.fs.{Fs, Path, create_dir_all, read_text, read, try_exists}
 import std.net.{Net}
 import std.io.{stdout, write_all}
 
-const DIRECT_VERSION = 1
+const DIRECT_VERSION = 2
 const DIRECT_LIMIT = 32 * 1024 * 1024
 const DIRECT_ROUTE = "/daemon/v1/exchange"
 const DIRECT_ARTIFACTS = "/daemon/v1/artifacts/"
-const DIRECT_BUILD = "0.1.0"
+const DIRECT_BUILD = "0.2.0"
 
 export type DaemonIngress { port int, artifacts str }
 
@@ -173,7 +174,7 @@ export fn enroll_direct_daemon(root str, origin str, id str, token_file str) Fs 
     write_private(marker, "${id}\n")
 }
 
-fn daemon_direct_link(root str, row JsonObject, inbox ChanTx[DaemonRequest]) Fs Net Time Io DaemonHttps -> Result[(), str] {
+fn daemon_direct_link(root str, row JsonObject, inbox ChanTx[DaemonRequest], instance DaemonInstance) Fs Net Time Io DaemonHttps -> Result[(), str] {
     ro id = text(row, "id")
     ro origin = text(row, "hub")
     ro key = text(row, "key")
@@ -184,6 +185,7 @@ fn daemon_direct_link(root str, row JsonObject, inbox ChanTx[DaemonRequest]) Fs 
     mut delay = 100
     mut last_error = "connecting"
     while true {
+        instance_capabilities(outgoing, instance)
         match direct_post(origin, outgoing, ca) {
             Ok(response) => {
                 ro code = text(response, "code")
@@ -231,12 +233,13 @@ export fn run_direct_daemon(root str) Fs Net Time Random Proc Io Detach DaemonHt
     ro row = json_file(direct_file(root))?
     ro id = text(row, "id")
     ro key = text(row, "key")
+    ro instance = instance_settings(root)?
     ro inbox = Chan[DaemonRequest].new(32)
     ro rx = inbox.rx
     ro tx = inbox.tx
     direct_log("canopus daemon ${id}: connecting")
-    detach { drive(rx, key, id, direct_file(root), direct_root: root) }
-    daemon_direct_link(root, row, tx)
+    detach { drive(rx, key, id, direct_file(root), direct_root: root, instance: Some(instance)) }
+    daemon_direct_link(root, row, tx, instance)
 }
 
 type DirectWork { id str, command_id str, body JsonObject, reply ChanTx[DaemonAdminReply], expires int }
@@ -367,7 +370,25 @@ fn direct_ingress(state_dir str, input JsonObject, mut health JsonObject, mut br
     }
     if op == "verify" { return admin_ok(JsonObject.new()) }
     if op != "exchange" { return admin_error(400, "invalid_request", "unknown daemon operation") }
+    ro root = text(input, "worktree_root")
+    ro agents = match public_instance_agents(input) {
+        Ok(agents) => agents
+        Err(reason) => {
+            record_direct_status(health, id, "refused", build, reason)
+            return admin_error(409, "wrong_version", reason)
+        }
+    }
+    if normalize_folder_path(root).is_err() || text(input, "update_mode") != "manual" {
+        ro reason = "unsupported daemon instance capabilities"
+        record_direct_status(health, id, "refused", build, reason)
+        return admin_error(409, "wrong_version", reason)
+    }
     record_direct_status(health, id, "online", build, "")
+    mut observed = (health.get(id) ?? JsonValue.null()).object() ?? JsonObject.new()
+    put(observed, "worktree_root", JsonValue.str(root))
+    put(observed, "update_mode", JsonValue.str("manual"))
+    put(observed, "agents", JsonValue.array(agents))
+    put(health, id, JsonValue.object(observed))
     direct_reply(id, input, broker)
 }
 
@@ -396,12 +417,31 @@ export fn daemon_dispatch_key(state_dir str, port int, enabled bool) Fs Random -
     Ok(key)
 }
 
-fn direct_local_request(request DaemonAdminRequest, state_dir str, mut broker DirectBroker) Fs Time -> bool {
+fn direct_local_request(request DaemonAdminRequest, state_dir str, health JsonObject, mut broker DirectBroker) Fs Time -> bool {
     if !broker.enabled || !secure_equal(text(request.input, "dispatch_key"), broker.local_key) { return false }
     ro command = (request.input.get("command") ?? JsonValue.null()).object() ?? return false
     ro id = text(command, "daemon_id")
     ro row = match enrollment_read(state_dir, id) { Ok(Some(value)) => value, _ => return false }
     if text(row, "phase") != "active" || text(row, "transport") != "direct" { return false }
+    ro verb = text(command, "op")
+    if verb == "start" || verb == "instance_info" {
+        ro observed = (health.get(id) ?? JsonValue.null()).object() ?? JsonObject.new()
+        ro reason = if text(observed, "status") == "refused" { text(observed, "reason") }
+            else if now_ms() - (number(observed, "last_contact") ?? 0) > 15000 { "daemon instance catalog is offline" }
+            else if verb == "start" && !catalog_allows(observed, text(command, "agent")) { "agent is unavailable on the selected daemon" }
+            else { "" }
+        if reason != "" {
+            ro sent = request.reply.try_send(DaemonAdminReply { status: 200, body: error("agent_unavailable", reason) })
+            return true
+        }
+        if verb == "instance_info" {
+            mut info = JsonObject.new()
+            put(info, "version", JsonValue.int(VERSION))
+            put(info, "worktree_root", JsonValue.str(text(observed, "worktree_root")))
+            ro sent = request.reply.try_send(admin_ok(info))
+            return true
+        }
+    }
     direct_dispatch(id, command, request.reply, now_ms() + request_timeout(command), broker)
 }
 
@@ -456,6 +496,9 @@ fn direct_machine_row(id str, row JsonObject, probe JsonObject) Time -> JsonObje
     put(info, "transport", JsonValue.str("direct"))
     put(info, "phase", JsonValue.str(phase))
     put(info, "status", JsonValue.str(status))
+    put(info, "worktree_root", JsonValue.str(text(probe, "worktree_root")))
+    put(info, "update_mode", JsonValue.str(text(probe, "update_mode")))
+    put(info, "agents", if status == "online" { probe.get("agents") ?? JsonValue.array([]JsonValue.new()) } else { JsonValue.array([]JsonValue.new()) })
     put(info, "build", JsonValue.str(text(probe, "build")))
     put(info, "reason", JsonValue.str(if status == "revoked" { "daemon key revoked" } else { text(probe, "reason") }))
     put(info, "last_contact", if contact > 0 { JsonValue.int(contact) } else { JsonValue.null() })

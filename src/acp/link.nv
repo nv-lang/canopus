@@ -284,7 +284,7 @@ export fn connect(program str, args []str, dir str) Proc Detach Time -> Result[A
 // The environment of this process with `extra` over it. A process started with variables of its own gets exactly that block (the runtime does not
 // add the rest: no PATH, no profile folders), so the block is made whole here. A name of `extra` replaces the same name; on Windows names are the
 // same in any case. Without `extra` nothing is built: the process then inherits the environment as it is.
-fn merged_env(extra []EnvEntry) -> []EnvEntry {
+export fn acp_launch_env(extra []EnvEntry) -> []EnvEntry {
     if extra.len() == 0 { return []EnvEntry.new() }
     // D454: boundary override inside non-test code, see module-conventions (Os would leak through connect_env/open_client_full to hub.nv)
     ro mine = with Os = real_os() { vars() }
@@ -314,7 +314,7 @@ export fn connect_env(program str, args []str, dir str, env []EnvEntry, wire boo
     ro outbound = Chan[str].new(capacity)
     ro killing = Chan[int].new(4)
     ro started = Chan[str].new(1)
-    ro block = merged_env(env)
+    ro block = acp_launch_env(env)
     detach { keep_link(program, args, dir, block, inbound.tx, outbound.rx, outbound.tx, killing.rx, killing.tx, started.tx, wire) }
     match started.rx.recv() {
         Some(reason) => {

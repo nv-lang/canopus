@@ -22,7 +22,7 @@ import sys
 import tempfile
 import threading
 
-from direct_test import certificates, install, post, quiet
+from direct_test import certificates, configure_instance, install, post, quiet
 from enroll_test import api, exchange, free_port, open_page
 from hub_test import Lines, daemon_records, wait_for
 
@@ -189,7 +189,7 @@ https://:{https} {{
             relay_probe(relay_port, b"\x00", b"")
 
             # A forged daemon frame does not pass the application key check.
-            forged = dict(id="forged", op="exchange", protocol=1, build="probe", key=secrets.token_hex(32))
+            forged = dict(id="forged", op="exchange", protocol=2, build="probe", key=secrets.token_hex(32))
             assert post(origin, ca, forged, status=403)["code"] == "unauthorized"
 
             # A tampering middle box breaks TLS integrity and the exchange is refused.
@@ -234,6 +234,7 @@ https://:{https} {{
                 work_dirs[id] = work
                 command = api(port, "/api/daemons/issue",
                               dict(id=id, hub=origin, platform="linux", cwd=str(work)))["install_command"]
+                configure_instance(root / "daemon-data/canopus-daemon" / id, root / f"trees-{id}")
                 install(command, env)
                 wait_for(lambda: machine(id)["status"] == "online", timeout=20)
             first, second = instance_ids
@@ -251,7 +252,7 @@ https://:{https} {{
             await_event("session_created", "relay-session")
             send("user_message", trace="relay-session", turn="relay-turn", text="restart-probe")
             await_event("agent_chunk", "relay-session", "daemon-echo")
-            journal = root / "data/sessions/relay-session"
+            journal = root / "data/threads/relay-session"
             before = daemon_records(journal)[-1]["state"]
 
             # The relay restarts in the middle of a turn; the hub reports it.
@@ -281,15 +282,14 @@ https://:{https} {{
             dispatch = json.loads((root / "state/daemon-local-dispatch.json").read_text())
             launch = dict(op="start", version=1, daemon_id=first, key=identity["key"],
                           command_id=secrets.token_hex(24), session=secrets.token_hex(24),
-                          owner=secrets.token_hex(24), cwd=str(work_dirs[first]), program=sys.executable,
-                          args=[str(Path(__file__).with_name("hub_test.py").resolve()), "--agent"], env=[])
+                          owner=secrets.token_hex(24), cwd=str(work_dirs[first]), agent="fixture", env=[])
             envelope = dict(op="dispatch", dispatch_key=dispatch["key"], command=launch)
             original = exchange("127.0.0.1", dispatch["port"], envelope)
             assert original["pid"] > 0 and original["instance"]
             assert exchange("127.0.0.1", dispatch["port"], envelope) == original
             api(port, "/api/daemons/revoke", dict(id=first))
             wait_for(lambda: machine(first)["status"] == "revoked", timeout=20)
-            reconnect = dict(identity, op="exchange", protocol=1, build="acceptance")
+            reconnect = dict(identity, op="exchange", protocol=2, build="acceptance")
             assert post(origin, ca, reconnect, status=403)["code"] == "daemon_revoked"
             assert machine(second)["status"] == "online"
             send("user_message", trace="second-session", turn="after-revoke", text="after revoke")
@@ -417,7 +417,7 @@ https://:{https} {{
                                  dict(id=kind, hub=origin, platform="linux", cwd=str(work[kind])))
             token = registered["install_command"].split("CANOPUS_DAEMON_ENROLL_KEY='", 1)[1].split("'", 1)[0]
             instance = root / kind
-            instance.mkdir(mode=0o700)
+            configure_instance(instance, root / f"trees-{kind}")
             (instance / "hub-ca.pem").write_bytes(ca.read_bytes())
             bootstrap = instance / "enroll.key"
             bootstrap.touch(mode=0o600)

@@ -10,7 +10,7 @@
 //     ставится свойством --fill / --ring через CSSOM, а не атрибутом style (его запрещает CSP).
 
 import { terminalAuthView } from './terminal-auth.js';
-import { daemonAddress, daemonContact, daemonStatus } from './daemon-settings.js';
+import { daemonAgentAllowed, daemonAddress, daemonContact, daemonStatus } from './daemon-settings.js';
 import { commandName, isHubCommand } from './commands.js';
 import { t } from './strings.js';
 import { workPhraseNode } from './work-phrase.js';
@@ -1376,6 +1376,30 @@ export function createView(doc, refs, deps) {
       return;
     }
     if (menuKind === 'agent') {
+      const machine = daemonMachines().find(entry => entry.id === selectedDaemon);
+      if (machine?.transport === 'direct') {
+        const query = menuQuery.trim().toLocaleLowerCase();
+        menuSearch.hidden = false;
+        menuSearch.placeholder = 'Поиск агента';
+        menuSearch.setAttribute('aria-label', 'Поиск агента');
+        familyFilter.hidden = true;
+        menu.dataset.side = 'right';
+        const rows = (machine.agents || []).filter(agent =>
+          `${agent.id} ${agent.label}`.toLocaleLowerCase().includes(query)).map(agent => {
+          const configured = agents.some(choice => choice.id === agent.id);
+          const available = daemonAgentAllowed(machine, agent.id);
+          return menuRow({ name: agent.label, checked: currentThread?.agent === agent.id,
+            disabled: !configured || !available,
+            description: !available ? 'Недоступен службе демона' : !configured ? 'Агент не настроен на хабе' : '',
+            onPick: () => { closeMenu(); handlers.onSwitchAgent(currentTrace, agent.id); } });
+        });
+        if (!rows.length) rows.push(h(doc, 'div', { class: 'menu-head',
+          text: machine.reason || (machine.status === 'online' ? 'Нет агентов' : daemonStatus(machine.status)) }));
+        menuList.append(...rows);
+        menu.hidden = false;
+        positionMenu();
+        return;
+      }
       menuSearch.hidden = false;
       menuSearch.placeholder = 'Поиск модели или пула';
       menuSearch.setAttribute('aria-label', 'Поиск модели или пула');
@@ -3088,8 +3112,10 @@ export function createView(doc, refs, deps) {
     daemonButton.dataset.status = unbound ? 'offline' : machine?.status || 'offline';
     daemonButton.title = unbound ? missingMachineSource : missing ? t('daemon.unavailable', { id: selectedDaemon }) : daemonStatus(machine?.status);
     daemonButton.setAttribute('aria-label', `${t('chat.draft_daemon')} · ${selectedDaemon} · ${daemonButton.title}`);
-    daemonWarning.hidden = daemonButton.hidden || (!unbound && !missing && machine?.status !== 'offline');
-    daemonWarning.textContent = unbound || missing ? daemonButton.title : t('daemon.offline_warning');
+    const refusedDaemon = machine?.status === 'refused';
+    daemonWarning.hidden = daemonButton.hidden || (!unbound && !missing && !refusedDaemon && machine?.status !== 'offline');
+    daemonWarning.textContent = unbound || missing ? daemonButton.title
+      : refusedDaemon ? machine.reason || daemonStatus(machine.status) : t('daemon.offline_warning');
     const existing = session.draft ? session.environmentPath : '';
     renderReuseGit(project, selectedDaemon, existing);
     if (existing) updateReuseGit(existing);
@@ -3116,7 +3142,8 @@ export function createView(doc, refs, deps) {
     modelProbe.hidden = !probe || probe.key !== JSON.stringify([selectedFamily, selectedModel]) || probe.status === 'ready';
     modelProbe.dataset.phase = probe?.status === 'checking' ? 'preparing' : 'error';
     modelProbe.textContent = modelProbe.hidden ? '' : probe.status === 'checking' ? 'Проверяем модель…' : 'Модель не ответила на проверку';
-    const pickerLabel = [modelName || (shown.loading ? t('session.loading') : t('session.model_unknown')), selectedPool].filter(Boolean).join(' / ');
+    const daemonAgentLabel = machine?.transport === 'direct' ? machine.agents?.find(agent => agent.id === session.agent)?.label : '';
+    const pickerLabel = [modelName || daemonAgentLabel || (shown.loading ? t('session.loading') : t('session.model_unknown')), selectedPool].filter(Boolean).join(' / ');
     familyButton.hidden = false;
     familyButton.replaceChildren(h(doc, 'span', { text: pickerLabel || 'Выбрать агента' }));
     const presetData = presets() || {};
