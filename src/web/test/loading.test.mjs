@@ -30,12 +30,12 @@ test('проекты: pending отличается от пустого успе�
 test('ошибка проектов и повтор независимы от сессий; обновление хранит данные', async () => {
   const timers = clock(); let response = { ok: false, error: 'недоступно' };
   const load = createLoading({ timers, changed() {}, projects: async () => response });
-  load.sessionsStart(); load.sessionsReady();
+  load.threadsStart(); load.threadsReady();
   await load.loadProjects();
   assert.equal(load.state.projects.phase, 'error');
   assert.equal(load.state.sessions.phase, 'ready');
   response = { ok: true, projects: [{ id: 'p' }] }; await load.loadProjects();
-  load.sessionsStart();
+  load.threadsStart();
   assert.equal(load.state.sessions.refreshing, true);
   assert.deepEqual(load.state.projects.data, [{ id: 'p' }]);
   load.stop(); assert.equal(timers.pending(), 0);
@@ -43,13 +43,13 @@ test('ошибка проектов и повтор независимы от с
 
 test('сессии: медленный ответ не становится успехом; ошибка и повтор сохраняют готовность прошлого списка', () => {
   const timers = clock(); const load = createLoading({ timers, changed() {}, projects() {} });
-  load.sessionsStart(); timers.flush();
+  load.threadsStart(); timers.flush();
   assert.equal(load.state.sessions.phase, 'loading');
   assert.equal(load.state.sessions.slow, true);
-  load.sessionsReady(); load.sessionsStart(); load.sessionsError();
+  load.threadsReady(); load.threadsStart(); load.threadsError();
   assert.equal(load.state.sessions.phase, 'error');
   assert.equal(load.state.sessions.refreshing, true);
-  load.sessionsStart(); load.sessionsReady();
+  load.threadsStart(); load.threadsReady();
   assert.equal(load.state.sessions.phase, 'ready');
   assert.equal(timers.pending(), 0);
 });
@@ -57,7 +57,7 @@ test('сессии: медленный ответ не становится ус
 test('остановка игнорирует незавершённый HTTP-ответ и очищает оба таймера', async () => {
   const timers = clock(); const response = deferred(); let changes = 0;
   const load = createLoading({ timers, changed() { changes += 1; }, projects: () => response.promise });
-  const pending = load.loadProjects(); load.sessionsStart();
+  const pending = load.loadProjects(); load.threadsStart();
   load.stop(); const before = changes;
   response.resolve({ ok: true, projects: [] }); await pending;
   assert.equal(changes, before); assert.equal(timers.pending(), 0);
@@ -71,7 +71,7 @@ test('вид: нет ложного empty, готовые проекты вид�
   let retried = '';
   const view = createView(doc, refs, { agents: [], now: () => 0, handlers: {
     queued: () => 0, queuedItems: () => [],
-    onRetryProjects() { retried = 'projects'; }, onRetrySessions() { retried = 'sessions'; },
+    onRetryProjects() { retried = 'projects'; }, onRetryThreads() { retried = 'sessions'; },
   } });
   const timers = clock(); const load = createLoading({ timers, changed() {}, projects() {} });
   const ui = { projects: null, loading: load.state, selected: null, pins: {}, theme: 'system' };
@@ -87,12 +87,12 @@ test('вид: нет ложного empty, готовые проекты вид�
   draw();
   assert.match(refs.side.textContent, /Готовый проект/);
   assert.doesNotMatch(refs.side.querySelector('.groups').textContent, /В этом проекте пока нет/);
-  load.sessionsError(); draw();
+  load.threadsError(); draw();
   refs.side.querySelector('.load-source button').click();
   assert.equal(retried, 'sessions');
   model = reduce(model, { id: 'create', trace: 's', step: 0, time: 1, kind: 'session_created', input: { name: 'Сохранённая', project_id: 'p' } });
-  ui.selected = 's'; load.sessionsReady(); draw();
-  load.sessionsStart(); draw();
+  ui.selected = 's'; load.threadsReady(); draw();
+  load.threadsStart(); draw();
   assert.match(refs.side.textContent, /Сохранённая/);
   assert.equal(ui.selected, 's');
   assert.match(refs.status.textContent, /Обновляем/);

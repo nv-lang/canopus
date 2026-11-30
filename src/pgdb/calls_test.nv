@@ -16,19 +16,19 @@ fn line_at(step int, text str) -> str => test_line(step, "note", text)
 
 fn snap_at(step int, note str) -> str => test_snap(step, note)
 
-fn save_step(cfg PgConfig, session str, step int, snapshot str, lines []str) -> Result[int, PgFault] {
-    with Net = real_net() { pg_save_step(cfg, session, step, Some(snapshot), lines, Some(0)) }
+fn save_step(cfg PgConfig, thread str, step int, snapshot str, lines []str) -> Result[int, PgFault] {
+    with Net = real_net() { pg_save_step(cfg, thread, step, Some(snapshot), lines, Some(0)) }
 }
 
-fn load_session(cfg PgConfig, session str) -> Result[Option[Loaded], PgFault] {
-    with Net = real_net() { pg_load(cfg, session) }
+fn load_thread(cfg PgConfig, thread str) -> Result[Option[Loaded], PgFault] {
+    with Net = real_net() { pg_load(cfg, thread) }
 }
 
-fn loaded_or_stop(cfg PgConfig, session str) -> Loaded {
-    match load_session(cfg, session) {
+fn loaded_or_stop(cfg PgConfig, thread str) -> Loaded {
+    match load_thread(cfg, thread) {
         Ok(found) => match found {
             Some(l) => l
-            None => panic("no session ${session}")
+            None => panic("no session ${thread}")
         }
         Err(f) => panic("load: ${f.message} [${f.sqlstate}]")
     }
@@ -105,7 +105,7 @@ test "migration: the tables and the three functions are in the schema canopus" {
 
 test "load: a session nobody saved is None" {
     ro db = new_test_db("unknown")
-    match load_session(db.app, "nobody") {
+    match load_thread(db.app, "nobody") {
         Ok(found) => match found {
             Some(l) => assert(false)
             None => assert(true)
@@ -326,7 +326,7 @@ test "role: a login that is not a member of the application role has no access t
     ro made = test_must_sql(root, "create role canopus_u_stranger login password '${test_app_password()}'")
     ro stranger PgConfig = { host: "127.0.0.1", port: test_port(), database: db.name, user: "canopus_u_stranger", password: test_app_password() }
     assert(is_error_with(save_step(stranger, "s-1", 1, snap_at(1, "x"), []), "42501"))
-    match load_session(stranger, "s-1") {
+    match load_thread(stranger, "s-1") {
         Ok(found) => assert(false)
         Err(f) => assert(f.sqlstate == "42501")
     }

@@ -7,7 +7,7 @@ import std.fs.{Path}
 import std.encoding.json.{Json, JsonObject}
 import canopus.product_machines.{test_files, product_registry, chat_machine_text}
 import alula.engine.{Incoming, Order, StepEnvironment, FailCode, journal_line, fail_code_word}
-import canopus.chat.{ChatState, ChatSession, chat_session, encode_chat_state}
+import canopus.chat.{ChatState, ChatThread, chat_thread, encode_chat_state}
 import alula.machine_run.{AlulaState, AlulaMachine, Test, StepTrace, ScEvent, load_alula_machine, alula_step, ScriptedHost, drive_test, parse_test, test_incoming, state_data_fields}
 import alula.machine_table.{fail_code_names}
 
@@ -165,14 +165,14 @@ type Pair { nova_state ChatState, table_state AlulaState, nova_text str, table_t
 
 fn first_pair(table AlulaMachine) -> Pair {
     Pair {
-        nova_state: chat_session().initial(), table_state: table.initial(), nova_text: "", table_text: "",
+        nova_state: chat_thread().initial(), table_state: table.initial(), nova_text: "", table_text: "",
         nova_moved: false, table_moved: false
     }
 }
 
 fn step_pair(table AlulaMachine, p Pair, event Incoming) -> Pair {
     mut ne = StepEnvironment.new()
-    ro nt = chat_session().step(p.nova_state, event, ne)
+    ro nt = chat_thread().step(p.nova_state, event, ne)
     mut te = StepEnvironment.new()
     mut host = ScriptedHost { at: event.at, replies: table.replies, ids: 0 }
     ro tt = alula_step(table, p.table_state, event, te, host)
@@ -204,7 +204,7 @@ fn pair_diff(table AlulaMachine, p Pair) -> str {
     ro nova_text_view = nova_view(encode_chat_state(p.nova_state))
     ro table_text_view = table_view(table.encode_state(p.table_state))
     if nova_text_view != table_text_view { return "state ${nova_text_view} / ${table_text_view}" }
-    if chat_session().state_name(p.nova_state) != table.state_name(p.table_state) { return "state name" }
+    if chat_thread().state_name(p.nova_state) != table.state_name(p.table_state) { return "state name" }
     ""
 }
 
@@ -218,7 +218,7 @@ fn events_of(sc Test) -> []Incoming {
 
 fn first_run_diff(sc Test) -> str {
     ro table = table_chat()
-    ro nova = drive_test[ChatState, ChatSession](chat_session(), sc)
+    ro nova = drive_test[ChatState, ChatThread](chat_thread(), sc)
     ro tab = drive_test[AlulaState, AlulaMachine](table, sc)
     if nova.len() != tab.len() { return "${sc.name}: ${nova.len()} traces / ${tab.len()}" }
     mut i = 0
@@ -280,15 +280,15 @@ test "every code" {
 
 test "names" {
     ro table = table_chat()
-    assert(chat_session().name() == table.name())
-    assert(chat_session().state_name(chat_session().initial()) == table.state_name(table.initial()))
-    assert(nova_view(encode_chat_state(chat_session().initial())) == table_view(table.encode_state(table.initial())))
+    assert(chat_thread().name() == table.name())
+    assert(chat_thread().state_name(chat_thread().initial()) == table.state_name(table.initial()))
+    assert(nova_view(encode_chat_state(chat_thread().initial())) == table_view(table.encode_state(table.initial())))
 }
 
 test "state text" {
     ro table = table_chat()
     for bad in ["", "not json", "{\"state\":\"Mystery\"}", "{\"state\":1}", "[]"] {
-        assert(chat_session().decode_state(bad) == None)
+        assert(chat_thread().decode_state(bad) == None)
         assert(table.decode_state(bad) == None)
     }
     mut p = first_pair(table)
@@ -331,7 +331,7 @@ fn scenario_named(name str) -> Test {
 test "death between" {
     ro table = table_chat()
     ro sc = scenario_named("restart after the commit but before the send")
-    ro nova = drive_test[ChatState, ChatSession](chat_session(), sc)
+    ro nova = drive_test[ChatState, ChatThread](chat_thread(), sc)
     ro tab = drive_test[AlulaState, AlulaMachine](table, sc)
     assert(tab[0].sent.len() == 0)
     assert(tab[0].queue.len() == 1)
@@ -349,7 +349,7 @@ test "death between" {
 test "other side" {
     ro table = table_chat()
     ro sc = scenario_named("the cancel arrives in the window")
-    ro nova = drive_test[ChatState, ChatSession](chat_session(), sc)
+    ro nova = drive_test[ChatState, ChatThread](chat_thread(), sc)
     ro tab = drive_test[AlulaState, AlulaMachine](table, sc)
     assert(tab[0].queue.len() == 1)
     assert(tab[1].state == "Failed")
@@ -376,7 +376,7 @@ test "ack agrees" {
     ro table = table_chat()
     for part in ["is acknowledged after the commit", "discarded event with a key"] {
         ro sc = scenario_named(part)
-        ro nova = drive_test[ChatState, ChatSession](chat_session(), sc)
+        ro nova = drive_test[ChatState, ChatThread](chat_thread(), sc)
         ro tab = drive_test[AlulaState, AlulaMachine](table, sc)
         assert(tab[tab.len() - 1].acked.len() == 1)
         assert(same_list(nova[nova.len() - 1].acked, tab[tab.len() - 1].acked))

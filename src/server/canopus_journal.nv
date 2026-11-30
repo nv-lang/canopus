@@ -222,7 +222,7 @@ fn j_in_stops(word str) -> bool {
 fn j_fresh() -> SState => { started: false, starts: 0, start_n: -1, k: -1, n: -1, fin: "", stop_kind: "", low: false, skipped: false, rows: []JLine.new() }
 
 /// The state of the last session of the code `code` in the lines of the journal (the same reading as the panel of the plugin).
-export fn journal_session(lines []JLine, code str) -> SState {
+export fn journal_thread(lines []JLine, code str) -> SState {
     mut st = j_fresh()
     for l in lines {
         if l.code != code { continue }
@@ -345,7 +345,7 @@ export fn journal_build_progress(a ProgressArgs, prior []JLine, stamp str) -> Pr
     if kind == "launch" { return p_no("строку запуск агент сессии не пишет: её пишет запускающий (интегратор проекта или раннер); первая строка сессии агента — старт: ${j_ex(code, "kind: \"start\", n: <число единиц>")}") }
     ro text = a.text
     if j_has_control(text) { return p_no("текст в одну строку, без переводов строки и управляющих символов") }
-    ro st = journal_session(prior, code)
+    ro st = journal_thread(prior, code)
     ro review = j_is_review(code)
     mut k = a.k
     mut n = a.n
@@ -478,7 +478,7 @@ export fn journal_build_log(kind_raw str, text_raw str, stamp str) -> LogOut {
 // ----- usage.log -----
 
 /// A line of usage.log (`v` is the version of the form), or the reason it is refused.
-export fn journal_build_usage(code str, result_raw str, session str, agent str, started_ms int, now_ms int, at_text str, commit str) -> LogOut {
+export fn journal_build_usage(code str, result_raw str, thread str, agent str, started_ms int, now_ms int, at_text str, commit str) -> LogOut {
     ro result = result_raw.trim_ascii()
     if !j_code_ok(code) { return LogOut { line: "", reason: "код сессии: 1–8 букв или цифр без пробелов (например С5д)" } }
     if result.byte_len() == 0 { return LogOut { line: "", reason: "итог пустой" } }
@@ -488,7 +488,7 @@ export fn journal_build_usage(code str, result_raw str, session str, agent str, 
     mput(o, "v", JsonValue.int(1))
     mput(o, "code", JsonValue.str(code))
     mput(o, "at", JsonValue.str(at_text))
-    mput(o, "session", JsonValue.str(session))
+    mput(o, "session", JsonValue.str(thread))
     mput(o, "agent", JsonValue.str(agent))
     mput(o, "started_ms", JsonValue.int(started_ms))
     mput(o, "seconds", JsonValue.int(if started_ms > 0 && now_ms >= started_ms { (now_ms - started_ms) / 1000 } else { 0 }))

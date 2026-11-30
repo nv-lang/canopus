@@ -4,7 +4,7 @@
 // over 16 KiB is cut. Every line goes through `secret_redact` (tokens, keys, user names of paths). The answer: `{"lines":[{"n","t","dir","line"}], "from", "to", "total", "truncated"}`.
 module canopus.server.front
 
-import canopus.storage.{session_file, secret_redact}
+import canopus.storage.{thread_file, secret_redact}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.fs.{Fs, real_fs, read_text}
 
@@ -68,8 +68,8 @@ export fn trace_slice_of(text str, from_in int, to_in int) -> str {
 }
 
 /// The answer for a session and a range: the JSON text, `{"error": ..., "code": ...}` for a bad name or a missing file.
-export fn trace_slice(root str, session str, from int, to int) -> str {
-    ro path = match session_file(root, session, "acp.jsonl") {
+export fn trace_slice(root str, thread str, from int, to int) -> str {
+    ro path = match thread_file(root, thread, "acp.jsonl") {
         Some(p) => p
         None => return trace_failure("invalid_parameter", "the session id is not a safe name")
     }
@@ -87,9 +87,9 @@ export fn trace_slice(root str, session str, from int, to int) -> str {
 }
 
 /// Recover only the mail body from a legacy service prompt, leaving unrelated ACP data private.
-export fn trace_mail(root str, session str, at int, bytes int) -> str {
+export fn trace_mail(root str, thread str, at int, bytes int) -> str {
     if at <= 0 || bytes <= 0 || bytes > 65536 { return trace_failure("invalid_parameter", "invalid mail reference") }
-    ro path = match session_file(root, session, "acp.jsonl") {
+    ro path = match thread_file(root, thread, "acp.jsonl") {
         Some(p) => p
         None => return trace_failure("invalid_parameter", "invalid session")
     }

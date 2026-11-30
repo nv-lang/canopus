@@ -245,7 +245,7 @@ test "canopus_task: the view holds the cards, the numbers and the words" {
 }
 
 test "canopus_task: the journal rebuilds the subtasks with their files, the wait and the start" {
-    mut rt = route_session_new()
+    mut rt = route_thread_new()
     rt.apply("route_task", "{\"op\":\"open\",\"id\":\"001-x\",\"number\":\"001\",\"dir\":\"d\",\"shown\":\"s\",\"title\":\"Кнопка\",\"touches\":\"src/a.js\\nsrc/b.js\"}")
     assert(rt.subs.len() == 1)
     assert(rt.subs[0].touches.len() == 2)
@@ -261,7 +261,7 @@ test "canopus_task: the journal rebuilds the subtasks with their files, the wait
 }
 
 test "canopus_task: the agent works in the tree of the subtask it was told about, else in the tree of the task; a task of the list is marked" {
-    mut rt = route_session_new()
+    mut rt = route_thread_new()
     rt.apply("route_task", "{\"op\":\"open\",\"id\":\"001-x\",\"number\":\"001\",\"dir\":\"d\",\"shown\":\"s\",\"title\":\"A\",\"worktree\":\"W\",\"crew\":1}")
     assert(rt.by_crew)
     rt.apply("route_task", "{\"op\":\"subtask\",\"n\":2,\"title\":\"B\"}")
@@ -488,14 +488,14 @@ test "context: ACP identity survives scans and genuine compaction still counts" 
     ro old = "{\"kind\":\"usage_update\",\"input\":{\"sessionId\":\"acp-old\",\"used\":100000,\"size\":200000}}"
     ro fresh = "{\"kind\":\"usage_update\",\"input\":{\"sessionId\":\"acp-new\",\"used\":1000,\"size\":200000}}"
     ro first = ctx_scan([old], 0, 0, 40, "")
-    ro second = ctx_scan([fresh], first.used, first.size, 40, first.session)
-    assert(second.before == 0 && second.session == "acp-new" && second.used == 1000)
+    ro second = ctx_scan([fresh], first.used, first.size, 40, first.acp_session)
+    assert(second.before == 0 && second.acp_session == "acp-new" && second.used == 1000)
     ro same = ctx_scan([fresh], 100000, 200000, 40, "acp-new")
     assert(same.before == 100000 && same.after == 1000)
-    ro reset = ctx_scan(["{\"kind\":\"usage_update\",\"input\":{\"sessionId\":\"acp-new\",\"used\":0}}"], first.used, first.size, 40, first.session)
-    assert(reset.before == 0 && reset.used == 0 && reset.size == 0 && reset.session == "acp-new")
-    ro kept = ctx_scan([], second.used, second.size, 40, second.session)
-    assert(kept.session == "acp-new" && kept.used == 1000)
+    ro reset = ctx_scan(["{\"kind\":\"usage_update\",\"input\":{\"sessionId\":\"acp-new\",\"used\":0}}"], first.used, first.size, 40, first.acp_session)
+    assert(reset.before == 0 && reset.used == 0 && reset.size == 0 && reset.acp_session == "acp-new")
+    ro kept = ctx_scan([], second.used, second.size, 40, second.acp_session)
+    assert(kept.acp_session == "acp-new" && kept.used == 1000)
 }
 
 test "extension instructions always require explicit owner confirmation (313)" {

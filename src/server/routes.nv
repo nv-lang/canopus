@@ -24,7 +24,7 @@ export fn route_valid(route str) -> bool => route == "interactive" || route == "
 
 /// A completed model turn is not proof that the assigned task is complete.
 /// Only a real wait or recorded obstruction permits a stop; the count is diagnostic.
-export fn task_continue_action(rt RouteSession, succeeded bool, waiting bool, count int) -> str {
+export fn task_continue_action(rt RouteThread, succeeded bool, waiting bool, count int) -> str {
     if !rt.task_open || rt.task_id == "draft" || rt.task_closed || rt.tstate != "active" || rt.route != "interactive" { return "wait" }
     if !succeeded || waiting || rt.continue_reason.byte_len() > 0 { return "wait" }
     "continue"
@@ -389,7 +389,7 @@ export fn route_reminder_t(template str, route str, step_title str, task_shown s
 export type DiffRec { path str, added int, removed int }
 
 /// RouteSession: the mode of a session and its task. Rebuilt from the journal (`apply`); `running`, `current`, `awaiting`, `reviewing` live only in the process.
-export type RouteSession {
+export type RouteThread {
     check TaskCheckState,
     continue_turn str,
     continue_count int,
@@ -493,7 +493,7 @@ export type RouteSession {
     wip_prep int,
     where_branch str,
     hints []HintRec,
-    ctx_session str,
+    ctx_acp_session str,
     ctx_used int,
     ctx_size int,
     ctx_scan int,
@@ -506,7 +506,7 @@ export type RouteSession {
     req_tools []str
 }
 
-export fn route_session_new() -> RouteSession => {
+export fn route_thread_new() -> RouteThread => {
     check: task_check_new(), continue_turn: "", continue_count: 0, continue_reason: "",
     run_source: None, route: "interactive", told: false, states: []str.new(), running: false, current: -1, awaiting: false, reviewing: false,
     task_open: false, task_closed: false, by_crew: false, task_id: "", number: "", task_dir: "", canonical_docs: false, task_shown: "", branch: "", worktree: "", title: "",
@@ -514,7 +514,7 @@ export fn route_session_new() -> RouteSession => {
     job: "", attempt: 0, use_tree: true, source_branch: "", workspace_explicit: false, workspace_failed: false, workspace_late_tree: "", workspace_late_base: "", result_repo: "", result_label: "", repo_dir: "", result_common: "", result_url: "", result_remote: "", result_ref: "", active_at: 0, extra: task_extra_none(), testing: false, dirty: false, ci_at: 0, diff: []DiffRec.new(), ov_n: 0, ov_with: 0, ov_files: []str.new(), ov_until: 0, asked: []int.new(), conflict_files: []str.new(),
     props: []Proposal.new(), prop_serial: 0, dismissed: []str.new(), last_msg: "", last_imgs: []str.new(), last_names: []str.new(), kicks: []str.new(), kick_ns: []int.new(), focus: 0, recent: []str.new(), marker_turn: "",
     kind: "", parent: "", parent_kind: "", parent_no: "", child_no: 0, ptree: "", pbranch: "", waits_sib: "", waits_k: 0, queued_c: false, touches: []str.new(), merged_c: false, epic: false, chain: false, tbl: "", epic_no: "", origin: "",
-    wip_tree: "", wip_base: "", wip_unmerged: 0, wip_dirty: false, wip_idle: 0, wip_stale: false, wip_at: 0, wip_prep: 0, where_branch: "", hints: []HintRec.new(), ctx_session: "", ctx_used: 0, ctx_size: 0, ctx_scan: 0, ctx_hist: []CtxRec.new(), ctx_agent_compact: false, exts: []ExtRec.new(),
+    wip_tree: "", wip_base: "", wip_unmerged: 0, wip_dirty: false, wip_idle: 0, wip_stale: false, wip_at: 0, wip_prep: 0, where_branch: "", hints: []HintRec.new(), ctx_acp_session: "", ctx_used: 0, ctx_size: 0, ctx_scan: 0, ctx_hist: []CtxRec.new(), ctx_agent_compact: false, exts: []ExtRec.new(),
     req_parts: []ReqPart.new(), reqs: []str.new(), req_turn: 0, req_tools: []str.new()
 }
 
@@ -544,7 +544,7 @@ fn rj_int(o JsonObject, key str) -> int {
     }
 }
 
-fn RouteSession @sub_at(n int) -> int {
+fn RouteThread @sub_at(n int) -> int {
     mut at = 0
     for s in @subs {
         if s.n == n { return at }
@@ -554,10 +554,10 @@ fn RouteSession @sub_at(n int) -> int {
 }
 
 /// The name of the file of the message of the owner: a child session has its own `message.md`, an old task `message.N.md` for the subtask N.
-export fn RouteSession @msg_file(n int) -> str => if @kind == "child" { "message.md" } else { "message.${n}.md" }
+export fn RouteThread @msg_file(n int) -> str => if @kind == "child" { "message.md" } else { "message.${n}.md" }
 
 // Older journal entries can point to the task root or to the former task/ input directory.
-fn RouteSession @message_path(n int) -> str {
+fn RouteThread @message_path(n int) -> str {
     ro original = "${@task_dir}/${@msg_file(n)}"
     if @kind != "child" { return original }
     ro root = task_artifact_dir(@task_dir)
@@ -578,22 +578,22 @@ fn task_artifact_dir(input_dir str) -> str {
     dir
 }
 
-export fn RouteSession @prog_file(n int) -> str => if @kind == "child" { "progress.md" } else { "progress.${n}.md" }
+export fn RouteThread @prog_file(n int) -> str => if @kind == "child" { "progress.md" } else { "progress.${n}.md" }
 
 /// The number of the subtask the prompts speak of: 0 in a child session (it has one task, files without a number).
-export fn RouteSession @pn(n int) -> int => if @kind == "child" { 0 } else { n }
+export fn RouteThread @pn(n int) -> int => if @kind == "child" { 0 } else { n }
 
 /// The state of step `n` (from 1): pending until the journal says otherwise.
-export fn RouteSession @step_state(n int) -> str {
+export fn RouteThread @step_state(n int) -> str {
     if n < 1 || n > @states.len() { return "pending" }
     @states[n - 1]
 }
 
 /// The last subtask (0 - none).
-export fn RouteSession @last_sub() -> int => if @subs.len() == 0 { 0 } else { @subs[@subs.len() - 1].n }
+export fn RouteThread @last_sub() -> int => if @subs.len() == 0 { 0 } else { @subs[@subs.len() - 1].n }
 
 /// The folder the agent works in: the tree of the last subtask if it has one, else the tree of the task, else the folder of the session.
-export fn RouteSession @agent_dir(session_dir str) -> str {
+export fn RouteThread @agent_dir(thread_dir str) -> str {
     // a conflict is resolved, a task is published in the tree of the task, whatever the subtasks have
     if @job == "cresolve" && @ptree.byte_len() > 0 { return @ptree }
     if (@job.starts_with("resolve") || @job.starts_with("pub")) && @worktree.byte_len() > 0 { return @worktree }
@@ -602,7 +602,7 @@ export fn RouteSession @agent_dir(session_dir str) -> str {
         ro mine = @subs[@sub_at(@focus)]
         if mine.worktree.byte_len() > 0 && !mine.merged { return mine.worktree }
         if @task_open && @worktree.byte_len() > 0 { return @worktree }
-        return if @wip_tree.byte_len() > 0 { @wip_tree } else { session_dir }
+        return if @wip_tree.byte_len() > 0 { @wip_tree } else { thread_dir }
     }
     if @subs.len() > 0 {
         ro last = @subs[@subs.len() - 1]
@@ -611,11 +611,11 @@ export fn RouteSession @agent_dir(session_dir str) -> str {
     if @task_open && @worktree.byte_len() > 0 { return @worktree }
     // task 192.4: a work that is not a task yet lives in a tree of its own (no branch: a detached head)
     if @wip_tree.byte_len() > 0 { return @wip_tree }
-    session_dir
+    thread_dir
 }
 
 /// After the journal is replayed (a restart): nothing is running any more, the agent is not started in any folder.
-export fn RouteSession mut @normalize() -> () {
+export fn RouteThread mut @normalize() -> () {
     mut at = 0
     while at < @states.len() {
         if @states[at] == "running" { @states[at] = "pending" }
@@ -631,7 +631,7 @@ export fn RouteSession mut @normalize() -> () {
     @focus = 0
 }
 
-fn RouteSession mut @reset_task() -> () {
+fn RouteThread mut @reset_task() -> () {
     @check = task_check_new()
     @continue_turn = ""
     @continue_count = 0
@@ -670,7 +670,7 @@ fn RouteSession mut @reset_task() -> () {
     @ov_until = 0
 }
 
-fn RouteSession mut @change_sub(n int, f str, value str, flag bool) -> () {
+fn RouteThread mut @change_sub(n int, f str, value str, flag bool) -> () {
     ro at = @sub_at(n)
     if at < 0 { return }
     mut s = @subs[at]
@@ -693,7 +693,7 @@ fn RouteSession mut @change_sub(n int, f str, value str, flag bool) -> () {
 }
 
 /// Apply a signal of the journal (`route_set`, `route_task`, `route_step`); any other name changes nothing.
-export fn RouteSession mut @apply(name str, text str) -> () {
+export fn RouteThread mut @apply(name str, text str) -> () {
     ro o = rj_object(text)
     if name == "check_passed" || name == "check_failed" {
         if jtext(o, "task") == @task_id { @check.result(o) }
@@ -1006,7 +1006,7 @@ fn rv_tests(rec TestsRec, head str, source str) -> JsonValue {
 
 /// The input of the page event `route_state`: `{route, steps:[{n,title,state}], running, task:{...}|null, suggest_new_task, next_subtask}`.
 /// `titles` are the titles of the steps of the mode now (from its file), `progress` the boxes of each subtask in the order of `rt.subs`, `extra` what the disk and git say.
-export fn route_view_text(rt RouteSession, titles []str, progress []Progress, suggest bool, now int, extra TaskExtra, required []bool = []) -> str {
+export fn route_view_text(rt RouteThread, titles []str, progress []Progress, suggest bool, now int, extra TaskExtra, required []bool = []) -> str {
     mut steps = []JsonValue.new()
     mut i = 0
     while i < titles.len() {
@@ -1109,7 +1109,7 @@ export fn route_view_text(rt RouteSession, titles []str, progress []Progress, su
 
 // Is there work in the tree of the task: commits not merged, or a changed file other than the files of the task itself (`docs/tasks/<task>/`, the hub writes them)?
 // A tree with none is not worth the card "finish the task" (task 192): a greeting makes a task and a tree, and the owner is not asked about them.
-fn tree_has_work(rt RouteSession) -> bool {
+fn tree_has_work(rt RouteThread) -> bool {
     if rt.unmerged > 0 || rt.dirty { return true }
     for d in rt.diff {
         if !d.path.contains("docs/tasks/${rt.task_id}/") { return true }

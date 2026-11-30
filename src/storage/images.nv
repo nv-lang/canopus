@@ -40,9 +40,9 @@ export fn image_mime(ext str) -> str {
 
 /// The folder of the pictures of a session; None when the session id is not a safe name. The ONE place that knows where it is:
 /// `<data folder>/<id>/images` (the owner, 2026-10-26: a folder per session).
-export fn session_images_dir(root str, session str) -> Option[Path] {
-    if !valid_session_name(session) { return None }
-    Some(Path.from_bytes(root.bytes()).join(session).join("images"))
+export fn thread_images_dir(root str, thread str) -> Option[Path] {
+    if !valid_thread_name(thread) { return None }
+    Some(Path.from_bytes(root.bytes()).join(thread).join("images"))
 }
 
 /// The number of a picture from the text of an address: digits only, 1 to 9 of them, no leading zero (so 0 is not one). None - not a number of ours.
@@ -114,10 +114,10 @@ fn write_new(path Path, bytes []u8) Fs -> bool {
 
 /// Keep the bytes of a picture of the type `mime` as the next number of the session. A number taken meanwhile (the file exists) is skipped:
 /// the file is created with "must not exist", so two uploads never share a number.
-export fn save_image(root str, session str, mime str, bytes []u8) Fs -> ImageSaved {
+export fn save_image(root str, thread str, mime str, bytes []u8) Fs -> ImageSaved {
     ro ext = image_ext(mime)
     if ext.byte_len() == 0 { return saved_not("the type ${mime} is not taken (png, jpeg, webp, gif)") }
-    match session_images_dir(root, session) {
+    match thread_images_dir(root, thread) {
         None => saved_not("the session id is not a safe name")
         Some(dir) => {
             match create_dir_all(dir) {
@@ -140,9 +140,9 @@ export fn save_image(root str, session str, mime str, bytes []u8) Fs -> ImageSav
 export type ImageFile { path Path, mime str, bytes int }
 
 /// Find the file of picture `n` of the session. The extension is looked up among the four we write.
-export fn find_image(root str, session str, n int) Fs -> Option[ImageFile] {
+export fn find_image(root str, thread str, n int) Fs -> Option[ImageFile] {
     if n < 1 { return None }
-    ro dir = session_images_dir(root, session)?
+    ro dir = thread_images_dir(root, thread)?
     ro exts = ["png", "jpg", "webp", "gif"]
     for ext in exts {
         ro path = dir.join("${n}.${ext}")

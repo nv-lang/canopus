@@ -58,23 +58,23 @@ fn ck_parent(rig Rig, conn int, trace str) -> str {
 }
 
 // The helpers of the recognition for a hub with many sessions: the card is looked for in the state of THIS session (the last state of any session is not it).
-fn ck_list(mut rig Rig, session str, turn str, items []JsonValue, first_title str) Proc Detach Time -> bool {
+fn ck_list(mut rig Rig, thread str, turn str, items []JsonValue, first_title str) Proc Detach Time -> bool {
     mut attempt = 0
     while attempt < 3 {
         rig.run(1500)
-        rig.page(1, "user_message", session, rk_tasklist_page("${turn}-${attempt}", items))
+        rig.page(1, "user_message", thread, rk_tasklist_page("${turn}-${attempt}", items))
         if rig.until(KIT_DONE, 20000) {
             rig.run(300)
-            if rk_card_id(ck_state(rig, 1, session), first_title) > 0 { return true }
+            if rk_card_id(ck_state(rig, 1, thread), first_title) > 0 { return true }
         }
         attempt += 1
     }
     false
 }
 
-fn ck_press(mut rig Rig, session str, title str, action str) Proc Detach Time -> () {
-    ro id = rk_card_id(ck_state(rig, 1, session), title)
-    rig.page(1, "route_prop", session, "{\"id\":${id},\"action\":\"${action}\"}")
+fn ck_press(mut rig Rig, thread str, title str, action str) Proc Detach Time -> () {
+    ro id = rk_card_id(ck_state(rig, 1, thread), title)
+    rig.page(1, "route_prop", thread, "{\"id\":${id},\"action\":\"${action}\"}")
     rig.run(300)
 }
 
@@ -85,13 +85,13 @@ fn ck_item(kind str, title str, epic int, extends int, touches []str) -> JsonVal
 }
 
 // The button "Применить" of the table of the candidates: `rows` are `[title, action, mode, target]` (action work / discuss / forget; mode new / child / epic / extend).
-fn ck_apply(mut rig Rig, session str, rows [][]str) Proc Detach Time -> () {
+fn ck_apply(mut rig Rig, thread str, rows [][]str) Proc Detach Time -> () {
     mut items = []str.new()
     for r in rows {
-        ro id = rk_card_id(ck_state(rig, 1, session), r[0])
+        ro id = rk_card_id(ck_state(rig, 1, thread), r[0])
         items.push("{\"id\":${id},\"action\":\"${r[1]}\",\"mode\":\"${r[2]}\",\"target\":${r[3]}}")
     }
-    rig.page(1, "route_apply", session, "{\"items\":[${joined(items, ",")}]}")
+    rig.page(1, "route_apply", thread, "{\"items\":[${joined(items, ",")}]}")
     rig.run(300)
 }
 
@@ -102,7 +102,7 @@ fn ck_number(rig Rig, conn int, trace str) -> str => jtext(rk_task(ck_state(rig,
 fn ck_dir(rig Rig, trace str) -> str {
     ro at = rig.hub.find(trace)
     if at < 0 { return "" }
-    rig.hub.sessions[at].rt.task_dir
+    rig.hub.threads[at].rt.task_dir
 }
 
 // The message file of the task of a session (in its tree when it has one).
@@ -260,7 +260,7 @@ export fn scenario_route_children(settings ServerSettings) Proc Detach Time Net 
     rig.run(750)
     c.expect(ck_errors(rig).contains("log.md"), "the refusal names the missing log")
     ro child_at = rig.hub.find(s3)
-    c.expect(child_at >= 0 && rig.hub.sessions[child_at].rt.tstate == "active" && !rig.hub.sessions[child_at].rt.task_closed, "the refusal leaves the child open and active")
+    c.expect(child_at >= 0 && rig.hub.threads[child_at].rt.tstate == "active" && !rig.hub.threads[child_at].rt.task_closed, "the refusal leaves the child open and active")
     c.expect(write_file(log_path, log), "restore the log for the rest of the scenario")
 
 

@@ -15,7 +15,7 @@ export fn scenario_interrupt(settings ServerSettings, original str, letter bool)
     ro opened = rig.until("original partial", 5000)
     ro opening_error = first_of(rig.lines_for(1), "error", 0)
     c.expect(opened, "the original turn is active: ${line_input(opening_error, "message")}")
-    ro old_turn = rig.hub.sessions[0].turn
+    ro old_turn = rig.hub.threads[0].turn
     if letter {
         ro sent = ctl_ask(rig, "s-sender", "canopus_send", "{\"to\":\"${trace}\",\"text\":\"urgent correction\",\"urgent\":true}")
         c.expect(sent.contains("Отправлено"), "the MCP tool accepts the urgent letter: ${sent}")
@@ -39,7 +39,7 @@ export fn scenario_interrupt(settings ServerSettings, original str, letter bool)
         if line_field(line, "trace") == trace { lines.push(line) }
     }
     c.expect(kit_with(lines, "\"kind\":\"user_message\"") == 2, "exactly two prompts in the same dialog")
-    ro next_turn = rig.hub.sessions[0].turn
+    ro next_turn = rig.hub.threads[0].turn
     c.expect(old_turn != next_turn, "the correction takes a fresh turn")
     c.expect(kit_with(lines, "fixture late abandoned chunk") == 0, "no late text leaks to the replacement")
     c.expect(kit_with(lines, "\"kind\":\"agent_refused\"") == 0, "no stale refusal closes the replacement")
@@ -79,7 +79,7 @@ export fn scenario_honest_stop(settings ServerSettings, original str, explicit_s
     rig.page(1, "session_created", trace, "{\"name\":\"Отмена\",\"agent\":\"opencode\"}")
     rig.page(1, "user_message", trace, "{\"text\":\"${original}\"}")
     c.expect(rig.until("original partial", 5000), "the first answer is streaming")
-    ro old_turn = rig.hub.sessions[0].turn
+    ro old_turn = rig.hub.threads[0].turn
     if explicit_stop {
         rig.page(1, "cancel", trace, "{}")
         c.expect(!rig.hub.takes_message(trace), "the original request stays open until the ACP terminal reply")

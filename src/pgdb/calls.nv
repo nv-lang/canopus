@@ -81,12 +81,12 @@ fn lines_json(lines []str) -> str {
 /// the journal of one step in ONE transaction. `first_seq` Some(0) numbers the lines from 0, so a repeat of the call is
 /// harmless; None puts the lines after the lines the step has. Returns the step. A step that is not the current one or the
 /// next one is the fault `CH001`, a repeat that differs is `CH002`; nothing is written then.
-export fn pg_save_step(cfg PgConfig, session str, step int, snapshot Option[str], lines []str, first_seq Option[int]) Net -> Result[int, PgFault] {
+export fn pg_save_step(cfg PgConfig, thread str, step int, snapshot Option[str], lines []str, first_seq Option[int]) Net -> Result[int, PgFault] {
     ro seq = match first_seq {
         Some(n) => Some("${n}")
         None => None
     }
-    ro params = [Some(session), Some("${step}"), snapshot, Some(lines_json(lines)), seq]
+    ro params = [Some(thread), Some("${step}"), snapshot, Some(lines_json(lines)), seq]
     ro rows = run(cfg, "select canopus.save_step($1, $2::integer, $3::jsonb, $4::jsonb, $5::integer)", params, true)?
     if rows.len() != 1 { return Err(PgFault { sqlstate: "", message: "save_step returned ${rows.len()} rows" }) }
     match rows[0][0].to_int() {
@@ -96,8 +96,8 @@ export fn pg_save_step(cfg PgConfig, session str, step int, snapshot Option[str]
 }
 
 /// `canopus.load`: the last snapshot of the session and its whole journal; None - the session is unknown.
-export fn pg_load(cfg PgConfig, session str) Net -> Result[Option[Loaded], PgFault] {
-    ro rows = run(cfg, "select step, snapshot::text, journal::text from canopus.load($1)", [Some(session)], true)?
+export fn pg_load(cfg PgConfig, thread str) Net -> Result[Option[Loaded], PgFault] {
+    ro rows = run(cfg, "select step, snapshot::text, journal::text from canopus.load($1)", [Some(thread)], true)?
     if rows.len() == 0 { return Ok(None) }
     ro step = match rows[0][0].to_int() {
         Ok(n) => n

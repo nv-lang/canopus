@@ -580,17 +580,17 @@ test('режим без шагов: подзадач в интерфейсе н�
 
 test('задача 192.4: подпись, где идёт работа — прямо в main, прямо в ветке папки, своя ветка wip/…, ветка задачи, черновик', () => {
   const rs = (raw) => parseRouteState({ route: 'interactive', ...raw });
-  const sess = (routeState, extra = {}) => ({ draft: false, routeState, ...extra });
-  assert.equal(whereText(sess(rs({ where: { kind: 'folder', branch: 'main' } }))), 'работа идёт прямо в main');
-  assert.equal(whereText(sess(rs({ where: { kind: 'folder', branch: 'feature/x' } }))), 'работа идёт прямо в ветке feature/x папки проекта');
-  assert.equal(whereText(sess(rs({ where: { kind: 'folder', branch: '' } }))), '', 'папка не репозиторий или отсоединённая голова: подписи нет');
-  assert.equal(whereText(sess(rs({ where: { kind: 'wip', branch: '', worktree: '/w/repo-ab12' } }))), 'работа идёт в отдельной копии (без ветки)');
-  assert.equal(whereText(sess(rs({ task: { id: '007-x', branch: 'task/007-x', worktree: '/w/t' } }))), 'работа идёт в ветке task/007-x');
+  const thread = (routeState, extra = {}) => ({ draft: false, routeState, ...extra });
+  assert.equal(whereText(thread(rs({ where: { kind: 'folder', branch: 'main' } }))), 'работа идёт прямо в main');
+  assert.equal(whereText(thread(rs({ where: { kind: 'folder', branch: 'feature/x' } }))), 'работа идёт прямо в ветке feature/x папки проекта');
+  assert.equal(whereText(thread(rs({ where: { kind: 'folder', branch: '' } }))), '', 'папка не репозиторий или отсоединённая голова: подписи нет');
+  assert.equal(whereText(thread(rs({ where: { kind: 'wip', branch: '', worktree: '/w/repo-ab12' } }))), 'работа идёт в отдельной копии (без ветки)');
+  assert.equal(whereText(thread(rs({ task: { id: '007-x', branch: 'task/007-x', worktree: '/w/t' } }))), 'работа идёт в ветке task/007-x');
   assert.equal(whereText({ draft: true, projectId: 'project-1', worktree: false }), 'работа пойдёт прямо в папке проекта, без отдельной ветки');
   assert.equal(whereText({ draft: true, projectId: '', worktree: false }), S['where.draft_no_project']);
   assert.match(whereText({ draft: true }), /без ветки/);
   assert.equal(whereText(null), '');
-  assert.equal(whereText(sess(null)), '');
+  assert.equal(whereText(thread(null)), '');
 });
 
 test('задача 192.4: where из route_state вычищается; карточка устаревшей wip-ветки — только у wip без задачи', () => {

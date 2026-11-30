@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  KINDS, initialModel, reduce, isEvent, sessionList, nextStep, makeEvent, splitBlocks, timeline,
+  KINDS, initialModel, reduce, isEvent, threadList, nextStep, makeEvent, splitBlocks, timeline,
 } from '../state.js';
 import { INITIAL_JOURNAL } from '../mock.js';
 
@@ -91,7 +91,7 @@ test('session_created заводит сессию, список: свежие с
     ev('session_created', { name: 'Первая', agent: 'opencode' }, { trace: 'a', time: 100 }),
     ev('session_created', { name: 'Вторая', agent: 'opencode' }, { trace: 'b', time: 200 }),
   ]);
-  assert.deepEqual(sessionList(m).map((s) => s.name), ['Вторая', 'Первая']);
+  assert.deepEqual(threadList(m).map((s) => s.name), ['Вторая', 'Первая']);
   assert.equal(m.sessions.a.state, 'idle');
   assert.equal(m.sessions.a.agent, 'opencode');
 });

@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createFakeDocument, event, key } from './fake-dom.mjs';
-import { createSideKit } from '../session-row.js';
+import { createSideKit } from '../thread-row.js';
 import { h } from '../dom.js';
 
 function setup({ answer = true } = {}) {
@@ -11,8 +11,8 @@ function setup({ answer = true } = {}) {
   const calls = [];
   const rec = (name) => (...args) => calls.push([name, ...args]);
   const handlers = {
-    onPin: rec('pin'), onUnread: rec('unread'), onRename: rec('rename'), onCopy: rec('copy'), onMoveSession: rec('move'),
-    onDeleteSession: rec('delete'), onReorderSessions: rec('reorder'), onReorderProjects: rec('projects'),
+    onPin: rec('pin'), onUnread: rec('unread'), onRename: rec('rename'), onCopy: rec('copy'), onMoveThread: rec('move'),
+    onDeleteThread: rec('delete'), onReorderThreads: rec('reorder'), onReorderProjects: rec('projects'),
   };
   const asked = [];
   const box = h(doc, 'div', {});
@@ -51,8 +51,8 @@ function setupBoth() {
   const calls = [];
   const rec = (name) => (...args) => calls.push([name, ...args]);
   const handlers = {
-    onPin: rec('pin'), onUnread: rec('unread'), onRename: rec('rename'), onCopy: rec('copy'), onMoveSession: rec('move'),
-    onDeleteSession: rec('delete'), onReorderSessions: rec('reorder'), onReorderProjects: rec('projects'),
+    onPin: rec('pin'), onUnread: rec('unread'), onRename: rec('rename'), onCopy: rec('copy'), onMoveThread: rec('move'),
+    onDeleteThread: rec('delete'), onReorderThreads: rec('reorder'), onReorderProjects: rec('projects'),
   };
   const box = h(doc, 'div', {});
   const head = h(doc, 'span', { class: 'head-menu' });

@@ -1,4 +1,4 @@
-// node src/web/test/session-tree-browser.mjs <playwright/index.mjs> <chromium>
+// node src/web/test/thread-tree-browser.mjs <playwright/index.mjs> <chromium>
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';

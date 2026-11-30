@@ -60,13 +60,13 @@ fn rk_agents(agents []AgentSpec) -> []AgentSpec {
 
 // These lifecycle probes supply the proposal at the MCP boundary. A normal
 // ACP prompt is deliberately forbidden while an explicitly chosen copy is pending.
-fn rk_offer_tasks(mut rig Rig, session str, items []JsonValue, title str) Proc Detach Time -> bool {
+fn rk_offer_tasks(mut rig Rig, thread str, items []JsonValue, title str) Proc Detach Time -> bool {
     mut body = JsonObject.new()
     jput(body, "tasks", JsonValue.array(items))
     ro reply = Chan[str].new(1)
-    rig.hub.ct_list_call(McpMsg { kind: "canopus_task_list", call: 1, session, text: JsonValue.object(body).to_str(), reply: reply.tx })
+    rig.hub.ct_list_call(McpMsg { kind: "canopus_task_list", call: 1, thread, text: JsonValue.object(body).to_str(), reply: reply.tx })
     rig.collect()
-    rk_card_id(ck_state(rig, 1, session), title) > 0
+    rk_card_id(ck_state(rig, 1, thread), title) > 0
 }
 
 fn rk_settings(name str, workdir str) -> ServerSettings {
@@ -200,12 +200,12 @@ fn rk_card_state(st JsonObject, title str) -> str {
 fn rk_number(o JsonObject, key str) -> int => (o.get(key) ?? JsonValue.null()).int() ?? 0
 
 /// The agent lists the works (a turn of the fake agent) and the card is shown: true when the card of the first title is there.
-fn Rig mut @list_tasks(session str, turn str, items []JsonValue, first_title str) Proc Detach Time -> bool {
+fn Rig mut @list_tasks(thread str, turn str, items []JsonValue, first_title str) Proc Detach Time -> bool {
     // a service turn of the hub (the decision of the owner) may still be open: the message of the owner is then ignored, so it is sent again
     mut attempt = 0
     while attempt < 3 {
         @run(1500)
-        @page(1, "user_message", session, rk_tasklist_page("${turn}-${attempt}", items))
+        @page(1, "user_message", thread, rk_tasklist_page("${turn}-${attempt}", items))
         if @until(KIT_DONE, 20000) {
             @run(300)
             if rk_card_id(rk_last(@all_lines_for(1), "route_state"), first_title) > 0 { return true }
@@ -216,16 +216,16 @@ fn Rig mut @list_tasks(session str, turn str, items []JsonValue, first_title str
 }
 
 /// The owner presses a button of the card with this title.
-fn Rig mut @press(session str, title str, action str) Proc Detach Time -> () {
+fn Rig mut @press(thread str, title str, action str) Proc Detach Time -> () {
     ro id = rk_card_id(rk_last(@all_lines_for(1), "route_state"), title)
-    @page(1, "route_prop", session, "{\"id\":${id},\"action\":\"${action}\"}")
+    @page(1, "route_prop", thread, "{\"id\":${id},\"action\":\"${action}\"}")
     @run(300)
 }
 
 /// A task as the owner makes it: the agent lists one work, the owner presses "В работу", the service turn of the decision ends. true when the task is there.
-fn Rig mut @seed_task(session str, turn str, title str, touches []str) Proc Detach Time -> bool {
-    if !@list_tasks(session, turn, [rk_item("new", title, 0, touches)], title) { return false }
-    @press(session, title, "start")
+fn Rig mut @seed_task(thread str, turn str, title str, touches []str) Proc Detach Time -> bool {
+    if !@list_tasks(thread, turn, [rk_item("new", title, 0, touches)], title) { return false }
+    @press(thread, title, "start")
     mut waited = 0
     while waited < 30000 && rk_task_is_null(rk_last(@all_lines_for(1), "route_state")) {
         @run(200)
@@ -658,11 +658,11 @@ export fn scenario_route_planning(settings ServerSettings) Proc Detach Time Net 
     ro st0 = rk_last(rig.all_lines_for(1), "route_state")
     c.expect(jtext(st0, "route") == "planning", "the session was made in the mode planning: ${jtext(st0, "route")}")
     c.expect(rk_array(st0, "steps").len() == 0, "preparation has no execution steps")
-    c.expect(rig.hub.sessions[rig.hub.find("s-r5")].clients.len() == 0, "ordinary ACP is refused before spawn")
+    c.expect(rig.hub.threads[rig.hub.find("s-r5")].clients.len() == 0, "ordinary ACP is refused before spawn")
     rig.page(1, "session_agent", "s-r5", "{\"agent\":\"second\"}")
     rig.run(100)
-    c.expect(rig.hub.sessions[rig.hub.find("s-r5")].clients.len() == 0, "switching the family cannot bypass fail-closed")
-    c.expect(rig.hub.sessions[rig.hub.find("s-r5")].agent == "opencode", "the forbidden family switch retains the chosen agent")
+    c.expect(rig.hub.threads[rig.hub.find("s-r5")].clients.len() == 0, "switching the family cannot bypass fail-closed")
+    c.expect(rig.hub.threads[rig.hub.find("s-r5")].agent == "opencode", "the forbidden family switch retains the chosen agent")
     rig.page(1, "user_message", "s-r5", "{\"turn\":\"t1\",\"text\":\"подготовь задание\"}")
     // A test executable has no installed restricted adapter; a real installation without
     // a chosen model reaches the later missing-backend guard. Both must forbid ordinary ACP.
@@ -744,14 +744,14 @@ export fn scenario_route_planning(settings ServerSettings) Proc Detach Time Net 
     c.expect(echo2.contains("images/"), "and where the pictures are")
     rig.page(1, "session_route", "s-r5", "{\"route\":\"planning\"}")
     rig.run(200)
-    c.expect(rig.hub.sessions[rig.hub.find("s-r5")].clients.len() == 0, "entering preparation closes an already opened unrestricted ACP client")
+    c.expect(rig.hub.threads[rig.hub.find("s-r5")].clients.len() == 0, "entering preparation closes an already opened unrestricted ACP client")
     c.expect(rk_text("${dir}/drafts/${task_slug("Черновик")}/input/message.md").contains("сделать: Черновик"), "switching modes keeps the saved statement")
     rig.shut()
     mut again = rig_open(settings)
     again.attach(1)
     c.expect(jtext(rk_state(again), "route") == "planning", "restart restores preparation")
     c.expect(rk_text("${dir}/drafts/${task_slug("Черновик")}/input/message.md").contains("сделать: Черновик"), "restart preserves the statement")
-    c.expect(again.hub.sessions[again.hub.find("s-r5")].clients.len() == 0, "restart does not bypass the backend refusal")
+    c.expect(again.hub.threads[again.hub.find("s-r5")].clients.len() == 0, "restart does not bypass the backend refusal")
     again.page(1, "session_route", "s-r5", "{\"route\":\"interactive\"}")
     again.page(1, "session_worktree", "s-r5", "{\"on\":false}")
     again.page(1, "user_message", "s-r5", "{\"turn\":\"normal-after-restart\",\"text\":\"обычная беседа после перезапуска\"}")
@@ -764,7 +764,7 @@ export fn scenario_route_planning(settings ServerSettings) Proc Detach Time Net 
         normal = answer_of(normal_lines, rk_last_turn(normal_lines))
     }
     c.expect(normal.ends_with("обычная беседа после перезапуска"), "switching back to interactive after restart restores ordinary conversation")
-    c.expect(again.hub.sessions[again.hub.find("s-r5")].clients.len() > 0, "interactive starts a fresh ordinary ACP client after the preparation refusal")
+    c.expect(again.hub.threads[again.hub.find("s-r5")].clients.len() > 0, "interactive starts a fresh ordinary ACP client after the preparation refusal")
     again.shut()
     c.report()
 }

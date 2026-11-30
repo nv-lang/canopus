@@ -224,7 +224,7 @@ export function pickFolder(project, wanted) {
 }
 
 /** Подпись «Проект · папка (ветка)» для заголовка сессии; пустые части пропускаются, без проекта — пустая строка. */
-export function sessionPlace({ project, folder, branch }) {
+export function threadPlace({ project, folder, branch }) {
   const name = String(project ?? '').trim();
   if (name === '') return '';
   const dir = folder ? folderName(folder) : '';

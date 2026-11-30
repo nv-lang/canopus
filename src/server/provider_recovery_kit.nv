@@ -41,7 +41,7 @@ export fn scenario_provider_recovery(base ServerSettings, command str) Proc Deta
             return "the test turn never opened: ${details}"
         }
         rig.hub.rt_step(0, 2, "running")
-        mut active = rig.hub.sessions[0]
+        mut active = rig.hub.threads[0]
         active.rt.job = "step"
         active.rt.current = 1
         active.rt.awaiting = true
@@ -62,7 +62,7 @@ export fn scenario_provider_recovery(base ServerSettings, command str) Proc Deta
     c.expect(kit_with(lines, "\"kind\":\"user_message\"") == expected + 1, "no duplicated initial or replacement turns")
     c.expect(kit_with(lines, "\"action\":\"resume\"") == expected, "one durable claim per attempt")
     c.expect(kit_with(lines, "${command}") >= 1, "the original request remains visible")
-    ro current = rig.hub.sessions[0]
+    ro current = rig.hub.threads[0]
     c.expect(current.rt.step_state(1) == "done", "the confirmed step stays done")
     if command == "provider-standby" { c.expect(current.rt.step_state(2) == "done", "the interrupted workflow step reaches its result") }
     c.expect((current.dispatch.provider_pause != "") == paused, "pause state matches the outcome")
@@ -95,7 +95,7 @@ export fn scenario_provider_recovery(base ServerSettings, command str) Proc Deta
         again.attach(2)
         again.run(300)
         c.expect(kit_with(again.lines_for(2), "\"action\":\"resume\"") == expected, "restart preserves retry dedup")
-        c.expect(again.hub.sessions[0].dispatch.provider_attempts == expected, "restart preserves the consumed budget")
+        c.expect(again.hub.threads[0].dispatch.provider_attempts == expected, "restart preserves the consumed budget")
         again.shut()
     } else { rig.shut() }
     c.report()

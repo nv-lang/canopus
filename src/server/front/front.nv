@@ -22,7 +22,7 @@ import std.crypto.sha256.{Sha256}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
 import std.fs.{DirFs, File, Path, Fs, real_fs, read_text}
-import canopus.storage.{session_file}
+import canopus.storage.{thread_file}
 import std.io.{stderr}
 import std.net.{TcpListener, TcpStream, real_net}
 import std.prelude.effects.{real_random}
@@ -435,11 +435,11 @@ fn cli_route(hub ChanTx[HubCommand], port int, timeout_ms int) -> fn(ServerReque
 fn trace_route(data_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
-        ro session = req.param("id") ?? ""
+        ro thread = req.param("id") ?? ""
         ro mail_at = match (req.query_param("mail_at") ?? "0").to_int() { Ok(n) => n, Err(e) => 0 }
         if mail_at > 0 {
             ro bytes = match (req.query_param("mail_bytes") ?? "0").to_int() { Ok(n) => n, Err(e) => 0 }
-            return json_reply(200, trace_mail(data_dir, session, mail_at, bytes))
+            return json_reply(200, trace_mail(data_dir, thread, mail_at, bytes))
         }
         ro from = match (req.query_param("from") ?? "1").to_int() {
             Ok(n) => n
@@ -449,7 +449,7 @@ fn trace_route(data_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
             Ok(n) => n
             Err(e) => 0
         }
-        json_reply(200, trace_slice(data_dir, session, from, to))
+        json_reply(200, trace_slice(data_dir, thread, from, to))
     }
 }
 
@@ -501,7 +501,7 @@ fn preview_chunks(path Path) Fs -> Option[[][]u8] {
 fn history_preview_route(data_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
-        match session_file(data_dir, req.param("id") ?? "", "history-preview.json") {
+        match thread_file(data_dir, req.param("id") ?? "", "history-preview.json") {
             Some(path) => match with Fs = real_fs() { preview_chunks(path) } {
                 Some(chunks) => {
                     mut headers = HeaderMap.new()
@@ -517,14 +517,14 @@ fn history_preview_route(data_dir str, port int) -> fn(ServerRequest) -> ServerR
 }
 
 // Task 323: the git patch of the changes of the tree of the session ("Показать дифф" of the feed).
-fn session_diff_route(source ReviewSource, port int) -> fn(ServerRequest) -> ServerResponse {
+fn thread_diff_route(source ReviewSource, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         if !origin_allowed(req, port) { return json_reply(403, "{\"error\":\"origin not allowed\"}") }
         // D454: boundary override inside non-test code, see module-conventions (polaris Handler is effect-free)
         ro id = req.param("id") ?? ""
         ro path = req.query_param("path") ?? ""
         ro reply = with Fs = real_fs(), Net = real_net(), Proc = real_proc(), Os = real_os(), Random = real_random() {
-            session_diff_result(source, id, path, JsonObject.new())
+            thread_diff_result(source, id, path, JsonObject.new())
         }
         json_reply(reply.status, reply.body)
     }
@@ -545,13 +545,13 @@ fn diff_review_route(source ReviewSource, port int) -> fn(ServerRequest) -> Serv
         }
         // D454: the Polaris handler is effect-free; apply changes to the resolved workspace.
         ro reply = with Fs = real_fs(), Net = real_net(), Proc = real_proc(), Os = real_os(), Random = real_random() {
-            session_diff_result(source, req.param("id") ?? "", "", input)
+            thread_diff_result(source, req.param("id") ?? "", "", input)
         }
         json_reply(reply.status, reply.body)
     }
 }
 
-fn session_index_route(cache_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
+fn thread_index_route(cache_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
         ro index = with Fs = real_fs() {
@@ -820,17 +820,17 @@ fn image_reply(r ImageReply) -> ServerResponse {
 fn image_put_route(data_dir str, limit int, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
-        ro session = req.param("id") ?? ""
+        ro thread = req.param("id") ?? ""
         ro content_type = req.header("Content-Type") ?? ""
-        image_reply(img_put(data_dir, session, content_type, req.body_bytes(), limit))
+        image_reply(img_put(data_dir, thread, content_type, req.body_bytes(), limit))
     }
 }
 
 fn image_get_route(data_dir str) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
-        ro session = req.param("id") ?? ""
+        ro thread = req.param("id") ?? ""
         ro number = req.param("n") ?? ""
-        image_reply(img_get(data_dir, session, number))
+        image_reply(img_get(data_dir, thread, number))
     }
 }
 
@@ -871,9 +871,9 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
     ro metadata_added = router.get("/api/model-metadata", strict_query([]str.new(), model_metadata_route(metadata_source, port, layout.state, agents, metadata_directory)))?
     ro r4r = router.get("/api/presets", strict_query([]str.new(), presets_route(layout, preset, reviewer_order, port)))?
     ro r4t = router.get("/api/session-trace/{id}", strict_query(["from", "to", "mail_at", "mail_bytes"], trace_route(data_dir, port)))?
-    ro sessions = router.get("/api/sessions-index", strict_query([]str.new(), session_index_route(layout.cache, port)))?
+    ro threads = router.get("/api/sessions-index", strict_query([]str.new(), thread_index_route(layout.cache, port)))?
     ro history = router.get("/api/session-history/{id}", strict_query([]str.new(), history_preview_route(data_dir, port)))?
-    ro r4diff = router.get("/api/session-diff/{id}", strict_query(["path"], session_diff_route(diff_source, port)))?
+    ro r4diff = router.get("/api/session-diff/{id}", strict_query(["path"], thread_diff_route(diff_source, port)))?
     ro reviewed = router.post("/api/session-diff/{id}/review", strict_query([]str.new(), diff_review_route(diff_source, port)))?
     ro r5 = router.get("/{*path}", files_route(web_dir))?
     Ok(router)

@@ -18,18 +18,18 @@ const CTL_LETTERS_KEEP = 300
 // ----- who is who -----
 
 fn Hub @ctl_label(i int) -> str {
-    ro s = @sessions[i]
+    ro s = @threads[i]
     "${s.name} (${s.id})"
 }
 
 // A session is busy when its turn goes on or the machine does not take a message now.
 fn Hub @ctl_busy(i int) -> bool {
-    ro s = @sessions[i]
+    ro s = @threads[i]
     s.rt.running || s.rt.awaiting || s.rt.reviewing || s.rt.job.byte_len() > 0 || !@takes_message_at(i)
 }
 
 fn Hub @ctl_role(i int) -> str {
-    ro s = @sessions[i]
+    ro s = @threads[i]
     ctl_role_word(s.rt.kind == "child", @cs_kids(s.id).len() > 0, s.rt.epic, s.rt.reviewing, s.rt.task_open && !s.rt.task_closed)
 }
 
@@ -50,13 +50,13 @@ fn Hub @ctl_done(i int) -> bool {
 fn Hub @ctl_find(at int, tgt str) -> int {
     ro t = tgt.trim_ascii()
     if t.byte_len() == 0 { return -1 }
-    ro me = @sessions[at]
+    ro me = @threads[at]
     for i in @cs_kids(me.id) {
-        ro c = @sessions[i]
+        ro c = @threads[i]
         if c.id == t || ctl_same_number(c.rt.number, t) || word_key(c.rt.title) == word_key(t) { return i }
     }
     for i in @cs_kids(me.id) {
-        if word_key(@sessions[i].rt.title).contains(word_key(t)) { return i }
+        if word_key(@threads[i].rt.title).contains(word_key(t)) { return i }
     }
     ro by_id = @find(t)
     if by_id >= 0 { return by_id }
@@ -70,7 +70,7 @@ fn Hub @ctl_find(at int, tgt str) -> int {
 // The recipients of an address: `parent` (`orchestrator`), `children`, or one session; the sender itself is never one.
 fn Hub @ctl_addr(at int, to str) -> []int {
     mut out = []int.new()
-    ro me = @sessions[at]
+    ro me = @threads[at]
     if to == "parent" || to == "orchestrator" {
         if me.rt.parent.byte_len() > 0 {
             ro p = @find(me.rt.parent)
@@ -89,8 +89,8 @@ fn Hub @ctl_addr(at int, to str) -> []int {
 
 // The state of a session as the text of a result: the task, the state, the branch, the tree and the last words of the agent.
 // A session whose agent waits for the answer of the owner to a question of the tool says so (task 263): «занята» alone hides the blocker.
-fn Hub @ctl_session_text(i int) -> str {
-    ro s = @sessions[i]
+fn Hub @ctl_thread_text(i int) -> str {
+    ro s = @threads[i]
     mut parts = []str.new()
     parts.push("Сессия ${s.id} «${s.name}», роль ${@ctl_role(i)}, ${if @ctl_busy(i) { "занята" } else { "свободна" }}")
     ro waiting = @mcp_waiting(s.id)
@@ -147,7 +147,7 @@ fn Hub mut @ctl_take(j int) Proc Detach Time -> () {
     if !l.taken && l.qid.starts_with("recovery-mcp-") {
         ro at = @find(l.to)
         if at >= 0 {
-            mut s = @sessions[at]
+            mut s = @threads[at]
             accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("mcp_recovery_read", l.qid))
             @drain(at)
         }
@@ -158,7 +158,7 @@ fn Hub mut @ctl_take(j int) Proc Detach Time -> () {
 
 // A letter that wakes the agent goes to it as a service turn when the agent is free (with the letters that were sent without waking it).
 fn Hub mut @ctl_deliver(at int, selected int = 0, context str = "") Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if @migration_pending(s.id) { return }
     if s.dispatch.provider_pause != "" { return }
     if s.rt.running || s.rt.awaiting || s.rt.reviewing || s.rt.job.byte_len() > 0 { return }
@@ -206,7 +206,7 @@ fn Hub mut @ctl_deliver(at int, selected int = 0, context str = "") Proc Detach 
 // ----- the waits -----
 
 fn Hub @ctl_has_proposal(at int, tgt str) -> bool {
-    for p in @sessions[at].rt.props {
+    for p in @threads[at].rt.props {
         if word_key(p.title).contains(word_key(tgt)) { return true }
     }
     false
@@ -214,7 +214,7 @@ fn Hub @ctl_has_proposal(at int, tgt str) -> bool {
 
 // What a wait is waiting for, if it has come: the text of the answer; the letters it takes are read.
 fn Hub mut @ctl_wait_got(at int, w CtlWait) Proc Detach Time -> Option[str] {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if w.kind == "letter" {
         mut lines = []str.new()
         mut j = 0
@@ -243,7 +243,7 @@ fn Hub mut @ctl_wait_got(at int, w CtlWait) Proc Detach Time -> Option[str] {
     }
     if w.kind == "child" {
         ro i = @ctl_find(at, w.tgt)
-        if i >= 0 && @ctl_done(i) { return Some("Готово. ${@ctl_session_text(i)}") }
+        if i >= 0 && @ctl_done(i) { return Some("Готово. ${@ctl_thread_text(i)}") }
         return None
     }
     if w.kind == "children" {
@@ -253,14 +253,14 @@ fn Hub mut @ctl_wait_got(at int, w CtlWait) Proc Detach Time -> Option[str] {
         mut parts = []str.new()
         for i in kids {
             if !@ctl_done(i) { all = false }
-            parts.push(@ctl_session_text(i))
+            parts.push(@ctl_thread_text(i))
         }
         if all { return Some("Все дочерние сессии готовы:\n${joined(parts, "\n")}") }
         return None
     }
     if w.kind == "idle" {
         ro i = @ctl_find(at, w.tgt)
-        if i >= 0 && !@ctl_busy(i) { return Some("Свободна. ${@ctl_session_text(i)}") }
+        if i >= 0 && !@ctl_busy(i) { return Some("Свободна. ${@ctl_thread_text(i)}") }
         return None
     }
     None
@@ -275,7 +275,7 @@ fn Hub @ctl_wait_timeout_text(at int, w CtlWait) -> str {
             if @ctl_has_proposal(at, w.tgt) { return "За ${secs} с дочерняя «${w.tgt}» не появилась: владелец ещё не ответил на карточку предложения." }
             return "За ${secs} с дочерней «${w.tgt}» нет: такой дочерней сессии не найдено (карточка отклонена или название другое; list_sessions покажет сессии)."
         }
-        return "За ${secs} с дочерняя не стала готовой. ${@ctl_session_text(i)}"
+        return "За ${secs} с дочерняя не стала готовой. ${@ctl_thread_text(i)}"
     }
     if w.kind == "children" { return "За ${secs} с готовы не все дочерние сессии (list_sessions покажет состояние)." }
     if w.kind == "reply" { return "Ответа на ${w.tgt} за ${secs} с нет. Когда придёт — придёт обычным письмом, оно разбудит эту сессию." }
@@ -286,10 +286,10 @@ fn Hub @ctl_wait_timeout_text(at int, w CtlWait) -> str {
 // The wait is over: the call gets the text, a watch or a timer wakes the session with a letter.
 fn Hub mut @ctl_finish(w CtlWait, text str) Proc Detach Time -> () {
     if w.wake {
-        @ctl_letter("", "", w.session, "Наблюдение${if w.note.byte_len() > 0 { " «${w.note}»" } else { "" }} (${w.id}): ${text}", true, "", "")
+        @ctl_letter("", "", w.thread, "Наблюдение${if w.note.byte_len() > 0 { " «${w.note}»" } else { "" }} (${w.id}): ${text}", true, "", "")
         return
     }
-    ro at = @find(w.session)
+    ro at = @find(w.thread)
     if at >= 0 { @hint_add(at, "wait_event", cut_text(text, 600)) }
     ro told = w.reply.send("ok:${text}")
 }
@@ -298,9 +298,9 @@ fn Hub mut @ctl_check_waits() Proc Detach Time -> () {
     mut keep = []CtlWait.new()
     ro now = now_millis()
     for w in @ctl_waits {
-        ro at = @find(w.session)
+        ro at = @find(w.thread)
         if at < 0 {
-            if !w.wake { ro told = w.reply.send("err:the session ${w.session} is not known to the hub") }
+            if !w.wake { ro told = w.reply.send("err:the session ${w.thread} is not known to the hub") }
             continue
         }
         match @ctl_wait_got(at, w) {
@@ -327,7 +327,7 @@ fn Hub mut @ctl_pump() Proc Detach Time -> () {
         if letter.wake && !letter.taken && @restoring.get(letter.to).is_some() { @start_restore(letter.to) }
     }
     mut at = 0
-    while at < @sessions.len() {
+    while at < @threads.len() {
         @ctl_deliver(at)
         at += 1
     }
@@ -337,7 +337,7 @@ fn Hub mut @ctl_pump() Proc Detach Time -> () {
 fn Hub mut @ctl_withdraw(trace str) Proc Detach Time -> () {
     mut keep = []CtlWait.new()
     for w in @ctl_waits {
-        if w.session == trace && !w.wake {
+        if w.thread == trace && !w.wake {
             ro told = w.reply.send("ok:Ожидание прервано: ход отменён владельцем.")
         } else {
             keep.push(w)
@@ -358,12 +358,12 @@ fn Hub mut @ctl_gone(call int) -> () {
 // ----- the tools -----
 
 fn Hub @ctl_list(at int, a JsonObject) -> CtlRes {
-    ro project = if at < 0 { "" } else { @sessions[at].project_id }
+    ro project = if at < 0 { "" } else { @threads[at].project_id }
     ro every = at < 0 || jflag(a, "all")
     mut rows = []str.new()
     mut i = 0
-    while i < @sessions.len() {
-        ro s = @sessions[i]
+    while i < @threads.len() {
+        ro s = @threads[i]
         if every || s.project_id == project {
             mut line = "${if i == at { "* " } else { "  " }}${s.id} — «${s.name}», роль ${@ctl_role(i)}, ${if @ctl_busy(i) { "занята" } else { "свободна" }}, агент ${s.agent}"
             // task 263: a session that waits for the answer of the owner to a question of the tool names the blocker
@@ -376,7 +376,7 @@ fn Hub @ctl_list(at int, a JsonObject) -> CtlRes {
         i += 1
     }
     mut tasks = []str.new()
-    for s in @sessions {
+    for s in @threads {
         if (every || s.project_id == project) && s.rt.task_open && !s.rt.task_closed && s.rt.number.byte_len() > 0 {
             tasks.push("  ${s.rt.number} «${s.rt.title}» — ${if s.rt.epic { "эпик" } else if s.rt.tstate == "ready" { "готово" } else { "идёт" }}, сессия ${s.id}")
         }
@@ -389,7 +389,7 @@ fn Hub @ctl_list(at int, a JsonObject) -> CtlRes {
 fn Hub @ctl_role_call(at int, a JsonObject) -> CtlRes {
     ro role = @ctl_role(at)
     ro want = jtext(a, "role").trim_ascii().to_ascii_lower()
-    ro s = @sessions[at]
+    ro s = @threads[at]
     mut lines = []str.new()
     lines.push("Техническая роль Canopus: ${role} (сессия ${s.id}). Она определяется состоянием задачи и связями сессии. Поручение владельца в чате задаёт, чем заниматься.")
     if role == "worker" { lines.push("Эта сессия не выполняет роль исполнителя задачи, оркестратора или приёмщика.") }
@@ -403,7 +403,7 @@ fn Hub @ctl_role_call(at int, a JsonObject) -> CtlRes {
 }
 
 fn Hub mut @ctl_send(at int, a JsonObject) Proc Detach Time -> CtlRes {
-    ro me = @sessions[at]
+    ro me = @threads[at]
     ro text = jtext(a, "text").trim_ascii()
     ro reply_to = jtext(a, "reply_to").trim_ascii()
     mut to = jtext(a, "to").trim_ascii()
@@ -426,7 +426,7 @@ fn Hub mut @ctl_send(at int, a JsonObject) Proc Detach Time -> CtlRes {
     }
     mut named = []str.new()
     for i in targets {
-        @ctl_letter(me.id, me.name, @sessions[i].id, text, wake, qid, reply_to)
+        @ctl_letter(me.id, me.name, @threads[i].id, text, wake, qid, reply_to)
         if wake && jflag(a, "urgent") && !@takes_message_at(i) {
             ro owner Option[JsonObject] = None
             @start_interrupt(i, owner, "", @ctl_serial)
@@ -438,7 +438,7 @@ fn Hub mut @ctl_send(at int, a JsonObject) Proc Detach Time -> CtlRes {
 }
 
 fn Hub mut @ctl_inbox(at int, a JsonObject) Proc Detach Time -> CtlRes {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     mut limit = jint(a, "limit")
     if limit <= 0 { limit = 10 }
     mut fresh = []str.new()
@@ -468,7 +468,7 @@ fn Hub mut @ctl_inbox(at int, a JsonObject) Proc Detach Time -> CtlRes {
 
 fn Hub mut @ctl_add_wait(at int, kind str, tgt str, note str, until int, wake bool, call int, reply ChanTx[str]) -> CtlWait {
     @ctl_serial += 1
-    ro w = CtlWait { id: "w${@ctl_serial}", call, session: @sessions[at].id, kind, tgt, note, until, wake, created: now_millis(), reply }
+    ro w = CtlWait { id: "w${@ctl_serial}", call, thread: @threads[at].id, kind, tgt, note, until, wake, created: now_millis(), reply }
     w
 }
 
@@ -476,7 +476,7 @@ fn Hub @ctl_kind_of(at int, target str) -> str {
     if target.byte_len() == 0 || target == "letter" { return "letter" }
     if target == "children" { return "children" }
     for l in @ctl_letters {
-        if l.qid == target && l.from == @sessions[at].id { return "reply" }
+        if l.qid == target && l.from == @threads[at].id { return "reply" }
     }
     "child"
 }
@@ -485,7 +485,7 @@ fn Hub mut @ctl_wait(at int, a JsonObject, msg McpMsg) Proc Detach Time -> CtlRe
     mut target = jtext(a, "target").trim_ascii()
     if target.byte_len() == 0 { target = jtext(a, "qid").trim_ascii() }
     ro kind = @ctl_kind_of(at, target)
-    if kind == "children" && @cs_kids(@sessions[at].id).len() == 0 && @sessions[at].rt.props.len() == 0 {
+    if kind == "children" && @cs_kids(@threads[at].id).len() == 0 && @threads[at].rt.props.len() == 0 {
         return ctl_ok("Дочерних сессий нет, ждать нечего.")
     }
     ro ms = ctl_wait_ms(jint(a, "seconds"), CTL_WAIT_DEFAULT_S, CTL_WAIT_MAX_S)
@@ -499,7 +499,7 @@ fn Hub mut @ctl_wait(at int, a JsonObject, msg McpMsg) Proc Detach Time -> CtlRe
 }
 
 fn Hub mut @ctl_spawn(at int, a JsonObject) Proc Detach Time -> CtlRes {
-    ro me = @sessions[at]
+    ro me = @threads[at]
     ro goal = jtext(a, "goal").trim_ascii()
     ro has_task = me.rt.task_open && !me.rt.task_closed && me.rt.number.byte_len() > 0
     mut kind = jtext(a, "kind").trim_ascii()
@@ -549,10 +549,10 @@ fn Hub mut @ctl_spawn(at int, a JsonObject) Proc Detach Time -> CtlRes {
 }
 
 fn Hub @ctl_task_list(at int, a JsonObject) -> CtlRes {
-    ro project = if at < 0 { "" } else { @sessions[at].project_id }
+    ro project = if at < 0 { "" } else { @threads[at].project_id }
     ro all = jflag(a, "all")
     mut rows = []str.new()
-    for s in @sessions {
+    for s in @threads {
         if (at >= 0 && s.project_id != project) || s.rt.number.byte_len() == 0 { continue }
         if !all && (!s.rt.task_open || s.rt.task_closed) { continue }
         rows.push("${s.rt.number} «${s.rt.title}» — ${if s.rt.task_closed { "закрыта" } else if s.rt.epic { "эпик" } else if s.rt.tstate == "ready" { "готово" } else { "идёт" }}${if s.rt.parent.byte_len() > 0 { ", дочерняя к ${s.rt.parent_no}" } else { "" }}, сессия ${s.id}")
@@ -567,25 +567,25 @@ fn Hub @ctl_task_show(at int, a JsonObject, project_only bool = false) -> CtlRes
     mut found = if project_only { -1 } else { @cs_find_number(n) }
     if found < 0 {
         mut i = 0
-        while i < @sessions.len() {
-            if (!project_only || @sessions[i].project_id == @sessions[at].project_id) && ctl_same_number(@sessions[i].rt.number, "${n}") { found = i }
+        while i < @threads.len() {
+            if (!project_only || @threads[i].project_id == @threads[at].project_id) && ctl_same_number(@threads[i].rt.number, "${n}") { found = i }
             i += 1
         }
     }
     if found < 0 { return ctl_err("Задачи ${n} в хабе нет.") }
-    ro s = @sessions[found]
+    ro s = @threads[found]
     mut lines = []str.new()
-    lines.push(@ctl_session_text(found))
+    lines.push(@ctl_thread_text(found))
     lines.push("папка ${s.rt.task_dir}")
     if s.rt.epic || @cs_kids(s.id).len() > 0 {
-        for r in @cs_rows(s.id, false) { lines.push("  дочерняя ${r.number} «${r.title}» — ${r.state}, ветка ${r.branch}, сессия ${r.session}") }
+        for r in @cs_rows(s.id, false) { lines.push("  дочерняя ${r.number} «${r.title}» — ${r.state}, ветка ${r.branch}, сессия ${r.thread}") }
     }
     ctl_ok(joined(lines, "\n"))
 }
 
 fn Hub mut @ctl_task(at int, a JsonObject) Proc Detach Time -> CtlRes {
     ro action = jtext(a, "action").trim_ascii()
-    ro me = @sessions[at]
+    ro me = @threads[at]
     if action == "list" { return @ctl_task_list(at, a) }
     if action == "show" { return @ctl_task_show(at, a) }
     if action == "submit" {
@@ -601,7 +601,7 @@ fn Hub mut @ctl_task(at int, a JsonObject) Proc Detach Time -> CtlRes {
         ro n = jint(a, "n")
         ro i = if n > 0 { @cs_find_number(n) } else { -1 }
         if i < 0 || i == at { return ctl_err("task push: задача ${n} не найдена среди открытых (task list)") }
-        @ctl_letter(me.id, me.name, @sessions[i].id, "Подтолкни: ${if jtext(a, "text").byte_len() > 0 { jtext(a, "text") } else { "проверь, не стоит ли работа" }}", true, "", "")
+        @ctl_letter(me.id, me.name, @threads[i].id, "Подтолкни: ${if jtext(a, "text").byte_len() > 0 { jtext(a, "text") } else { "проверь, не стоит ли работа" }}", true, "", "")
         return ctl_ok("Сессия ${@ctl_label(i)} разбудит письмом, когда её агент свободен.")
     }
     ctl_err("task ${action}: в продукте этого действия нет — assign, order, reassign, cancel, backlog, resume, priority, route, deliver, review, check, round, precheck, merge, unlock, rework, accept, cleanup, track, contour, migrate, plan_decide делает владелец кнопками (карточка «Агент распознал задачи», шаги режима, «Слить»/«Влить», закрытие сессии). Тебе доступны: list, show, submit, push и предложение задачи без action.")
@@ -611,7 +611,7 @@ fn Hub mut @ctl_task(at int, a JsonObject) Proc Detach Time -> CtlRes {
 fn Hub mut @ctl_timer(at int, a JsonObject) Proc Detach Time -> CtlRes {
     ro secs = ctl_timer_seconds(jint(a, "minutes"), jint(a, "seconds"))
     if secs == 0 { return ctl_err("timer: нужны minutes или seconds больше нуля; не больше 719 минут") }
-    if @ctl_watches_of(@sessions[at].id) >= CTL_WATCH_MAX { return ctl_err("У сессии уже ${CTL_WATCH_MAX} таймеров и наблюдений: сними лишние (watch {action: \"cancel\", id})") }
+    if @ctl_watches_of(@threads[at].id) >= CTL_WATCH_MAX { return ctl_err("У сессии уже ${CTL_WATCH_MAX} таймеров и наблюдений: сними лишние (watch {action: \"cancel\", id})") }
     ro note = if jtext(a, "note").trim_ascii().byte_len() > 0 { jtext(a, "note").trim_ascii() } else { "таймер ${secs} с" }
     ro w = @ctl_add_wait(at, "timer", "", note, now_millis() + secs * 1000, true, 0, Chan[str].new(1).tx)
     @ctl_waits.push(w)
@@ -621,13 +621,13 @@ fn Hub mut @ctl_timer(at int, a JsonObject) Proc Detach Time -> CtlRes {
 fn Hub @ctl_watches_of(id str) -> int {
     mut n = 0
     for w in @ctl_waits {
-        if w.session == id && w.wake { n += 1 }
+        if w.thread == id && w.wake { n += 1 }
     }
     n
 }
 
 fn Hub mut @ctl_watch(at int, a JsonObject) Proc Detach Time -> CtlRes {
-    ro me = @sessions[at]
+    ro me = @threads[at]
     if jtext(a, "command").trim_ascii().byte_len() > 0 {
         return ctl_err("watch: хаб команды не запускает (они шли бы мимо прав агента). Для долгого ожидания используй фон своего агента или подпишись на событие: on=child, children, reply, idle; для времени — timer.")
     }
@@ -636,7 +636,7 @@ fn Hub mut @ctl_watch(at int, a JsonObject) Proc Detach Time -> CtlRes {
         mut keep = []CtlWait.new()
         mut removed = false
         for w in @ctl_waits {
-            if w.id == id && w.session == me.id && w.wake { removed = true } else { keep.push(w) }
+            if w.id == id && w.thread == me.id && w.wake { removed = true } else { keep.push(w) }
         }
         @ctl_waits = keep
         return if removed { ctl_ok("Наблюдение ${id} снято.") } else { ctl_err("Наблюдения ${id} у этой сессии нет (watch без аргументов покажет список).") }
@@ -645,7 +645,7 @@ fn Hub mut @ctl_watch(at int, a JsonObject) Proc Detach Time -> CtlRes {
     if on.byte_len() == 0 {
         mut rows = []str.new()
         for w in @ctl_waits {
-            if w.session == me.id && w.wake {
+            if w.thread == me.id && w.wake {
                 rows.push("— ${w.id} ${w.kind}${if w.tgt.byte_len() > 0 { " ${w.tgt}" } else { "" }}${if w.note.byte_len() > 0 { " «${w.note}»" } else { "" }}, осталось ${(w.until - now_millis()) / 1000} с")
             }
         }
@@ -665,7 +665,7 @@ fn Hub mut @ctl_watch(at int, a JsonObject) Proc Detach Time -> CtlRes {
 }
 
 fn Hub mut @ctl_doctor(at int) Proc -> CtlRes {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     mut problems = []str.new()
     mut notes = []str.new()
     if s.clients.len() == 0 { notes.push("агент сессии не запущен (запустится с её первым ходом)") }
@@ -688,7 +688,7 @@ fn Hub mut @ctl_doctor(at int) Proc -> CtlRes {
     mut unread = 0
     for l in @ctl_letters { if l.to == s.id && !l.taken { unread += 1 } }
     if unread > 0 { notes.push("непрочитанных писем: ${unread} (inbox)") }
-    notes.push("ожиданий хаба: ${@ctl_waits.len()}, сессий: ${@sessions.len()}, роль ${@ctl_role(at)}")
+    notes.push("ожиданий хаба: ${@ctl_waits.len()}, сессий: ${@threads.len()}, роль ${@ctl_role(at)}")
     ro head = if problems.len() > 0 { "doctor — есть проблемы:\n- ${joined(problems, "\n- ")}" } else { "doctor: всё в порядке (хаб отвечает, сессия известна, каталоги на месте)." }
     ctl_ok("${head}\nК сведению:\n- ${joined(notes, "\n- ")}")
 }
@@ -699,10 +699,10 @@ fn Hub mut @ctl_step_note(at int, a JsonObject) Proc Detach Time -> CtlRes {
     ro stop = jtext(a, "stop").trim_ascii()
     if stop.byte_len() > 0 {
         if !task_stop_valid(stop, reason) { return ctl_err("stop: decision или external; обязательна точная непустая reason. Объяснение или длительность работы не причина остановки.") }
-        @task_continue_record(at, @sessions[at].turn, @sessions[at].rt.continue_count, "${stop}: ${reason}")
+        @task_continue_record(at, @threads[at].turn, @threads[at].rt.continue_count, "${stop}: ${reason}")
     }
     ro minutes = jint(a, "minutes")
-    ro s = @sessions[at]
+    ro s = @threads[at]
     mut text = "▸ шаг${if s.rt.number.byte_len() > 0 { " задачи ${s.rt.number}" } else { "" }}: "
     if done { text = "${text}готово${if reason.byte_len() > 0 { " — ${reason}" } else { "" }}" } else { text = "${text}${reason}${if minutes > 0 { " (ещё около ${minutes} мин)" } else { "" }}" }
     @rt_note(at, text)
@@ -711,7 +711,7 @@ fn Hub mut @ctl_step_note(at int, a JsonObject) Proc Detach Time -> CtlRes {
 }
 
 fn Hub mut @ctl_branch_note(at int, a JsonObject) Proc Detach Time -> CtlRes {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro dir = if jtext(a, "directory").trim_ascii().byte_len() > 0 { jtext(a, "directory").trim_ascii() } else if s.rt.worktree.byte_len() > 0 { s.rt.worktree } else { s.folder }
     mut text = "▸ смена каталога/ветки: ${jtext(a, "what").trim_ascii()} — ${jtext(a, "why").trim_ascii()} (разрешил: ${jtext(a, "who").trim_ascii()}); каталог ${dir}"
     if jtext(a, "branch").trim_ascii().byte_len() > 0 { text = "${text}, ожидаемая ветка ${jtext(a, "branch").trim_ascii()}" }
@@ -728,15 +728,15 @@ fn ctl_args_brief(a JsonObject) -> str {
 }
 
 fn Hub mut @ctl_next(at int, arguments JsonObject) Proc Detach Time -> CtlRes {
-    mut session = @sessions[at]
-    if session.turn == "" || session.list_status != "running" || session.engine.open_ids().len() == 0 {
+    mut thread = @threads[at]
+    if thread.turn == "" || thread.list_status != "running" || thread.engine.open_ids().len() == 0 {
         return ctl_err("next_message: предложить сообщение можно во время открытого хода.")
     }
     mut input = JsonObject.new()
     js(input, "prompt", jtext(arguments, "prompt"))
-    js(input, "turn", session.turn)
-    js(input, "session", session.id)
-    accept_in(@settings.store == "pg", @settings.data_dir, session, Incoming.signal("next_suggestion", JsonValue.object(input).to_str()))
+    js(input, "turn", thread.turn)
+    js(input, "session", thread.id)
+    accept_in(@settings.store == "pg", @settings.data_dir, thread, Incoming.signal("next_suggestion", JsonValue.object(input).to_str()))
     @drain(at)
     ctl_ok("Предложение записано.")
 }
@@ -764,9 +764,9 @@ fn Hub mut @ctl_run(at int, tool str, a JsonObject, msg McpMsg) Proc Detach Time
 
 /// A call of a tool `canopus_*` (a message of the MCP server of kind `ctl`): done at once, or the wait is kept and answered later by the pump.
 fn Hub mut @ctl_call(msg McpMsg) Proc Detach Time -> () {
-    ro at = @find(msg.session)
+    ro at = @find(msg.thread)
     if at < 0 {
-        ro told = msg.reply.send("err:the session ${msg.session} is not known to the hub")
+        ro told = msg.reply.send("err:the session ${msg.thread} is not known to the hub")
         return
     }
     ro v = match Json.parse(msg.text) {
@@ -781,7 +781,7 @@ fn Hub mut @ctl_call(msg McpMsg) Proc Detach Time -> () {
         @rt_note(at, "▸ ${tool} ${ctl_args_brief(a)}${if res.kind == "err" { " — отказ" } else { "" }}")
     }
     @hint_add(at, tool, "${ctl_args_brief(a)}\n→ ${cut_text(res.text, 600)}")
-    @say_log("${tool} of ${@sessions[at].id}: ${res.kind}")
+    @say_log("${tool} of ${@threads[at].id}: ${res.kind}")
     if res.kind == "later" { return }
     ro told = msg.reply.send("${res.kind}:${res.text}")
 }

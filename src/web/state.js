@@ -102,7 +102,7 @@ export function nextStep(model, trace) {
 }
 
 /** Сессии для списка: свежие сверху, при равенстве — по id, чтобы порядок не плавал. */
-export function sessionList(model) {
+export function threadList(model) {
   return Object.values(model.sessions).sort((a, b) => (b.updatedAt - a.updatedAt) || (a.id < b.id ? -1 : 1));
 }
 
@@ -160,7 +160,7 @@ export function shownOf(model, session) {
   return { agent, model: '', options: NO_OPTIONS, loading: session.optionsPending === true };
 }
 
-function withSession(model, trace, change) {
+function withThread(model, trace, change) {
   const session = model.sessions[trace];
   if (!session) return model;
   const next = change(session);
@@ -173,7 +173,7 @@ function withSession(model, trace, change) {
  * во время смены отменяет её. Событие agent_switched (или ошибка сервера) завершает смену.
  */
 export function beginSwitch(model, trace, agent) {
-  return withSession(model, trace, (s) => {
+  return withThread(model, trace, (s) => {
     if (typeof agent !== 'string' || agent === '') return s;
     if (agent === s.agent) return s.switchingTo ? { ...s, switchingTo: '', optionsPending: false } : s;
     return s.switchingTo === agent ? s : { ...s, switchingTo: agent, optionsPending: true };
@@ -182,7 +182,7 @@ export function beginSwitch(model, trace, agent) {
 
 /** Отправка смены не удалась: вернуться к показу прежней семьи. */
 export function undoSwitch(model, trace) {
-  return withSession(model, trace, (s) => (s.switchingTo ? { ...s, switchingTo: '', optionsPending: false } : s));
+  return withThread(model, trace, (s) => (s.switchingTo ? { ...s, switchingTo: '', optionsPending: false } : s));
 }
 
 const userKey = (turn) => `u:${turn}`;

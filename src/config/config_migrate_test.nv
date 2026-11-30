@@ -127,7 +127,7 @@ test "migrate plan: errors for a missing folder, a new-layout folder and a flat 
     ro layout = layout_in("${root}/new", "")
     with Fs = real_fs() {
         assert(plan_migration("${root}/none", layout).error.contains("is not there"))
-        assert(plan_migration(layout.sessions, layout).error.contains("new layout already"))
+        assert(plan_migration(layout.threads, layout).error.contains("new layout already"))
         assert(plan_migration("${root}/old", legacy_layout("${root}/old")).error.contains("no root"))
     }
     drop4(root)

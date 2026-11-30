@@ -35,7 +35,7 @@ fn move_step(what str, from str, to str) Fs -> Step {
     Step { kind: "move", what, from, to, note: "" }
 }
 
-fn session_folder_ok(name str) -> bool {
+fn thread_folder_ok(name str) -> bool {
     ro b = name.bytes()
     if b.len() == 0 || b.len() > 128 || b[0] == (46 as u8) { return false }
     for c in b {
@@ -54,7 +54,7 @@ export fn plan_migration(from str, layout ConfigLayout) Fs -> Plan {
     if layout.legacy || layout.home.byte_len() == 0 {
         return Plan { from: src, steps, notes, error: "no root of the instance: select --config <file> (the new layout needs a root)" }
     }
-    if src == layout.data || src == layout.sessions || src == layout.state || src == layout.cache {
+    if src == layout.data || src == layout.threads || src == layout.state || src == layout.cache {
         return Plan { from: src, steps, notes, error: "${src} is a folder of the new layout already" }
     }
     if !is_folder(src) {
@@ -77,8 +77,8 @@ export fn plan_migration(from str, layout ConfigLayout) Fs -> Plan {
                             steps.push(move_step(name, "${src}/${name}", "${layout.state}/${name}"))
                         } else if e.is_file() && (name.ends_with(".journal") || name.ends_with(".snapshot")) {
                             flat += 1
-                        } else if e.is_dir() && session_folder_ok(name) && (present("${src}/${name}/snapshot") || present("${src}/${name}/journal")) {
-                            steps.push(move_step("session ${name}", "${src}/${name}", "${layout.sessions}/${name}"))
+                        } else if e.is_dir() && thread_folder_ok(name) && (present("${src}/${name}/snapshot") || present("${src}/${name}/journal")) {
+                            steps.push(move_step("session ${name}", "${src}/${name}", "${layout.threads}/${name}"))
                         }
                     }
                 }

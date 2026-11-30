@@ -5,7 +5,7 @@
 module canopus.storage
 
 import alula.engine.{Engine, Incoming, JournalEntry, Journal, Store, Snapshot, Link, Time, MemoryWorld, start_engine, resume_engine, memory_link, memory_time, journal_event, journal_line, param}
-import canopus.chat.{ChatSession, ChatState, chat_session, encode_chat_state, user_says, agent_chunk, agent_done}
+import canopus.chat.{ChatThread, ChatState, chat_thread, encode_chat_state, user_says, agent_chunk, agent_done}
 import std.fs.{Fs, real_fs, remove_dir_all}
 import std.encoding.json.{JsonValue}
 import std.os.{Os, real_os, temp_dir, pid}
@@ -21,24 +21,24 @@ fn engine_root(name str) -> str {
 }
 
 // the agent and the clock are in memory, the journal and the snapshots are files
-fn begin(root str, mut world MemoryWorld) -> Engine[ChatSession, ChatState] {
+fn begin(root str, mut world MemoryWorld) -> Engine[ChatThread, ChatState] {
     with Journal = file_journal(root, "chat-1"), Store = file_store(root), Link = memory_link(world), Time = memory_time(world) {
-        start_engine(chat_session(), "chat-1")
+        start_engine(chat_thread(), "chat-1")
     }
 }
 
-fn resumed(root str, mut world MemoryWorld) -> Engine[ChatSession, ChatState] {
+fn resumed(root str, mut world MemoryWorld) -> Engine[ChatThread, ChatState] {
     with Journal = file_journal(root, "chat-1"), Store = file_store(root), Link = memory_link(world), Time = memory_time(world) {
-        match resume_engine(chat_session(), "chat-1") {
+        match resume_engine(chat_thread(), "chat-1") {
             Some(e) => e
             None => panic("no snapshot to resume from")
         }
     }
 }
 
-fn resumed_once(root str, mut world MemoryWorld, committed_step int) -> Engine[ChatSession, ChatState] {
+fn resumed_once(root str, mut world MemoryWorld, committed_step int) -> Engine[ChatThread, ChatState] {
     with Journal = file_replay_journal(root, "chat-1"), Store = file_store(root), Time = memory_time(world) {
-        match resume_engine(chat_session(), "chat-1") {
+        match resume_engine(chat_thread(), "chat-1") {
             Some(restored) => {
                 // Reading again in the same scope includes the persisted restart marker.
                 ro journal = Journal.read_all()
@@ -60,13 +60,13 @@ fn resumed_once(root str, mut world MemoryWorld, committed_step int) -> Engine[C
     }
 }
 
-fn feed(root str, mut e Engine[ChatSession, ChatState], mut world MemoryWorld, event Incoming) -> () {
+fn feed(root str, mut e Engine[ChatThread, ChatState], mut world MemoryWorld, event Incoming) -> () {
     with Journal = file_journal(root, "chat-1"), Store = file_store(root), Link = memory_link(world), Time = memory_time(world) {
         e.feed(event)
     }
 }
 
-fn pump(root str, mut e Engine[ChatSession, ChatState], mut world MemoryWorld) -> int {
+fn pump(root str, mut e Engine[ChatThread, ChatState], mut world MemoryWorld) -> int {
     with Journal = file_journal(root, "chat-1"), Store = file_store(root), Link = memory_link(world), Time = memory_time(world) {
         e.pump()
     }
@@ -90,7 +90,7 @@ fn stale_entry(trace str, step int, code str) -> JournalEntry => {
     trace, step, cause: "progress-3", state: "Awaiting", request: "agent-1", at: 1500, event: journal_event(code, [param("name", "agent_chunk")])
 }
 
-fn state_name(e Engine[ChatSession, ChatState]) -> str => chat_session().state_name(e.state())
+fn state_name(e Engine[ChatThread, ChatState]) -> str => chat_thread().state_name(e.state())
 
 test "files: a whole conversation over the file handlers, then a restart of the process sees the same session" {
     ro root = engine_root("conversation")
@@ -177,8 +177,8 @@ test "death between the snapshot save and the send: the request is sent once aft
 test "files: streamed replay preserves journal order and skips malformed rows" {
     ro root = engine_root("parallel-replay")
     assert(open_data_dir(root))
-    assert(ensure_session_dir(root, "chat-1"))
-    ro path = session_file(root, "chat-1", "journal").unwrap()
+    assert(ensure_thread_dir(root, "chat-1"))
+    ro path = thread_file(root, "chat-1", "journal").unwrap()
     mut lines = []str.new()
     ro trace_key = "\"trace\":\""
     mut prefix = trace_key.byte_len()
@@ -209,10 +209,10 @@ test "files: streamed replay preserves journal order and skips malformed rows" {
 
 test "files: a checkpoint restores committed rows and reads the appended tail" {
     ro root = engine_root("replay-checkpoint")
-    assert(ensure_session_dir(root, "chat-1"))
-    ro raw = session_file(root, "chat-1", "journal").unwrap()
-    ro metadata = session_file(root, "chat-1", "replay-checkpoint.json").unwrap()
-    ro cache = session_file(root, "chat-1", "replay-checkpoint.journal").unwrap()
+    assert(ensure_thread_dir(root, "chat-1"))
+    ro raw = thread_file(root, "chat-1", "journal").unwrap()
+    ro metadata = thread_file(root, "chat-1", "replay-checkpoint.json").unwrap()
+    ro cache = thread_file(root, "chat-1", "replay-checkpoint.journal").unwrap()
     ro first = journal_line(stale_entry("trace", 1, "request_sent"))
     ro old = "${first}\n${journal_line(stale_entry("trace", 2, "event_unknown"))}\n"
     ro bytes = old.bytes()

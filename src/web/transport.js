@@ -123,7 +123,7 @@ export async function loadModelMetadata(fetchFn, configuredFamilies, now = Date.
  * @param deps.onStatus       (статус) => void
  */
 export function createTransport(deps) {
-  const { mode, server, url, WebSocketImpl, timers, onEvent, onStatus, onSnapshot = () => {}, onSessionsIndex = () => {}, onSessionHistory = () => {} } = deps;
+  const { mode, server, url, WebSocketImpl, timers, onEvent, onStatus, onSnapshot = () => {}, onThreadsIndex = () => {}, onThreadHistory = () => {} } = deps;
 
   // ---- заглушка ----
   const scheduled = new Map(); // id таймера -> trace
@@ -191,8 +191,8 @@ export function createTransport(deps) {
           onStatus({ state: 'connected' });
           onSnapshot('ready', e.sessions);
         }
-        else if (e.kind === 'sessions_index' && Array.isArray(e.entries)) onSessionsIndex(e.entries);
-        else if (e.kind === 'session_history' && Array.isArray(e.entries)) onSessionHistory(e.trace, e.entries, e.unchanged === true, Number.isSafeInteger(e.from) ? e.from : 0);
+        else if (e.kind === 'sessions_index' && Array.isArray(e.entries)) onThreadsIndex(e.entries);
+        else if (e.kind === 'session_history' && Array.isArray(e.entries)) onThreadHistory(e.trace, e.entries, e.unchanged === true, Number.isSafeInteger(e.from) ? e.from : 0);
         else onEvent(e);
       }
     };

@@ -16,7 +16,7 @@ export type DaemonEndpoint { id str, address SocketAddr, key str, cwd str, state
 
 const RECONNECT_MS = 60000
 
-type RelayAgent { endpoint DaemonEndpoint, session str, owner str, instance str }
+type RelayAgent { endpoint DaemonEndpoint, thread str, owner str, instance str }
 type RelayCursor { after int, stderr str, eof bool, exited bool }
 
 fn daemon_target(id str, config JsonObject, key_path str) -> Result[DaemonTarget, str] {
@@ -137,7 +137,7 @@ fn request_for(agent RelayAgent, op str) -> JsonObject {
     put(body, "version", JsonValue.int(VERSION))
     put(body, "daemon_id", JsonValue.str(agent.endpoint.id))
     put(body, "key", JsonValue.str(agent.endpoint.key))
-    put(body, "session", JsonValue.str(agent.session))
+    put(body, "session", JsonValue.str(agent.thread))
     put(body, "owner", JsonValue.str(agent.owner))
     put(body, "instance", JsonValue.str(agent.instance))
     put(body, "op", JsonValue.str(op))
@@ -208,7 +208,7 @@ fn exchange_direct(endpoint DaemonEndpoint, input JsonObject) Net Time -> Result
 }
 
 export fn daemon_project_git(endpoint DaemonEndpoint, cwd str, existing str = "") Net Time -> Result[JsonObject, str] {
-    mut body = request_for(RelayAgent { endpoint, session: "", owner: "", instance: "" }, "project_git")
+    mut body = request_for(RelayAgent { endpoint, thread: "", owner: "", instance: "" }, "project_git")
     put(body, "cwd", JsonValue.str(cwd))
     if existing != "" { put(body, "choice", JsonValue.str(existing)) }
     ro reply = exchange(endpoint, body)?
@@ -220,8 +220,8 @@ export fn daemon_project_git(endpoint DaemonEndpoint, cwd str, existing str = ""
     Ok(reply)
 }
 
-fn workspace_rpc(endpoint DaemonEndpoint, op str, cwd str, session str = "") -> JsonObject {
-    mut body = request_for(RelayAgent { endpoint, session, owner: "", instance: "" }, op)
+fn workspace_rpc(endpoint DaemonEndpoint, op str, cwd str, thread str = "") -> JsonObject {
+    mut body = request_for(RelayAgent { endpoint, thread, owner: "", instance: "" }, op)
     put(body, "cwd", JsonValue.str(cwd))
     body
 }
@@ -235,8 +235,8 @@ fn workspace_exchange(endpoint DaemonEndpoint, body JsonObject) Net Time -> Resu
 
 export type PreparedWorkspace { path str, checkout str, base str, branch str, commit str }
 
-export fn daemon_prepare_workspace(endpoint DaemonEndpoint, cwd str, mode str, choice str, session str) Net Time -> Result[PreparedWorkspace, str] {
-    mut body = workspace_rpc(endpoint, "project_workspace", cwd, session: session)
+export fn daemon_prepare_workspace(endpoint DaemonEndpoint, cwd str, mode str, choice str, thread str) Net Time -> Result[PreparedWorkspace, str] {
+    mut body = workspace_rpc(endpoint, "project_workspace", cwd, thread: thread)
     // Older daemons reject this mode before creating a tree they cannot manage.
     put(body, "mode", JsonValue.str(if mode == "worktree" { "owned_worktree" } else { mode }))
     put(body, "choice", JsonValue.str(choice))
@@ -251,8 +251,8 @@ export fn daemon_prepare_workspace(endpoint DaemonEndpoint, cwd str, mode str, c
     Ok(PreparedWorkspace { path, checkout, base, branch: text(reply, "branch"), commit: if workspace_oid(commit) { commit } else { base } })
 }
 
-export fn daemon_workspace_diff(endpoint DaemonEndpoint, cwd str, file str, base str = "", session str = "") Net Time -> Result[JsonObject, str] {
-    mut body = workspace_rpc(endpoint, "project_diff", cwd, session: session)
+export fn daemon_workspace_diff(endpoint DaemonEndpoint, cwd str, file str, base str = "", thread str = "") Net Time -> Result[JsonObject, str] {
+    mut body = workspace_rpc(endpoint, "project_diff", cwd, thread: thread)
     put(body, "choice", JsonValue.str(file))
     if base != "" { put(body, "base", JsonValue.str(base)) }
     ro reply = workspace_exchange(endpoint, body)?
@@ -260,15 +260,15 @@ export fn daemon_workspace_diff(endpoint DaemonEndpoint, cwd str, file str, base
     Ok(reply)
 }
 
-export fn daemon_review_action(endpoint DaemonEndpoint, cwd str, base str, session str, action JsonObject) Net Time -> Result[JsonObject, str] {
-    mut body = workspace_rpc(endpoint, "project_diff_review", cwd, session: session)
+export fn daemon_review_action(endpoint DaemonEndpoint, cwd str, base str, thread str, action JsonObject) Net Time -> Result[JsonObject, str] {
+    mut body = workspace_rpc(endpoint, "project_diff_review", cwd, thread: thread)
     put(body, "base", JsonValue.str(base))
     for field in ["action", "file", "token"] { put(body, field, JsonValue.str(text(action, field))) }
     workspace_exchange(endpoint, body)
 }
 
-export fn daemon_remove_worktree(endpoint DaemonEndpoint, workspace PreparedWorkspace, session str, force bool) Net Time -> Result[(), str] {
-    mut body = workspace_rpc(endpoint, "project_worktree_remove", workspace.checkout, session: session)
+export fn daemon_remove_worktree(endpoint DaemonEndpoint, workspace PreparedWorkspace, thread str, force bool) Net Time -> Result[(), str] {
+    mut body = workspace_rpc(endpoint, "project_worktree_remove", workspace.checkout, thread: thread)
     put(body, "tree", JsonValue.str(workspace.path))
     put(body, "base", JsonValue.str(workspace.base))
     put(body, "force", JsonValue.bool(force))
@@ -276,8 +276,8 @@ export fn daemon_remove_worktree(endpoint DaemonEndpoint, workspace PreparedWork
     Ok(())
 }
 
-export fn daemon_worktree_lifecycle(endpoint DaemonEndpoint, workspace PreparedWorkspace, session str, mode str, token str) Net Time -> Result[str, str] {
-    mut body = workspace_rpc(endpoint, "project_worktree_lifecycle", workspace.checkout, session: session)
+export fn daemon_worktree_lifecycle(endpoint DaemonEndpoint, workspace PreparedWorkspace, thread str, mode str, token str) Net Time -> Result[str, str] {
+    mut body = workspace_rpc(endpoint, "project_worktree_lifecycle", workspace.checkout, thread: thread)
     put(body, "tree", JsonValue.str(workspace.path))
     put(body, "base", JsonValue.str(workspace.base))
     put(body, "mode", JsonValue.str(mode))
@@ -454,7 +454,7 @@ fn keep_relay(agent RelayAgent, after int, incoming ChanTx[Inbound], outgoing Ch
     }
 }
 
-type DaemonLaunch { session str, owner str, command_id str }
+type DaemonLaunch { thread str, owner str, command_id str }
 
 fn launch_path(inbox str) -> Path => Path.from_bytes("${inbox}.daemon-launch".bytes())
 
@@ -469,19 +469,19 @@ export fn clear_daemon_launch(endpoint DaemonEndpoint, inbox str) Fs -> () {
 fn daemon_launch(endpoint DaemonEndpoint, inbox str) Fs Random -> Result[DaemonLaunch, str] {
     if daemon_launch_pending(endpoint, inbox) {
         ro row = json_file(launch_path(inbox))?
-        ro session = text(row, "session")
+        ro thread = text(row, "session")
         ro owner = text(row, "owner")
         ro command_id = text(row, "command_id")
-        if text(row, "id") != endpoint.id || !fixed_hex(session, 48) || !fixed_hex(owner, 48) || !fixed_hex(command_id, 48) {
+        if text(row, "id") != endpoint.id || !fixed_hex(thread, 48) || !fixed_hex(owner, 48) || !fixed_hex(command_id, 48) {
             return Err("invalid saved daemon launch")
         }
-        return Ok(DaemonLaunch { session, owner, command_id })
+        return Ok(DaemonLaunch { thread, owner, command_id })
     }
-    ro intent = DaemonLaunch { session: Hex.encode(Random.bytes(24)), owner: Hex.encode(Random.bytes(24)), command_id: Hex.encode(Random.bytes(24)) }
+    ro intent = DaemonLaunch { thread: Hex.encode(Random.bytes(24)), owner: Hex.encode(Random.bytes(24)), command_id: Hex.encode(Random.bytes(24)) }
     if endpoint.direct && inbox != "" {
         mut row = JsonObject.new()
         put(row, "id", JsonValue.str(endpoint.id))
-        put(row, "session", JsonValue.str(intent.session))
+        put(row, "session", JsonValue.str(intent.thread))
         put(row, "owner", JsonValue.str(intent.owner))
         put(row, "command_id", JsonValue.str(intent.command_id))
         write_private(launch_path(inbox), JsonValue.object(row).to_str())?
@@ -492,7 +492,7 @@ fn daemon_launch(endpoint DaemonEndpoint, inbox str) Fs Random -> Result[DaemonL
 export fn connect_daemon(endpoint DaemonEndpoint, program str, args []str, dir str, env []EnvEntry, inbox str = "") Net Time Detach Random -> Result[AgentLink, str] {
     // D454: the launch intent and the daemon registry are real instance data.
     ro intent = with Fs = real_fs() { daemon_launch(endpoint, inbox) }?
-    mut agent = RelayAgent { endpoint, session: intent.session, owner: intent.owner, instance: "" }
+    mut agent = RelayAgent { endpoint, thread: intent.thread, owner: intent.owner, instance: "" }
     mut body = request_for(agent, "start")
     if endpoint.direct { put(body, "command_id", JsonValue.str(intent.command_id)) }
     put(body, "program", JsonValue.str(program))
@@ -518,7 +518,7 @@ export fn connect_daemon(endpoint DaemonEndpoint, program str, args []str, dir s
 }
 
 export fn resume_daemon(endpoint DaemonEndpoint, ticket DaemonTicket, after int) Net Time Detach Random -> AgentLink {
-    ro agent = RelayAgent { endpoint, session: ticket.session, owner: Hex.encode(Random.bytes(24)), instance: ticket.instance }
+    ro agent = RelayAgent { endpoint, thread: ticket.session, owner: Hex.encode(Random.bytes(24)), instance: ticket.instance }
     relay_link(agent, ticket.pid, after, true)
 }
 
@@ -536,5 +536,5 @@ fn relay_link(agent RelayAgent, pid int, after int, terminal_auth bool) Net Time
     ro to_terminal = Chan[str].new(128)
     ro from_terminal = Chan[str].new(256)
     detach { keep_relay(agent, after, incoming_tx, outgoing_rx, killing_rx, ack_rx, receipt_tx, from_terminal.tx, to_terminal.rx, terminal_auth) }
-    AgentLink { out: outgoing.tx, inb: incoming.rx, kill: killing.tx, pid, managed: true, ticket: Some(DaemonTicket { daemon_id: agent.endpoint.id, session: agent.session, instance: agent.instance, pid }), direct: agent.endpoint.direct, daemon_ack: acks.tx, command_ack: receipts.rx, auth_out: to_terminal.tx, auth_in: from_terminal.rx, terminal_auth }
+    AgentLink { out: outgoing.tx, inb: incoming.rx, kill: killing.tx, pid, managed: true, ticket: Some(DaemonTicket { daemon_id: agent.endpoint.id, session: agent.thread, instance: agent.instance, pid }), direct: agent.endpoint.direct, daemon_ack: acks.tx, command_ack: receipts.rx, auth_out: to_terminal.tx, auth_in: from_terminal.rx, terminal_auth }
 }

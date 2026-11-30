@@ -13,7 +13,7 @@ const ids = (rows) => rows.map((r) => `${r.depth}:${r.session.id}`);
 
 test('список: дочерняя сессия стоит под родителем с отступом; у родителя счёт детей', () => {
   const list = [S('top', 'Оркестратор', { updatedAt: 9 }), S('k1', 'Правки пульта', { parent: 'top', updatedAt: 5 }), S('k2', 'Тесты', { parent: 'top', updatedAt: 6 }), S('solo', 'Сама по себе', { updatedAt: 1 })];
-  const g = st.groupSessions(list, {});
+  const g = st.groupThreads(list, {});
   const rows = g.projects[0].rows;
   assert.deepEqual(ids(rows), ['0:top', '1:k2', '1:k1', '0:solo']);
   assert.equal(rows[0].kids, 2);
@@ -22,10 +22,10 @@ test('список: дочерняя сессия стоит под родите
 
 test('список: свёрнутый родитель прячет детей и внуков, остальное на месте', () => {
   const list = [S('top', 'T', { updatedAt: 9 }), S('k', 'K', { parent: 'top', updatedAt: 8 }), S('g', 'G', { parent: 'k', updatedAt: 7 }), S('solo', 'Solo', { updatedAt: 1 })];
-  const g = st.groupSessions(list, { collapsed: new Set(['top']) });
+  const g = st.groupThreads(list, { collapsed: new Set(['top']) });
   assert.deepEqual(ids(g.projects[0].rows), ['0:top', '0:solo']);
   assert.equal(g.projects[0].rows[0].collapsed, true);
-  const open = st.groupSessions(list, { collapsed: new Set(['k']) });
+  const open = st.groupThreads(list, { collapsed: new Set(['k']) });
   assert.deepEqual(ids(open.projects[0].rows), ['0:top', '1:k', '0:solo']);
 });
 

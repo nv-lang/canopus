@@ -48,7 +48,7 @@ fn TaskCheckState @stop(waiting str, obstruction str) -> str {
     @reason
 }
 
-type TaskCheckRequest { session str, task str, turn str, card str, tree str, generation int, stopped_version str }
+type TaskCheckRequest { thread str, task str, turn str, card str, tree str, generation int, stopped_version str }
 type TaskCheckResult { request TaskCheckRequest, raw ShellRaw }
 
 fn task_check_job(tx ChanTx[TaskCheckResult], request TaskCheckRequest, script str) Proc Time -> () {
@@ -74,7 +74,7 @@ fn criterion_candidate(text str) -> bool {
     false
 }
 
-fn task_check_card(rt RouteSession) -> str {
+fn task_check_card(rt RouteThread) -> str {
     if !rt.task_open || rt.task_closed || rt.task_dir == "" { return "" }
     for name in ["input/message.md", "task/message.md", "message.md", rt.msg_file(1)] {
         ro path = "${rt.task_dir}/${name}"
@@ -83,7 +83,7 @@ fn task_check_card(rt RouteSession) -> str {
     ""
 }
 
-fn task_check_declared(rt RouteSession, card str) -> bool {
+fn task_check_declared(rt RouteThread, card str) -> bool {
     if rt.check.version != "" { return true }
     if card == "" { return false }
     // D454: reject special files and oversized cards without reading them on the hub fiber.
@@ -104,7 +104,7 @@ fn task_check_script() -> str {
 
 // The owner's existing close and publish actions still own the final decision.
 fn Hub mut @task_check_gate(at int) Proc Detach Time -> bool {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if !task_check_declared(s.rt, task_check_card(s.rt)) || (s.rt.check.turn == s.turn && s.rt.check.status == "absent") { return true }
     ro problem = @execution_problem(at)
     ro waiting = @task_continue_waiting(at)
@@ -141,9 +141,9 @@ fn Hub mut @task_check_collect() Proc Detach Time -> () {
     ro done = match @check_rx.try_recv() { Some(value) => value, None => return }
     @check_pending = false
     ro request = done.request
-    ro at = @find(request.session)
+    ro at = @find(request.thread)
     if at < 0 { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if !s.rt.task_open || s.rt.task_closed || s.rt.task_id != request.task ||
         s.rt.check.turn == request.turn || s.rt.check.generation != request.generation { return }
     mut report = JsonObject.new()
@@ -174,10 +174,10 @@ fn Hub mut @task_check_collect() Proc Detach Time -> () {
     }
     if status == "absent" {
         // An example inside a Markdown fence is not a declared check.
-        mut updated = @sessions[at]
+        mut updated = @threads[at]
         updated.rt.check.turn = request.turn
         updated.rt.check.status = "absent"
-        @sessions[at] = updated
+        @threads[at] = updated
         return
     }
     @rt_journal(at, if status == "passed" { "check_passed" } else { "check_failed" }, JsonValue.object(report).to_str())
@@ -186,7 +186,7 @@ fn Hub mut @task_check_collect() Proc Detach Time -> () {
 
 // Persist terminal reasons and dispatch claims before allowing any further route work.
 fn Hub mut @task_check_stop(at int, reason str) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     @task_continue_record(at, s.turn, s.rt.continue_count, reason)
     @rt_note(at, reason)
     @route_stop(at)
@@ -194,7 +194,7 @@ fn Hub mut @task_check_stop(at int, reason str) Proc Detach Time -> () {
 }
 
 fn Hub mut @task_check_retry(at int) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro limit = @settings.task_check_continue_attempts
     if s.rt.continue_count >= limit {
         @task_check_stop(at, "${waiting_text("task_check_budget", "")} (${s.rt.continue_count}/${limit}).")
@@ -214,7 +214,7 @@ fn Hub mut @task_check_retry(at int) Proc Detach Time -> () {
 // The completed turn owns its receipt. A red check owns the next turn;
 // a green check releases the route to its existing completion gates.
 fn Hub mut @task_check_step(at int, waiting str, route_progress bool) Proc Detach Time -> bool {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if !s.rt.task_open || s.rt.task_closed || s.turn == "" { return false }
     if s.rt.tstate != "active" && s.rt.tstate != "ready" { return false }
     if s.rt.tstate == "ready" && s.rt.check.turn == s.turn && s.rt.check.status == "passed" { return true }
@@ -254,7 +254,7 @@ fn Hub mut @task_check_step(at int, waiting str, route_progress bool) Proc Detac
     if s.rt.tstate == "ready" { @rt_state(at, "active", "") }
     @route_broadcast(at, false)
     ro script = task_check_script()
-    ro request = TaskCheckRequest { session: s.id, task: s.rt.task_id, turn: s.turn, card, tree: s.rt.worktree,
+    ro request = TaskCheckRequest { thread: s.id, task: s.rt.task_id, turn: s.turn, card, tree: s.rt.worktree,
         generation: s.rt.check.generation,
         stopped_version: if s.rt.check.failures >= CHECK_FAILURE_LIMIT { s.rt.check.version } else { "" } }
     ro tx = @check_tx

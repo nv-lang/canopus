@@ -33,7 +33,7 @@ export fn workspace_allows(machine AlulaMachine, route str, locked bool, availab
     machine.accepts_signal(state, "workspace")
 }
 
-fn Hub @work_allowed(at int, operation str) -> bool => work_mode_allows(@work_mode, @sessions[at].rt.route, operation)
+fn Hub @work_allowed(at int, operation str) -> bool => work_mode_allows(@work_mode, @threads[at].rt.route, operation)
 
 export fn workspace_dispatch_allows(machine AlulaMachine, route str, required bool, ready bool, failed bool) -> bool {
     mut environment = StepEnvironment.new()
@@ -52,7 +52,7 @@ export fn workspace_dispatch_allows(machine AlulaMachine, route str, required bo
 
 fn Hub mut @work_require(at int, operation str) Time -> bool {
     if @work_allowed(at, operation) { return true }
-    @tell_error(0, @sessions[at].id, @sessions[at].engine.step_number(), "", "Подготовка задачи: исполнение, ветки и рабочие копии запрещены")
+    @tell_error(0, @threads[at].id, @threads[at].engine.step_number(), "", "Подготовка задачи: исполнение, ветки и рабочие копии запрещены")
     false
 }
 

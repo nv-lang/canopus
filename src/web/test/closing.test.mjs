@@ -154,10 +154,10 @@ test('новая сессия: проект выбирается списком 
 });
 
 test('удаление сессии с не влитой работой: владелец выбирает, ветку оставить или удалить; без работы — как было', () => {
-  const row = read('session-row.js');
-  assert.match(row, /handlers\.onDeleteSession\(session\.id, all \? 'drop' : 'keep'\)/);
+  const row = read('thread-row.js');
+  assert.match(row, /handlers\.onDeleteThread\(session\.id, all \? 'drop' : 'keep'\)/);
   assert.match(row, /const work = task && task\.worktree \? task\.unmergedCommits : 0;/);
-  assert.match(app, /onDeleteSession\(trace, branch = ''\) \{ send\('session_delete', trace, nextStep\(model, trace\), branch \? \{ branch \} : \{\}\); \}/);
+  assert.match(app, /onDeleteThread\(trace, branch = ''\) \{ send\('session_delete', trace, nextStep\(model, trace\), branch \? \{ branch \} : \{\}\); \}/);
 });
 
 test('задача 192.6: в строке нового чата нет меню проекта, подпись «где работа» вне строки чипов, чипы не сжимаются', () => {
@@ -174,7 +174,7 @@ test('задача 192.6: шапка чата — только название,
   assert.match(view, /const title = h\(doc, 'h2', \{ class: 'title' \}, crumb, crumbSep, taskNo, titleText, titleInput\)/);
   assert.ok(!/agentText|modelText|stateBadge|placeText|subRow|session-model-slot/.test(view), 'агента, модели, статуса, проекта и папки в шапке нет');
   assert.ok(!/\.sub\b|\.place\b|session-model-slot/.test(css), 'стилей второй строки нет');
-  assert.match(read('session-row.js'), /function headButton\(session\)[\s\S]*icon\(doc, 'i-chevron-down'\)/);
+  assert.match(read('thread-row.js'), /function headButton\(session\)[\s\S]*icon\(doc, 'i-chevron-down'\)/);
   assert.match(view, /sideKit\.menuFor\(headCtx\.session/);
   assert.match(view, /sideKit\.headButton\(headCtx\.session\)/);
   assert.match(css, /\.head-menu \.menu\.session-menu \{[^}]*max-width: calc\(100vw - 20px\)/);
@@ -191,7 +191,7 @@ test('задача 192.6/260: папка не git — без Worktree; тайм�
   const watcher = app.slice(app.indexOf('function watchCreated('), app.indexOf('function draw('));
   assert.match(watcher, /ui\.selected = trace/);
   assert.doesNotMatch(watcher, /newId\(/, 'поздний ответ не должен создать вторую сессию');
-  assert.match(app, /delivery\.add\(event, savedSession\(trace\)\)/);
+  assert.match(app, /delivery\.add\(event, savedThread\(trace\)\)/);
   assert.match(view, /putText\(trace, text\) \{\s*drafts\.set\(trace, text\);/);
   assert.match(read('strings.js'), /Папка проекта не git-репозиторий: Worktree недоступен/);
 });

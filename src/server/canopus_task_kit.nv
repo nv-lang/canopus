@@ -136,18 +136,18 @@ export fn Hub mut @kit_usage(trace str, used int, size int) Proc Detach Time -> 
     ro at = @find(trace)
     if at < 0 { return }
     // the line of the journal as the agent's report is projected for the page
-    mut s = @sessions[at]
+    mut s = @threads[at]
     s.lines.push("{\"kind\":\"usage_update\",\"trace\":\"${trace}\",\"input\":{\"used\":${used},\"size\":${size}}}")
-    @sessions[at] = s
+    @threads[at] = s
 }
 
 /// A hook of the scenarios: the agent reports its own compaction (`compaction_update`, task 305), as opencode v2 does.
 export fn Hub mut @kit_compaction(trace str, status str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     s.lines.push("{\"kind\":\"compaction_update\",\"trace\":\"${trace}\",\"input\":{\"status\":\"${status}\"}}")
-    @sessions[at] = s
+    @threads[at] = s
 }
 
 /// The compaction of the context of the agent (task 192.5): a fall of `used` by more than 40 % is told in the feed and put in the panel; a smaller fall is not.

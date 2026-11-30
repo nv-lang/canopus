@@ -90,7 +90,7 @@ test "mcp server: a call waits for the hub and gets its answer" {
             match server.inbox.recv() {
                 Some(msg) => {
                     assert(msg.kind == "ask")
-                    assert(msg.session == "s1")
+                    assert(msg.thread == "s1")
                     assert(msg.text.contains("Какой формат?"))
                     assert(msg.reply.send("ok:Вопрос: Какой формат?\nОтвет: YAML"))
                 }

@@ -130,11 +130,11 @@ function saveUnviewedMail() {
   try { globalThis.localStorage.setItem(UNVIEWED_MAIL_KEY, JSON.stringify(ui.unviewedMail)); } catch { /* view state still works in memory */ }
 }
 // ссылка на сессию (#s=<id>): после загрузки журнала страница её открывает
-const LAST_SESSION_KEY = 'canopus.last-session';
-function readLastSession() {
-  try { return globalThis.localStorage.getItem(LAST_SESSION_KEY); } catch { return null; }
+const LAST_THREAD_KEY = 'canopus.last-session';
+function readLastThread() {
+  try { return globalThis.localStorage.getItem(LAST_THREAD_KEY); } catch { return null; }
 }
-let savedSessionId = readLastSession();
+let savedThreadId = readLastThread();
 
 const linked = /^#s=(.+)$/.exec(globalThis.location ? globalThis.location.hash : '');
 const ui = {
@@ -149,7 +149,7 @@ const ui = {
 // an explicit session link always takes precedence. This never resends anything.
 if (!ui.awaiting) {
   const recovery = delivery.sessions().at(-1);
-  ui.awaiting = savedSessionId || recovery?.id || null;
+  ui.awaiting = savedThreadId || recovery?.id || null;
 }
 applyTheme(ui.theme);
 
@@ -193,14 +193,14 @@ function watchCreated(trace) {
   }, CREATE_WAIT_MS);
 }
 
-let sessionTransportReady = false;
+let threadTransportReady = false;
 const requestedHistory = new Set();
 const warmedHistory = new Set();
 const requestedPreview = new Set();
 const attemptedPreview = new Set();
 const previewVersion = new Map();
 
-function applySessionIndex(entries, refreshHistory = true) {
+function applyThreadIndex(entries, refreshHistory = true) {
   for (const event of entries) {
     if (event?.kind !== 'session_created' || typeof event.trace !== 'string') continue;
     const previous = model.sessions[event.trace];
@@ -276,7 +276,7 @@ function requestHistoryPreview(trace) {
 function requestHistory(trace) {
   if (!ui.historyPending.has(trace)) return;
   requestHistoryPreview(trace);
-  if (!sessionTransportReady || requestedHistory.has(trace)) return;
+  if (!threadTransportReady || requestedHistory.has(trace)) return;
   if (requestedPreview.has(trace)) {
     // Start authoritative recovery while HTTP still loads the transcript preview.
     if (!warmedHistory.has(trace) && transport.send(makeEvent('session_warm', trace, 0, {}, ctx))) warmedHistory.add(trace);
@@ -306,9 +306,9 @@ function draw() {
     const key = waitKey(opened);
     if (key !== '' && ui.acked[opened.id] !== key) ui.acked = { ...ui.acked, [opened.id]: key };
   }
-  if (opened && !opened.draft && savedSessionId !== opened.id) {
-    savedSessionId = opened.id;
-    try { globalThis.localStorage.setItem(LAST_SESSION_KEY, opened.id); } catch { /* storage unavailable */ }
+  if (opened && !opened.draft && savedThreadId !== opened.id) {
+    savedThreadId = opened.id;
+    try { globalThis.localStorage.setItem(LAST_THREAD_KEY, opened.id); } catch { /* storage unavailable */ }
   }
   const all = Object.values(model.sessions);
   for (const x of all) { const m = x.routeState && x.routeState.canopus ? x.routeState.canopus.silentMinutes : -1; if (m >= 0) { ui.silentMin = m; break; } }
@@ -344,7 +344,7 @@ function send(kind, trace, step, input) {
   return ok;
 }
 
-function savedSession(trace) {
+function savedThread(trace) {
   const s = model.sessions[trace];
   return s ? { id: trace, agent: s.agent, projectId: s.projectId, project: s.project, folder: s.folder, branch: s.branch,
     daemonId: s.daemonId, parent: s.parent || '',
@@ -356,7 +356,7 @@ function sendMessage(trace, text, images = [], reserved = null, urgent = false, 
   if (urgent) input.urgent = true;
   if (asText) input.as_text = true;
   const event = makeEvent('user_message', trace, nextStep(model, trace), input, ctx);
-  if (!delivery.add(event, savedSession(trace))) {
+  if (!delivery.add(event, savedThread(trace))) {
     flash(t('delivery.storage'));
     return false;
   }
@@ -424,7 +424,7 @@ async function prepareHandoff(trace, choice, text, images, asText = false) {
   const event = makeEvent('user_message', trace, nextStep(model, trace), {
     ...messageInput(newId(), text, up.images), handoff: choice.source, ...(asText ? { as_text: true } : {}),
   }, ctx);
-  if (!delivery.add(event, savedSession(trace))) {
+  if (!delivery.add(event, savedThread(trace))) {
     flash(t('delivery.storage'));
     return false;
   }
@@ -472,7 +472,7 @@ function sendAfterRestore(trace, text, images, asText) {
   const input = messageInput(newId(), text, []);
   if (asText) input.as_text = true;
   const event = makeEvent('user_message', trace, 0, input, ctx);
-  if (!delivery.add(event, savedSession(trace), 'waiting_restore')) {
+  if (!delivery.add(event, savedThread(trace), 'waiting_restore')) {
     flash(t('delivery.storage'));
     return false;
   }
@@ -484,7 +484,7 @@ function sendAfterRestore(trace, text, images, asText) {
 function drainRestoreQueue() {
   const sent = new Set();
   for (const [trace, queued] of ui.restoreQueued) {
-    if (ui.historyPending.has(trace) || waitingRoute.has(trace) || !sessionTransportReady) continue;
+    if (ui.historyPending.has(trace) || waitingRoute.has(trace) || !threadTransportReady) continue;
     const session = model.sessions[trace];
     if (session && (isBusy(session.state) || session.pendingQuestion || session.workspaceState)) continue;
     ui.restoreQueued.delete(trace);
@@ -516,7 +516,7 @@ function applyDeferredSource(trace) {
 }
 
 function sendModelProbe(trace, probe) {
-  if (!sessionTransportReady || probe.request || !model.sessions[trace]) return;
+  if (!threadTransportReady || probe.request || !model.sessions[trace]) return;
   const request = newId();
   const { family, model: selectedModel } = probe.source;
   if (!transport.send(makeEvent('model_probe', trace, 0, { family, model: selectedModel, request }, ctx))) return;
@@ -584,7 +584,7 @@ function needsContextHandoff(session, source) {
 
 const handlers = {
   onRetryProjects() { loadProjects(); },
-  onRetrySessions() { transport?.retry(); },
+  onRetryThreads() { transport?.retry(); },
   deliveryItems(trace) {
     return delivery.items(trace).map(item => ({ ...item, canRetry: delivery.canRetry(item.id) && Boolean(canRetryMessage(trace)) }));
   },
@@ -647,10 +647,10 @@ const handlers = {
   },
   onSound() { notifier.setSound(!notifier.soundOn()); render(); },
   onUnread(trace, on) { ui.unread = { ...ui.unread, [trace]: on }; saveUnread(ui.unread); render(); },
-  onMoveSession(trace, projectId) { send('session_move', trace, nextStep(model, trace), { project_id: projectId }); },
+  onMoveThread(trace, projectId) { send('session_move', trace, nextStep(model, trace), { project_id: projectId }); },
   onWorktreeLifecycle(trace, action) { send('session_worktree_lifecycle', trace, nextStep(model, trace), { action }); },
-  onDeleteSession(trace, branch = '') { send('session_delete', trace, nextStep(model, trace), branch ? { branch } : {}); },
-  onReorderSessions(ids) { if (ids.length > 0) send('session_reorder', ids[0], nextStep(model, ids[0]), { ids }); },
+  onDeleteThread(trace, branch = '') { send('session_delete', trace, nextStep(model, trace), branch ? { branch } : {}); },
+  onReorderThreads(ids) { if (ids.length > 0) send('session_reorder', ids[0], nextStep(model, ids[0]), { ids }); },
   // порядок проектов: страница показывает его сразу, сервер запоминает для всех страниц
   async onReorderProjects(ids) {
     const byId = new Map((ui.projects || []).map((p) => [p.id, p]));
@@ -806,7 +806,7 @@ const handlers = {
       }
       // Protect the first message before even creating its session (creation may fail too).
       const event = makeEvent('user_message', trace, 0, { text, turn: newId(), images, ...(asText ? { as_text: true } : {}) }, ctx);
-      if (!delivery.add(event, savedSession(trace))) { flash(t('delivery.storage')); return false; }
+      if (!delivery.add(event, savedThread(trace))) { flash(t('delivery.storage')); return false; }
       reserved = { id: event.id, clientTurn: event.input.turn };
       // первое сообщение черновика: сначала создаётся сессия (проект, папка, агент), потом уходит сообщение
       const daemonId = environmentDaemon(project, ui.daemonMachines, draft.daemonId);
@@ -932,7 +932,7 @@ const handlers = {
   },
   onDraftPreset(trace, name) { model = patchDraft(model, trace, { preset: name }); render(); },
   onDraftSource(trace, source) { model = patchDraft(model, trace, { source, ...(source.family ? { agent: source.family } : {}) }); render(); },
-  onSessionPreset(trace, name) { send('session_preset', trace, nextStep(model, trace), { preset: name }); },
+  onThreadPreset(trace, name) { send('session_preset', trace, nextStep(model, trace), { preset: name }); },
   onDraftWorktree(trace, on) { saveWorktreePref(on === true); model = patchDraft(model, trace, { worktree: on === true }); render(); },
   onWorkspace(trace, folder, choice) {
     const s = model.sessions[trace];
@@ -1096,8 +1096,8 @@ async function start() {
           url.searchParams.set('history', 'lazy');
           socketUrl = url.href;
           if (Array.isArray(index.entries)) {
-            applySessionIndex(index.entries);
-            loading.sessionsReady();
+            applyThreadIndex(index.entries);
+            loading.threadsReady();
           }
         }
       }
@@ -1249,11 +1249,11 @@ async function start() {
       }
       render();
     },
-    onSessionsIndex(entries) {
-      applySessionIndex(entries, !sessionTransportReady);
-      if (sessionTransportReady) render();
+    onThreadsIndex(entries) {
+      applyThreadIndex(entries, !threadTransportReady);
+      if (threadTransportReady) render();
     },
-    onSessionHistory(trace, entries, unchanged, from) {
+    onThreadHistory(trace, entries, unchanged, from) {
       if (!requestedHistory.delete(trace)) return;
       const usingPreview = ui.historyPreview.has(trace);
       if (usingPreview && from > 0 && from === previewVersion.get(trace)?.count) {
@@ -1277,17 +1277,17 @@ async function start() {
     },
     onSnapshot(phase, ids) {
       if (phase === 'loading') {
-        sessionTransportReady = false;
+        threadTransportReady = false;
         requestedHistory.clear();
         warmedHistory.clear();
         if (loading.state.sessions.data !== null) loadProjects();
-        else loading.sessionsStart();
+        else loading.threadsStart();
       }
       else if (phase === 'error') {
-        sessionTransportReady = false;
+        threadTransportReady = false;
         requestedHistory.clear();
         warmedHistory.clear();
-        if (loading.state.sessions.data === null) loading.sessionsError();
+        if (loading.state.sessions.data === null) loading.threadsError();
       }
       else {
         // Удалённые за время разрыва сессии исчезают только после полного снимка.
@@ -1304,8 +1304,8 @@ async function start() {
         for (const trace of ui.modelProbes.keys()) {
           if (!model.sessions[trace]) ui.modelProbes.delete(trace);
         }
-        sessionTransportReady = true;
-        loading.sessionsReady();
+        threadTransportReady = true;
+        loading.threadsReady();
         drain();
       }
     },

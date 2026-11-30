@@ -42,7 +42,7 @@ fn mig_text(root str, rest str) -> str {
 }
 
 // A session of the older form: all the flat files and the folder of images.
-fn mig_old_session(root str, id str) -> () {
+fn mig_old_thread(root str, id str) -> () {
     mig_put(root, "${id}.snapshot", "snap-${id}")
     mig_put(root, "${id}.journal", "journal-${id}")
     mig_put(root, "${id}.inbox", "inbox-${id}")
@@ -56,10 +56,10 @@ fn mig_old_session(root str, id str) -> () {
 
 test "migrate: the flat files of a session go into its folder, by rename, with their text" {
     ro root = mig_root("one")
-    mig_old_session(root, "041ef79a-4010-4b90-9fa3-8f08085cd9d4")
+    mig_old_thread(root, "041ef79a-4010-4b90-9fa3-8f08085cd9d4")
     ro id = "041ef79a-4010-4b90-9fa3-8f08085cd9d4"
-    ro done = migrate_flat_sessions(root)
-    assert(done.sessions == 1)
+    ro done = migrate_flat_threads(root)
+    assert(done.threads == 1)
     assert(done.moved == 6)
     assert(done.kept.len() == 0)
     assert(mig_text(root, "${id}/snapshot") == "snap-${id}")
@@ -78,12 +78,12 @@ test "migrate: the flat files of a session go into its folder, by rename, with t
 
 test "migrate: several sessions, a session found by its snapshot in the folder afterwards" {
     ro root = mig_root("three")
-    mig_old_session(root, "a-1")
-    mig_old_session(root, "b-2")
+    mig_old_thread(root, "a-1")
+    mig_old_thread(root, "b-2")
     mig_put(root, "c-3.inbox", "only an inbox")
-    ro done = migrate_flat_sessions(root)
-    assert(done.sessions == 3)
-    ro found = list_sessions(root)
+    ro done = migrate_flat_threads(root)
+    assert(done.threads == 3)
+    ro found = list_threads(root)
     assert(found.len() == 2)
     assert(found[0] == "a-1")
     assert(found[1] == "b-2")
@@ -92,11 +92,11 @@ test "migrate: several sessions, a session found by its snapshot in the folder a
 
 test "migrate: a second run changes nothing" {
     ro root = mig_root("again")
-    mig_old_session(root, "s1")
-    ro first = migrate_flat_sessions(root)
-    assert(first.sessions == 1)
-    ro second = migrate_flat_sessions(root)
-    assert(second.sessions == 0)
+    mig_old_thread(root, "s1")
+    ro first = migrate_flat_threads(root)
+    assert(first.threads == 1)
+    ro second = migrate_flat_threads(root)
+    assert(second.threads == 0)
     assert(second.moved == 0)
     assert(second.kept.len() == 0)
     assert(mig_text(root, "s1/snapshot") == "snap-s1")
@@ -105,21 +105,21 @@ test "migrate: a second run changes nothing" {
 
 test "migrate: a file that has a namesake in the folder is not overwritten, it stays and is told" {
     ro root = mig_root("clash")
-    mig_old_session(root, "s1")
+    mig_old_thread(root, "s1")
     with Fs = real_fs() {
         ro made = create_dir_all(mig_at(root, "s1"))
     }
     mig_put(root, "s1/journal", "the newer journal")
-    ro done = migrate_flat_sessions(root)
+    ro done = migrate_flat_threads(root)
     assert(mig_text(root, "s1/journal") == "the newer journal")
     assert(mig_text(root, "s1.journal") == "journal-s1")
     assert(done.kept.len() == 1)
     assert(done.kept[0].contains("s1.journal"))
-    assert(done.sessions == 1)
+    assert(done.threads == 1)
     assert(mig_text(root, "s1/snapshot") == "snap-s1")
     // the clash is told again at the next start, and still nothing is overwritten
-    ro again = migrate_flat_sessions(root)
-    assert(again.sessions == 0)
+    ro again = migrate_flat_threads(root)
+    assert(again.threads == 0)
     assert(again.kept.len() == 1)
     assert(mig_text(root, "s1/journal") == "the newer journal")
     assert(mig_text(root, "s1.journal") == "journal-s1")
@@ -133,8 +133,8 @@ test "migrate: other files and names of the data folder are not touched" {
     mig_put(root, "s1.snapshot.tmp", "half")
     mig_put(root, "s1.images", "a file, not a folder")
     mig_put(root, "readme.journal.bak", "x")
-    ro done = migrate_flat_sessions(root)
-    assert(done.sessions == 0)
+    ro done = migrate_flat_threads(root)
+    assert(done.threads == 0)
     assert(mig_present(mig_at(root, "stream-active")))
     assert(mig_present(mig_at(root, "notes.txt")))
     assert(mig_present(mig_at(root, ".hidden.snapshot")))
@@ -149,21 +149,21 @@ test "migrate: a data folder that does not exist has nothing to move" {
     with Fs = real_fs() {
         ro removed = remove_dir_all(Path.from_bytes(root.bytes()))
     }
-    ro done = migrate_flat_sessions(root)
-    assert(done.sessions == 0)
+    ro done = migrate_flat_threads(root)
+    assert(done.threads == 0)
     assert(done.moved == 0)
 }
 
 test "migrate: the session of the folder form next to the flat one is left alone" {
     ro root = mig_root("mixed")
-    mig_old_session(root, "old-1")
+    mig_old_thread(root, "old-1")
     with Fs = real_fs() {
         ro made = create_dir_all(mig_at(root, "new-2"))
     }
     mig_put(root, "new-2/snapshot", "snap-new")
-    ro done = migrate_flat_sessions(root)
-    assert(done.sessions == 1)
+    ro done = migrate_flat_threads(root)
+    assert(done.threads == 1)
     assert(mig_text(root, "new-2/snapshot") == "snap-new")
-    ro found = list_sessions(root)
+    ro found = list_threads(root)
     assert(found.len() == 2)
 }

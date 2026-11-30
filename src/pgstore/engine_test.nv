@@ -7,33 +7,33 @@ module canopus.pgstore
 
 import canopus.pgdb.{new_test_db, drop_test_db, test_count}
 import alula.engine.{Engine, MemoryWorld, Incoming, FailCode, JournalEntry, Journal, Store, Link, Time, Snapshot, start_engine, resume_engine, memory_journal, memory_store, memory_link, memory_time, decode_snapshot, encode_snapshot, JournalEvent}
-import canopus.chat.{ChatSession, ChatState, chat_session, encode_chat_state, user_says, user_cancels, agent_chunk, agent_done, agent_refused}
+import canopus.chat.{ChatThread, ChatState, chat_thread, encode_chat_state, user_says, user_cancels, agent_chunk, agent_done, agent_refused}
 
 // ----- helpers: one `with` over the four handlers; use_pg picks the database or the memory -----
 
-fn begin(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Engine[ChatSession, ChatState] {
+fn begin(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Engine[ChatThread, ChatState] {
     if use_pg {
         with Journal = pg_journal(pg), Store = pg_store(pg), Link = memory_link(mem), Time = memory_time(mem) {
-            start_engine(chat_session(), "chat-1")
+            start_engine(chat_thread(), "chat-1")
         }
     } else {
         with Journal = memory_journal(mem), Store = memory_store(mem), Link = memory_link(mem), Time = memory_time(mem) {
-            start_engine(chat_session(), "chat-1")
+            start_engine(chat_thread(), "chat-1")
         }
     }
 }
 
-fn resumed(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Engine[ChatSession, ChatState] {
+fn resumed(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Engine[ChatThread, ChatState] {
     if use_pg {
         with Journal = pg_journal(pg), Store = pg_store(pg), Link = memory_link(mem), Time = memory_time(mem) {
-            match resume_engine(chat_session(), "chat-1") {
+            match resume_engine(chat_thread(), "chat-1") {
                 Some(e) => e
                 None => panic("no snapshot to resume from")
             }
         }
     } else {
         with Journal = memory_journal(mem), Store = memory_store(mem), Link = memory_link(mem), Time = memory_time(mem) {
-            match resume_engine(chat_session(), "chat-1") {
+            match resume_engine(chat_thread(), "chat-1") {
                 Some(e) => e
                 None => panic("no snapshot to resume from")
             }
@@ -41,7 +41,7 @@ fn resumed(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Engine[ChatSessi
     }
 }
 
-fn feed(use_pg bool, mut e Engine[ChatSession, ChatState], mut mem MemoryWorld, mut pg PgWorld, event Incoming) -> () {
+fn feed(use_pg bool, mut e Engine[ChatThread, ChatState], mut mem MemoryWorld, mut pg PgWorld, event Incoming) -> () {
     if use_pg {
         with Journal = pg_journal(pg), Store = pg_store(pg), Link = memory_link(mem), Time = memory_time(mem) {
             e.feed(event)
@@ -53,7 +53,7 @@ fn feed(use_pg bool, mut e Engine[ChatSession, ChatState], mut mem MemoryWorld, 
     }
 }
 
-fn accept_only(use_pg bool, mut e Engine[ChatSession, ChatState], mut mem MemoryWorld, mut pg PgWorld, event Incoming) -> () {
+fn accept_only(use_pg bool, mut e Engine[ChatThread, ChatState], mut mem MemoryWorld, mut pg PgWorld, event Incoming) -> () {
     if use_pg {
         with Journal = pg_journal(pg), Store = pg_store(pg), Link = memory_link(mem), Time = memory_time(mem) {
             e.on_arrival(event)
@@ -65,7 +65,7 @@ fn accept_only(use_pg bool, mut e Engine[ChatSession, ChatState], mut mem Memory
     }
 }
 
-fn dispatch(use_pg bool, mut e Engine[ChatSession, ChatState], mut mem MemoryWorld, mut pg PgWorld) -> () {
+fn dispatch(use_pg bool, mut e Engine[ChatThread, ChatState], mut mem MemoryWorld, mut pg PgWorld) -> () {
     if use_pg {
         with Journal = pg_journal(pg), Store = pg_store(pg), Link = memory_link(mem), Time = memory_time(mem) {
             e.dispatch()
@@ -77,7 +77,7 @@ fn dispatch(use_pg bool, mut e Engine[ChatSession, ChatState], mut mem MemoryWor
     }
 }
 
-fn pump(use_pg bool, mut e Engine[ChatSession, ChatState], mut mem MemoryWorld, mut pg PgWorld) -> int {
+fn pump(use_pg bool, mut e Engine[ChatThread, ChatState], mut mem MemoryWorld, mut pg PgWorld) -> int {
     if use_pg {
         with Journal = pg_journal(pg), Store = pg_store(pg), Link = memory_link(mem), Time = memory_time(mem) {
             e.pump()
@@ -105,7 +105,7 @@ fn snapshot_of(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Option[Snaps
     }
 }
 
-fn state_name(e Engine[ChatSession, ChatState]) -> str => chat_session().state_name(e.state())
+fn state_name(e Engine[ChatThread, ChatState]) -> str => chat_thread().state_name(e.state())
 
 fn of_code(entries []JournalEntry, code str) -> []JournalEntry {
     mut out = []JournalEntry.new()
@@ -141,15 +141,15 @@ fn same_entries(a []JournalEntry, b []JournalEntry) -> bool {
 // The snapshot as the engine sees it: decoded and encoded again, so the spelling of the JSON text does not matter.
 fn snapshot_data(s Option[Snapshot]) -> str {
     match s {
-        Some(snapshot) => match decode_snapshot(chat_session(), snapshot) {
-            Some(state) => encode_snapshot(chat_session(), state).data
+        Some(snapshot) => match decode_snapshot(chat_thread(), snapshot) {
+            Some(state) => encode_snapshot(chat_thread(), state).data
             None => "<damaged>"
         }
         None => "<none>"
     }
 }
 
-fn answer_text(e Engine[ChatSession, ChatState]) -> str {
+fn answer_text(e Engine[ChatThread, ChatState]) -> str {
     match e.outcome() {
         Some(response) => match response {
             Answer(reply) => reply.result
@@ -160,7 +160,7 @@ fn answer_text(e Engine[ChatSession, ChatState]) -> str {
 }
 
 // The two runs agree on everything the world can see.
-fn assert_same(a Engine[ChatSession, ChatState], b Engine[ChatSession, ChatState], c []JournalEntry, d []JournalEntry, e Option[Snapshot], f Option[Snapshot]) -> () {
+fn assert_same(a Engine[ChatThread, ChatState], b Engine[ChatThread, ChatState], c []JournalEntry, d []JournalEntry, e Option[Snapshot], f Option[Snapshot]) -> () {
     assert(a.step_number() == b.step_number())
     assert(encode_chat_state(a.state()) == encode_chat_state(b.state()))
     assert(a.is_finished() == b.is_finished())
@@ -173,7 +173,7 @@ fn assert_same(a Engine[ChatSession, ChatState], b Engine[ChatSession, ChatState
 
 // ----- the stories (the same code runs in memory and on PostgreSQL) -----
 
-fn story_conversation(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Engine[ChatSession, ChatState] {
+fn story_conversation(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Engine[ChatThread, ChatState] {
     mut e = begin(use_pg, mem, pg)
     feed(use_pg, e, mem, pg, user_says("Привет, как дела? Ёжик, щётка, \"кавычки\" и 😀"))
     mem.advance(40)
@@ -186,7 +186,7 @@ fn story_conversation(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Engin
     e
 }
 
-fn story_cancel(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Engine[ChatSession, ChatState] {
+fn story_cancel(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Engine[ChatThread, ChatState] {
     mut e = begin(use_pg, mem, pg)
     feed(use_pg, e, mem, pg, user_says("hi"))
     mem.advance(5)
@@ -195,7 +195,7 @@ fn story_cancel(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Engine[Chat
     e
 }
 
-fn story_timeout(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Engine[ChatSession, ChatState] {
+fn story_timeout(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Engine[ChatThread, ChatState] {
     mut e = begin(use_pg, mem, pg)
     feed(use_pg, e, mem, pg, user_says("hi"))
     mem.advance(29000)
@@ -208,7 +208,7 @@ fn story_timeout(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Engine[Cha
     e
 }
 
-fn story_refusal(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Engine[ChatSession, ChatState] {
+fn story_refusal(use_pg bool, mut mem MemoryWorld, mut pg PgWorld) -> Engine[ChatThread, ChatState] {
     mut e = begin(use_pg, mem, pg)
     feed(use_pg, e, mem, pg, user_says("hi"))
     feed(use_pg, e, mem, pg, agent_refused("agent-1", FailCode.ModelRefused))

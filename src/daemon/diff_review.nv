@@ -2,7 +2,7 @@
 // the file itself is edited by byte range so neighbouring changes and the index stay intact.
 module canopus.daemon
 
-import canopus.storage.{valid_session_name}
+import canopus.storage.{valid_thread_name}
 import std.crypto.sha256.{Sha256}
 import std.encoding.hex.{Hex}
 import std.encoding.json.{Json, JsonObject, JsonValue}
@@ -214,8 +214,8 @@ fn review_receipt(path Path) Fs -> JsonObject {
 }
 
 // A pending receipt survives a stop between the file change and promotion to last undo.
-fn review_last(cwd str, store Path, session str) Fs -> JsonObject {
-    ro pending = review_receipt(store.join("${session}.pending"))
+fn review_last(cwd str, store Path, thread str) Fs -> JsonObject {
+    ro pending = review_receipt(store.join("${thread}.pending"))
     match review_target(cwd, text(pending, "path")) {
         Ok(target) => match review_read(target) {
             Ok(state) => if review_version(state) == text(pending, "after") { return pending }
@@ -223,10 +223,10 @@ fn review_last(cwd str, store Path, session str) Fs -> JsonObject {
         }
         Err(e) => ()
     }
-    review_receipt(store.join("${session}.json"))
+    review_receipt(store.join("${thread}.json"))
 }
 
-export fn workspace_review_diff(raw str, file str, base str, session str) Fs Proc Time -> Result[JsonObject, str] {
+export fn workspace_review_diff(raw str, file str, base str, thread str) Fs Proc Time -> Result[JsonObject, str] {
     ro cwd = workspace_root(raw)?
     if file != "" && !review_path(file) { return Err("Путь файла должен быть относительным к рабочей папке.") }
     ro from = review_base(cwd, base)?
@@ -265,9 +265,9 @@ export fn workspace_review_diff(raw str, file str, base str, session str) Fs Pro
     put(reply, "patch", JsonValue.str(patch))
     put(reply, "truncated", JsonValue.bool(truncated))
     put(reply, "hunks", JsonValue.array(hunks))
-    if valid_session_name(session) {
+    if valid_thread_name(thread) {
         match review_store(cwd) {
-            Ok(store) => put(reply, "undo", JsonValue.str(text(review_last(cwd, store, session), "token")))
+            Ok(store) => put(reply, "undo", JsonValue.str(text(review_last(cwd, store, thread), "token")))
             Err(e) => ()
         }
     }
@@ -308,10 +308,10 @@ fn review_replace(cwd str, file str, path Path, before ReviewFile, after ReviewF
     outcome
 }
 
-fn review_action(cwd str, base str, session str, store Path, request JsonObject) Fs Proc Random Time -> Result[JsonObject, str] {
-    ro last = store.join("${session}.json")
-    ro pending = store.join("${session}.pending")
-    ro receipt = review_last(cwd, store, session)
+fn review_action(cwd str, base str, thread str, store Path, request JsonObject) Fs Proc Random Time -> Result[JsonObject, str] {
+    ro last = store.join("${thread}.json")
+    ro pending = store.join("${thread}.pending")
+    ro receipt = review_last(cwd, store, thread)
     ro token = text(request, "token")
     if text(request, "action") == "undo" {
         if token == "" || text(receipt, "token") != token { return Err("Последнее отклонение уже изменилось.") }
@@ -379,14 +379,14 @@ fn review_action(cwd str, base str, session str, store Path, request JsonObject)
     Err(REVIEW_STALE)
 }
 
-export fn workspace_review_action(raw str, base str, session str, request JsonObject) Fs Proc Random Time -> Result[JsonObject, str] {
-    if !valid_session_name(session) { return Err("Некорректная сессия ревью.") }
+export fn workspace_review_action(raw str, base str, thread str, request JsonObject) Fs Proc Random Time -> Result[JsonObject, str] {
+    if !valid_thread_name(thread) { return Err("Некорректная сессия ревью.") }
     ro cwd = workspace_root(raw)?
     ro store = review_store(cwd)?
     if create_dir_all(store).is_err() { return Err("Не удалось открыть журнал ревью.") }
     ro lock = store.join("write.lock")
     if create_dir(lock).is_err() { return Err("В этой рабочей папке уже выполняется действие ревью.") }
-    ro result = review_action(cwd, base, session, store, request)
+    ro result = review_action(cwd, base, thread, store, request)
     ro released = remove_dir(lock)
     result
 }

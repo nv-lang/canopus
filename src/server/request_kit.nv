@@ -13,16 +13,16 @@ fn kit_request_int(o JsonObject, key str) -> int {
     }
 }
 
-export fn kit_request_turn_matches(line str, session str, turn int) -> bool {
-    if session.byte_len() == 0 || turn <= 0 { return false }
+export fn kit_request_turn_matches(line str, thread str, turn int) -> bool {
+    if thread.byte_len() == 0 || turn <= 0 { return false }
     ro event = match kit_object(line) { Some(value) => value, None => return false }
-    if jtext(event, "trace") != session { return false }
+    if jtext(event, "trace") != thread { return false }
     ro input = match jchild(event, "input") { Some(value) => value, None => return false }
     kit_request_int(input, "turn") == turn
 }
 
-export fn kit_request_range_closed(line str, session str, turn int) -> bool {
-    if !kit_request_turn_matches(line, session, turn) { return false }
+export fn kit_request_range_closed(line str, thread str, turn int) -> bool {
+    if !kit_request_turn_matches(line, thread, turn) { return false }
     ro event = kit_object(line) ?? JsonObject.new()
     ro input = jchild(event, "input") ?? JsonObject.new()
     ro raw = match jchild(input, "raw_ref") { Some(value) => value, None => return false }
@@ -66,7 +66,7 @@ export fn scenario_request_view(settings ServerSettings) Proc Detach Time Net Fs
     c.expect(ended, "the end of the lines of the first turn is told when the second begins")
 
     // never in the journal of the session
-    ro journal = kit_file_text(kit_session_file(settings, "s-rq", "journal"))
+    ro journal = kit_file_text(kit_thread_file(settings, "s-rq", "journal"))
     c.expect(!journal.contains("turn_request") && !journal.contains("approx_tokens"), "the request is not in the journal")
 
     // a page that attaches later is given the kept turns; request_get repeats one

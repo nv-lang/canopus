@@ -1,7 +1,7 @@
 module canopus.server
 
 test "workspace: selected preference and detached identity survive journal replay" {
-    mut rt = route_session_new()
+    mut rt = route_thread_new()
     rt.apply("route_set", "{\"route\":\"planning\",\"worktree\":true,\"source_branch\":\"refs/heads/chosen\"}")
     assert(rt.source_branch == "refs/heads/chosen" && rt.use_tree)
     assert(rt.wip_tree == "" && rt.branch == "" && !rt.task_open)
@@ -13,7 +13,7 @@ test "workspace: selected preference and detached identity survive journal repla
 }
 
 test "workspace: old journals are implicit but new default-source choices are distinguishable" {
-    mut old = route_session_new()
+    mut old = route_thread_new()
     old.apply("route_set", "{\"worktree\":true}")
     assert(!wip_explicit(old))
     old.apply("route_set", "{\"workspace_explicit\":true}")

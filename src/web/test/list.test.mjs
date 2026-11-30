@@ -11,12 +11,12 @@ const ids = (rows) => rows.map((r) => `${r.depth}:${r.session.id}`);
 
 test('filterSessions: подстрока названия без учёта регистра и пробелов по краям; пусто — всё', () => {
   const list = [S('a', 'Разбор падающих тестов'), S('b', 'Уборка временных файлов'), S('c', 'Релиз')];
-  assert.deepEqual(st.filterSessions(list, '').map((s) => s.id), ['a', 'b', 'c']);
-  assert.deepEqual(st.filterSessions(list, '  ').map((s) => s.id), ['a', 'b', 'c']);
-  assert.deepEqual(st.filterSessions(list, 'ТЕСТ').map((s) => s.id), ['a']);
-  assert.deepEqual(st.filterSessions(list, ' уборка ').map((s) => s.id), ['b']);
-  assert.deepEqual(st.filterSessions(list, 'нет такой'), []);
-  assert.deepEqual(st.filterSessions(list, undefined).map((s) => s.id), ['a', 'b', 'c']);
+  assert.deepEqual(st.filterThreads(list, '').map((s) => s.id), ['a', 'b', 'c']);
+  assert.deepEqual(st.filterThreads(list, '  ').map((s) => s.id), ['a', 'b', 'c']);
+  assert.deepEqual(st.filterThreads(list, 'ТЕСТ').map((s) => s.id), ['a']);
+  assert.deepEqual(st.filterThreads(list, ' уборка ').map((s) => s.id), ['b']);
+  assert.deepEqual(st.filterThreads(list, 'нет такой'), []);
+  assert.deepEqual(st.filterThreads(list, undefined).map((s) => s.id), ['a', 'b', 'c']);
 });
 
 test('groupSessions: opening a chat leaves project and pinned rows in place', () => {
@@ -26,8 +26,8 @@ test('groupSessions: opening a chat leaves project and pinned rows in place', ()
   ];
   const opened = [{ ...sessions[0], updatedAt: 100 }, sessions[1]];
   const ids = rows => rows.map(row => row.session.id);
-  assert.deepEqual(ids(st.groupSessions(opened).projects[0].rows), ['new', 'old']);
-  assert.deepEqual(ids(st.groupSessions(opened, { pinned: new Set(['old', 'new']) }).pinned), ['new', 'old']);
+  assert.deepEqual(ids(st.groupThreads(opened).projects[0].rows), ['new', 'old']);
+  assert.deepEqual(ids(st.groupThreads(opened, { pinned: new Set(['old', 'new']) }).pinned), ['new', 'old']);
 });
 
 test('groupSessions: закреплённые отдельно, проекты по свежести, без проекта — своя группа', () => {
@@ -37,7 +37,7 @@ test('groupSessions: закреплённые отдельно, проекты �
     S('c', 'C', { project: 'p1', updatedAt: 20 }),
     S('d', 'D', { updatedAt: 5 }),
   ];
-  const g = st.groupSessions(list, { pinned: new Set(['c']) });
+  const g = st.groupThreads(list, { pinned: new Set(['c']) });
   assert.deepEqual(ids(g.pinned), ['0:c']);
   assert.deepEqual(g.projects.map((p) => p.project), ['p2', 'p1', '']);
   assert.deepEqual(ids(g.projects[1].rows), ['0:a']);
@@ -50,7 +50,7 @@ test('groupSessions: дочерняя сессия идёт под родите�
     S('grand', 'G', { project: 'p', parent: 'kid', updatedAt: 70 }),
     S('orphan', 'O', { project: 'p', parent: 'нет такого', updatedAt: 10 }),
   ];
-  const g = st.groupSessions(list, {});
+  const g = st.groupThreads(list, {});
   assert.deepEqual(ids(g.projects[0].rows), ['0:root', '1:kid', '2:grand', '0:orphan']);
   assert.deepEqual(g.pinned, []);
 });
@@ -60,20 +60,20 @@ test('groupSessions: закреплённый ребёнок уходит в з�
     S('root', 'R', { project: 'p', updatedAt: 50 }),
     S('kid', 'K', { project: 'p', parent: 'root', updatedAt: 60 }),
   ];
-  const g = st.groupSessions(list, { pinned: new Set(['kid']) });
+  const g = st.groupThreads(list, { pinned: new Set(['kid']) });
   assert.deepEqual(ids(g.pinned), ['0:kid']);
   assert.deepEqual(ids(g.projects[0].rows), ['0:root']);
 });
 
 test('groupSessions: цикл родителей не зависает и ничего не теряет', () => {
   const list = [S('a', 'A', { parent: 'b', updatedAt: 1 }), S('b', 'B', { parent: 'a', updatedAt: 2 })];
-  const g = st.groupSessions(list, {});
+  const g = st.groupThreads(list, {});
   assert.deepEqual(g.projects[0].rows.map((r) => r.session.id).sort(), ['a', 'b']);
 });
 
 test('groupSessions: фильтр и группы вместе — пустые группы не создаются', () => {
   const list = [S('a', 'Альфа', { project: 'p1' }), S('b', 'Бета', { project: 'p2' })];
-  const g = st.groupSessions(st.filterSessions(list, 'бет'), {});
+  const g = st.groupThreads(st.filterThreads(list, 'бет'), {});
   assert.deepEqual(g.projects.map((p) => p.project), ['p2']);
 });
 

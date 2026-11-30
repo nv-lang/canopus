@@ -9,15 +9,15 @@ import alula.engine.{Engine, MemoryWorld, Incoming, EventKind, FailCode, PartyRe
 
 // ----- helpers: one `with` over the four handlers of a world -----
 
-fn begin(mut world MemoryWorld) -> Engine[ChatSession, ChatState] {
+fn begin(mut world MemoryWorld) -> Engine[ChatThread, ChatState] {
     with Journal = memory_journal(world), Store = memory_store(world), Link = memory_link(world), Time = memory_time(world) {
-        start_engine(chat_session(), "chat-1")
+        start_engine(chat_thread(), "chat-1")
     }
 }
 
-fn resumed(mut world MemoryWorld) -> Engine[ChatSession, ChatState] {
+fn resumed(mut world MemoryWorld) -> Engine[ChatThread, ChatState] {
     with Journal = memory_journal(world), Store = memory_store(world), Link = memory_link(world), Time = memory_time(world) {
-        match resume_engine(chat_session(), "chat-1") {
+        match resume_engine(chat_thread(), "chat-1") {
             Some(e) => e
             None => panic("no snapshot to resume from")
         }
@@ -26,41 +26,41 @@ fn resumed(mut world MemoryWorld) -> Engine[ChatSession, ChatState] {
 
 fn has_snapshot(mut world MemoryWorld) -> bool {
     with Journal = memory_journal(world), Store = memory_store(world), Link = memory_link(world), Time = memory_time(world) {
-        match resume_engine(chat_session(), "chat-1") {
+        match resume_engine(chat_thread(), "chat-1") {
             Some(e) => true
             None => false
         }
     }
 }
 
-fn feed(mut e Engine[ChatSession, ChatState], mut world MemoryWorld, event Incoming) -> () {
+fn feed(mut e Engine[ChatThread, ChatState], mut world MemoryWorld, event Incoming) -> () {
     with Journal = memory_journal(world), Store = memory_store(world), Link = memory_link(world), Time = memory_time(world) {
         e.feed(event)
     }
 }
 
-fn accept_only(mut e Engine[ChatSession, ChatState], mut world MemoryWorld, event Incoming) -> () {
+fn accept_only(mut e Engine[ChatThread, ChatState], mut world MemoryWorld, event Incoming) -> () {
     with Journal = memory_journal(world), Store = memory_store(world), Link = memory_link(world), Time = memory_time(world) {
         e.on_arrival(event)
     }
 }
 
-fn dispatch(mut e Engine[ChatSession, ChatState], mut world MemoryWorld) -> () {
+fn dispatch(mut e Engine[ChatThread, ChatState], mut world MemoryWorld) -> () {
     with Journal = memory_journal(world), Store = memory_store(world), Link = memory_link(world), Time = memory_time(world) {
         e.dispatch()
     }
 }
 
-fn pump(mut e Engine[ChatSession, ChatState], mut world MemoryWorld) -> int {
+fn pump(mut e Engine[ChatThread, ChatState], mut world MemoryWorld) -> int {
     with Journal = memory_journal(world), Store = memory_store(world), Link = memory_link(world), Time = memory_time(world) {
         e.pump()
     }
 }
 
-fn state_name(e Engine[ChatSession, ChatState]) -> str => chat_session().state_name(e.state())
+fn state_name(e Engine[ChatThread, ChatState]) -> str => chat_thread().state_name(e.state())
 
 // The reply of the final answer, None when the session has no answer.
-fn reply_of(e Engine[ChatSession, ChatState]) -> Option[Reply[str]] {
+fn reply_of(e Engine[ChatThread, ChatState]) -> Option[Reply[str]] {
     match e.outcome() {
         Some(response) => match response {
             Answer(reply) => Some(reply)
@@ -71,7 +71,7 @@ fn reply_of(e Engine[ChatSession, ChatState]) -> Option[Reply[str]] {
 }
 
 // The rejection of the final refusal, None when the session has no refusal.
-fn rejection_of(e Engine[ChatSession, ChatState]) -> Option[Rejection] {
+fn rejection_of(e Engine[ChatThread, ChatState]) -> Option[Rejection] {
     match e.outcome() {
         Some(response) => match response {
             Answer(reply) => None
@@ -82,14 +82,14 @@ fn rejection_of(e Engine[ChatSession, ChatState]) -> Option[Rejection] {
 }
 
 // The text of the answer, "" when there is none; and the refusal reason, "" when there is none.
-fn answer_of(e Engine[ChatSession, ChatState]) -> str {
+fn answer_of(e Engine[ChatThread, ChatState]) -> str {
     match reply_of(e) {
         Some(reply) => reply.result
         None => ""
     }
 }
 
-fn refusal_of(e Engine[ChatSession, ChatState]) -> str {
+fn refusal_of(e Engine[ChatThread, ChatState]) -> str {
     match rejection_of(e) {
         Some(rejection) => rejection.reason.name()
         None => ""
@@ -113,7 +113,7 @@ fn codes_of(entries []JournalEntry, code str) -> int {
 }
 
 // The encoded state of the machine, to compare states.
-fn encoded(e Engine[ChatSession, ChatState]) -> str => encode_chat_state(e.state())
+fn encoded(e Engine[ChatThread, ChatState]) -> str => encode_chat_state(e.state())
 
 // ----- start and the first request -----
 
@@ -469,7 +469,7 @@ test "restart: the attempt counter is kept, ids do not repeat" {
     feed(e1, world, user_says("hi"))
     mut e2 = resumed(world)
     match world.snapshots.get("chat-1") {
-        Some(snapshot) => match decode_snapshot(chat_session(), snapshot) {
+        Some(snapshot) => match decode_snapshot(chat_thread(), snapshot) {
             Some(state) => {
                 assert(state.counters.len() == 1)
                 assert(state.counters[0].party == "agent")

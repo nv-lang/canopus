@@ -62,15 +62,15 @@ fn wip_head_branch(dir str) -> str {
 
 // ----- the start -----
 
-fn wip_explicit(rt RouteSession) -> bool => rt.workspace_explicit || rt.source_branch.byte_len() > 0
+fn wip_explicit(rt RouteThread) -> bool => rt.workspace_explicit || rt.source_branch.byte_len() > 0
 
 // Failed preparation of an explicitly chosen workspace never releases an ACP prompt.
 // Only a new explicit workspace choice clears this journalled stop. Late jobs are ignored by wip_done.
 fn Hub mut @wip_fail(at int, reason str) Proc Detach Time -> () {
-    ro trace = @sessions[at].id
-    mut me = @sessions[at]
+    ro trace = @threads[at].id
+    mut me = @threads[at]
     me.rt.wip_prep = -1
-    @sessions[at] = me
+    @threads[at] = me
     mut o = JsonObject.new()
     jput(o, "workspace_failed", JsonValue.bool(true))
     @rt_journal(at, "route_set", JsonValue.object(o).to_str())
@@ -78,7 +78,7 @@ fn Hub mut @wip_fail(at int, reason str) Proc Detach Time -> () {
     for h in @held { if h.trace != trace { keep.push(h) } }
     @held = keep
     @setup_finish(at, reason: reason)
-    @tell_error(0, trace, @sessions[at].engine.step_number(), "", "${reason}. Сообщение не отправлено агенту и остаётся в исходящих. Снова сохраните выбор рабочей папки и явно повторите сообщение; существующие копии сохранены.")
+    @tell_error(0, trace, @threads[at].engine.step_number(), "", "${reason}. Сообщение не отправлено агенту и остаётся в исходящих. Снова сохраните выбор рабочей папки и явно повторите сообщение; существующие копии сохранены.")
     @route_broadcast(at, true)
 }
 
@@ -86,7 +86,7 @@ fn Hub mut @wip_fail(at int, reason str) Proc Detach Time -> () {
 /// Task 192.8: the tree is made IN THE BACKGROUND (a big repository takes tens of seconds to check out): the session is confirmed to the page at once, the page is told "preparing" (`where.kind`),
 /// the message waits in `held` and goes to the agent when the tree is ready, has failed or `wip_timeout_ms` has passed (then the agent works in the folder of the project).
 fn Hub mut @wip_start(at int) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     // A projectless conversation never probes or mutates the hub's global working directory.
     if s.project_id.byte_len() == 0 { return }
     if !@work_allowed(at, "tree") { return }
@@ -105,14 +105,14 @@ fn Hub mut @wip_start(at int) Proc Detach Time -> () {
         if wip_explicit(s.rt) { @wip_fail(at, "Отдельная рабочая папка не создана: ${made.text}"); return }
         @setup_event(at, "worktree", status: "warning", reason: made.text)
         @tell_error(0, s.id, s.engine.step_number(), "", "дерево для работы не создано (${made.text}): агент работает в папке проекта")
-        mut off = @sessions[at]
+        mut off = @threads[at]
         off.rt.wip_prep = -1
-        @sessions[at] = off
+        @threads[at] = off
         return
     }
-    mut me = @sessions[at]
+    mut me = @threads[at]
     me.rt.wip_prep = now_millis()
-    @sessions[at] = me
+    @threads[at] = me
     if made.plan.reuse {
         // the tree is there already: nothing to wait for
         @wip_done(TreeDone { trace: s.id, generation: me.rt.wip_prep, code: 0, err: []u8.new(), note: "", path: made.plan.path, base: made.plan.base })
@@ -171,17 +171,17 @@ fn Hub mut @wip_poll() Proc Detach Time -> () {
         }
     }
     mut at = 0
-    while at < @sessions.len() {
-        ro s = @sessions[at]
+    while at < @threads.len() {
+        ro s = @threads[at]
         if s.rt.wip_prep > 0 && now_millis() - s.rt.wip_prep > @settings.wip_timeout_ms {
             if wip_explicit(s.rt) {
                 @wip_fail(at, "Отдельная рабочая папка не готова за ${@settings.wip_timeout_ms / 1000} с")
                 at += 1
                 continue
             }
-            mut me = @sessions[at]
+            mut me = @threads[at]
             me.rt.wip_prep = -1
-            @sessions[at] = me
+            @threads[at] = me
             @setup_event(at, "worktree", status: "warning", reason: "Истекло время подготовки рабочего дерева.")
             @tell_error(0, s.id, s.engine.step_number(), "", "рабочая копия не готова за ${@settings.wip_timeout_ms / 1000} с: агент работает прямо в папке проекта")
             @route_broadcast(at, true)
@@ -197,7 +197,7 @@ fn Hub mut @wip_done(done TreeDone) Proc Detach Time -> () {
         @say_log("late workspace result for deleted session ${done.trace}: copy ${done.path}, base ${done.base}, code ${done.code}; no dispatch or deletion")
         return
     }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     // the term has passed or the session took another way: the tree that came late is not taken
     if s.rt.wip_prep <= 0 || done.generation != s.rt.wip_prep {
         if wip_explicit(s.rt) && done.path.byte_len() > 0 {
@@ -222,9 +222,9 @@ fn Hub mut @wip_done(done TreeDone) Proc Detach Time -> () {
             return
         }
     }
-    mut me = @sessions[at]
+    mut me = @threads[at]
     me.rt.wip_prep = -1
-    @sessions[at] = me
+    @threads[at] = me
     if done.code != 0 {
         ro why = wip_run_why(WipRun { code: done.code, err: done.err, note: done.note })
         @setup_event(at, "worktree", status: "warning", reason: why)
@@ -236,9 +236,9 @@ fn Hub mut @wip_done(done TreeDone) Proc Detach Time -> () {
         js(o, "base", done.base)
         @rt_task_op(at, "wip", o)
         @setup_event(at, "worktree", path: done.path, commit: tk_head(done.path))
-        mut again = @sessions[at]
+        mut again = @threads[at]
         again.rt.wip_at = 0
-        @sessions[at] = again
+        @threads[at] = again
         @say_log("the session ${s.id} works in the tree ${done.path}")
     }
     @route_broadcast(at, true)
@@ -250,7 +250,7 @@ fn Hub mut @wip_done(done TreeDone) Proc Detach Time -> () {
 /// The first work of the session that has a wip tree: the branch `task/NNN-slug` is made in it, the folder of the task is written in the same tree and committed, the session becomes the session of the task.
 /// false - the branch could not be made (the caller makes a session of its own as before).
 fn Hub mut @wip_take(at int, p Proposal, how str, queued bool) Proc Detach Time -> bool {
-    ro cur = @sessions[at]
+    ro cur = @threads[at]
     ro reserved = @shared_task_reserve(@route_repo_dir(cur.id), p.title)
     if !reserved.ok { @say_log(reserved.text); return false }
     ro allocation = match jobject(reserved.text) { Some(o) => o, None => return false }
@@ -270,7 +270,7 @@ fn Hub mut @wip_take(at int, p Proposal, how str, queued bool) Proc Detach Time 
     if how == "wait" {
         ro sat = @cs_find_number(p.with_n)
         if sat >= 0 && sat != at {
-            sib = @sessions[sat].id
+            sib = @threads[sat].id
             sib_no = p.with_n
         }
     }
@@ -297,7 +297,7 @@ fn Hub mut @wip_take(at int, p Proposal, how str, queued bool) Proc Detach Time 
     ji(o, "waits_k", sib_no)
     ji(o, "queued", if queued { 1 } else { 0 })
     @rt_task_op(at, "open", o)
-    ro doc = @route_doc(@sessions[at].rt.route)
+    ro doc = @route_doc(@threads[at].rt.route)
     ro wrote = write_file("${dir}/message.md", child_message_text("", "", p.title, p.summary, p.source, now_millis()))
     ro made_progress = write_file("${task_artifact_dir(dir)}/progress.md", progress_template(1, doc.steps))
     if !wrote || !made_progress { @say_log("the files of the task ${folder} cannot be written in ${dir}") }
@@ -314,7 +314,7 @@ fn Hub mut @wip_take(at int, p Proposal, how str, queued bool) Proc Detach Time 
     ro snapshot = @shared_task_snapshot(at, false)
     if !snapshot.ok { @say_log("the files of the task ${folder} are not committed: ${snapshot.text}") }
     @ct_drop(at, p.id, false)
-    ro c = @sessions[at]
+    ro c = @threads[at]
     @rt_note(at, "▸ работа стала ${if p.kind == "epic" { "эпиком" } else { "задачей" }} ${number}: ветка task/${folder} создана в дереве сессии")
     if sib.byte_len() > 0 || queued {
         @ct_note(at, if sib.byte_len() > 0 { "▸ «${p.title}» (задача ${number}) ждёт задачу ${p.with_n}" } else { "▸ «${p.title}» (задача ${number}) в очереди: в работе уже ${@cs_active_all()}" })
@@ -331,12 +331,12 @@ fn Hub mut @wip_take(at int, p Proposal, how str, queued bool) Proc Detach Time 
 /// Once in a while for a session with no task: the branch of the folder of the agent, and for a wip tree the commits not in origin/main, the changed files, the days of silence.
 /// true - something changed (the page is told).
 fn Hub mut @wip_observe(at int) Proc Detach Time -> bool {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if s.rt.wip_tree.byte_len() == 0 {
         ro b = wip_head_branch(@route_repo_dir(s.id))
         if b == s.rt.where_branch { return false }
         s.rt.where_branch = b
-        @sessions[at] = s
+        @threads[at] = s
         return true
     }
     if now_millis() - s.rt.wip_at <= UNMERGED_MS { return false }
@@ -358,7 +358,7 @@ fn Hub mut @wip_observe(at int) Proc Detach Time -> bool {
     s.rt.wip_stale = stale
     s.rt.where_branch = ""
     s.rt.wip_at = now_millis()
-    @sessions[at] = s
+    @threads[at] = s
     changed
 }
 
@@ -369,7 +369,7 @@ fn Hub @wip_has_work(s Dialog) Proc -> bool => tk_unmerged(s.rt.wip_tree) > 0 ||
 
 /// The owner deleted the session: the wip tree goes with it when there is nothing to lose, else only by the word `drop` (`keep` leaves it).
 fn Hub mut @wip_delete(at int, branch str) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     @route_close_agent_in(at, s.rt.wip_tree)
     ro work = @wip_has_work(s)
     if branch == "drop" || (!work && branch != "keep") {
@@ -384,7 +384,7 @@ fn Hub mut @wip_delete(at int, branch str) Proc Detach Time -> () {
 fn Hub mut @wip_drop(trace str, force bool) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if s.rt.wip_tree.byte_len() == 0 || s.rt.task_open { return }
     if s.rt.running || s.rt.job.byte_len() > 0 {
         @tell_error(0, trace, s.engine.step_number(), "", "идёт другая работа: дождитесь её конца")
@@ -406,11 +406,11 @@ fn Hub mut @wip_drop(trace str, force bool) Proc Detach Time -> () {
     js(o, "base", "")
     @rt_task_op(at, "wip", o)
     @rt_note(at, "▸ отдельная копия (дерево) удалена")
-    mut me = @sessions[at]
+    mut me = @threads[at]
     me.rt.wip_unmerged = 0
     me.rt.wip_dirty = false
     me.rt.wip_stale = false
     me.rt.wip_idle = 0
-    @sessions[at] = me
+    @threads[at] = me
     @route_broadcast(at, true)
 }

@@ -7,7 +7,7 @@ import canopus.server.{tree_diff_base}
 import canopus.daemon.{daemon_endpoint, daemon_workspace_diff, daemon_review_action, workspace_review_diff, workspace_review_action}
 import canopus.pgdb.{PgConfig}
 import canopus.pgstore.{PgWorld, pg_read_all}
-import canopus.storage.{session_file, file_replay_journal, secret_redact, valid_session_name}
+import canopus.storage.{thread_file, file_replay_journal, secret_redact, valid_thread_name}
 import alula.engine.{Journal, JournalEntry}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.fs.{Fs, real_fs, try_exists}
@@ -91,17 +91,17 @@ fn diff_success(path str, mut reply JsonObject, action bool) -> DiffReply {
 type ReviewWorkspace { cwd str, base str, daemon str }
 type ReviewSource { data str, state str, store str, pg PgConfig }
 
-fn diff_entries(source ReviewSource, session str) Fs Net -> Result[[]JournalEntry, str] {
-    if !valid_session_name(session) { return Ok([]JournalEntry.new()) }
+fn diff_entries(source ReviewSource, thread str) Fs Net -> Result[[]JournalEntry, str] {
+    if !valid_thread_name(thread) { return Ok([]JournalEntry.new()) }
     if source.store == "pg" {
-        return match pg_read_all(PgWorld.open(source.pg, session)) {
+        return match pg_read_all(PgWorld.open(source.pg, thread)) {
             Ok(entries) => Ok(entries)
             Err(fault) => Err("Журнал сессии недоступен.")
         }
     }
-    ro path = session_file(source.data, session, "journal").unwrap()
+    ro path = thread_file(source.data, thread, "journal").unwrap()
     if !(try_exists(path) ?? false) { return Ok([]JournalEntry.new()) }
-    with Journal = file_replay_journal(source.data, session) { Ok(Journal.read_all()) }
+    with Journal = file_replay_journal(source.data, thread) { Ok(Journal.read_all()) }
 }
 
 fn diff_workspace(entries []JournalEntry) -> Option[ReviewWorkspace] {
@@ -128,8 +128,8 @@ fn diff_workspace(entries []JournalEntry) -> Option[ReviewWorkspace] {
     Some(ReviewWorkspace { cwd: tree, base: "", daemon: "" })
 }
 
-fn session_diff_result(source ReviewSource, session str, path str, action JsonObject) Fs Net Proc Os Random Time -> DiffReply {
-    ro entries = match diff_entries(source, session) {
+fn thread_diff_result(source ReviewSource, thread str, path str, action JsonObject) Fs Net Proc Os Random Time -> DiffReply {
+    ro entries = match diff_entries(source, thread) {
         Ok(value) => value
         Err(reason) => return diff_error(503, reason)
     }
@@ -140,15 +140,15 @@ fn session_diff_result(source ReviewSource, session str, path str, action JsonOb
     ro mutating = diff_jtext(action, "action") != ""
     ro result = if workspace.daemon == "" {
         ro base = tree_diff_base(workspace.cwd)
-        if mutating { workspace_review_action(workspace.cwd, base, session, action) }
-        else { workspace_review_diff(workspace.cwd, path, base, session) }
+        if mutating { workspace_review_action(workspace.cwd, base, thread, action) }
+        else { workspace_review_diff(workspace.cwd, path, base, thread) }
     } else {
         ro endpoint = match daemon_endpoint(source.state, workspace.daemon) {
             Ok(Some(value)) => value
             _ => return diff_error(503, "Демон рабочей папки недоступен.")
         }
-        if mutating { daemon_review_action(endpoint, workspace.cwd, workspace.base, session, action) }
-        else { daemon_workspace_diff(endpoint, workspace.cwd, path, base: workspace.base, session: session) }
+        if mutating { daemon_review_action(endpoint, workspace.cwd, workspace.base, thread, action) }
+        else { daemon_workspace_diff(endpoint, workspace.cwd, path, base: workspace.base, thread: thread) }
     }
     match result {
         Err(reason) => diff_error(if mutating { 409 } else if workspace.daemon == "" { 500 } else { 503 }, secret_redact(reason))

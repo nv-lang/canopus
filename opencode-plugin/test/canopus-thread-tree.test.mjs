@@ -1,5 +1,5 @@
 import { writeFixtureFile } from "./fixture-settings.mjs"
-// Self-test of the tree of a task session (task 079, node >= 24):  node test/canopus-session-tree.test.mjs
+// Self-test of the tree of a task session (task 079, node >= 24):  node test/canopus-thread-tree.test.mjs
 // The scenario of task 061: the task branch has a tree made by hand, the integrator recorded it with canopus_task track, then a session
 // of the task is started (canopus_spawn {task, session, place: task}). The plugin takes the tree that already stands on the branch (the
 // record of the task and the session agree on its path) and never runs a second `git worktree add` on a busy branch. Borders: a tree
@@ -10,7 +10,7 @@ import os from "node:os"
 import path from "node:path"
 import { execFileSync } from "node:child_process"
 
-const tmp = mkdtempSync(path.join(os.tmpdir(), "canopus-session-tree-"))
+const tmp = mkdtempSync(path.join(os.tmpdir(), "canopus-thread-tree-"))
 process.env.XDG_DATA_HOME = tmp
 ;await (await import("./test-home.mjs")).configureTestHome(path.join(process.env.XDG_DATA_HOME, "opencode"))
 ;await (await import("./fixture-settings.mjs")).setFixtureRuntime("POLL_MS", "100")
@@ -210,5 +210,5 @@ await stop?.()
 try {
   rmSync(tmp, { recursive: true, force: true })
 } catch {}
-console.log(fail ? `canopus-session-tree.test: FAIL ${fail}` : "canopus-session-tree.test ok")
+console.log(fail ? `canopus-thread-tree.test: FAIL ${fail}` : "canopus-thread-tree.test ok")
 process.exit(fail ? 1 : 0)

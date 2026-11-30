@@ -256,7 +256,7 @@ test('valid JSON fences are accepted while unexpected operations remain rejected
  assert.throws(()=>parseAnswer('text before {"reply":"ok"}'));
 });
 test('research context includes previous chat even with an empty statement',async t=>{
- const root=await rootOf(t);let captured='';await generate({model:'kimi/native',root,message:'Продолжай',sessionHistory:'[{"role":"user","text":"Прежняя цель"}]',research:true,generator:async ({prompt})=>{captured=prompt;return '{"reply":"Обсудим"}'}});assert.match(captured,/Прежняя цель/);assert.match(captured,/canopus_preparation/);assert.doesNotMatch(captured,/нет tools/);
+ const root=await rootOf(t);let captured='';await generate({model:'kimi/native',root,message:'Продолжай',threadHistory:'[{"role":"user","text":"Прежняя цель"}]',research:true,generator:async ({prompt})=>{captured=prompt;return '{"reply":"Обсудим"}'}});assert.match(captured,/Прежняя цель/);assert.match(captured,/canopus_preparation/);assert.doesNotMatch(captured,/нет tools/);
 });
 test('native answer format is repaired once without replaying research; tools during repair fail closed',async t=>{
  const {kimiGenerate}=await import('./kimi-preparation.mjs'),root=await rootOf(t);const fixture=fileURLToPath(new URL('./test/kimi-preparation-fixture.mjs',import.meta.url));const generator=input=>kimiGenerate({...input,program:process.execPath,args:[fixture,'acp']});

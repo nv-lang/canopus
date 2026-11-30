@@ -14,7 +14,7 @@ fn Hub mut @interrupt_event(at int, name str, reason str, previous str = "") Tim
     mut input = JsonObject.new()
     if reason != "" { js(input, "reason", reason) }
     if previous != "" { js(input, "previous_turn", previous) }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal(name, JsonValue.object(input).to_str()))
     @drain(at)
 }
@@ -28,7 +28,7 @@ fn Hub @interrupt_pending(trace str) -> bool {
 
 // The page's ordinary FIFO must not dispatch in the gap between a terminal event and its replacement.
 fn Hub mut @send_interrupt_pending(conn int, at int, pending bool, manual bool = false) -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     mut input = JsonObject.new()
     jput(input, "pending", JsonValue.bool(pending))
     if manual { jput(input, "manual", JsonValue.bool(true)) }
@@ -38,8 +38,8 @@ fn Hub mut @send_interrupt_pending(conn int, at int, pending bool, manual bool =
 
 fn Hub mut @interrupt_attach(conn int) -> () {
     mut at = 0
-    while at < @sessions.len() {
-        ro trace = @sessions[at].id
+    while at < @threads.len() {
+        ro trace = @threads[at].id
         for job in @interrupts {
             if job.trace == trace {
                 @send_interrupt_pending(conn, at, true, manual: job.manual())
@@ -59,7 +59,7 @@ fn Hub mut @interrupt_drop(trace str) -> () {
 }
 
 fn Hub mut @start_interrupt(at int, owner Option[JsonObject], client_id str, letter int) Proc Detach Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     ro open = s.engine.open_ids()
     if open.len() == 0 {
         if owner.is_some() { @tell_error(0, s.id, s.engine.step_number(), "", "нет открытого хода для поправки") }
@@ -94,7 +94,7 @@ fn Hub mut @start_interrupt(at int, owner Option[JsonObject], client_id str, let
 
 // While ACP is active the page must keep showing the open turn, even after Stop is clicked.
 fn Hub mut @start_manual_stop(at int) Proc Detach Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     ro open = s.engine.open_ids()
     if open.len() == 0 || @has_running_handoff(s.id) {
         @cancel(s.id, source: "owner")
@@ -136,7 +136,7 @@ fn Hub @letter_interrupting(letter int) -> bool {
 }
 
 fn Hub mut @interrupt_pump(at int) Fs Proc Detach Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     mut index = 0
     while index < @interrupts.len() && @interrupts[index].trace != s.id { index += 1 }
     if index == @interrupts.len() { return }

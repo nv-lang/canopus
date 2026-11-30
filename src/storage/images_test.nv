@@ -32,15 +32,15 @@ test "images: four types, the extension is the type" {
 }
 
 test "images: the folder is the session's, a bad id has none" {
-    ro dir = session_images_dir("D:/data", "s-1")
+    ro dir = thread_images_dir("D:/data", "s-1")
     assert(dir.is_some())
     match dir {
         Some(p) => assert(p.display().replace("\\", "/").ends_with("/s-1/images"))
         None => assert(false)
     }
-    assert(session_images_dir("D:/data", "..").is_none())
-    assert(session_images_dir("D:/data", "a/b").is_none())
-    assert(session_images_dir("D:/data", "").is_none())
+    assert(thread_images_dir("D:/data", "..").is_none())
+    assert(thread_images_dir("D:/data", "a/b").is_none())
+    assert(thread_images_dir("D:/data", "").is_none())
 }
 
 test "images: a number is digits, no leading zero" {

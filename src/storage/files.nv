@@ -185,23 +185,23 @@ fn parse_snapshot(text str) -> Option[Snapshot] {
     Some(snapshot_of(step, data))
 }
 
-fn path_or_stop(root str, session str, name str) -> Path {
-    match session_file(root, session, name) {
+fn path_or_stop(root str, thread str, name str) -> Path {
+    match thread_file(root, thread, name) {
         Some(p) => p
-        None => panic("the session name is not a safe file name: ${session}")
+        None => panic("the thread name is not a safe file name: ${thread}")
     }
 }
 
 // Append a line to a file of the session; the folder of the session is made when the first try fails (it is not there yet).
-fn append_in_session(root str, session str, path Path, line str) Fs -> bool {
+fn append_in_thread(root str, thread str, path Path, line str) Fs -> bool {
     if append_line(path, line) { return true }
-    if !ensure_session_dir(root, session) { return false }
+    if !ensure_thread_dir(root, thread) { return false }
     append_line(path, line)
 }
 
-fn write_journal_entry(root str, session str, path Path, entry JournalEntry) -> () {
+fn write_journal_entry(root str, thread str, path Path, entry JournalEntry) -> () {
     with Fs = real_fs() {
-        if !append_in_session(root, session, path, journal_line(entry)) {
+        if !append_in_thread(root, thread, path, journal_line(entry)) {
             panic("the journal cannot be written: ${path.display()}")
         }
     }
@@ -308,20 +308,20 @@ fn read_journal(path Path) Fs -> []JournalEntry => read_journal_from(path, 0) ??
 fn journal_entries(path Path) -> []JournalEntry => with Fs = real_fs() { read_journal(path) }
 
 /// The handler of `Journal` for one session. A torn last line is skipped on read.
-export fn file_journal(root str, session str) -> Effect[Journal] {
-    ro path = path_or_stop(root, session, "journal")
+export fn file_journal(root str, thread str) -> Effect[Journal] {
+    ro path = path_or_stop(root, thread, "journal")
     effect Journal {
-        write(entry) -> () { write_journal_entry(root, session, path, entry) }
+        write(entry) -> () { write_journal_entry(root, thread, path, entry) }
         read_all() -> []JournalEntry { journal_entries(path) }
     }
 }
 
 type ReplayJournal { entries []JournalEntry }
 
-fn replay_journal(root str, session str, path Path, mut replay ReplayJournal) -> Effect[Journal] {
+fn replay_journal(root str, thread str, path Path, mut replay ReplayJournal) -> Effect[Journal] {
     effect Journal {
         write(entry) -> () {
-            write_journal_entry(root, session, path, entry)
+            write_journal_entry(root, thread, path, entry)
             replay.entries.push(entry)
         }
         read_all() -> []JournalEntry { replay.entries }
@@ -345,12 +345,12 @@ fn checkpoint_anchor(path Path, offset int) Fs -> Option[str] {
     }
 }
 
-fn checkpoint_matches(root str, session str, path Path, header JsonObject) Fs -> Option[int] {
+fn checkpoint_matches(root str, thread str, path Path, header JsonObject) Fs -> Option[int] {
     if header.get("version")?.int()? != 1 { return None }
     ro step = header.get("step")?.int()?
     ro offset = header.get("offset")?.int()?
     if step < 1 || offset < REPLAY_CHECKPOINT_SAMPLE { return None }
-    ro snapshot_file = path_or_stop(root, session, "snapshot")
+    ro snapshot_file = path_or_stop(root, thread, "snapshot")
     ro snapshot_bytes = match read(snapshot_file) { Ok(bytes) => bytes, Err(_) => return None }
     ro snapshot = parse_snapshot(snapshot_bytes.to_str_lossy())?
     if snapshot.step < step { return None }
@@ -360,28 +360,28 @@ fn checkpoint_matches(root str, session str, path Path, header JsonObject) Fs ->
     Some(offset)
 }
 
-fn checkpoint_entries(root str, session str, path Path) Fs -> Option[[]JournalEntry] {
-    ro meta = path_or_stop(root, session, "replay-checkpoint.json")
+fn checkpoint_entries(root str, thread str, path Path) Fs -> Option[[]JournalEntry] {
+    ro meta = path_or_stop(root, thread, "replay-checkpoint.json")
     ro bytes = match read(meta) { Ok(bytes) => bytes, Err(_) => return None }
     ro value = match Json.parse(bytes.to_str_lossy()) { Ok(value) => value, Err(_) => return None }
     ro header = value.object()?
-    ro offset = checkpoint_matches(root, session, path, header)?
-    ro cache = path_or_stop(root, session, "replay-checkpoint.journal")
+    ro offset = checkpoint_matches(root, thread, path, header)?
+    ro cache = path_or_stop(root, thread, "replay-checkpoint.journal")
     mut entries = read_journal(cache)
     if entries.len() == 0 || entries.len() != header.get("records")?.int()? { return None }
     entries.append(read_journal_from(path, offset)?)
     Some(entries)
 }
 
-fn replay_entries(root str, session str, path Path) -> []JournalEntry {
-    with Fs = real_fs() { checkpoint_entries(root, session, path) ?? read_journal(path) }
+fn replay_entries(root str, thread str, path Path) -> []JournalEntry {
+    with Fs = real_fs() { checkpoint_entries(root, thread, path) ?? read_journal(path) }
 }
 
 /// A private journal view for the one restore operation, including entries appended during restart.
-export fn file_replay_journal(root str, session str) -> Effect[Journal] {
-    ro path = path_or_stop(root, session, "journal")
-    mut replay = ReplayJournal { entries: replay_entries(root, session, path) }
-    replay_journal(root, session, path, replay)
+export fn file_replay_journal(root str, thread str) -> Effect[Journal] {
+    ro path = path_or_stop(root, thread, "journal")
+    mut replay = ReplayJournal { entries: replay_entries(root, thread, path) }
+    replay_journal(root, thread, path, replay)
 }
 
 /// The handler of `Store`: `<root>/<id>/snapshot` per session. `save` replaces the file as a whole; `load` of a missing
@@ -394,13 +394,13 @@ export fn file_store(root str) -> Effect[Store] {
             ro path = path_or_stop(root, id, "snapshot")
             // D454: boundary override inside non-test code, see module-conventions (the op body of a handler literal cannot declare the effect in its signature)
             with Fs = real_fs() {
-                if !ensure_session_dir(root, id) || !replace_file(path, snapshot_text(snapshot)) {
+                if !ensure_thread_dir(root, id) || !replace_file(path, snapshot_text(snapshot)) {
                     panic("the snapshot cannot be saved: ${path.display()}")
                 }
             }
         }
         load(id) -> Option[Snapshot] {
-            match session_file(root, id, "snapshot") {
+            match thread_file(root, id, "snapshot") {
                 None => None
                 Some(path) => {
                     // D454: boundary override inside non-test code, see module-conventions (the op body of a handler literal cannot declare the effect in its signature)
@@ -421,15 +421,15 @@ export fn file_store(root str) -> Effect[Store] {
 
 /// The ids of the sessions in the data folder: the folders that hold a `snapshot` file, in the order of the names. A folder
 /// that does not exist has none. A name that is not a safe session name is not a session.
-export fn list_sessions(root str) Fs -> []str {
+export fn list_threads(root str) Fs -> []str {
     mut names = []str.new()
     match read_dir(Path.from_bytes(root.bytes())) {
         Err(e) => ()
         Ok(entries) => {
             for entry in entries {
                 match entry.name_str() {
-                    Some(id) => if entry.is_dir() && valid_session_name(id) {
-                        match session_file(root, id, "snapshot") {
+                    Some(id) => if entry.is_dir() && valid_thread_name(id) {
+                        match thread_file(root, id, "snapshot") {
                             Some(snapshot) => match try_exists(snapshot) {
                                 Ok(there) => { if there { names.push(id) } }
                                 Err(e) => ()

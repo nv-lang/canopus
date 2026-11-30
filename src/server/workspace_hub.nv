@@ -12,7 +12,7 @@ import std.net.{Net, real_net}
 import std.os.{real_proc}
 
 type RemoteTurnDiff { endpoint DaemonEndpoint, cwd str, saved JsonObject }
-type SessionTurnDiff { local Option[TurnDiff], remote Option[RemoteTurnDiff] }
+type ThreadTurnDiff { local Option[TurnDiff], remote Option[RemoteTurnDiff] }
 
 fn remote_turn_diff(state str, daemon str, cwd str) Time -> Option[RemoteTurnDiff] {
     // D454: the real relay and endpoint belong to the instance, outside the simulated hub.
@@ -24,7 +24,7 @@ fn remote_turn_diff(state str, daemon str, cwd str) Time -> Option[RemoteTurnDif
     }
 }
 
-fn discard_session_diff(snapshot SessionTurnDiff) Time -> () {
+fn discard_thread_diff(snapshot ThreadTurnDiff) Time -> () {
     with Fs = real_fs() { discard_turn_diff(snapshot.local) }
     match snapshot.remote {
         Some(remote) => {
@@ -34,7 +34,7 @@ fn discard_session_diff(snapshot SessionTurnDiff) Time -> () {
     }
 }
 
-fn session_diff_stats(snapshot SessionTurnDiff) Time -> []TurnDiffStat {
+fn thread_diff_stats(snapshot ThreadTurnDiff) Time -> []TurnDiffStat {
     match snapshot.local {
         Some(saved) => return with Proc = real_proc(), Fs = real_fs() { turn_diff_stats(saved) }
         None => ()
@@ -49,9 +49,9 @@ fn session_diff_stats(snapshot SessionTurnDiff) Time -> []TurnDiffStat {
     stats
 }
 
-fn Hub mut @remove_session_worktree(s Dialog, decision str) Time -> () {
+fn Hub mut @remove_thread_worktree(s Dialog, decision str) Time -> () {
     if s.workspace_base == "" || decision == "keep" { return }
-    for other in @sessions {
+    for other in @threads {
         if other.id != s.id && other.daemon_id == s.daemon_id && other.workspace_cwd == s.workspace_cwd { return }
     }
     ro removed = with Fs = real_fs(), Net = real_net() {
@@ -73,7 +73,7 @@ fn Hub mut @record_worktree_state(at int, status str, token str, commit str = ""
     js(data, "status", status)
     js(data, "token", token)
     if commit != "" { js(data, "commit", commit) }
-    @session_record(at, "session_worktree_state", data)
+    @thread_record(at, "session_worktree_state", data)
 }
 
 fn workspace_contains(tree str, raw str) -> bool {
@@ -85,7 +85,7 @@ fn Hub @managed_worktree_problem(s Dialog) -> str {
     if s.workspace_base == "" || s.workspace_checkout == "" || s.workspace_cwd == "" {
         return "Сессия не владеет рабочим деревом демона."
     }
-    for other in @sessions {
+    for other in @threads {
         if other.id == s.id { continue }
         if other.setup_waiting {
             return "Дождитесь подготовки других рабочих сред и повторите операцию."
@@ -117,7 +117,7 @@ fn Hub @managed_worktree_problem(s Dialog) -> str {
 }
 
 fn Hub mut @worktree_lifecycle(at int, conn int, action str) Proc Detach Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     ro closing = action == "close"
     if s.workspace_busy { return }
     if !(closing && (s.workspace_state == "" || s.workspace_state == "closing")) &&
@@ -141,15 +141,15 @@ fn Hub mut @worktree_lifecycle(at int, conn int, action str) Proc Detach Time ->
         with Random = real_random() { Hex.encode(Random.bytes(16)) }
     } else { s.workspace_token }
     @record_worktree_state(at, if closing { "closing" } else { "opening" }, token)
-    s = @sessions[at]
+    s = @threads[at]
     s.workspace_busy = true
     @mcp_withdraw(s.id)
     mut i = 0
     while i < s.clients.len() { s.clients[i].close(); i += 1 }
     s.clients = []AcpClient.new()
-    discard_session_diff(s.turn_diff)
-    s.turn_diff = SessionTurnDiff { local: None, remote: None }
-    @sessions[at] = s
+    discard_thread_diff(s.turn_diff)
+    s.turn_diff = ThreadTurnDiff { local: None, remote: None }
+    @threads[at] = s
     ro workspace = PreparedWorkspace { path: s.workspace_cwd, checkout: s.workspace_checkout, base: s.workspace_base, branch: "", commit: "" }
     ro trace = s.id
     ro tx = @workspace_lifecycle_tx
@@ -167,17 +167,17 @@ fn Hub mut @poll_worktree_lifecycle() Time -> () {
         ro done = @workspace_lifecycle_rx.try_recv() ?? return
         ro at = @find(done.trace)
         if at < 0 { continue }
-        @sessions[at].workspace_busy = false
+        @threads[at].workspace_busy = false
         match done.result {
             Ok(commit) => @record_worktree_state(at, if done.closing { "closed" } else { "" }, done.token, commit: commit)
-            Err(reason) => @tell_error(done.conn, done.trace, @sessions[at].engine.step_number(), "", secret_redact(reason))
+            Err(reason) => @tell_error(done.conn, done.trace, @threads[at].engine.step_number(), "", secret_redact(reason))
         }
     }
 }
 
 // Shared by prompt dispatch and every cold/ready client path (including other UI settings).
 fn Hub @workspace_agent_ready(at int) -> bool {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if s.workspace_state != "" { return false }
     ro required = s.project_id.byte_len() > 0 && s.rt.use_tree && wip_explicit(s.rt) && s.rt.worktree.byte_len() == 0 && s.rt.result_repo.byte_len() == 0
     workspace_dispatch_allows(@work_mode, s.rt.route, required, s.rt.wip_tree.byte_len() > 0, s.rt.workspace_failed)
@@ -200,7 +200,7 @@ fn workspace_problem(project str, folder str, source str, tree bool) Proc -> str
 fn Hub mut @workspace_set(trace str, input JsonObject) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 || !@work_require(at, "workspace") { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro locked = s.workspace_cwd != "" || (s.rt.task_open && s.rt.task_id != "draft") || s.rt.wip_tree.byte_len() > 0 || s.rt.worktree.byte_len() > 0 || (s.rt.wip_prep != 0 && !s.rt.workspace_failed) || wip_had_message(s.lines) || s.rt.result_repo.byte_len() > 0
     ro available = s.project_id.byte_len() > 0 && s.folder.byte_len() > 0 && tk_is_repo(s.folder)
     if !workspace_allows(@work_mode, s.rt.route, locked, available) {
@@ -220,9 +220,9 @@ fn Hub mut @workspace_set(trace str, input JsonObject) Proc Detach Time -> () {
     jput(o, "workspace_failed", JsonValue.bool(false))
     @rt_journal(at, "route_set", JsonValue.object(o).to_str())
     if s.rt.workspace_failed {
-        mut retry = @sessions[at]
+        mut retry = @threads[at]
         retry.rt.wip_prep = 0
-        @sessions[at] = retry
+        @threads[at] = retry
     }
     if !@workspace_agent_ready(at) && @work_allowed(at, "execute") { ro pending = @ensure_client(at) }
     @route_broadcast(at, true)

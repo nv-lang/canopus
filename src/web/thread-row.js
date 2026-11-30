@@ -1,4 +1,4 @@
-// session-row.js — то, что живёт у строки сессии и шапки проекта в левой колонке (задача 192): меню «⋯», переименование
+// thread-row.js — то, что живёт у строки сессии и шапки проекта в левой колонке (задача 192): меню «⋯», переименование
 // на месте и перетаскивание. Состояние (какое меню открыто, что переименовывается, что тащат) хранится здесь, а список рисует
 // view.js; когда состояние меняется, зовётся deps.render(). Текст — только textContent (dom.js).
 //
@@ -63,19 +63,19 @@ export function createSideKit(doc, deps) {
     const words = kids.length > 0 ? { ok: t('session.delete_kids_ok'), cancel: t('session.delete_cancel') } : undefined;
     (words ? confirm(text, words) : confirm(text)).then((yes) => {
       if (!yes) return;
-      for (const k of [...kids].reverse()) handlers.onDeleteSession(k.id);
+      for (const k of [...kids].reverse()) handlers.onDeleteThread(k.id);
       // ветка и дерево задачи живут, пока есть сессия; не влитую работу не теряем молча: владелец выбирает
       const task = session.routeState && session.routeState.task;
       const work = task && task.worktree ? task.unmergedCommits : 0;
       // задача 192.4: у работы без задачи свои ветка и дерево wip/<имя>: не влитая работа или изменённые файлы — тот же вопрос
       const where = session.routeState && !task ? session.routeState.where : null;
       const wip = where && where.kind === 'wip' && where.work ? where : null;
-      if (!work && !wip) { handlers.onDeleteSession(session.id); return; }
+      if (!work && !wip) { handlers.onDeleteThread(session.id); return; }
       const ask = wip
         ? t('session.delete_wip', { branch: wip.branch, what: wip.unmergedCommits > 0 ? commitsText(wip.unmergedCommits) : t('session.delete_wip_dirty') })
         : t('session.delete_work', { commits: commitsText(work) });
       confirm(ask, { ok: t('session.delete_all'), cancel: t('session.delete_keep') })
-        .then((all) => handlers.onDeleteSession(session.id, all ? 'drop' : 'keep'));
+        .then((all) => handlers.onDeleteThread(session.id, all ? 'drop' : 'keep'));
     });
   }
 
@@ -89,11 +89,11 @@ export function createSideKit(doc, deps) {
         separator(),
         ...list.map((p) => menuRow({
           label: p.name, iconId: 'i-folder', checked: p.id === session.projectId,
-          onPick: () => { menu = null; render(); if (p.id !== session.projectId) handlers.onMoveSession(session.id, p.id); },
+          onPick: () => { menu = null; render(); if (p.id !== session.projectId) handlers.onMoveThread(session.id, p.id); },
         })),
         menuRow({
           label: t('sessions.no_project'), checked: !session.projectId,
-          onPick: () => { menu = null; render(); if (session.projectId) handlers.onMoveSession(session.id, ''); },
+          onPick: () => { menu = null; render(); if (session.projectId) handlers.onMoveThread(session.id, ''); },
         }),
       ];
       return h(doc, 'div', { class: 'menu session-menu', role: 'menu', 'data-side': 'right' }, ...rows);
@@ -259,7 +259,7 @@ export function createSideKit(doc, deps) {
       const moved = drag.id;
       clearMark();
       const ids = moveInOrder(info.ids, moved, info.id, after);
-      if (ids.join('\n') !== info.ids.join('\n')) (info.reorder || handlers.onReorderSessions)(ids);
+      if (ids.join('\n') !== info.ids.join('\n')) (info.reorder || handlers.onReorderThreads)(ids);
     });
   }
 
@@ -267,7 +267,7 @@ export function createSideKit(doc, deps) {
    * Шапка проекта: её можно тащить (порядок проектов), на неё можно бросить проект (поставить рядом) или сессию (перенести в проект).
    * @param info { section, head, projectId, free — группа «Без проекта»: сессию можно бросить, тащить нельзя }
    */
-  function projectDnd({ section, head, projectId, free = false, moveSession = handlers.onMoveSession, isPlaced = () => false }) {
+  function projectDnd({ section, head, projectId, free = false, moveThread = handlers.onMoveThread, isPlaced = () => false }) {
     const real = projectId !== '';
     const canMove = () => drag?.kind === 'session' && (real || free) && (drag.project !== projectId || isPlaced(drag.id));
     if (real) {
@@ -298,7 +298,7 @@ export function createSideKit(doc, deps) {
         const moved = drag.id;
         clearMark();
         endDrag();
-        moveSession(moved, projectId);
+        moveThread(moved, projectId);
       } else if (drag.kind === 'project' && real && drag.id !== projectId) {
         e.preventDefault();
         const after = isAfter(head, e);
@@ -311,8 +311,8 @@ export function createSideKit(doc, deps) {
     });
   }
 
-  function sectionDnd(section, head, id, reorder, moveSession) {
-    if (moveSession) {
+  function sectionDnd(section, head, id, reorder, moveThread) {
+    if (moveThread) {
       head.addEventListener('dragover', (e) => {
         if (drag?.kind !== 'session') return;
         accept(e);
@@ -323,7 +323,7 @@ export function createSideKit(doc, deps) {
         e.preventDefault();
         const moved = drag.id;
         endDrag();
-        moveSession(moved, id);
+        moveThread(moved, id);
       });
     }
     head.querySelector('.sidebar-section-toggle')?.setAttribute('draggable', 'true');

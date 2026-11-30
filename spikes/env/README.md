@@ -246,7 +246,7 @@ temporary server or `--mode release`. `NOVA_DEBUG_RUN_DUMP=1` did not expand the
 Found by task 099 (the session server, `src/server/`); the reproductions are in `repro_server/` (items 29 and 30, `nova update` first, then `nova test src/<name>`),
 `repro_stdin_read/` (31) and `repro_text_import/` (32):
 
-29. **`user_request_vs_http`, `user_session_vs_postgres`**: the table of type names is one for the whole program, **dependencies included**. A user generic record `Request[T]`
+29. **`user_request_vs_http`, `user_thread_vs_postgres`**: the table of type names is one for the whole program, **dependencies included**. A user generic record `Request[T]`
     (the engine had one) next to `http` (every program with Polaris has it) is taken for the `consume` record `Request` of `http`: `E_CONSUME_KEYWORD_MISSING` on a plain binding,
     `E7310` "type `Request` is not generic" where the user's type is spelled `Request[str]`; `Response[R]` the same way. A user record `Session` next to the driver nova-postgres,
     which has its own `Session`, stops the driver's own file (`E_MISSING_FIELD_IN_LITERAL`). The engine types are now `PartyRequest` and `PartyResponse`, the record of the hub is

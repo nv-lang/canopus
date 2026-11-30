@@ -20,8 +20,8 @@ fn cli_thread_row(id str, input JsonObject, role str, restoring bool) -> JsonVal
 fn Hub @cli_thread_rows() -> JsonValue {
     mut rows = []JsonValue.new()
     mut at = 0
-    for entry in @sessions {
-        ro event = jobject(session_index_entry(entry, @index_tasks, @index_states)) ?? JsonObject.new()
+    for entry in @threads {
+        ro event = jobject(thread_index_entry(entry, @index_tasks, @index_states)) ?? JsonObject.new()
         rows.push(cli_thread_row(entry.id, jchild(event, "input") ?? JsonObject.new(), @ctl_role(at), false))
         at += 1
     }
@@ -56,7 +56,7 @@ fn cli_task_from_files(root str, number str) -> CtlRes {
 }
 
 fn Hub @cli_task_data(number int) -> JsonValue {
-    for entry in @sessions {
+    for entry in @threads {
         if !ctl_same_number(entry.rt.number, "${number}") { continue }
         mut row = JsonObject.new()
         jput(row, "number", JsonValue.str(entry.rt.number))
@@ -129,7 +129,7 @@ fn Hub mut @cli_call(input JsonObject, deadline int, ticket ChanTx[int], reply C
         ro sent = reply.send("${call.kind}:${call.text}")
         return
     }
-    @mcp_message(McpMsg { kind: call.kind, call: call_id, session: caller, text: call.questions, reply })
+    @mcp_message(McpMsg { kind: call.kind, call: call_id, thread: caller, text: call.questions, reply })
 }
 
 fn Hub mut @cli_cancel(call int) Proc Detach Time -> () {

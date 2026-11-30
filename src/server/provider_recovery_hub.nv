@@ -25,7 +25,7 @@ fn provider_waiting_reason(s Dialog) -> str {
 }
 
 fn Hub mut @provider_record(at int, action str, failure str, turn str, attempt int, text str) Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     mut data = JsonObject.new()
     js(data, "action", action)
     js(data, "code", failure)
@@ -45,7 +45,7 @@ fn Hub mut @provider_pause(at int, code str, turn str, attempts int, reason str)
 }
 
 fn Hub mut @provider_recover(at int) Proc Detach Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     ro failure = s.dispatch.provider_failure
     ro failed_turn = s.turn
     if failure == "" || failed_turn == "" || !@takes_message_at(at) || @interrupt_pending(s.id) { return }

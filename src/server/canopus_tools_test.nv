@@ -185,7 +185,7 @@ test "337: local commands stay in the hub and a tunnel reaches the ACP agent ver
     assert(ctl_turns_with(rig, "slash", "/xyz") == 0)
     rig.page(1, "user_message", "slash", "{\"text\":\"//artifact пример\"}")
     assert(rig.until(KIT_DONE, 6000))
-    ro wire = kit_file_text(kit_session_file(settings, "slash", "acp.jsonl"))
+    ro wire = kit_file_text(kit_thread_file(settings, "slash", "acp.jsonl"))
     assert(wire.contains("session/prompt") && wire.contains("\\\"text\\\":\\\"/artifact пример\\\""))
     rig.shut()
 }

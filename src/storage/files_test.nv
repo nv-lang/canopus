@@ -39,10 +39,10 @@ fn text_of(path Path) -> str {
     }
 }
 
-fn path_of(root str, session str, name str) -> Path {
-    match session_file(root, session, name) {
+fn path_of(root str, thread str, name str) -> Path {
+    match thread_file(root, thread, name) {
         Some(p) => p
-        None => panic("no path for ${session}")
+        None => panic("no path for ${thread}")
     }
 }
 
@@ -59,27 +59,27 @@ fn xs(n int) -> str {
 // ----- names -----
 
 test "session name: letters, digits, dot, dash and underscore are fine" {
-    assert(valid_session_name("chat-1"))
-    assert(valid_session_name("s_2.x"))
-    assert(valid_session_name("T1792314000000-chat-42"))
+    assert(valid_thread_name("chat-1"))
+    assert(valid_thread_name("s_2.x"))
+    assert(valid_thread_name("T1792314000000-chat-42"))
 }
 
 test "session name: empty, dots, separators, drive letters, spaces, a leading dot and too long are not names" {
-    assert(!valid_session_name(""))
-    assert(!valid_session_name("."))
-    assert(!valid_session_name(".."))
-    assert(!valid_session_name("..\\x"))
-    assert(!valid_session_name("../x"))
-    assert(!valid_session_name("a/b"))
-    assert(!valid_session_name("a\\b"))
-    assert(!valid_session_name("c:x"))
-    assert(!valid_session_name("a b"))
-    assert(!valid_session_name(".hidden"))
-    assert(!valid_session_name("сессия"))
-    assert(!valid_session_name("a..b"))
-    assert(!valid_session_name("a."))
-    assert(!valid_session_name(xs(129)))
-    assert(valid_session_name(xs(128)))
+    assert(!valid_thread_name(""))
+    assert(!valid_thread_name("."))
+    assert(!valid_thread_name(".."))
+    assert(!valid_thread_name("..\\x"))
+    assert(!valid_thread_name("../x"))
+    assert(!valid_thread_name("a/b"))
+    assert(!valid_thread_name("a\\b"))
+    assert(!valid_thread_name("c:x"))
+    assert(!valid_thread_name("a b"))
+    assert(!valid_thread_name(".hidden"))
+    assert(!valid_thread_name("сессия"))
+    assert(!valid_thread_name("a..b"))
+    assert(!valid_thread_name("a."))
+    assert(!valid_thread_name(xs(129)))
+    assert(valid_thread_name(xs(128)))
 }
 
 // ----- the data folder -----
@@ -293,7 +293,7 @@ test "journal and store: write into the folder of the session, made at the first
 test "list: the sessions of a folder are the names that have a snapshot, in order" {
     ro root = fresh_root("list")
     assert(open_data_dir(root))
-    assert(list_sessions(root).len() == 0)
+    assert(list_threads(root).len() == 0)
     with Store = file_store(root), Journal = file_journal(root, "c-3") {
         Store.save("b-2", snapshot_of(1, "{}"))
         Store.save("a-1", snapshot_of(1, "{}"))
@@ -304,12 +304,12 @@ test "list: the sessions of a folder are the names that have a snapshot, in orde
         ro w = write_text(Path.from_bytes("${root}/stray.snapshot".bytes()), "{}")
         ro made = create_dir_all(Path.from_bytes("${root}/d-4".bytes()))
     }
-    ro found = list_sessions(root)
+    ro found = list_threads(root)
     assert(found.len() == 2)
     assert(found[0] == "a-1")
     assert(found[1] == "b-2")
 }
 
 test "list: a folder that does not exist has no sessions" {
-    assert(list_sessions(fresh_root("nothing")).len() == 0)
+    assert(list_threads(fresh_root("nothing")).len() == 0)
 }

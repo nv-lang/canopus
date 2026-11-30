@@ -13,12 +13,12 @@ fn empty_auth() -> AuthWait => { id: "", owner: 0, until: 0, verify: false, due:
 
 fn Hub mut @auth_event(conn int, at int, kind str, data JsonObject) Time -> () {
     @serial += 1
-    ro s = @sessions[at]
+    ro s = @threads[at]
     @send(conn, event_line("srv-${@serial}", s.id, s.engine.step_number(), kind, data, now_millis()))
 }
 
 fn Hub mut @send_auth(conn int, at int) Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     mut data = JsonObject.new()
     js(data, "attempt", s.auth.id)
     js(data, "agent", s.agent)
@@ -35,36 +35,36 @@ fn Hub mut @send_auth(conn int, at int) Time -> () {
 }
 
 fn Hub mut @auth_wait(at int) Time -> () {
-    if @sessions[at].auth.id != "" { return }
+    if @threads[at].auth.id != "" { return }
     ro id = with Random = real_random() { Hex.encode(Random.bytes(16)) }
-    @sessions[at].auth = AuthWait { id, owner: 0, until: now_millis() + AUTH_WINDOW_MS, verify: false, due: 0 }
+    @threads[at].auth = AuthWait { id, owner: 0, until: now_millis() + AUTH_WINDOW_MS, verify: false, due: 0 }
     @send_auth(0, at)
 }
 
 fn Hub mut @auth_end(at int, status str, reason str) Time -> () {
-    ro id = @sessions[at].auth.id
+    ro id = @threads[at].auth.id
     if id == "" { return }
-    @sessions[at].auth = empty_auth()
+    @threads[at].auth = empty_auth()
     mut data = JsonObject.new()
     js(data, "attempt", id)
     js(data, "status", status)
     js(data, "reason", reason)
-    @session_record(at, "agent_auth_result", data)
-    if @sessions[at].clients.len() == 0 { return }
+    @thread_record(at, "agent_auth_result", data)
+    if @threads[at].clients.len() == 0 { return }
     if status == "ready" {
-        @sessions[at].agent_event_at = now_millis()
-        @sessions[at].clients[0].release_handoff_prompt()
+        @threads[at].agent_event_at = now_millis()
+        @threads[at].clients[0].release_handoff_prompt()
     } else {
-        @sessions[at].clients[0].end_auth()
-        @sessions[at].clients[0].fail_auth_verification()
-        @sessions[at].announced = true
-        if @sessions[at].setup_stage == "agent" { @setup_finish(at, reason: reason) }
+        @threads[at].clients[0].end_auth()
+        @threads[at].clients[0].fail_auth_verification()
+        @threads[at].announced = true
+        if @threads[at].setup_stage == "agent" { @setup_finish(at, reason: reason) }
     }
 }
 
 fn Hub mut @auth_page(conn int, at int, kind str, input JsonObject) Proc Detach Time -> () {
     if at < 0 { return }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if s.auth.id == "" || s.auth.id != jtext(input, "attempt") || s.clients.len() == 0 { return }
     if kind == "agent_auth_cancel" {
         if !s.auth.verify && (s.auth.owner == 0 || s.auth.owner == conn) {
@@ -82,7 +82,7 @@ fn Hub mut @auth_page(conn int, at int, kind str, input JsonObject) Proc Detach 
             Err(reason) => @auth_end(at, "failed", reason)
             Ok(done) => {
                 s.auth.owner = conn
-                @sessions[at] = s
+                @threads[at] = s
                 @send_auth(0, at)
                 @send_auth(conn, at)
             }
@@ -116,7 +116,7 @@ fn auth_prior_context(s Dialog) -> str {
 }
 
 fn Hub mut @auth_reconnect(at int) Proc Detach Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if !@work_allowed(at, "execute") || @execution_problem(at) != "" {
         @auth_end(at, "failed", "Продолжение работы агента сейчас запрещено.")
         return
@@ -126,7 +126,7 @@ fn Hub mut @auth_reconnect(at int) Proc Detach Time -> () {
     s.clients[0].stop_terminal_auth()
     ro previous = s.clients[0]
     s.clients[0].close()
-    @sessions[at] = s
+    @threads[at] = s
     @send_auth(0, at)
     match @open_agent(previous.config, @trace_path_of(s), TRACE_LIMIT, @ask_for(s.agent, s.id), previous.launch_env(), daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd) {
         Err(reason) => @auth_end(at, "failed", "После входа не удалось подключиться к агенту.")
@@ -137,13 +137,13 @@ fn Hub mut @auth_reconnect(at int) Proc Detach Time -> () {
             s.announced = false
             s.started_at = now_millis()
             s.client_updates = 0
-            @sessions[at] = s
+            @threads[at] = s
         }
     }
 }
 
 fn Hub mut @pump_auth(at int) Proc Detach Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if s.auth.id == "" { return }
     ro now = now_millis()
     if s.clients.len() == 0 || (!s.auth.verify && s.clients[0].phase() != "auth_wait") {
@@ -157,7 +157,7 @@ fn Hub mut @pump_auth(at int) Proc Detach Time -> () {
     if s.auth.due <= now {
         s.clients[0].renew_auth_wait()
         s.auth.due = now + if @settings.idle_term_ms > 0 && @settings.idle_term_ms < 10000 { @settings.idle_term_ms / 3 } else { 3000 }
-        @sessions[at] = s
+        @threads[at] = s
     }
     if s.auth.verify {
         ro phase = s.clients[0].phase()

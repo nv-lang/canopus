@@ -16,7 +16,7 @@ fn Hub @jr_stamp() Time -> str {
 
 // The folder of the task of a session ("" - there is no task).
 fn Hub @jr_dir(at int) -> str {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if !s.rt.task_open || s.rt.task_closed || s.rt.task_dir.byte_len() == 0 { return "" }
     task_artifact_dir(s.rt.task_dir)
 }
@@ -38,7 +38,7 @@ fn jr_last_name(path str) -> str {
 fn Hub @jr_file_reason(at int, file str, name str) -> str {
     ro f = file.trim_ascii().replace("\\", "/")
     if f.byte_len() == 0 { return "" }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if f.contains("..") { return "файл вне папки задачи этой сессии (путь с «..»): журналы пишутся только в папку своей задачи, имя файла фиксировано — ${name}" }
     if jr_last_name(f) != name { return "писать можно только в файл с именем ${name}" }
     if f == name { return "" }
@@ -81,7 +81,7 @@ fn jr_append_text(path str, line str) -> str {
 
 // The k-th box of the checklist of the mode is marked when the N of the step is the number of the boxes. "" - nothing marked, else the note for the answer.
 fn Hub mut @jr_mark_box(at int, k int, n int) -> str {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if s.rt.last_sub() == 0 { return "" }
     ro path = "${task_artifact_dir(s.rt.task_dir)}/${s.rt.prog_file(s.rt.last_sub())}"
     match read_file(path) {
@@ -161,7 +161,7 @@ fn Hub mut @jr_usage(at int, a JsonObject) Proc Detach Time -> CtlRes {
     ro bad_file = @jr_file_reason(at, jtext(a, "file"), "usage.log")
     if bad_file.byte_len() > 0 { return ctl_err("Не записано: ${bad_file}") }
     if !path_there("${dir}/progress.log") { return ctl_err("Не записано: рядом нет progress.log: usage.log заводится только в папке задачи с журналом хода") }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro head = git_run(if s.rt.worktree.byte_len() > 0 { s.rt.worktree } else { dir }, ["rev-parse", "HEAD"])
     ro commit = if head.ok { head.text.trim_ascii() } else { "" }
     ro built = journal_build_usage(jtext(a, "code").trim_ascii(), jtext(a, "result"), s.id, s.agent, s.started_at, now_millis(), "${@jr_stamp()}", commit)

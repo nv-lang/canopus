@@ -288,7 +288,7 @@ test "public settings: five fields and explicit custom global file" {
     match with Os = mock_os(state), Fs = real_fs() { server_settings_selected("", home, []str.new(), file.display()) } {
         Ok(cfg) => {
             assert(cfg.port == 8123 && cfg.stt_language == "ru")
-            assert(cfg.layout.sessions == "${home}/data/sessions")
+            assert(cfg.layout.threads == "${home}/data/sessions")
             assert(cfg.idle_term_ms == 900000 && cfg.ask_form)
         }
         Err(e) => assert(false)

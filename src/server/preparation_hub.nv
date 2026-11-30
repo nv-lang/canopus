@@ -2,8 +2,8 @@ module canopus.server
 
 // A confirmed proposal in Preparation writes only its statement, never starts a child or wakes another executor.
 fn Hub mut @ct_prepare(at int, p Proposal) Proc Detach Time -> () {
-    if !@sessions[at].rt.task_open { ro note = @route_on_message(at, p.title) }
-    ro s = @sessions[at]
+    if !@threads[at].rt.task_open { ro note = @route_on_message(at, p.title) }
+    ro s = @threads[at]
     if !s.rt.task_open || s.rt.task_dir.byte_len() == 0 { return }
     ro path = "${s.rt.task_dir}/drafts/${task_slug(p.title)}/input/message.md"
     mut text = "# Задание: ${p.title}\n\n${p.summary}\n"

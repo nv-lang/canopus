@@ -58,15 +58,15 @@ test('previewValue и branchLabel: длинные строки режутся, �
   assert.equal(branchLabel([1, 2, 3]), '[3]');
 });
 
-const sessionWith = (extra) => ({ ...run([created()]).sessions.s1, ...extra });
+const threadWith = (extra) => ({ ...run([created()]).sessions.s1, ...extra });
 
 test('«Работает сейчас»: машина диалога по состоянию сессии', () => {
-  const first = (state) => workingNow(sessionWith({ state }), [])[0];
+  const first = (state) => workingNow(threadWith({ state }), [])[0];
   assert.equal(first('idle').state, 'waiting');
   assert.equal(first('answering').state, 'running');
   assert.equal(first('error').state, 'error');
   assert.equal(first('cancelled').state, 'done');
-  assert.equal(workingNow(sessionWith({ state: 'idle', machine: parseMachineState(machine({ since: 42 })) }), [])[0].since, 42);
+  assert.equal(workingNow(threadWith({ state: 'idle', machine: parseMachineState(machine({ since: 42 })) }), [])[0].since, 42);
 });
 
 test('«Работает сейчас»: шаги режима, прогон, тесты, публикация и очередь', () => {
@@ -82,7 +82,7 @@ test('«Работает сейчас»: шаги режима, прогон, т
   assert.equal(by('tests').state, 'running');
   assert.equal(by('publish').state, 'running');
   assert.equal(by('queue').detail, '2');
-  assert.deepEqual(workingNow(sessionWith({}), []).map((i) => i.key), ['dialog']);
+  assert.deepEqual(workingNow(threadWith({}), []).map((i) => i.key), ['dialog']);
 });
 
 // ---- карточки ----
@@ -108,7 +108,7 @@ function setup(session, { stored = {}, now = 100_000 } = {}) {
 }
 
 test('«Работает сейчас» рисует строки с состоянием и временем в состоянии', () => {
-  const s = setup(sessionWith({ state: 'answering', machine: parseMachineState(machine({ since: 70_000 })) }));
+  const s = setup(threadWith({ state: 'answering', machine: parseMachineState(machine({ since: 70_000 })) }));
   const box = s.paint(['x']);
   const rows = box.querySelectorAll('.mach-row');
   assert.equal(rows.length, 2);
@@ -119,7 +119,7 @@ test('«Работает сейчас» рисует строки с состо�
 });
 
 test('карточка отладки скрыта по умолчанию; раскрытие хранится по сессии и запрашивает состояние', () => {
-  const session = sessionWith({ state: 'idle', machine: parseMachineState(machine()) });
+  const session = threadWith({ state: 'idle', machine: parseMachineState(machine()) });
   const s = setup(session);
   let box = s.paint();
   assert.equal(box.querySelector('.mach-debug-head').getAttribute('aria-expanded'), 'false');
@@ -142,14 +142,14 @@ test('без localStorage карточка просто закрыта и не �
     storage: () => { throw new Error('нет хранилища'); },
   });
   const box = doc.createElement('div');
-  box.append(...panel.render(sessionWith({ state: 'idle' }), []));
+  box.append(...panel.render(threadWith({ state: 'idle' }), []));
   box.querySelector('.mach-debug-head').click();
   assert.equal(box.querySelector('.mach-debug-head').getAttribute('aria-expanded'), 'false');
 });
 
 test('раскрытая карточка: данные деревом, длинное значение — «показать целиком», журнал, копирование JSON', () => {
   const long = 'ж'.repeat(400);
-  const session = sessionWith({ state: 'idle', machine: parseMachineState(machine({ data: { user: long, nested: { a: 1 } }, journal: [{ code: 'user_message', at: 1000, note: 'привет' }] })) });
+  const session = threadWith({ state: 'idle', machine: parseMachineState(machine({ data: { user: long, nested: { a: 1 } }, journal: [{ code: 'user_message', at: 1000, note: 'привет' }] })) });
   const s = setup(session, { stored: { 'canopus-machine-debug:s1': '1' } });
   let box = s.paint();
   const leaf = box.querySelector('.mach-leaf[data-path="data/user"]');
@@ -168,13 +168,13 @@ test('раскрытая карточка: данные деревом, длин
 });
 
 test('данные, обрезанные сервером, показываются с пометкой', () => {
-  const session = sessionWith({ state: 'idle', machine: parseMachineState(machine({ data: { truncated: true, size: 99999, head: '{"user":"..."' } })) });
+  const session = threadWith({ state: 'idle', machine: parseMachineState(machine({ data: { truncated: true, size: 99999, head: '{"user":"..."' } })) });
   const s = setup(session, { stored: { 'canopus-machine-debug:s1': '1' } });
   assert.ok(s.paint().querySelector('.mach-cut').textContent.includes('99999'));
 });
 
 test('нет состояния — подсказка и кнопка запроса', () => {
-  const s = setup(sessionWith({ state: 'idle' }), { stored: { 'canopus-machine-debug:s1': '1' } });
+  const s = setup(threadWith({ state: 'idle' }), { stored: { 'canopus-machine-debug:s1': '1' } });
   s.paint().querySelector('.mach-ask').click();
   assert.deepEqual(s.log.got, ['s1']);
 });
@@ -213,14 +213,14 @@ test('foldMachine: чанки копят ответ, журнал не длин�
 });
 
 test('«Служебные подсказки агенту» (192.5): вид и время, полный текст по клику, новейшие сверху; последние 20; нет подсказок — пояснение', () => {
-  const none = setup(sessionWith({ state: 'idle' }));
+  const none = setup(threadWith({ state: 'idle' }));
   const emptyBox = none.paint();
   assert.equal(emptyBox.querySelector('.mach-hints .card-title').textContent, 'Служебные подсказки агенту');
   assert.match(emptyBox.querySelector('.mach-hints').textContent, /Подсказок пока не было/);
   const hints = Array.from({ length: 22 }, (_, i) => ({ ms: 1_000_000 + i, kind: i % 2 === 0 ? 'список задач' : 'Распознать задачи', text: `текст ${i}` }));
   const routeState = parseRouteState({ route: 'interactive', hints });
   assert.equal(routeState.hints.length, 20, 'на странице не больше 20');
-  const s = setup(sessionWith({ state: 'idle', routeState }));
+  const s = setup(threadWith({ state: 'idle', routeState }));
   let box = s.paint();
   const rows = box.querySelectorAll('.hint-row');
   assert.equal(rows.length, 20);
@@ -230,18 +230,18 @@ test('«Служебные подсказки агенту» (192.5): вид и 
   assert.equal(s.log.renders, 1);
   box = s.paint();
   assert.equal(box.querySelectorAll('.hint-text')[0].textContent, 'текст 21', 'полный текст по клику');
-  assert.match(s.panel.signature(sessionWith({ state: 'idle', routeState }), []), /текст 21/);
+  assert.match(s.panel.signature(threadWith({ state: 'idle', routeState }), []), /текст 21/);
 });
 
 test('«Контекст» (192.5): занятость used / size, история сжатий «было → стало» новейшая сверху, без сжатий — пояснение', () => {
-  const none = setup(sessionWith({ state: 'idle' }));
+  const none = setup(threadWith({ state: 'idle' }));
   const emptyBox = none.paint();
   assert.equal(emptyBox.querySelector('.mach-context .card-title').textContent, 'Контекст');
   assert.match(emptyBox.querySelector('.mach-context').textContent, /Данных о контексте пока нет/);
   assert.match(emptyBox.querySelector('.mach-context').textContent, /Сжатий контекста не было/);
   const routeState = parseRouteState({ route: 'interactive', context: { used: 30000, size: 200000, compactions: [{ ms: 1_000_000, before: 100000, after: 30000 }, { ms: 2_000_000, before: 90000, after: 20000 }, { before: 0 }] } });
   assert.equal(routeState.context.compactions.length, 2);
-  const s = setup(sessionWith({ state: 'idle', routeState }));
+  const s = setup(threadWith({ state: 'idle', routeState }));
   const box = s.paint();
   assert.equal(box.querySelector('.ctx-now').textContent, 'Занято 30000 из 200000 токенов');
   const rows = box.querySelectorAll('.ctx-row');

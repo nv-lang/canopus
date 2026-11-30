@@ -241,8 +241,8 @@ try {
   a.send("session_created", "s-chat", { name: "Проба", agent: "opencode" });
   check("the session is shown", !!(await a.waitFor(isKind("session_created", "s-chat"))));
   a.send("session_created", "s-kimi", { name: "Kimi fake ACP probe", agent: "kimi" });
-  const kimiSession = await a.waitFor(isKind("session_created", "s-kimi"));
-  check("a configured second agent id reaches the hub and starts its ACP session", !!kimiSession && kimiSession.input.agent === "kimi", JSON.stringify(kimiSession));
+  const kimiThread = await a.waitFor(isKind("session_created", "s-kimi"));
+  check("a configured second agent id reaches the hub and starts its ACP session", !!kimiThread && kimiThread.input.agent === "kimi", JSON.stringify(kimiThread));
   a.send("user_message", "s-chat", { turn: "p1", text: "привет мир" });
   check("the first turn ends", !!(await a.waitFor(isKind("agent_done", "s-chat"))));
   const um1 = a.of("s-chat").find((e) => e.kind === "user_message");

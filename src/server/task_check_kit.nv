@@ -11,7 +11,7 @@ fn check_event(turn str, version str, status str, generation int = 0) -> str =>
     "{\"task\":\"335-fixture\",\"turn\":\"${turn}\",\"criterion\":\"${version}\",\"status\":\"${status}\",\"generation\":${generation},\"reason\":\"Результат проверки\"}"
 
 export fn scenario_task_check_state() -> () {
-    mut rt = route_session_new()
+    mut rt = route_thread_new()
     rt.task_id = "335-fixture"
     rt.task_open = true
     ro first = check_event("turn-1", "version-1", "failed")
@@ -107,19 +107,19 @@ export fn scenario_task_check_green() Proc Detach Time Net Fs Os -> () {
     rig.page(1, "user_message", trace, "{\"text\":\"Сообщение во время паузы\"}")
     assert(rig.until(KIT_DONE, 15000))
     rig.run(300)
-    assert(rig.hub.sessions[0].rt.check.paused)
+    assert(rig.hub.threads[0].rt.check.paused)
     assert(check_receipts(settings, trace, "check_passed") == 0)
     rig.page(1, "route_run", trace, "{}")
     assert(rig.until("Машинный критерий выполнен", 15000))
     rig.run(400)
     assert(check_receipts(settings, trace, "check_passed") == 1)
     assert(check_receipts(settings, trace, "user_message") == 2)
-    assert(rig.hub.sessions[0].rt.tstate == "ready" && !rig.hub.sessions[0].rt.task_closed)
+    assert(rig.hub.threads[0].rt.tstate == "ready" && !rig.hub.threads[0].rt.task_closed)
     // An edit after the result invalidates the receipt at the owner gate.
-    ro tree = rig.hub.sessions[0].rt.worktree
+    ro tree = rig.hub.threads[0].rt.worktree
     assert(write_file("${tree}/README.md", "# Изменённый снимок\n"))
     rig.page(1, "route_task_close", trace, "{}")
-    assert(!rig.hub.sessions[0].rt.task_closed)
+    assert(!rig.hub.threads[0].rt.task_closed)
     assert(rig.until("Проверенный снимок больше не подтверждён.", 5000))
     rig.forget()
     rig.page(1, "route_run", trace, "{}")
@@ -128,7 +128,7 @@ export fn scenario_task_check_green() Proc Detach Time Net Fs Os -> () {
     assert(check_receipts(settings, trace, "check_passed") == 2)
     // The owner can accept from the existing task gate without another agent turn.
     rig.page(1, "route_task_close", trace, "{}")
-    assert(rig.hub.sessions[0].rt.task_closed)
+    assert(rig.hub.threads[0].rt.task_closed)
     assert(check_receipts(settings, trace, "user_message") == 2)
     rig.shut()
 }
@@ -143,19 +143,19 @@ export fn scenario_task_check_restart() Proc Detach Time Net Fs Os -> () {
     rig.page(1, "user_message", trace, "{\"text\":\"Машинная проверка должна упасть\"}")
     assert(rig.until(KIT_DONE, 15000))
     ro deadline = now_millis() + 15000
-    while rig.hub.sessions[0].rt.check.failures == 0 && now_millis() < deadline {
+    while rig.hub.threads[0].rt.check.failures == 0 && now_millis() < deadline {
         // Stop between the result and the dispatch claim.
         rig.hub.task_check_collect()
         10.to_millis().sleep()
     }
-    assert(rig.hub.sessions[0].rt.check.failures == 1)
+    assert(rig.hub.threads[0].rt.check.failures == 1)
     assert(check_receipts(settings, trace, "check_failed") == 1)
     rig.shut()
     mut resumed = rig_open(settings)
     resumed.attach(2)
     assert(resumed.until("Пауза: три неуспеха критерия.", 25000))
     resumed.run(500)
-    ro rt = resumed.hub.sessions[0].rt
+    ro rt = resumed.hub.threads[0].rt
     assert(rt.check.failures == 3 && rt.continue_reason != "" && !rt.task_closed)
     assert(check_receipts(settings, trace, "check_failed") == 3)
     // The owner turn and exactly two service turns, even across restart.
@@ -195,7 +195,7 @@ export fn scenario_task_check_route_retry() Proc Detach Time Net Fs Os -> () {
     check_fixture(rig, trace, 1, route: "fast")
     rig.page(1, "route_run", trace, "{}")
     assert(rig.until("Пауза: три неуспеха критерия.", 25000))
-    ro rt = rig.hub.sessions[0].rt
+    ro rt = rig.hub.threads[0].rt
     assert(rt.step_state(1) == "pending" && !rt.task_closed)
     assert(rt.check.failures == 3 && rt.continue_reason != "")
     assert(check_receipts(settings, trace, "user_message") == 3)
@@ -215,6 +215,6 @@ export fn scenario_task_check_budget() Proc Detach Time Net Fs Os -> () {
     rig.run(300)
     assert(check_receipts(settings, trace, "check_failed") == 1)
     assert(check_receipts(settings, trace, "user_message") == 1)
-    assert(!rig.hub.sessions[0].rt.task_closed)
+    assert(!rig.hub.threads[0].rt.task_closed)
     rig.shut()
 }

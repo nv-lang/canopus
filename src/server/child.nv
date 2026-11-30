@@ -14,7 +14,7 @@ import std.encoding.json.{Json, JsonValue, JsonObject}
 
 /// ChildRow: a row of the table of the children. `k` is the order of the child in its parent (1, 2, ...), `waits` the order of the sibling it waits for (0 - none).
 /// `kind` is "дочерняя" (the old tables also hold "подзадача" and "задача эпика"); `state` is "идёт", "ждёт K", "готово" or "слита".
-export type ChildRow { k int, number str, kind str, title str, folder str, branch str, session str, state str, waits int, touches []str, done int, total int }
+export type ChildRow { k int, number str, kind str, title str, folder str, branch str, thread str, state str, waits int, touches []str, done int, total int }
 
 export const CHILD_RUNNING = "идёт"
 export const CHILD_READY = "готово"
@@ -108,7 +108,7 @@ export fn children_table_text(parent_no str, rows []ChildRow) -> str {
     lines.push(CH_HEAD)
     lines.push(CH_RULE)
     for r in rows {
-        lines.push("| ${ch_cell(r.number)} | ${ch_cell(r.kind)} | ${ch_cell(r.title)} | [docs/tasks/${ch_cell(r.folder)}](../../${ch_cell(r.folder)}) | ${ch_cell(r.branch)} | ${ch_cell(r.session)} | ${ch_cell(r.state)} | ${ch_cell(joined(r.touches, ", "))} |")
+        lines.push("| ${ch_cell(r.number)} | ${ch_cell(r.kind)} | ${ch_cell(r.title)} | [docs/tasks/${ch_cell(r.folder)}](../../${ch_cell(r.folder)}) | ${ch_cell(r.branch)} | ${ch_cell(r.thread)} | ${ch_cell(r.state)} | ${ch_cell(joined(r.touches, ", "))} |")
     }
     "${joined(lines, "\n")}\n"
 }
@@ -159,7 +159,7 @@ export fn children_parse(text str) -> []ChildRow {
                 if f.trim_ascii().byte_len() > 0 { touches.push(f.trim_ascii()) }
             }
         }
-        out.push(ChildRow { k: out.len() + 1, number: cells[0], kind: cells[1], title: cells[2], folder: ch_folder(cells[3]), branch: cells[4], session: cells[5], state, waits, touches, done: 0, total: 0 })
+        out.push(ChildRow { k: out.len() + 1, number: cells[0], kind: cells[1], title: cells[2], folder: ch_folder(cells[3]), branch: cells[4], thread: cells[5], state, waits, touches, done: 0, total: 0 })
     }
     out
 }
@@ -204,7 +204,7 @@ fn ch_row_view(r ChildRow) -> JsonValue {
     mput(o, "title", JsonValue.str(r.title))
     mput(o, "folder", JsonValue.str(r.folder))
     mput(o, "branch", JsonValue.str(r.branch))
-    mput(o, "session", JsonValue.str(r.session))
+    mput(o, "session", JsonValue.str(r.thread))
     mput(o, "state", JsonValue.str(child_state_key(r.state)))
     mput(o, "state_text", JsonValue.str(r.state))
     mput(o, "waits_for", JsonValue.int(r.waits))
@@ -220,7 +220,7 @@ export type ChildInfo { parent str, parent_name str, kind str, parent_no str, k 
 /// The state of the mode for the page with the children added: `children` (the rows), `children_merged`, `children_total`, `children_unmerged` (the numbers not merged yet: a note, never a block),
 /// `child` (null or the info of a child session), `epic` (the session is an epic), `targets` (the open tasks a new work may be a child of).
 /// ChildTarget: an open task a new work may be a child of (any open task becomes an epic with its first child): the number, the title, the session, whether it is an epic already.
-export type ChildTarget { number int, title str, session str, epic bool }
+export type ChildTarget { number int, title str, thread str, epic bool }
 
 export fn children_view_extend(base str, rows []ChildRow, block []str, info ChildInfo, epic bool, targets []ChildTarget) -> str {
     mut o = match Json.parse(base) {
@@ -240,7 +240,7 @@ export fn children_view_extend(base str, rows []ChildRow, block []str, info Chil
         mut to = JsonObject.new()
         mput(to, "number", JsonValue.int(tg.number))
         mput(to, "title", JsonValue.str(tg.title))
-        mput(to, "session", JsonValue.str(tg.session))
+        mput(to, "session", JsonValue.str(tg.thread))
         mput(to, "epic", JsonValue.bool(tg.epic))
         tl.push(JsonValue.object(to))
     }

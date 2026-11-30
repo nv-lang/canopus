@@ -39,15 +39,15 @@ fn wk_tree(rig Rig, conn int, trace str) -> str {
 }
 
 // The answer of the fake agent to "pwd" in this session (the folder it works in), waited for at most 20 s.
-fn wk_pwd(mut rig Rig, session str, turn str) Proc Detach Time -> str {
-    rig.page(1, "user_message", session, "{\"turn\":\"${turn}\",\"text\":\"pwd\"}")
+fn wk_pwd(mut rig Rig, thread str, turn str) Proc Detach Time -> str {
+    rig.page(1, "user_message", thread, "{\"turn\":\"${turn}\",\"text\":\"pwd\"}")
     ro deadline = Time.now().unix_millis() + 20000
     mut answer = ""
     while Time.now().unix_millis() < deadline && !answer.contains("cwd:") {
         rig.run(200)
         mut mine = []str.new()
         for line in rig.all_lines_for(1) {
-            if line_field(line, "trace") == session { mine.push(line) }
+            if line_field(line, "trace") == thread { mine.push(line) }
         }
         answer = answer_of(mine, rk_last_turn(mine)).replace("\\", "/")
     }
@@ -232,7 +232,7 @@ export fn scenario_projectless_git_guard(settings ServerSettings) Proc Detach Ti
     mut again = rig_open(settings)
     again.attach(1)
     again.attach(2)
-    c.expect(again.hub.session_ids().contains("s-move"), "session identity and history restore after restart")
+    c.expect(again.hub.thread_ids().contains("s-move"), "session identity and history restore after restart")
     mut moved_lines = []str.new()
     for line in again.lines_for(2) { if line_field(line, "trace") == "s-move" { moved_lines.push(line) } }
     mut before_count = 0

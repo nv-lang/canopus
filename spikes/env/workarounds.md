@@ -36,7 +36,7 @@ Marks: 28 in 23 files. Items with marks: 18. Items without marks: 43 (no workaro
 | 26 | `typed_state_explicit` (a working sample, PASS): the defects of items 12 and 13 are in the INFERENCE of the type arguments. With... | no workaround in the code | 0 |
 | 27 | `option_try_generic_enum`: the operator `?` on an `Option` whose payload is a sum type, in a generic function instantiated with... | no workaround in the code | 0 |
 | 28 | `import_missing_name` (the test PASSES, and it must not): `import m.{Name}` of a name that `m` does not export is accepted. After... | no workaround in the code | 0 |
-| 29 | `user_request_vs_http`, `user_session_vs_postgres`: the table of type names is one for the whole program, dependencies included.... | `src/server/hub.nv` | 1 |
+| 29 | `user_request_vs_http`, `user_thread_vs_postgres`: the table of type names is one for the whole program, dependencies included. A... | `src/server/hub.nv` | 1 |
 | 30 | `pg_polaris_message`: Oracle 0.1.0 could not compile nova-postgres and Polaris in one program. The driver has a variant... | no workaround in the code | 0 |
 | 31 | `repro_stdin_read` (a program): (a) `Stdin.read(buf)` is `fread` and returns only when `buf` is FULL or at the end of the stream... | `src/server/stdio.nv` (2) | 2 |
 | 32 | `repro_text_import` (a program): `import std.text` in one module makes a variable named `text`, bound by a record pattern... | `src/chat_delivery_fixture_tests/delivery_test.nv`, `src/request_oracle_tests/oracle_test.nv`, `src/server/agent_source_kit.nv`, `src/server/preparation_launch_test.nv`, `src/server/routes_test.nv`, `src/server_preparation_backend_live/backend_live_test.nv`, `src/server_task_check_live/task_check_test.nv` | 7 |

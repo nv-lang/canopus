@@ -28,7 +28,7 @@ import canopus.config.{pick_prompt, ConfigLayout, load_presets, preset_named, pr
 import canopus.config.{PoolEntry, ModelPool, parse_agent_source, preset_pick_weight, pick_source_json, pool_level_ok, resolve_pool_pinned}
 import canopus.config.{load_roles, role_of}
 import canopus.projects.{EnvEntry, projects_get, parse_dotenv, normalize_folder_path, project_has_folder, project_default_daemon, project_daemon_sources, valid_project_id}
-import canopus.storage.{secret_redact, remove_session_dir, open_data_dir, file_journal, file_replay_journal, replay_history, file_store, list_sessions, valid_session_name, session_file_made, migrate_flat_sessions, image_ext, decode_image, save_image, find_image, replace_file, replace_file_parts}
+import canopus.storage.{secret_redact, remove_thread_dir, open_data_dir, file_journal, file_replay_journal, replay_history, file_store, list_threads, valid_thread_name, thread_file_made, migrate_flat_threads, image_ext, decode_image, save_image, find_image, replace_file, replace_file_parts}
 import canopus.pgstore.{PgWorld, pg_journal, pg_store}
 import canopus.pgdb.{pg_list}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
@@ -73,7 +73,7 @@ type Dialog {
     world PgWorld,
     clients []AcpClient,
     turn str,
-    turn_diff SessionTurnDiff,
+    turn_diff ThreadTurnDiff,
     lines []str,
     list_status str,
     list_question str,
@@ -93,7 +93,7 @@ type Dialog {
     project_id str,
     has_rank bool,
     rank int,
-    rt RouteSession,
+    rt RouteThread,
     chosen []SavedChoice,
     preset str
 }
@@ -208,15 +208,15 @@ fn dropped_text(agent str, setting str, value str, used str) -> str {
 // A call of the tool `ask_user_question` (task 192i) that waits for the owner: the key the page answers by, the call of the MCP server, the session, the
 // questions as the page got them, and where the text for the agent goes. `late` (task 263): the call itself is gone (its term passed or the hub
 // restarted) — the answer is a stale non-waking recovery record, never a new command or a result through `reply`.
-type McpPending { key str, call int, session str, questions JsonValue, reply ChanTx[str], late bool, opening str, task str }
+type McpPending { key str, call int, thread str, questions JsonValue, reply ChanTx[str], late bool, opening str, task str }
 type McpRecovery { key str, text str }
 
-fn mcp_recovery_text(p McpPending, answer JsonObject) -> str => "stale: поздний ответ владельца — только запись, НЕ разрешение действовать. Исходный вызов завершён; требуется новое подтверждение владельца для текущих ворот. Не применять ответ к другой задаче или вопросу.\nsession=${p.session}; question=${p.key}; opening=${p.opening}; task=${p.task}\n\n${ask_result_text(p.questions, JsonValue.object(answer))}"
+fn mcp_recovery_text(p McpPending, answer JsonObject) -> str => "stale: поздний ответ владельца — только запись, НЕ разрешение действовать. Исходный вызов завершён; требуется новое подтверждение владельца для текущих ворот. Не применять ответ к другой задаче или вопросу.\nsession=${p.thread}; question=${p.key}; opening=${p.opening}; task=${p.task}\n\n${ask_result_text(p.questions, JsonValue.object(answer))}"
 
-fn Hub mut @mcp_recovery_letter(session str, key str, text str) -> () {
+fn Hub mut @mcp_recovery_letter(thread str, key str, text str) -> () {
     ro qid = "recovery-${key}"
-    for l in @ctl_letters { if l.to == session && l.qid == qid { return } }
-    @ctl_letter("", "", session, text, false, qid, "")
+    for l in @ctl_letters { if l.to == thread && l.qid == qid { return } }
+    @ctl_letter("", "", thread, text, false, qid, "")
 }
 
 // The signals of the journal that carry the mode of work (task 192q, `routes_hub.nv`).
@@ -291,7 +291,7 @@ export type Hub {
     approval_policy AlulaMachine,
     preparation_fixtures []PreparationFixture,
     workdir str,
-    sessions []Dialog,
+    threads []Dialog,
     restoring JsonObject,
     restore_jobs []str,
     pump_cursor int,
@@ -308,8 +308,8 @@ export type Hub {
     index_signature str,
     index_next int,
     index_pending bool,
-    index_tx ChanTx[SessionIndexMetadata],
-    index_rx ChanRx[SessionIndexMetadata],
+    index_tx ChanTx[ThreadIndexMetadata],
+    index_rx ChanRx[ThreadIndexMetadata],
     conns []int,
     out []Outgoing,
     log []str,
@@ -414,7 +414,7 @@ fn jnumber(o JsonObject, key str) -> int {
 // ----- the store, by the settings: the same engine over files or over PostgreSQL -----
 
 // ORACLE-WORKAROUND(49): `begin_engine` of the interpreter (private, generic) captured the name, so this is `begin_session_engine`; rename it to `begin_engine` when item 49 is fixed
-fn begin_session_engine(pg bool, root str, mut world PgWorld, machine AlulaMachine, id str) Time -> Engine[AlulaMachine, AlulaState] {
+fn begin_thread_engine(pg bool, root str, mut world PgWorld, machine AlulaMachine, id str) Time -> Engine[AlulaMachine, AlulaState] {
     if pg {
         with Journal = pg_journal(world), Store = pg_store(world) {
             start_engine(machine, id)
@@ -460,21 +460,21 @@ fn feed_with_client(pg bool, root str, mut s Dialog, mut client AcpClient, event
 
 // Capture before feed sends the prompt. The client's cwd also identifies handoff and service turns.
 fn feed_turn(pg bool, root str, state str, mut s Dialog, mut client AcpClient, message Incoming) Time -> () {
-    discard_session_diff(s.turn_diff)
+    discard_thread_diff(s.turn_diff)
     ro tree = client.config.cwd
     s.turn_diff = if s.workspace_base != "" && client.session_cwd == s.workspace_cwd {
-        SessionTurnDiff { local: None, remote: remote_turn_diff(state, s.daemon_id, s.workspace_cwd) }
+        ThreadTurnDiff { local: None, remote: remote_turn_diff(state, s.daemon_id, s.workspace_cwd) }
     } else if s.project_id != "" && s.rt.use_tree && (tree == s.rt.worktree || tree == s.rt.wip_tree) {
         ro local = with Proc = real_proc(), Os = real_os(), Fs = real_fs() { begin_turn_diff(tree) }
-        SessionTurnDiff { local, remote: None }
-    } else { SessionTurnDiff { local: None, remote: None } }
+        ThreadTurnDiff { local, remote: None }
+    } else { ThreadTurnDiff { local: None, remote: None } }
     feed_with_client(pg, root, s, client, message)
 }
 
 fn finish_turn_diff(pg bool, root str, mut s Dialog, partial bool) Time -> () {
     ro snapshot = s.turn_diff
-    s.turn_diff = SessionTurnDiff { local: None, remote: None }
-    for stat in session_diff_stats(snapshot) {
+    s.turn_diff = ThreadTurnDiff { local: None, remote: None }
+    for stat in thread_diff_stats(snapshot) {
         mut input = JsonObject.new()
         js(input, "path", stat.path)
         ji(input, "added", stat.added)
@@ -658,7 +658,7 @@ fn Hub mut @say_log(text str) -> () {
 
 fn Hub @find(id str) -> int {
     mut at = 0
-    for s in @sessions {
+    for s in @threads {
         if s.id == id { return at }
         at += 1
     }
@@ -671,7 +671,7 @@ fn Hub mut @send(conn int, text str) -> () {
 
 // The accepted events of a session become lines of the page; the lines are kept and sent to every page.
 fn Hub mut @drain(at int) Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     ro prior_status = s.list_status
     ro prior_question = s.list_question
     ro prior_permission = s.list_permission
@@ -804,21 +804,21 @@ export fn Hub @catalog_agents() -> []str => @catalog.keys()
 
 // Older sessions may have a task record without a route attachment. The
 // record's application session is an explicit link, independent of its title.
-type SessionIndexMetadata { tasks JsonObject, states JsonObject }
+type ThreadIndexMetadata { tasks JsonObject, states JsonObject }
 
-fn indexed_task_records(root str, sessions []str) -> JsonObject {
+fn indexed_task_records(root str, threads []str) -> JsonObject {
     mut records = JsonObject.new()
     if root == "" { return records }
     for name in dir_names(root) {
         ro record = jobject(read_file("${root}/${name}/state.json") ?? "") ?? JsonObject.new()
         ro application = jchild(record, "application") ?? JsonObject.new()
-        ro session = jtext(application, "session")
+        ro thread = jtext(application, "session")
         if jtext(record, "status") != "done" { continue }
         mut matches = false
-        for id in sessions { if id == session { matches = true; break } }
+        for id in threads { if id == thread { matches = true; break } }
         if !matches { continue }
-        if records.get(session).is_some() {
-            jput(records, session, JsonValue.null())
+        if records.get(thread).is_some() {
+            jput(records, thread, JsonValue.null())
             continue
         }
         mut entry = JsonObject.new()
@@ -826,12 +826,12 @@ fn indexed_task_records(root str, sessions []str) -> JsonObject {
         js(entry, "title", jtext(record, "title"))
         js(entry, "status", jtext(record, "status"))
         js(entry, "directory", "${root}/${name}")
-        jput(records, session, JsonValue.object(entry))
+        jput(records, thread, JsonValue.object(entry))
     }
     records
 }
 
-fn read_session_index_metadata(tx ChanTx[SessionIndexMetadata], folders []str, paths []str, ids []str) -> () {
+fn read_thread_index_metadata(tx ChanTx[ThreadIndexMetadata], folders []str, paths []str, ids []str) -> () {
     mut tasks = JsonObject.new()
     for folder in folders {
         jput(tasks, folder, JsonValue.object(indexed_task_records("${folder}/docs/tasks", ids)))
@@ -842,10 +842,10 @@ fn read_session_index_metadata(tx ChanTx[SessionIndexMetadata], folders []str, p
         ro status = jtext(record, "status")
         if status != "" { js(states, path, status) }
     }
-    ro sent = tx.send(SessionIndexMetadata { tasks, states })
+    ro sent = tx.send(ThreadIndexMetadata { tasks, states })
 }
 
-fn Hub mut @schedule_session_index_metadata() Detach Time -> () {
+fn Hub mut @schedule_thread_index_metadata() Detach Time -> () {
     if @index_pending || now_millis() < @index_next { return }
     @index_next = now_millis() + 5000
     mut folders = []str.new()
@@ -860,7 +860,7 @@ fn Hub mut @schedule_session_index_metadata() Detach Time -> () {
             ids.push(key)
         }
     }
-    for s in @sessions {
+    for s in @threads {
         if s.rt.task_open && s.rt.number != "" {
             if s.rt.task_dir != "" {
                 ro path = task_artifact_dir(s.rt.task_dir)
@@ -877,11 +877,11 @@ fn Hub mut @schedule_session_index_metadata() Detach Time -> () {
     ro scan_ids = ids
     ro tx = @index_tx
     @index_pending = true
-    detach { read_session_index_metadata(tx, scan_folders, scan_paths, scan_ids) }
+    detach { read_thread_index_metadata(tx, scan_folders, scan_paths, scan_ids) }
 }
 
 /// Install a snapshot between command batches. The cache file and connected pages use the same metadata.
-export fn Hub mut @pump_session_index_metadata() Detach Time -> bool {
+export fn Hub mut @pump_thread_index_metadata() Detach Time -> bool {
     mut changed = false
     match @index_rx.try_recv() {
         Some(snapshot) => {
@@ -892,20 +892,20 @@ export fn Hub mut @pump_session_index_metadata() Detach Time -> bool {
                 @index_tasks = snapshot.tasks
                 @index_states = snapshot.states
                 changed = true
-                if @conns.len() > 0 { @send(0, "{\"kind\":\"sessions_index\",\"entries\":${@session_index()}}") }
+                if @conns.len() > 0 { @send(0, "{\"kind\":\"sessions_index\",\"entries\":${@thread_index()}}") }
             }
         }
         None => ()
     }
-    @schedule_session_index_metadata()
+    @schedule_thread_index_metadata()
     changed
 }
 
-fn add_indexed_task(mut input JsonObject, task_indexes JsonObject, session str) -> () {
+fn add_indexed_task(mut input JsonObject, task_indexes JsonObject, thread str) -> () {
     ro folder = jtext(input, "folder")
     if jtext(input, "project_id") == "" || folder == "" { return }
     ro records = jchild(task_indexes, folder) ?? JsonObject.new()
-    ro record = jchild(records, session) ?? JsonObject.new()
+    ro record = jchild(records, thread) ?? JsonObject.new()
     ro number = jnumber(record, "n")
     if number > 0 {
         js(input, "task_number", task_number_text(number))
@@ -915,7 +915,7 @@ fn add_indexed_task(mut input JsonObject, task_indexes JsonObject, session str) 
 }
 
 /// Small, journal-derived index. No message, request, or tool output is included.
-export fn Hub @session_index() -> str {
+export fn Hub @thread_index() -> str {
     mut entries = []str.new()
     ro task_indexes = @index_tasks
     for key in @restoring.keys() {
@@ -934,7 +934,7 @@ export fn Hub @session_index() -> str {
             None => ()
         }
     }
-    for s in @sessions { entries.push(session_index_entry(s, task_indexes, @index_states)) }
+    for s in @threads { entries.push(thread_index_entry(s, task_indexes, @index_states)) }
     array_text(entries)
 }
 
@@ -945,7 +945,7 @@ fn Dialog @creation_input() -> JsonObject {
     jchild(first, "input") ?? JsonObject.new()
 }
 
-fn session_index_entry(s Dialog, task_indexes JsonObject, task_states JsonObject) -> str {
+fn thread_index_entry(s Dialog, task_indexes JsonObject, task_states JsonObject) -> str {
     mut input = JsonObject.new()
     ro created = s.creation_input()
     for key in ["project", "parent", "parent_kind"] {
@@ -1006,10 +1006,10 @@ fn Hub mut @send_list_status(s Dialog) Time -> () {
     @send(0, event_line("list-status-${s.id}", s.id, 0, "session_list_status", input, now_millis()))
 }
 
-fn Hub mut @send_sessions_ready(conn int) -> () {
+fn Hub mut @send_threads_ready(conn int) -> () {
     mut ids = []JsonValue.new()
     for key in @restoring.keys() { ids.push(JsonValue.str(key)) }
-    for s in @sessions { ids.push(JsonValue.str(s.id)) }
+    for s in @threads { ids.push(JsonValue.str(s.id)) }
     mut ready = JsonObject.new()
     jput(ready, "kind", JsonValue.str("sessions_ready"))
     jput(ready, "sessions", JsonValue.array(ids))
@@ -1018,12 +1018,12 @@ fn Hub mut @send_sessions_ready(conn int) -> () {
 
 export fn Hub mut @attach_lazy(conn int) Fs -> () {
     if !@conns.contains(conn) { @conns.push(conn) }
-    @send(conn, "{\"kind\":\"sessions_index\",\"entries\":${@session_index()}}")
+    @send(conn, "{\"kind\":\"sessions_index\",\"entries\":${@thread_index()}}")
     @interrupt_attach(conn)
-    for at in 0..@sessions.len() {
-        if @sessions[at].auth.id != "" { @send_auth(conn, at) }
+    for at in 0..@threads.len() {
+        if @threads[at].auth.id != "" { @send_auth(conn, at) }
     }
-    @send_sessions_ready(conn)
+    @send_threads_ready(conn)
     @send_page_commands(conn)
     ro known = @catalog_lines()
     if known.len() > 0 { @send(conn, array_text(known)) }
@@ -1032,14 +1032,14 @@ export fn Hub mut @attach_lazy(conn int) Fs -> () {
 /// Keep a read-only projection of the last settled transcript beside its journal.
 export fn Hub mut @save_history_previews() Fs -> () {
     mut at = 0
-    while at < @sessions.len() {
-        ro s = @sessions[at]
+    while at < @threads.len() {
+        ro s = @threads[at]
         ro count = s.lines.len()
         if count > 0 && s.engine.open_ids().len() == 0 {
             ro route = @route_state_text(at)
             ro marker = "${count}:${route}"
             if jtext(@history_saved, s.id) != marker {
-                match session_file_made(@settings.data_dir, s.id, "history-preview.json") {
+                match thread_file_made(@settings.data_dir, s.id, "history-preview.json") {
                     Some(path) => {
                         if replace_file_parts(path, s.lines, ",", "{\"entries\":[", "],\"route\":${route}}") {
                             js(@history_saved, s.id, marker)
@@ -1056,7 +1056,7 @@ export fn Hub mut @save_history_previews() Fs -> () {
 fn Hub mut @send_history(conn int, trace str, known JsonObject) Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro count = s.lines.len()
     ro known_count = jnumber(known, "count")
     ro last = if known_count > 0 && known_count <= count { jobject(s.lines[known_count - 1]) ?? JsonObject.new() } else { JsonObject.new() }
@@ -1085,21 +1085,21 @@ export fn Hub mut @attach(conn int) Fs -> () {
     if !@conns.contains(conn) { @conns.push(conn) }
     ro known = @catalog_lines()
     if known.len() > 0 { @send(conn, array_text(known)) }
-    for s in @sessions {
+    for s in @threads {
         if s.lines.len() > 0 { @send(conn, array_text(s.lines)) }
     }
     @route_attach(conn)
     @machine_attach(conn)
     @req_attach(conn)
     @interrupt_attach(conn)
-    @send_sessions_ready(conn)
+    @send_threads_ready(conn)
     @send_page_commands(conn)
 }
 
 /// A page is gone (it is not told anything more).
 export fn Hub mut @release(conn int) Time -> () {
-    for at in 0..@sessions.len() {
-        if @sessions[at].auth.owner == conn && !@sessions[at].auth.verify {
+    for at in 0..@threads.len() {
+        if @threads[at].auth.owner == conn && !@threads[at].auth.verify {
             @auth_end(at, "cancelled", "Соединение с пультом закрыто. Вход отменён.")
         }
     }
@@ -1119,7 +1119,7 @@ export fn Hub mut @release(conn int) Time -> () {
 // The file of the raw exchange with the agent (`<id>/acp.jsonl`, the folder is made); "" - the trace is off (`acp_trace` false) or the id is not a safe name.
 fn Hub @trace_path_of(s Dialog) -> str {
     if !@settings.acp_trace { return "" }
-    match session_file_made(@settings.data_dir, s.id, "acp.jsonl") {
+    match thread_file_made(@settings.data_dir, s.id, "acp.jsonl") {
         Some(p) => p.display()
         None => ""
     }
@@ -1163,7 +1163,7 @@ fn Hub @tool_profile(agent str) -> str {
 
 fn Hub @tool_profile_for(trace str) -> str {
     ro at = @find(trace)
-    if at >= 0 { return @tool_profile(@sessions[at].agent) }
+    if at >= 0 { return @tool_profile(@threads[at].agent) }
     ""
 }
 
@@ -1215,15 +1215,15 @@ export fn Hub @mcp_token() -> str => @mcp_token_value()
 fn Hub @cwd_of(folder str) -> str => if folder.byte_len() > 0 { folder } else { @workdir }
 
 // A projectless chat keeps its cwd beside its normal journal/history, never at the hub's global repository cwd.
-fn Hub @session_cwd(s Dialog) -> str => if s.folder.byte_len() > 0 { s.folder } else if s.project_id.byte_len() == 0 { "${@settings.data_dir}/${s.id}" } else { @workdir }
+fn Hub @thread_cwd(s Dialog) -> str => if s.folder.byte_len() > 0 { s.folder } else if s.project_id.byte_len() == 0 { "${@settings.data_dir}/${s.id}" } else { @workdir }
 
 // A stale worktree from an older projectless journal is preserved as data, but is never the cwd of its ACP client.
-fn Hub @agent_cwd(s Dialog) -> str => if s.project_id.byte_len() == 0 { @session_cwd(s) } else { s.rt.agent_dir(@session_cwd(s)) }
+fn Hub @agent_cwd(s Dialog) -> str => if s.project_id.byte_len() == 0 { @thread_cwd(s) } else { s.rt.agent_dir(@thread_cwd(s)) }
 
 fn Hub @open_config_for(agent str, s Dialog, cwd str) -> Option[AcpConfig] {
     match @settings.agent(agent) {
         Some(spec) => {
-            ro inbox = match session_file_made(@settings.data_dir, s.id, migration_inbox(s.daemon_moves)) {
+            ro inbox = match thread_file_made(@settings.data_dir, s.id, migration_inbox(s.daemon_moves)) {
                 Some(p) => p.display()
                 None => ""
             }
@@ -1429,7 +1429,7 @@ const AUTH_NOTICE_MS = 8000
 
 
 fn Hub @execution_problem(at int) Proc Detach Time -> str {
-    ro shared = @sessions[at]
+    ro shared = @threads[at]
     if shared.rt.task_open && shared.rt.task_id != "draft" && !shared.rt.task_closed {
         ro state = jobject(read_file("${task_artifact_dir(shared.rt.task_dir)}/state.json") ?? (read_file("${shared.rt.task_dir}/state.json") ?? ""))
         match state {
@@ -1451,10 +1451,10 @@ fn Hub @execution_problem(at int) Proc Detach Time -> str {
 
 // Make sure the session has a live agent: start one if there is none or the old one is gone.
 fn Hub mut @ensure_client(at int, recovering bool = false) Proc Detach Time -> str {
-    if @sessions[at].setup_blocked { return "Инициализация сессии завершилась ошибкой." }
+    if @threads[at].setup_blocked { return "Инициализация сессии завершилась ошибкой." }
     ro problem = @execution_problem(at)
     if problem.byte_len() > 0 { return problem }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     ro preparation = !@work_allowed(at, "execute")
     mut configs = []AcpConfig.new()
     mut unavailable = ""
@@ -1468,19 +1468,19 @@ fn Hub mut @ensure_client(at int, recovering bool = false) Proc Detach Time -> s
         mut i = 0
         while i < s.clients.len() { s.clients[i].close(); i += 1 }
         s.clients = []AcpClient.new()
-        @sessions[at] = s
+        @threads[at] = s
         return unavailable
     }
     if !preparation && !@workspace_agent_ready(at) {
         mut i = 0
         while i < s.clients.len() { s.clients[i].close(); i += 1 }
         s.clients = []AcpClient.new()
-        @sessions[at] = s
+        @threads[at] = s
         return "Выбранная отдельная рабочая папка ещё не подтверждена: ACP не запускается в основной папке"
     }
     mut config = configs[0]
     if preparation && config.inbox_path == "" && (@has_daemon_config() || recovering && @has_daemon_checkpoint(s)) {
-        match session_file_made(@settings.data_dir, s.id, migration_inbox(s.daemon_moves)) {
+        match thread_file_made(@settings.data_dir, s.id, migration_inbox(s.daemon_moves)) {
             Some(p) => { config.inbox_path = p.display() }
             None => return "cannot open the managed agent inbox"
         }
@@ -1541,12 +1541,12 @@ fn Hub mut @ensure_client(at int, recovering bool = false) Proc Detach Time -> s
 
 // Does the state of the session take a message of the owner? The table answers; the hub does not know how its states are called.
 fn Hub @takes_message_at(at int) -> bool {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     @machine.accepts_signal(s.engine.state(), "user_message")
 }
 
-fn Hub mut @add_session(s Dialog) -> () {
-    @sessions.push(s)
+fn Hub mut @add_thread(s Dialog) -> () {
+    @threads.push(s)
 }
 
 /// Start the hub: the settings are checked, the machines of the product are read from their folder and checked (task 248: the setting
@@ -1594,16 +1594,16 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool) Proc
     ro orphan_jobs = Chan[ShellRaw].new(1)
     ro checks = Chan[TaskCheckResult].new(1)
     ro route_git = Chan[RouteGitResult].new(1)
-    ro index_metadata = Chan[SessionIndexMetadata].new(1)
+    ro index_metadata = Chan[ThreadIndexMetadata].new(1)
     mut hub = Hub {
         preparation_fixtures: []PreparationFixture.new(),
-        handoffs: []ContextHandoff.new(), interrupts: []TurnInterrupt.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, sessions: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, orphan_swept_at: 0, orphan_running: false, orphan_tx: orphan_jobs.tx, orphan_rx: orphan_jobs.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, check_pending: false, check_tx: checks.tx, check_rx: checks.rx, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), workspace_lifecycle_rx: workspace_lifecycle.rx, workspace_lifecycle_tx: workspace_lifecycle.tx, setup_rx: setup_chan.rx, setup_tx: setup_chan.tx, setup_messages: []RestoreCommand.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
+        handoffs: []ContextHandoff.new(), interrupts: []TurnInterrupt.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, threads: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, orphan_swept_at: 0, orphan_running: false, orphan_tx: orphan_jobs.tx, orphan_rx: orphan_jobs.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, check_pending: false, check_tx: checks.tx, check_rx: checks.rx, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), workspace_lifecycle_rx: workspace_lifecycle.rx, workspace_lifecycle_tx: workspace_lifecycle.tx, setup_rx: setup_chan.rx, setup_tx: setup_chan.tx, setup_messages: []RestoreCommand.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
     }
     if settings.agents.len() > 0 { ro started = hub.start_mcp() }
     ro pg = settings.store == "pg"
     // the flat files of the older form (`<id>.inbox` ...) go into the folders of their sessions before the sessions are listed (task 192k)
-    ro migration = migrate_flat_sessions(settings.data_dir)
-    if migration.sessions > 0 { hub.say_log("migrated ${migration.sessions} sessions to per-session folders") }
+    ro migration = migrate_flat_threads(settings.data_dir)
+    if migration.threads > 0 { hub.say_log("migrated ${migration.threads} threads to per-thread folders") }
     for line in migration.kept { hub.say_log(line) }
     // the folders of the layout that the hub writes to are made (state and cache hold the pid file, the catalog and the copy of the configuration of the agent)
     if !settings.layout.legacy {
@@ -1619,7 +1619,7 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool) Proc
             Err(f) => return Err("the sessions cannot be listed: ${f.message}")
         }
     } else {
-        list_sessions(settings.data_dir)
+        list_threads(settings.data_dir)
     }
     if background && !pg {
         ro cache = match read_text(Path.from_bytes("${settings.layout.cache}/sessions-index.json".bytes())) {
@@ -1650,10 +1650,10 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool) Proc
         }
     }
     for id in ids {
-        if hub.restoring.get(id).is_none() { hub.resume_session(id) }
+        if hub.restoring.get(id).is_none() { hub.resume_thread(id) }
     }
     hub.say_log("the machines of the product: ${machines_dir} (${machine.name()})")
-    hub.say_log("started: ${settings.describe()}; ${hub.sessions.len()} session(s) resumed")
+    hub.say_log("started: ${settings.describe()}; ${hub.threads.len()} thread(s) resumed")
     Ok(hub)
 }
 
@@ -1720,10 +1720,10 @@ export fn Hub mut @pump_restores() Fs Proc Detach Time -> () {
             ro at = @find(done.id)
             if at >= 0 {
                 if publish_index && @conns.len() > 0 {
-                    ro entry = session_index_entry(@sessions[at], @index_tasks, @index_states)
+                    ro entry = thread_index_entry(@threads[at], @index_tasks, @index_states)
                     @send(0, "{\"kind\":\"sessions_index\",\"entries\":[${entry}]}")
                 }
-                @send_list_status(@sessions[at])
+                @send_list_status(@threads[at])
             }
             ro install_ms = now_millis() - installing
             if done.replay_ms + install_ms >= 500 {
@@ -1750,7 +1750,7 @@ export fn Hub mut @pump_restores() Fs Proc Detach Time -> () {
     }
 }
 
-fn Hub mut @resume_session(id str) Proc Detach Time -> () {
+fn Hub mut @resume_thread(id str) Proc Detach Time -> () {
     mut world = PgWorld.open(@settings.pg, id)
     @install_restore(id, prepare_restore(@settings.store == "pg", @settings.data_dir, world, @machine, id))
 }
@@ -1761,7 +1761,7 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
         None => @say_log("the session ${id} cannot be resumed: no usable snapshot")
         Some(restored) => {
             ro engine = restored.engine
-            mut s = Dialog { id, name: id, agent: "", daemon_id: "", daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder: "", project_id: "", has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
+            mut s = Dialog { id, name: id, agent: "", daemon_id: "", daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder: "", project_id: "", has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
             mut tail_start = restored.events.len()
             mut tail_count = 0
             while tail_start > 0 && tail_count < MACHINE_JOURNAL_LINES {
@@ -1872,7 +1872,7 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
                                     Some(questions) => {
                                         mut seen = false
                                         for p in open_mcp { if p.key == key { seen = true } }
-                                        if !seen { open_mcp.push(McpPending { key, call: 0, session: id, questions, reply: Chan[str].new(1).tx, late: true, opening: jtext(q, "opening"), task: jtext(q, "task") }) }
+                                        if !seen { open_mcp.push(McpPending { key, call: 0, thread: id, questions, reply: Chan[str].new(1).tx, late: true, opening: jtext(q, "opening"), task: jtext(q, "task") }) }
                                     }
                                     None => ()
                                 }
@@ -1898,15 +1898,15 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
                 if e.kind == EventKind.Input && (e.name == "session_created" || e.name == "agent_switched" || e.name == "session_migrated") {
                     s.rt.ctx_used = 0
                     s.rt.ctx_size = 0
-                    s.rt.ctx_session = ""
+                    s.rt.ctx_acp_session = ""
                 }
                 if e.kind == EventKind.Progress && e.name == "usage_update" {
                     ro usage = jobject(e.input) ?? JsonObject.new()
-                    ro session = jtext(usage, "sessionId")
-                    if session != s.rt.ctx_session {
+                    ro acp_session = jtext(usage, "sessionId")
+                    if acp_session != s.rt.ctx_acp_session {
                         s.rt.ctx_used = 0
                         s.rt.ctx_size = 0
-                        s.rt.ctx_session = session
+                        s.rt.ctx_acp_session = acp_session
                         s.rt.ctx_agent_compact = false
                     }
                     ro used = jnumber(usage, "used")
@@ -1947,8 +1947,8 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
                     Err(err) => ()
                 }
             }
-            @add_session(s)
-            ro restored_at = @sessions.len() - 1
+            @add_thread(s)
+            ro restored_at = @threads.len() - 1
             if s.setup_stage != "" {
                 @setup_event(restored_at, s.setup_stage, status: if s.setup_stage == "agent" { "failed" } else { "blocked" }, reason: "Подготовка прервана перезапуском хаба.")
             }
@@ -1956,11 +1956,11 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
                 if !recovery_read.contains("recovery-${r.key}") { @mcp_recovery_letter(id, r.key, r.text) }
             }
             if engine.open_ids().len() > 0 {
-                ro at = @sessions.len() - 1
+                ro at = @threads.len() - 1
                 ro reason = @ensure_client(at, recovering: true)
                 if reason.byte_len() > 0 {
                     @say_log("the agent of ${id} cannot be restored: ${reason}")
-                    mut failed = @sessions[at]
+                    mut failed = @threads[at]
                     if failed.daemon_id != "" || @has_daemon_config() || @has_daemon_checkpoint(failed) {
                         ro pg = @settings.store == "pg"
                         ro root = @settings.data_dir
@@ -1968,7 +1968,7 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
                             ro refusal = if reason.starts_with("daemon revoked:") { daemon_revoked_event(request) } else { refused_event(request, FailCode.ConnectionLost) }
                             accept_in(pg, root, failed, refusal)
                         }
-                        @sessions[at] = failed
+                        @threads[at] = failed
                         @tell_error(0, id, failed.engine.step_number(), failed.turn, reason)
                         @drain(at)
                     }
@@ -1978,7 +1978,7 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
     }
 }
 
-fn session_daemon_choice(ids []str, wanted str, parent Option[str], project_default str) -> str {
+fn thread_daemon_choice(ids []str, wanted str, parent Option[str], project_default str) -> str {
     if wanted != "" { return wanted }
     ro preferred = parent ?? project_default
     if preferred != "" { return preferred }
@@ -1998,11 +1998,11 @@ fn Hub @project_machine_cwd(project_id str, daemon_id str) -> Result[str, str] {
     Ok(cwd)
 }
 
-fn Hub @new_session_daemon(project_id str, wanted str, parent Option[str]) -> Result[str, str] {
+fn Hub @new_thread_daemon(project_id str, wanted str, parent Option[str]) -> Result[str, str] {
     // D454: the daemon inventory belongs to the real instance state.
     ro ids = with Fs = real_fs() { daemon_ids(@settings.layout.state) }?
     ro inherited = parent ?? ""
-    mut id = session_daemon_choice(ids, wanted, if inherited == "" { None } else { parent }, "")
+    mut id = thread_daemon_choice(ids, wanted, if inherited == "" { None } else { parent }, "")
     if wanted == "" && inherited == "" && project_id != "" {
         ro project = match projects_get(@settings.layout.data, project_id) {
             Ok(value) => value
@@ -2015,7 +2015,7 @@ fn Hub @new_session_daemon(project_id str, wanted str, parent Option[str]) -> Re
             if sources.get(daemon).is_some() { eligible.push(daemon) }
         }
         if ids.len() > 0 && eligible.len() == 0 { return Err("Для проекта нет рабочей папки ни на одной из настроенных машин.") }
-        id = session_daemon_choice(eligible, "", None, if eligible.contains(preferred) { preferred } else { "" })
+        id = thread_daemon_choice(eligible, "", None, if eligible.contains(preferred) { preferred } else { "" })
         return Ok(id)
     }
     if id != "" && !ids.contains(id) {
@@ -2027,15 +2027,15 @@ fn Hub @new_session_daemon(project_id str, wanted str, parent Option[str]) -> Re
 }
 
 // Task 192.3: a child session of `parent` is made by the hub itself (the same record, the journal, the page is told); its agent is started later, when the child has work.
-fn Hub mut @cs_make_session(cid str, name str, agent str, folder str, project_id str, parent str, pkind str, route str, daemon_id str) Proc Detach Time -> int {
+fn Hub mut @cs_make_thread(cid str, name str, agent str, folder str, project_id str, parent str, pkind str, route str, daemon_id str) Proc Detach Time -> int {
     ro pg = @settings.store == "pg"
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, cid)
-    ro engine = begin_session_engine(pg, root, world, @machine, cid)
-    mut s = Dialog { id: cid, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
+    ro engine = begin_thread_engine(pg, root, world, @machine, cid)
+    mut s = Dialog { id: cid, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
     accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, "", project_id, parent, pkind, daemon_id)))
-    @add_session(s)
-    ro at = @sessions.len() - 1
+    @add_thread(s)
+    ro at = @threads.len() - 1
     @drain(at)
     mut place = JsonObject.new()
     js(place, "route", route)
@@ -2053,9 +2053,9 @@ fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> ()
     ro agent = jtext(input, "agent")
     ro project = jtext(input, "project")
     ro project_id = jtext(input, "project_id")
-    if !valid_session_name(trace) {
+    if !valid_thread_name(trace) {
         @send(conn, event_line("srv-new", trace, 0, "session_created", created_input(name, agent, @workdir), now_millis()))
-        @tell_coded_error(conn, trace, 1, "", "invalid_parameter", "the session name is not valid: letters, digits, dot, dash and underscore")
+        @tell_coded_error(conn, trace, 1, "", "invalid_parameter", "the thread name is not valid: letters, digits, dot, dash and underscore")
         return
     }
     if @find(trace) >= 0 { return }
@@ -2067,13 +2067,13 @@ fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> ()
         return
     }
     mut inherited Option[str] = None
-    if parent_at >= 0 { inherited = Some(@sessions[parent_at].daemon_id) }
+    if parent_at >= 0 { inherited = Some(@threads[parent_at].daemon_id) }
     ro began = now_millis()
     ro launch = @launch_for(project_id, jtext(input, "folder"))
-    ro selected = if launch.is_ok() && @settings.agent(agent).is_some() { @new_session_daemon(project_id, jtext(input, "daemon_id"), inherited) } else { Ok("") }
+    ro selected = if launch.is_ok() && @settings.agent(agent).is_some() { @new_thread_daemon(project_id, jtext(input, "daemon_id"), inherited) } else { Ok("") }
     ro folder = match launch { Ok(l) => l.folder, Err(_) => "" }
     ro daemon_id = match selected { Ok(id) => id, Err(_) => "" }
-    ro at = @register_session(trace, name, agent, folder, project, project_id, daemon_id, parent)
+    ro at = @register_thread(trace, name, agent, folder, project, project_id, daemon_id, parent)
     @setup_event(at, "directory", started: began)
     if @settings.agent(agent).is_none() {
         @setup_event(at, "agent", status: "blocked", reason: "Выбранный агент не настроен.")
@@ -2123,14 +2123,14 @@ fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> ()
 }
 
 fn Hub mut @start_workspace_setup(at int, conn int, input JsonObject, tree bool, stage str, mode str) Detach Time -> Result[(), str] {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     ro daemon = s.daemon_id
     ro cwd = @project_machine_cwd(s.project_id, daemon)?
     // D454: daemon configuration and transport are real despite hub test mocks.
     ro endpoint = (with Fs = real_fs() { daemon_endpoint(@settings.layout.state, daemon) })?.ok_or("Демон ${daemon} не настроен.")?
     ro choice = jtext(input, if mode == "reuse" { "environment_path" } else { "source_branch" })
     if mode == "reuse" {
-        for other in @sessions {
+        for other in @threads {
             if other.workspace_state != "" && (normalize_folder_path(choice) ?? choice) == other.workspace_cwd {
                 return Err("Рабочее дерево закрыто или меняет состояние. Откройте его из исходной сессии.")
             }
@@ -2139,7 +2139,7 @@ fn Hub mut @start_workspace_setup(at int, conn int, input JsonObject, tree bool,
     ro plan = WorkspaceSetupPlan { trace: s.id, conn, input, tree, stage }
     ro tx = @setup_tx
     s.setup_waiting = true
-    @sessions[at] = s
+    @threads[at] = s
     detach { workspace_setup_job(tx, plan, endpoint, cwd, mode, choice) }
     Ok(())
 }
@@ -2152,7 +2152,7 @@ fn workspace_setup_job(tx ChanTx[WorkspaceSetupDone], plan WorkspaceSetupPlan, e
 
 fn Hub mut @workspace_setup_failed(at int, conn int, stage str, reason str) Time -> () {
     @setup_event(at, stage, status: "blocked", reason: reason)
-    @tell_error(conn, @sessions[at].id, 1, "", secret_redact(reason))
+    @tell_error(conn, @threads[at].id, 1, "", secret_redact(reason))
 }
 
 fn Hub mut @poll_workspace_setup() Proc Detach Time -> () {
@@ -2161,16 +2161,16 @@ fn Hub mut @poll_workspace_setup() Proc Detach Time -> () {
         ro plan = done.plan
         ro at = @find(plan.trace)
         if at < 0 { continue }
-        mut s = @sessions[at]
+        mut s = @threads[at]
         s.setup_waiting = false
-        @sessions[at] = s
+        @threads[at] = s
         match done.result {
             Ok(place) => {
                 mut meta = JsonObject.new()
                 js(meta, "path", place.path)
                 js(meta, "checkout", place.checkout)
                 js(meta, "base", place.base)
-                @session_record(at, "session_workspace_prepared", meta)
+                @thread_record(at, "session_workspace_prepared", meta)
                 @setup_event(at, plan.stage, path: place.path, branch: place.branch, commit: place.commit)
                 @finish_create(at, plan.conn, plan.input, plan.tree)
             }
@@ -2187,7 +2187,7 @@ fn Hub mut @poll_workspace_setup() Proc Detach Time -> () {
 }
 
 fn Hub mut @finish_create(at int, conn int, input JsonObject, tree bool) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro trace = s.id
     ro agent = s.agent
     ro daemon_id = s.daemon_id
@@ -2238,31 +2238,31 @@ fn Hub mut @finish_create(at int, conn int, input JsonObject, tree bool) Proc De
     if reason.byte_len() > 0 {
         @setup_event(at, "agent", status: "failed", reason: "Не удалось запустить агентский процесс.")
         @say_log("the agent of ${trace} cannot be started: ${reason}")
-        @tell_error(0, trace, @sessions[at].engine.step_number(), "", "the agent ${agent} cannot be started: ${reason}")
+        @tell_error(0, trace, @threads[at].engine.step_number(), "", "the agent ${agent} cannot be started: ${reason}")
     }
 }
 
-fn Hub mut @register_session(trace str, name str, agent str, folder str, project str, project_id str, daemon_id str, parent str) Time -> int {
+fn Hub mut @register_thread(trace str, name str, agent str, folder str, project str, project_id str, daemon_id str, parent str) Time -> int {
     ro pg = @settings.store == "pg"
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, trace)
-    ro engine = begin_session_engine(pg, root, world, @machine, trace)
-    mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
+    ro engine = begin_thread_engine(pg, root, world, @machine, trace)
+    mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
     accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, parent, if parent == "" { "" } else { "session" }, daemon_id)))
-    @add_session(s)
-    ro at = @sessions.len() - 1
+    @add_thread(s)
+    ro at = @threads.len() - 1
     @drain(at)
     at
 }
 
-fn Hub mut @session_record(at int, kind str, data JsonObject) Time -> () {
-    mut s = @sessions[at]
+fn Hub mut @thread_record(at int, kind str, data JsonObject) Time -> () {
+    mut s = @threads[at]
     accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal(kind, JsonValue.object(data).to_str()))
     @drain(at)
 }
 
 fn Hub mut @setup_event(at int, stage str, status str = "pending", reason str = "", started int = 0, path str = "", branch str = "", commit str = "") Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if started == 0 && s.setup_stage == "" { return }
     ro began = if started > 0 { started } else { s.setup_started }
     mut data = JsonObject.new()
@@ -2278,11 +2278,11 @@ fn Hub mut @setup_event(at int, stage str, status str = "pending", reason str = 
     if commit != "" { js(data, "commit", commit) }
     if reason != "" { js(data, "reason", secret_redact(reason)) }
     if status != "pending" && status != "warning" { ji(data, "duration", now_millis() - began) }
-    @session_record(at, "session_setup", data)
+    @thread_record(at, "session_setup", data)
 }
 
 fn Hub mut @remember_first_request(at int, text str, items []JsonValue) Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if s.setup_started == 0 || s.setup_request || s.turn != "" || (text == "" && items.len() == 0) { return }
     mut saved = JsonObject.new()
     js(saved, "text", text)
@@ -2297,11 +2297,11 @@ fn Hub mut @remember_first_request(at int, text str, items []JsonValue) Time -> 
         ro image_data = jobject(images_text(prepared.metas)) ?? JsonObject.new()
         jput(saved, "images", JsonValue.array(jlist(image_data, "images")))
     }
-    @session_record(at, "session_first_request", saved)
+    @thread_record(at, "session_first_request", saved)
 }
 
 fn Hub mut @setup_finish(at int, reason str = "") Time -> () {
-    @setup_event(at, @sessions[at].setup_stage, status: if reason == "" { "ready" } else { "failed" }, reason: reason)
+    @setup_event(at, @threads[at].setup_stage, status: if reason == "" { "ready" } else { "failed" }, reason: reason)
 }
 
 /// The most pictures one message carries.
@@ -2405,19 +2405,19 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
     }
     if text.byte_len() == 0 && items.len() == 0 { return }
     @remember_first_request(at, text, items)
-    if @sessions[at].setup_blocked {
-        @tell_error(0, trace, @sessions[at].engine.step_number(), "", "Инициализация сессии завершилась ошибкой.")
+    if @threads[at].setup_blocked {
+        @tell_error(0, trace, @threads[at].engine.step_number(), "", "Инициализация сессии завершилась ошибкой.")
         return
     }
 
     if @migration_pending(trace) {
-        @tell_error(0, trace, @sessions[at].engine.step_number(), "", "Дождитесь завершения переноса на другой демон.")
+        @tell_error(0, trace, @threads[at].engine.step_number(), "", "Дождитесь завершения переноса на другой демон.")
         return
     }
-    if @sessions[at].rt.result_repo.byte_len() > 0 {
+    if @threads[at].rt.result_repo.byte_len() > 0 {
         match @route_target(trace) {
             Ok(t) => ()
-            Err(e) => { @tell_error(0, trace, @sessions[at].engine.step_number(), "", "работа остановлена: репозиторий результата ${e}"); return }
+            Err(e) => { @tell_error(0, trace, @threads[at].engine.step_number(), "", "работа остановлена: репозиторий результата ${e}"); return }
         }
     }
     // task 192.2: the code word answers the last card of a proposal of a task and is not sent to the agent
@@ -2427,19 +2427,19 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
         @say_log("a message to ${trace} while a turn is open: ignored")
         return
     }
-    if @sessions[at].rt.running || @sessions[at].rt.job.byte_len() > 0 {
-        @tell_error(0, trace, @sessions[at].engine.step_number(), "", "идёт прогон шагов: остановите его, чтобы написать")
+    if @threads[at].rt.running || @threads[at].rt.job.byte_len() > 0 {
+        @tell_error(0, trace, @threads[at].engine.step_number(), "", "идёт прогон шагов: остановите его, чтобы написать")
         return
     }
     // the mode of work (task 192q): the task, its tree and its files first, then the agent in the right folder
-    ro pending = @sessions[at]
+    ro pending = @threads[at]
     if @work_allowed(at, "tree") && pending.rt.use_tree && pending.rt.source_branch.byte_len() > 0 && pending.rt.wip_tree.byte_len() == 0 && (!pending.rt.task_open || pending.rt.task_id == "draft") {
         ro problem = workspace_problem(pending.project_id, pending.folder, pending.rt.source_branch, pending.rt.use_tree)
         if problem.byte_len() > 0 { @setup_event(at, "worktree", status: "failed", reason: problem); @tell_error(0, trace, pending.engine.step_number(), "", problem); return }
     }
     ro line = @route_on_message(at, text)
     // task 192.8: the tree of the session is made in the background; the message waits for it (it is not lost) and the hub answers the pages meanwhile
-    if @sessions[at].rt.wip_prep > 0 {
+    if @threads[at].rt.wip_prep > 0 {
         if source.is_some() {
             @tell_error(0, trace, pending.engine.step_number(), "", "Дождитесь готовности рабочей папки перед сменой агента.")
         } else { @wip_hold(trace, text, items) }
@@ -2447,7 +2447,7 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
     }
     if @work_allowed(at, "execute") && !@workspace_agent_ready(at) {
         @setup_event(at, "worktree", status: "failed", reason: "Выбранная отдельная папка не готова.")
-        @tell_error(0, trace, @sessions[at].engine.step_number(), "", "Выбранная отдельная папка не готова: сообщение не отправлено агенту. После ошибки снова сохраните выбор папки и явно повторите сообщение из исходящих.")
+        @tell_error(0, trace, @threads[at].engine.step_number(), "", "Выбранная отдельная папка не готова: сообщение не отправлено агенту. После ошибки снова сохраните выбор папки и явно повторите сообщение из исходящих.")
         return
     }
     mut staged Option[ContextHandoff] = None
@@ -2455,7 +2455,7 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
         Some(choice) => {
             match @combined_handoff(at, choice) {
                 Ok(job) => { staged = Some(job) }
-                Err(reason) => { @tell_error(0, trace, @sessions[at].engine.step_number(), "", reason); return }
+                Err(reason) => { @tell_error(0, trace, @threads[at].engine.step_number(), "", reason); return }
             }
         }
         None => {
@@ -2467,11 +2467,11 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
     if reason.byte_len() > 0 {
         @setup_event(at, "agent", status: "failed", reason: "Не удалось запустить агентский процесс.")
         @route_broadcast(at, true)
-        @tell_error(0, trace, @sessions[at].engine.step_number(), "", "the agent cannot be started: ${reason}")
+        @tell_error(0, trace, @threads[at].engine.step_number(), "", "the agent cannot be started: ${reason}")
         return
     }
     @task_continue_record(at, "", 0, "")
-    mut s = @sessions[at]
+    mut s = @threads[at]
     mut prepared = prepare_none()
     if items.len() > 0 {
         prepared = @prepare_images(trace, items)
@@ -2519,7 +2519,7 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
 fn Hub mut @cancel(trace str, source str = "") Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     mut index = 0
     while index < @handoffs.len() {
         if @handoffs[index].trace == trace && (@handoffs[index].prompt.is_some() || @handoffs[index].daemon != "") {
@@ -2547,7 +2547,7 @@ fn Hub mut @cancel(trace str, source str = "") Proc Detach Time -> () {
 fn Hub mut @decide(trace str, request str, decision str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if s.clients.len() == 0 { return }
     ro event = Incoming.signal("permission_decision", decision_text(request, decision))
     if s.clients[0].decide_event(event) {
@@ -2564,7 +2564,7 @@ fn Hub mut @answer(trace str, input JsonObject) Proc Detach Time -> () {
     if at < 0 { return }
     // Reject a foreign session before taking the pending call: a wrong trace must not consume its key.
     for p in @mcp_pending {
-        if p.key == jtext(input, "request") && p.session != trace {
+        if p.key == jtext(input, "request") && p.thread != trace {
             @say_log("an answer for ${trace} to a foreign question: request ${p.key}")
             return
         }
@@ -2584,7 +2584,7 @@ fn Hub mut @answer(trace str, input JsonObject) Proc Detach Time -> () {
             if pending.late {
                 // The original call cannot be resumed. Never turn a late decision into a new agent command.
                 // Conservatively stale even if the visible context looks unchanged: no proof that the old gate is current.
-                @mcp_recovery_letter(pending.session, pending.key, mcp_recovery_text(pending, input))
+                @mcp_recovery_letter(pending.thread, pending.key, mcp_recovery_text(pending, input))
             } else {
                 ro told = pending.reply.send("ok:${ask_result_text(pending.questions, JsonValue.object(input))}")
             }
@@ -2598,7 +2598,7 @@ fn Hub mut @answer(trace str, input JsonObject) Proc Detach Time -> () {
         @say_log("an answer for ${trace} to a question that nobody asked: request ${jtext(input, "request")}")
         return
     }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if s.clients.len() == 0 { return }
     ro event = Incoming.signal("question_answer", JsonValue.object(input).to_str())
     if s.clients[0].answer_event(event) {
@@ -2644,7 +2644,7 @@ fn Hub mut @mcp_mark_late(call int) -> () {
 /// The text of the first question of the tool the session waits for the owner to answer ("" - it waits for none); task 263.
 export fn Hub @mcp_waiting(id str) -> str {
     for p in @mcp_pending {
-        if p.session == id {
+        if p.thread == id {
             match p.questions.array() {
                 Some(items) => {
                     if items.len() > 0 {
@@ -2662,7 +2662,7 @@ export fn Hub @mcp_waiting(id str) -> str {
 
 // The page is told a question of the tool is settled (an answer, a skip, a term, a cancel): an event of the session, kept in its journal like the answer of the owner.
 fn Hub mut @mcp_settled(at int, answer JsonObject) Proc Detach Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("question_answer", JsonValue.object(answer).to_str()))
     @drain(at)
 }
@@ -2683,7 +2683,7 @@ fn Hub mut @mcp_withdraw(trace str) Proc Detach Time -> () {
     @ctl_withdraw(trace)
     mut keys = []str.new()
     for p in @mcp_pending {
-        if p.session == trace { keys.push(p.key) }
+        if p.thread == trace { keys.push(p.key) }
     }
     for key in keys {
         match @mcp_take(key) {
@@ -2699,12 +2699,12 @@ fn Hub mut @mcp_withdraw(trace str) Proc Detach Time -> () {
 // A message of the MCP server: a call of the tool opens a question on the page of its session; a call whose term passed takes it away.
 fn Hub mut @mcp_message(msg McpMsg) Proc Detach Time -> () {
     if msg.kind == "profile" {
-        ro told = msg.reply.send(@tool_profile_for(msg.session))
+        ro told = msg.reply.send(@tool_profile_for(msg.thread))
         return
     }
     if msg.kind != "gone" {
         for pending in @handoffs {
-            if pending.trace == msg.session {
+            if pending.trace == msg.thread {
                 ro blocked = msg.reply.send("err:tools are unavailable during context handoff")
                 return
             }
@@ -2727,9 +2727,9 @@ fn Hub mut @mcp_message(msg McpMsg) Proc Detach Time -> () {
         @mcp_mark_late(msg.call)
         return
     }
-    ro at = @find(msg.session)
+    ro at = @find(msg.thread)
     if at < 0 {
-        ro told = msg.reply.send("err:the session ${msg.session} is not known to the hub")
+        ro told = msg.reply.send("err:the thread ${msg.thread} is not known to the hub")
         return
     }
     if @takes_message_at(at) {
@@ -2742,14 +2742,14 @@ fn Hub mut @mcp_message(msg McpMsg) Proc Detach Time -> () {
     }
     @mcp_serial += 1
     ro key = "mcp-${@mcp_serial}"
-    @mcp_pending.push(McpPending { key, call: msg.call, session: msg.session, questions, reply: msg.reply, late: false, opening: @sessions[at].turn, task: @sessions[at].rt.number })
+    @mcp_pending.push(McpPending { key, call: msg.call, thread: msg.thread, questions, reply: msg.reply, late: false, opening: @threads[at].turn, task: @threads[at].rt.number })
     mut o = JsonObject.new()
     jput(o, "request", JsonValue.str(key))
-    jput(o, "opening", JsonValue.str(@sessions[at].turn))
-    jput(o, "task", JsonValue.str(@sessions[at].rt.number))
+    jput(o, "opening", JsonValue.str(@threads[at].turn))
+    jput(o, "task", JsonValue.str(@threads[at].rt.number))
     jput(o, "tool_call", JsonValue.str(""))
     jput(o, "questions", questions)
-    mut s = @sessions[at]
+    mut s = @threads[at]
     accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("question_request", JsonValue.object(o).to_str()))
     @drain(at)
 }
@@ -2760,7 +2760,7 @@ fn Hub mut @mcp_poll() Proc Detach Time -> () {
     while more {
         match @mcps[0].inbox.try_recv() {
             Some(msg) => {
-                if msg.kind != "gone" { @observe_handoff_tool(msg.session) }
+                if msg.kind != "gone" { @observe_handoff_tool(msg.thread) }
                 @mcp_message(msg)
             }
             None => { more = false }
@@ -2843,25 +2843,25 @@ fn Hub @available_sources(exclude str) -> []PoolEntry {
 fn Hub mut @set_preset(trace str, name str, assignment JsonObject) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    if !@takes_message_at(at) { @tell_error(0, trace, @sessions[at].engine.step_number(), "", "Нельзя менять назначение во время хода"); return }
+    if !@takes_message_at(at) { @tell_error(0, trace, @threads[at].engine.step_number(), "", "Нельзя менять назначение во время хода"); return }
     for key in ["role", "weight"] {
         match assignment.get(key) {
-            Some(v) => if v.str().is_none() { @tell_error(0, trace, @sessions[at].engine.step_number(), "", "Поле ${key} должно быть строкой"); return }
+            Some(v) => if v.str().is_none() { @tell_error(0, trace, @threads[at].engine.step_number(), "", "Поле ${key} должно быть строкой"); return }
             None => ()
         }
     }
     ro role = jtext(assignment, "role")
     ro weight = jtext(assignment, "weight")
-    if weight.byte_len() > 0 && !pool_level_ok(weight) { @tell_error(0, trace, @sessions[at].engine.step_number(), "", "Неизвестный вес задачи: ${weight}"); return }
+    if weight.byte_len() > 0 && !pool_level_ok(weight) { @tell_error(0, trace, @threads[at].engine.step_number(), "", "Неизвестный вес задачи: ${weight}"); return }
     if role.byte_len() > 0 {
         // D454: boundary override inside non-test code, see module-conventions
         ro roles = match with Fs = real_fs() { load_roles(@settings.layout) } {
             Ok(list) => list
-            Err(e) => { @tell_error(0, trace, @sessions[at].engine.step_number(), "", e); return }
+            Err(e) => { @tell_error(0, trace, @threads[at].engine.step_number(), "", e); return }
         }
         match role_of(roles, role) {
-            Some(r) => if r.independent { @tell_error(0, trace, @sessions[at].engine.step_number(), "", "Независимую роль запускает только серверная операция проверки"); return }
-            None => { @tell_error(0, trace, @sessions[at].engine.step_number(), "", "Неизвестная роль: ${role}"); return }
+            Some(r) => if r.independent { @tell_error(0, trace, @threads[at].engine.step_number(), "", "Независимую роль запускает только серверная операция проверки"); return }
+            None => { @tell_error(0, trace, @threads[at].engine.step_number(), "", "Неизвестная роль: ${role}"); return }
         }
     }
     if name.byte_len() > 0 {
@@ -2871,17 +2871,17 @@ fn Hub mut @set_preset(trace str, name str, assignment JsonObject) Proc Detach T
             Err(reason) => false
         }
         if !known {
-            @tell_error(0, trace, @sessions[at].engine.step_number(), "", "the preset ${name} is not there")
+            @tell_error(0, trace, @threads[at].engine.step_number(), "", "the preset ${name} is not there")
             return
         }
     }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     s.preset = name
     mut selected = jobject(preset_text(name)).unwrap()
     jput(selected, "role", JsonValue.str(if role.byte_len() > 0 { role } else { "dev" }))
     jput(selected, "weight", JsonValue.str(weight))
     accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("session_preset", JsonValue.object(selected).to_str()))
-    @sessions[at] = s
+    @threads[at] = s
     @drain(at)
 }
 
@@ -2897,10 +2897,10 @@ fn Hub mut @rename(trace str, name str) Proc Detach Time -> () {
     if at < 0 { return }
     ro clean = name.trim()
     if clean.byte_len() == 0 || clean.byte_len() > 400 { return }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     s.name = clean
     accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("session_renamed", renamed_text(clean)))
-    @sessions[at] = s
+    @threads[at] = s
     @drain(at)
 }
 
@@ -2926,12 +2926,12 @@ fn Hub mut @reorder(ids []JsonValue) Proc Detach Time -> () {
         ro id = v.str() ?? ""
         ro at = @find(id)
         if at < 0 { continue }
-        mut s = @sessions[at]
+        mut s = @threads[at]
         if !s.has_rank || s.rank != place {
             s.has_rank = true
             s.rank = place
             accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("session_placed", placed_text(place, false, "", "")))
-            @sessions[at] = s
+            @threads[at] = s
             @drain(at)
         }
         place += 1
@@ -2947,16 +2947,16 @@ fn Hub mut @move(trace str, project_id str) Proc Detach Time -> () {
         match projects_get(@settings.layout.data, project_id) {
             Ok(p) => { name = p.name }
             Err(f) => {
-                @tell_error(0, trace, @sessions[at].engine.step_number(), "", "the project is not there: ${f.message}")
+                @tell_error(0, trace, @threads[at].engine.step_number(), "", "the project is not there: ${f.message}")
                 return
             }
         }
     }
     mut front = 0
-    for other in @sessions {
+    for other in @threads {
         if other.id != trace && other.project_id == project_id && other.has_rank && other.rank - 1 < front { front = other.rank - 1 }
     }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if s.project_id == project_id && (project_id.byte_len() > 0 || s.folder.byte_len() == 0) { return }
     if s.workspace_base != "" {
         @tell_error(0, trace, s.engine.step_number(), "", "Рабочее дерево закреплено за проектом этой сессии.")
@@ -2981,7 +2981,7 @@ fn Hub mut @move(trace str, project_id str) Proc Detach Time -> () {
     s.has_rank = true
     s.rank = front
     accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("session_placed", placed_text(front, true, project_id, name)))
-    @sessions[at] = s
+    @threads[at] = s
     if project_id.byte_len() == 0 {
         mut place = JsonObject.new()
         jput(place, "worktree", JsonValue.bool(false))
@@ -2990,7 +2990,7 @@ fn Hub mut @move(trace str, project_id str) Proc Detach Time -> () {
     @drain(at)
 }
 
-fn delete_files(root str, id str) Fs -> bool => remove_session_dir(root, id)
+fn delete_files(root str, id str) Fs -> bool => remove_thread_dir(root, id)
 
 // The owner deleted a session (task 192): the turn is cancelled, the agent is stopped, the folder of the session (the journal, the snapshot, the inbox, the
 // trace of the agent, the pictures) is removed, and every page is told by the event `session_deleted` (it is not kept: the session is gone). Over PostgreSQL
@@ -2999,19 +2999,19 @@ fn Hub mut @delete(conn int, trace str, branch str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
     if @settings.store == "pg" {
-        @tell_error(conn, trace, @sessions[at].engine.step_number(), "", "a session cannot be deleted over PostgreSQL")
+        @tell_error(conn, trace, @threads[at].engine.step_number(), "", "a session cannot be deleted over PostgreSQL")
         return
     }
-    ro s0 = @sessions[at]
+    ro s0 = @threads[at]
     if s0.project_id.byte_len() == 0 && (s0.rt.worktree.byte_len() > 0 || s0.rt.wip_tree.byte_len() > 0 || s0.rt.branch.byte_len() > 0 || s0.rt.repo_dir.byte_len() > 0) {
         @tell_error(conn, trace, s0.engine.step_number(), "", "Сначала выберите проект, чтобы удалить сохранённую Git-работу; данные сессии не удалены")
         return
     }
     @mcp_withdraw(trace)
     @cancel(trace)
-    mut s = @sessions[at]
-    discard_session_diff(s.turn_diff)
-    s.turn_diff = SessionTurnDiff { local: None, remote: None }
+    mut s = @threads[at]
+    discard_thread_diff(s.turn_diff)
+    s.turn_diff = ThreadTurnDiff { local: None, remote: None }
     if s.clients.len() > 0 {
         s.clients[0].close()
         s.clients = []AcpClient.new()
@@ -3031,7 +3031,7 @@ fn Hub mut @delete(conn int, trace str, branch str) Proc Detach Time -> () {
     }
     // task 192.4: the tree (no branch) of a work that was not a task (a session with a task of its own tree has none: the wip fields are cleared)
     if s.rt.wip_tree.byte_len() > 0 { @wip_delete(at, branch) }
-    @remove_session_worktree(s, branch)
+    @remove_thread_worktree(s, branch)
     // D454: boundary override inside non-test code, see module-conventions
     ro removed = with Fs = real_fs() { delete_files(@settings.data_dir, trace) }
     if !removed {
@@ -3039,10 +3039,10 @@ fn Hub mut @delete(conn int, trace str, branch str) Proc Detach Time -> () {
         return
     }
     mut rest = []Dialog.new()
-    for other in @sessions {
+    for other in @threads {
         if other.id != trace { rest.push(other) }
     }
-    @sessions = rest
+    @threads = rest
     @interrupt_drop(trace)
     mut kept = []PendingChoice.new()
     for c in @choices {
@@ -3061,7 +3061,7 @@ fn Hub mut @switch_agent(trace str, agent str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
     if !@work_require(at, "execute") { return }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if agent == s.agent { return }
     match @settings.agent(agent) {
         None => {
@@ -3104,7 +3104,7 @@ fn Hub mut @switch_agent(trace str, agent str) Proc Detach Time -> () {
             s.rt.cwd_now = @agent_cwd(s)
             s.rt.told = false
             accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("agent_switched", switched_text(from, agent, transfer.shown, transfer.total, transfer.cut)))
-            @sessions[at] = s
+            @threads[at] = s
             @drain(at)
             if transfer.total > 0 {
                 @serial += 1
@@ -3144,7 +3144,7 @@ fn set_handoff_source(mut client AcpClient, s Dialog, source JsonObject) -> () {
 }
 
 fn Hub mut @combined_handoff(at int, source JsonObject) Proc Detach Time -> Result[ContextHandoff, str] {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro family = jtext(source, "family")
     ro preparation = !@work_allowed(at, "execute")
     if family.byte_len() == 0 || (!preparation && !s.dispatch.has_messages) {
@@ -3174,7 +3174,7 @@ fn handoff_turn_started(event Incoming) -> bool =>
 fn Hub mut @start_context_handoff(trace str, source JsonObject) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if !@takes_message_at(at) || !@work_require(at, "execute") { return }
     ro target = jtext(source, "family")
     if target.byte_len() == 0 || target == s.agent || !s.dispatch.has_messages {
@@ -3235,7 +3235,7 @@ fn Hub mut @model_probe_result(listener ProbeListener, status str) Time -> () {
 fn Hub mut @start_model_probe(conn int, trace str, input JsonObject) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro listener = ProbeListener { conn, trace, request: jtext(input, "request") }
     ro family = jtext(input, "family")
     ro model = jtext(input, "model")
@@ -3315,7 +3315,7 @@ fn Hub mut @poll_model_probes() Time -> () {
 
 fn Hub @handoff_checkpoint(s Dialog, end int) -> JsonObject {
     with Fs = real_fs() {
-        match session_file_made(@settings.data_dir, s.id, "context-summary.json") {
+        match thread_file_made(@settings.data_dir, s.id, "context-summary.json") {
             Some(path) => {
                 ro text = match read_text(path) { Ok(body) => body, Err(reason) => "" }
                 ro saved = jobject(text) ?? JsonObject.new()
@@ -3330,7 +3330,7 @@ fn Hub @handoff_checkpoint(s Dialog, end int) -> JsonObject {
 
 fn Hub @save_handoff_checkpoint(s Dialog, end int, summary str, tail str) -> () {
     with Fs = real_fs() {
-        match session_file_made(@settings.data_dir, s.id, "context-summary.json") {
+        match thread_file_made(@settings.data_dir, s.id, "context-summary.json") {
             Some(path) => {
                 mut checkpoint = JsonObject.new()
                 ji(checkpoint, "end", end)
@@ -3357,17 +3357,17 @@ fn Hub mut @poll_context_handoffs() Proc Detach Time -> () {
         ro preparation = at >= 0 && !@work_allowed(at, "execute")
         mut completed = real_turn && job.observed
         mut overflow = false
-        if at >= 0 && ((!combined && !@takes_message_at(at)) || @sessions[at].agent != job.previous) { failed = true }
-        if migration && at >= 0 && (preparation || @sessions[at].engine.open_ids().len() > 0) { failed = true }
+        if at >= 0 && ((!combined && !@takes_message_at(at)) || @threads[at].agent != job.previous) { failed = true }
+        if migration && at >= 0 && (preparation || @threads[at].engine.open_ids().len() > 0) { failed = true }
         if !failed && job.preflight {
             job.preflight = false
             ro model = jtext(job.source, "model")
             ro limit = jnumber(@context_sizes, handoff_model_key(target, model))
-            ro cached = @handoff_checkpoint(@sessions[at], job.history_end)
+            ro cached = @handoff_checkpoint(@threads[at], job.history_end)
             ro end = jnumber(cached, "end")
             ro summary = jtext(cached, "summary")
             if summary != "" && end > 0 && end <= job.history_end {
-                ro delta = build_transfer(handoff_lines(@sessions[at].lines, end, job.history_end), job.previous)
+                ro delta = build_transfer(handoff_lines(@threads[at].lines, end, job.history_end), job.previous)
                 ro context = handoff_compacted_text(summary, "${jtext(cached, "tail")}\n\n${delta.text}")
                 if !handoff_over_budget(context, job.prompt.unwrap(), limit) {
                     job.client.hold_handoff_prompt(context)
@@ -3411,7 +3411,7 @@ fn Hub mut @poll_context_handoffs() Proc Detach Time -> () {
             if !completed && (phase == "failed" || phase == "dead" || phase == "closed") { failed = true }
         }
         if !migration && at >= 0 && @work_allowed(at, "execute") && ((failed && overflow && job.stage == 0) || (completed && !failed && job.stage == 1)) {
-            ro s = @sessions[at]
+            ro s = @threads[at]
             ro retry_context = if combined && job.stage == 1 { handoff_compacted_text(job.summary, job.tail) } else { "" }
             ro limit = jnumber(@context_sizes, handoff_model_key(target, jtext(job.source, "model")))
             ro retry_over_budget = combined && job.stage == 1 && handoff_over_budget(retry_context, job.prompt.unwrap(), limit)
@@ -3442,7 +3442,7 @@ fn Hub mut @poll_context_handoffs() Proc Detach Time -> () {
                             continue
                         }
                         ro prompt = if job.stage == 1 {
-                            ro cached = @handoff_checkpoint(@sessions[at], job.history_end)
+                            ro cached = @handoff_checkpoint(@threads[at], job.history_end)
                             ro end = jnumber(cached, "end")
                             ro prior = jtext(cached, "summary")
                             if prior != "" && end > 0 && end <= job.history_end {
@@ -3475,7 +3475,7 @@ fn Hub mut @poll_context_handoffs() Proc Detach Time -> () {
         if failed {
             job.client.close()
             if at >= 0 {
-                mut dialog = @sessions[at]
+                mut dialog = @threads[at]
                 match job.prompt {
                     Some(prompt) => {
                         ro failure = if job.deadline == 0 { FailCode.StoppedByHuman } else { FailCode.NoResult }
@@ -3487,17 +3487,17 @@ fn Hub mut @poll_context_handoffs() Proc Detach Time -> () {
                 if migration {
                     ro reason = job.client.last_error()
                     ro note = if reason == "" { "передача контекста не завершилась" } else { reason }
-                    @tell_error(0, job.trace, @sessions[at].engine.step_number(), "", "Перенос на демон ${job.daemon}: ${note}.")
+                    @tell_error(0, job.trace, @threads[at].engine.step_number(), "", "Перенос на демон ${job.daemon}: ${note}.")
                     continue
                 }
-                @tell_error(0, job.trace, @sessions[at].engine.step_number(), "", "Перенос контекста в ${target} не завершился. Прежний агент ${job.previous} остаётся активным.")
+                @tell_error(0, job.trace, @threads[at].engine.step_number(), "", "Перенос контекста в ${target} не завершился. Прежний агент ${job.previous} остаётся активным.")
             }
         } else if completed {
             if migration { @finish_migration(at, job); continue }
             if job.stage == 2 && job.summary != "" {
-                @save_handoff_checkpoint(@sessions[at], job.history_end, job.summary, job.tail)
+                @save_handoff_checkpoint(@threads[at], job.history_end, job.summary, job.tail)
             }
-            mut promoted = @sessions[at]
+            mut promoted = @threads[at]
             if promoted.clients.len() > 0 { promoted.clients[0].close() }
             promoted.clients = [job.client]
             promoted.agent = target
@@ -3512,7 +3512,7 @@ fn Hub mut @poll_context_handoffs() Proc Detach Time -> () {
             ro effort = jtext(options, "effort")
             accept_in(@settings.store == "pg", @settings.data_dir, promoted, Incoming.signal("agent_switched", switched_text(job.previous, promoted.agent, if job.stage == 2 || job.reused_summary { 0 } else { job.transfer.shown }, job.transfer.total, job.stage == 2 || job.reused_summary, model: if model.byte_len() > 0 { model } else { jtext(job.source, "model") }, effort: if effort.byte_len() > 0 { effort } else { jtext(job.source, "effort") })))
             accept_in(@settings.store == "pg", @settings.data_dir, promoted, Incoming.signal("session_source", JsonValue.object(job.source).to_str()))
-            @sessions[at] = promoted
+            @threads[at] = promoted
             @drain(at)
         } else {
             remaining.push(job)
@@ -3536,7 +3536,7 @@ fn Hub @source_pools(s Dialog) -> []ModelPool {
 fn Hub mut @set_source(trace str, input JsonObject) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if !@takes_message_at(at) {
         @tell_coded_error(0, trace, s.engine.step_number(), "", "conflict", "Нельзя менять источник во время хода")
         return
@@ -3556,7 +3556,7 @@ fn Hub mut @set_source(trace str, input JsonObject) Proc Detach Time -> () {
 
 fn Hub mut @source_for_turn(trace str) Proc Detach Time -> bool {
     ro at = @find(trace)
-    mut s = @sessions[at]
+    mut s = @threads[at]
     mut source = s.dispatch.source
     ro pinned = s.dispatch.pinned
     ro role = s.dispatch.role
@@ -3637,24 +3637,24 @@ fn Hub mut @source_for_turn(trace str) Proc Detach Time -> bool {
         ro restricted = @ensure_client(at)
         if restricted.byte_len() > 0 { @tell_error(0, trace, s.engine.step_number(), "", restricted); return false }
         if @has_registered_preparation(s.agent) {
-            mut ready = @sessions[at]
+            mut ready = @threads[at]
             mut selection = JsonObject.new()
             jput(selection, "model", JsonValue.str(actual.model))
             jput(selection, "effort", JsonValue.str(actual.effort))
             ready.clients[0].set_source(preparation_source_settings(selection))
-            @sessions[at] = ready
+            @threads[at] = ready
         }
         // Restricted transports receive model and effort only.
         return true
     }
     @switch_agent(trace, actual.family)
-    if @sessions[at].agent != actual.family { return false }
+    if @threads[at].agent != actual.family { return false }
     ro start_error = @ensure_client(at)
     if start_error.byte_len() > 0 {
         @tell_error(0, trace, s.engine.step_number(), "", start_error)
         return false
     }
-    s = @sessions[at]
+    s = @threads[at]
     ro preserved = chosen_without(chosen_without(s.chosen, actual.family, "model"), actual.family, "effort")
     mut required = presets_for(preserved, actual.family)
     if actual.model.byte_len() > 0 { required.push(AcpPreset { setting: "model", value: actual.model }) }
@@ -3663,7 +3663,7 @@ fn Hub mut @source_for_turn(trace str) Proc Detach Time -> bool {
     s.clients[0].set_dispatch_family(s.agent)
     s.clients[0].set_source(required)
     if s.clients[0].phase() == "failed" {
-        @sessions[at] = s
+        @threads[at] = s
         @tell_error(0, trace, s.engine.step_number(), "", s.clients[0].last_error())
         return false
     }
@@ -3680,7 +3680,7 @@ fn Hub mut @source_for_turn(trace str) Proc Detach Time -> bool {
     jput(selected, "pool", JsonValue.str(pick.pool))
     jput(selected, "level", JsonValue.str(pick.level))
     accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("agent_selection", JsonValue.object(selected).to_str()))
-    @sessions[at] = s
+    @threads[at] = s
     @drain(at)
     true
 }
@@ -3689,7 +3689,7 @@ fn Hub mut @source_for_turn(trace str) Proc Detach Time -> bool {
 fn Hub mut @choose(trace str, setting str, value str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if !@work_allowed(at, "execute") {
         if !@takes_message_at(at) {
             @tell_error(0, trace, s.engine.step_number(), "", "Подготовка: дождитесь завершения хода или отмените его перед сменой модели")
@@ -3702,7 +3702,7 @@ fn Hub mut @choose(trace str, setting str, value str) Proc Detach Time -> () {
         }
         s.chosen = chosen_put(s.chosen, s.agent, setting, value)
         accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("setting_chosen", chosen_text(s.agent, setting, value, now_millis())))
-        @sessions[at] = s
+        @threads[at] = s
         ro reason = @ensure_client(at)
         @drain(at)
         if reason.byte_len() > 0 { @tell_error(0, trace, s.engine.step_number(), "", reason) }
@@ -3741,7 +3741,7 @@ fn Hub mut @page_message(conn int, trace str, client_id str, input JsonObject, q
     ro before_at = @find(trace)
     mut previous_turn = ""
     if before_at >= 0 {
-        mut s = @sessions[before_at]
+        mut s = @threads[before_at]
         previous_turn = s.turn
         if !queued && client_id.byte_len() > 0 {
             match jchild(s.dispatch.receipts, client_id) {
@@ -3781,7 +3781,7 @@ fn Hub mut @page_message(conn int, trace str, client_id str, input JsonObject, q
                 @rt_journal(before_at, "route_note", JsonValue.object(note).to_str())
                 command_accepted = true
             } else {
-                @tell_error(conn, trace, @sessions[before_at].engine.step_number(), "", result.text)
+                @tell_error(conn, trace, @threads[before_at].engine.step_number(), "", result.text)
                 @send_page_commands(conn)
             }
         }
@@ -3814,7 +3814,7 @@ fn Hub mut @page_message(conn int, trace str, client_id str, input JsonObject, q
     }
     ro after_at = @find(trace)
     if after_at >= 0 && client_id.byte_len() > 0 {
-        mut s = @sessions[after_at]
+        mut s = @threads[after_at]
         mut receipt = JsonObject.new()
         jput(receipt, "client_id", JsonValue.str(client_id))
         ro opened = !command && s.turn.byte_len() > 0 && s.turn != previous_turn
@@ -3870,26 +3870,26 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         if active_at >= 0 { @worktree_lifecycle(active_at, conn, jtext(input, "action")) }
         return
     }
-    if active_at >= 0 && @sessions[active_at].workspace_state != "" &&
+    if active_at >= 0 && @threads[active_at].workspace_state != "" &&
         !["machine_state_get", "request_get", "session_rename"].contains(kind) {
-        @tell_error(conn, trace, @sessions[active_at].engine.step_number(), "", "Сначала переоткройте рабочее дерево сессии.")
+        @tell_error(conn, trace, @threads[active_at].engine.step_number(), "", "Сначала переоткройте рабочее дерево сессии.")
         return
     }
     if ["agent_auth_start", "agent_auth_input", "agent_auth_resize", "agent_auth_cancel"].contains(kind) {
         @auth_page(conn, active_at, kind, input)
         return
     }
-    if active_at >= 0 && @sessions[active_at].auth.id != "" {
-        if kind == "cancel" && !@sessions[active_at].auth.verify && (@sessions[active_at].auth.owner == 0 || @sessions[active_at].auth.owner == conn) {
+    if active_at >= 0 && @threads[active_at].auth.id != "" {
+        if kind == "cancel" && !@threads[active_at].auth.verify && (@threads[active_at].auth.owner == 0 || @threads[active_at].auth.owner == conn) {
             @auth_end(active_at, "cancelled", "Вход отменён.")
             return
         }
         if ["session_agent", "session_source", "session_setting", "session_context_handoff", "session_move", "session_delete", "session_workspace", "session_worktree", "session_preset", "session_route", "route_run"].contains(kind) {
-            @tell_error(conn, trace, @sessions[active_at].engine.step_number(), "", "Дождитесь завершения входа агента.")
+            @tell_error(conn, trace, @threads[active_at].engine.step_number(), "", "Дождитесь завершения входа агента.")
             return
         }
     }
-    if active_at >= 0 && @sessions[active_at].setup_waiting {
+    if active_at >= 0 && @threads[active_at].setup_waiting {
         if kind == "user_message" {
             @remember_first_request(active_at, jtext(input, "text"), jlist(input, "images"))
             @setup_messages.push(RestoreCommand { conn, trace, text })
@@ -3901,22 +3901,22 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
     if kind == "user_message" || kind == "session_source" || kind == "session_agent" || kind == "session_setting" || kind == "session_route" {
         for pending in @handoffs {
             if pending.trace == trace && active_at >= 0 {
-                @tell_error(conn, trace, @sessions[active_at].engine.step_number(), "", "Дождитесь завершения переноса контекста.")
+                @tell_error(conn, trace, @threads[active_at].engine.step_number(), "", "Дождитесь завершения переноса контекста.")
                 return
             }
         }
     }
     if active_at >= 0 && @migration_pending(trace) &&
         ["session_preset", "session_workspace", "session_worktree", "session_result_repo", "session_move", "route_run"].contains(kind) {
-        @tell_error(conn, trace, @sessions[active_at].engine.step_number(), "", "Дождитесь завершения переноса на другой демон.")
+        @tell_error(conn, trace, @threads[active_at].engine.step_number(), "", "Дождитесь завершения переноса на другой демон.")
         return
     }
     ro operation = work_signal_operation(kind)
     if active_at >= 0 && operation.byte_len() > 0 && !@work_require(active_at, operation) { return }
     if active_at >= 0 {
-        mut touched = @sessions[active_at]
+        mut touched = @threads[active_at]
         touched.rt.active_at = now_millis()
-        @sessions[active_at] = touched
+        @threads[active_at] = touched
     }
     if kind == "session_created" {
         @create(conn, trace, input)
@@ -3924,14 +3924,14 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         @page_message(conn, trace, jtext(o, "id"), input)
     } else if kind == "cancel" {
         if active_at >= 0 {
-            ro s = @sessions[active_at]
+            ro s = @threads[active_at]
             if s.rt.task_open && !s.rt.task_closed && task_check_declared(s.rt, task_check_card(s.rt)) {
                 @task_check_control(active_at, "pause")
             }
         }
         if active_at >= 0 {
             ro target = jtext(input, "turn")
-            if target == "" || target == @sessions[active_at].turn { @start_manual_stop(active_at) }
+            if target == "" || target == @threads[active_at].turn { @start_manual_stop(active_at) }
         }
     } else if kind == "permission_decision" {
         @decide(trace, jtext(input, "request"), jtext(input, "decision"))
@@ -3955,7 +3955,7 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         @set_preset(trace, jtext(input, "preset"), input)
     } else if kind == "session_setting" {
         if jtext(input, "setting") == "mode" && active_at >= 0 {
-            ro family = if jtext(input, "family").byte_len() > 0 { jtext(input, "family") } else { @sessions[active_at].agent }
+            ro family = if jtext(input, "family").byte_len() > 0 { jtext(input, "family") } else { @threads[active_at].agent }
             @family_approval(trace, family, jtext(input, "value"), true)
         } else {
             @choose(trace, jtext(input, "setting"), jtext(input, "value"))
@@ -4025,11 +4025,11 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
 
 // The first time an agent is ready, or has refused to start, is told: to the log, and a refusal to the page.
 fn Hub mut @watch_agent(at int) Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if s.auth.id != "" { return }
     if s.clients[0].phase() == "auth_wait" ||
         (s.clients[0].phase() == "opening" && now_millis() - s.started_at > AUTH_NOTICE_MS && s.clients[0].wait_for_auth()) {
-        @sessions[at] = s
+        @threads[at] = s
         @auth_wait(at)
         return
     }
@@ -4094,7 +4094,7 @@ fn Hub mut @watch_agent(at int) Time -> () {
                 return
             }
         }
-        @sessions[at] = s
+        @threads[at] = s
         if told { @drain(at) }
         return
     }
@@ -4111,7 +4111,7 @@ fn Hub mut @watch_agent(at int) Time -> () {
         @say_log("the agent of ${s.id} needs a sign-in: ${methods}")
         s.clients[0].close()
         s.clients = []AcpClient.new()
-        @sessions[at] = s
+        @threads[at] = s
         @setup_finish(at, reason: "Агент требует вход.")
         @tell_error(0, s.id, s.engine.step_number(), if s.engine.open_ids().len() > 0 { s.turn } else { "" }, "агент ${s.agent} требует вход: ${methods}. Войдите в CLI на машине и повторите ход; сессия жива")
         return
@@ -4123,7 +4123,7 @@ fn Hub mut @watch_agent(at int) Time -> () {
         s.clients[0].close()
         s.clients = []AcpClient.new()
         @say_log("the agent of ${s.id} did not start in ${@settings.agent_start_ms / 1000} s (phase ${phase}): ${tail}")
-        @sessions[at] = s
+        @threads[at] = s
         @setup_finish(at, reason: "Агент не ответил за отведённое время.")
         @tell_error(0, s.id, s.engine.step_number(), "", "агент ${s.agent} не ответил за ${@settings.agent_start_ms / 1000} с (фаза ${phase}); сессия жива, следующее сообщение запустит агента заново")
         return
@@ -4167,7 +4167,7 @@ fn Hub mut @watch_agent(at int) Time -> () {
         ro refused_text = if sign_in.byte_len() > 0 { "агент ${s.agent} требует вход: ${sign_in}. Войдите в CLI на машине и повторите ход; сессия жива (${why})" } else { "the agent refused to start: ${why}" }
         @tell_error(0, s.id, s.engine.step_number(), if s.engine.open_ids().len() > 0 { s.turn } else { "" }, refused_text)
     }
-    @sessions[at] = s
+    @threads[at] = s
     if model_arrived { @drain(at) }
     if s.setup_stage == "agent" {
         if phase == "ready" && s.announced {
@@ -4183,7 +4183,7 @@ const AGENT_START_PRIORITY_MS = 4000
 
 fn Hub @prioritize_agent_start() Time -> bool {
     ro now = now_millis()
-    for s in @sessions {
+    for s in @threads {
         if s.clients.len() == 0 || now - s.started_at >= AGENT_START_PRIORITY_MS { continue }
         ro phase = s.clients[0].phase()
         if (phase == "initializing" || phase == "opening") && s.engine.open_ids().len() > 0 { return true }
@@ -4200,13 +4200,13 @@ export fn Hub mut @pump(agent_budget_ms int = 0) Fs Proc Detach Time -> int {
     @poll_context_handoffs()
     @poll_model_probes()
     mut made = 0
-    ro count = @sessions.len()
+    ro count = @threads.len()
     mut at = if agent_budget_ms > 0 && @pump_cursor < count { @pump_cursor } else { 0 }
     mut remaining = count
-    while remaining > 0 && @sessions.len() > 0 {
-        if at >= @sessions.len() { at = 0 }
+    while remaining > 0 && @threads.len() > 0 {
+        if at >= @threads.len() { at = 0 }
         @pump_auth(at)
-        mut s = @sessions[at]
+        mut s = @threads[at]
         if s.clients.len() > 0 && !@has_running_handoff(s.id) {
             made += pump_in(@settings.store == "pg", @settings.data_dir, s, agent_budget_ms > 0)
             @drain(at)
@@ -4250,9 +4250,9 @@ export fn Hub mut @close() Time -> () {
     for item in @model_probes { mut probe = item; probe.client.close() }
     for server in @mcps { server.stop() }
     @catalog_save(true)
-    for s in @sessions {
+    for s in @threads {
         mut mine = s
-        discard_session_diff(mine.turn_diff)
+        discard_thread_diff(mine.turn_diff)
         if mine.clients.len() > 0 {
             if mine.clients[0].managed() && mine.clients[0].config.inbox_path != "" && mine.engine.open_ids().len() > 0 {
                 mine.clients[0].leave()
@@ -4267,9 +4267,9 @@ export fn Hub mut @close() Time -> () {
 /// The lines of the log of the hub (the last 200).
 export fn Hub @log_lines() -> []str => @log
 
-export fn Hub @session_ids() -> []str {
+export fn Hub @thread_ids() -> []str {
     mut out = []str.new()
-    for s in @sessions { out.push(s.id) }
+    for s in @threads { out.push(s.id) }
     out
 }
 
@@ -4277,7 +4277,7 @@ export fn Hub @session_ids() -> []str {
 export fn Hub @page_lines(id str) -> []str {
     ro at = @find(id)
     if at < 0 { return []str.new() }
-    @sessions[at].lines
+    @threads[at].lines
 }
 
 /// Does the session take a message of the owner now (no turn is open)? False for an unknown session. The table answers (`accepts_signal`), not a name of a state.
@@ -4291,14 +4291,14 @@ export fn Hub @takes_message(id str) -> bool {
 export fn Hub @state_of(id str) -> str {
     ro at = @find(id)
     if at < 0 { return "" }
-    @machine.state_name(@sessions[at].engine.state())
+    @machine.state_name(@threads[at].engine.state())
 }
 
 /// Does the session have an agent process?
 export fn Hub @has_agent(id str) -> bool {
     ro at = @find(id)
     if at < 0 { return false }
-    @sessions[at].clients.len() > 0
+    @threads[at].clients.len() > 0
 }
 
 /// The pages that are attached now (a copy: the list of the hub changes).
@@ -4315,5 +4315,5 @@ export fn Hub @machine_name() -> str => @machine.name()
 export fn Hub @state_text_of(id str) -> str {
     ro at = @find(id)
     if at < 0 { return "" }
-    @machine.encode_state(@sessions[at].engine.state())
+    @machine.encode_state(@threads[at].engine.state())
 }

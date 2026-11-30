@@ -19,7 +19,7 @@ type Run { state ChatState, moved bool, orders []Order }
 
 fn run(state ChatState, event Incoming) -> Run {
     mut environment = StepEnvironment.new()
-    ro transition = chat_session().step(state, event, environment)
+    ro transition = chat_thread().step(state, event, environment)
     match transition {
         Go(next) => Run { state: next, moved: true, orders: environment.orders }
         Stay => Run { state, moved: false, orders: environment.orders }
@@ -58,14 +58,14 @@ fn codes(orders []Order) -> str {
     parts.join(",")
 }
 
-fn name_of(state ChatState) -> str => chat_session().state_name(state)
+fn name_of(state ChatState) -> str => chat_thread().state_name(state)
 
 test "chat: starts in Idle" {
-    assert(name_of(chat_session().initial()) == "Idle")
+    assert(name_of(chat_thread().initial()) == "Idle")
 }
 
 test "chat: a user message in Idle opens a request to the agent and waits" {
-    ro r = run(chat_session().initial(), said("hello"))
+    ro r = run(chat_thread().initial(), said("hello"))
     assert(name_of(r.state) == "Awaiting")
     assert(r.moved)
     assert(summary(r.orders) == "Log,Send(agent:hello:30000),Save")
@@ -73,7 +73,7 @@ test "chat: a user message in Idle opens a request to the agent and waits" {
 }
 
 test "chat: chunks of the agent accumulate in the state and keep the session waiting" {
-    ro r1 = run(chat_session().initial(), said("hi"))
+    ro r1 = run(chat_thread().initial(), said("hi"))
     ro r2 = run(r1.state, chunk("Hel"))
     ro r3 = run(r2.state, chunk("lo"))
     assert(name_of(r3.state) == "Awaiting")
@@ -85,7 +85,7 @@ test "chat: chunks of the agent accumulate in the state and keep the session wai
 
 test "chat: a refusal ends the session with its code, every code" {
     for code in FailCode.all() {
-        ro r1 = run(chat_session().initial(), said("hi"))
+        ro r1 = run(chat_thread().initial(), said("hi"))
         ro r2 = run(r1.state, refused(code.name()))
         assert(name_of(r2.state) == "Failed")
         assert(summary(r2.orders) == "Log,Finish(refusal:${code.name()}),Save")
@@ -93,33 +93,33 @@ test "chat: a refusal ends the session with its code, every code" {
 }
 
 test "chat: a refusal with a code outside the closed list is NoResult" {
-    ro r1 = run(chat_session().initial(), said("hi"))
+    ro r1 = run(chat_thread().initial(), said("hi"))
     ro r2 = run(r1.state, refused("TotallyNew"))
     assert(summary(r2.orders) == "Log,Finish(refusal:NoResult),Save")
 }
 
 test "chat: user cancel in Awaiting stops the session as human" {
-    ro r1 = run(chat_session().initial(), said("hi"))
+    ro r1 = run(chat_thread().initial(), said("hi"))
     ro r2 = run(r1.state, cancelled())
     assert(name_of(r2.state) == "Failed")
     assert(summary(r2.orders) == "Log,Cancel(agent),Finish(refusal:StoppedByHuman),Save")
 }
 
 test "chat: the idle term in Awaiting ends the session with Timeout" {
-    ro r1 = run(chat_session().initial(), said("hi"))
+    ro r1 = run(chat_thread().initial(), said("hi"))
     ro r2 = run(r1.state, expired())
     assert(name_of(r2.state) == "Failed")
     assert(summary(r2.orders) == "Log,Finish(refusal:Timeout),Save")
 }
 
 test "chat: the cancel in Idle ends the session without a request to cancel" {
-    ro r = run(chat_session().initial(), cancelled())
+    ro r = run(chat_thread().initial(), cancelled())
     assert(name_of(r.state) == "Failed")
     assert(summary(r.orders) == "Log,Finish(refusal:StoppedByHuman),Save")
 }
 
 test "chat: an event the state does not expect changes nothing and leaves a journal event" {
-    ro idle = chat_session().initial()
+    ro idle = chat_thread().initial()
     ro r1 = run(idle, chunk("late"))
     assert(same(r1.state, idle))
     assert(!r1.moved)
@@ -138,7 +138,7 @@ test "chat: an event the state does not expect changes nothing and leaves a jour
 }
 
 test "chat: an event of a name the machine does not know is a journal event, not a crash" {
-    ro idle = chat_session().initial()
+    ro idle = chat_thread().initial()
     ro r = run(idle, stamped(EventKind.Input, "weather_report", None, "rain"))
     assert(same(r.state, idle))
     assert(!r.moved)
@@ -147,7 +147,7 @@ test "chat: an event of a name the machine does not know is a journal event, not
 }
 
 test "chat: step is deterministic - the same state and event give the same result every time" {
-    ro start = chat_session().initial()
+    ro start = chat_thread().initial()
     ro first = run(start, said("hi"))
     ro second = run(start, said("hi"))
     assert(same(first.state, second.state))
@@ -159,7 +159,7 @@ test "chat: step is deterministic - the same state and event give the same resul
 }
 
 test "chat: the event is self-contained, the envelope is not read" {
-    ro first = run(chat_session().initial(), said("hi"))
+    ro first = run(chat_thread().initial(), said("hi"))
     ro r1 = run(first.state, chunk("part"))
     ro moved = Incoming {
         id: "e-99", trace: "t-other", step: 77, kind: EventKind.Progress, name: "agent_chunk",
@@ -171,7 +171,7 @@ test "chat: the event is self-contained, the envelope is not read" {
 }
 
 test "chat: the machine does not read the clock" {
-    ro start = chat_session().initial()
+    ro start = chat_thread().initial()
     ro early = run(start, said("hi"))
     ro late_event = Incoming {
         id: "e-1", trace: "t-1", step: 2, kind: EventKind.Input, name: "user_message",
@@ -184,17 +184,17 @@ test "chat: the machine does not read the clock" {
 
 test "chat: the state is encoded and decoded without loss, for every state" {
     for s in []ChatState.of(Idle, Awaiting { user: "вопрос", reply: "отве" }, Done { reply: "готово" }, Failed { code: FailCode.Timeout }) {
-        ro text = chat_session().encode_state(s)
+        ro text = chat_thread().encode_state(s)
         assert(!text.contains("\n"))
-        match chat_session().decode_state(text) {
-            Some(back) => assert(chat_session().encode_state(back) == text)
+        match chat_thread().decode_state(text) {
+            Some(back) => assert(chat_thread().encode_state(back) == text)
             None => assert(false)
         }
     }
 }
 
 test "chat: Cyrillic in a message goes into the request, the state and the answer unchanged" {
-    ro r1 = run(chat_session().initial(), said("Привет, как дела? Ёжик, щётка, 日本"))
+    ro r1 = run(chat_thread().initial(), said("Привет, как дела? Ёжик, щётка, 日本"))
     assert(summary(r1.orders) == "Log,Send(agent:Привет, как дела? Ёжик, щётка, 日本:30000),Save")
     assert(encode_chat_state(r1.state).contains("Привет, как дела? Ёжик, щётка, 日本"))
     ro r2 = run(r1.state, chunk("Отлично, спасибо"))
@@ -206,11 +206,11 @@ test "chat: garbage instead of a state is not a state" {
     assert(decode_chat_state("") == None)
     assert(decode_chat_state("{\"state\":\"Mystery\"}") == None)
     assert(decode_chat_state("not json") == None)
-    assert(chat_session().decode_state("not json") == None)
+    assert(chat_thread().decode_state("not json") == None)
 }
 
 test "chat: tool and permission events are not answer text" {
-    ro r1 = run(chat_session().initial(), said("hi"))
+    ro r1 = run(chat_thread().initial(), said("hi"))
     ro tool = stamped(EventKind.Progress, "tool_call", Some("agent-1"), "{\"id\":\"c1\",\"title\":\"t\"}")
     ro r2 = run(r1.state, tool)
     assert(same(r2.state, r1.state))
@@ -224,7 +224,7 @@ test "chat: tool and permission events are not answer text" {
 }
 
 test "chat: the journal events of a step carry codes and parameters, no ready text" {
-    ro r = run(chat_session().initial(), said("hello"))
+    ro r = run(chat_thread().initial(), said("hello"))
     match r.orders[0] {
         Note(event) => {
             assert(event.code == "user_message")
@@ -232,7 +232,7 @@ test "chat: the journal events of a step carry codes and parameters, no ready te
         }
         _ => assert(false)
     }
-    ro refusal = run(run(chat_session().initial(), said("hi")).state, refused("ModelRefused"))
+    ro refusal = run(run(chat_thread().initial(), said("hi")).state, refused("ModelRefused"))
     match refusal.orders[0] {
         Note(event) => {
             assert(event.code == "agent_refused")

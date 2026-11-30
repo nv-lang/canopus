@@ -23,7 +23,7 @@ import { h, icon } from './dom.js';
 import { environmentDaemon, hasMachineSource, missingMachineSource, samePath } from './projects.js';
 import { createProjectsUi } from './projects-ui.js';
 import { isAskTool, displayQuestions, expiredReplyPrefix, moveInOrder, byOrder, branchGlyph } from './lists.js';
-import { createSideKit } from './session-row.js';
+import { createSideKit } from './thread-row.js';
 import { LANGS, createVoiceSettings, langFor, pageLang } from './stt.js';
 import { isBusy, keyAction } from './queue.js';
 import { historyStep, NO_HISTORY } from './history.js';
@@ -42,7 +42,7 @@ import {
   markSent, buildAnswer, buildSkip, digitOption, otherIndex,
 } from './question.js';
 import {
-  STATE_KEYS, sessionList, splitBlocks, filterSessions, groupSessions, descendantsOf, effectivePins, timeline, nextSuggestionFor, paragraphs, inlineSpans, codeSpans, normalizeTheme,
+  STATE_KEYS, threadList, splitBlocks, filterThreads, groupThreads, descendantsOf, effectivePins, timeline, nextSuggestionFor, paragraphs, inlineSpans, codeSpans, normalizeTheme,
   workSummary, messageTime, groupThousands, ruForm, shownOf, familyOf, filterModels, groupModels, usagePercent, usageLevel, tokenParts, durationLabel, agoParts, fileParts, taskSummary,
 } from './state.js';
 import { attention, SILENT_DEFAULT_MIN } from './attention.js';
@@ -294,7 +294,7 @@ export function createView(doc, refs, deps) {
     handlers,
     projects: () => projectsList,
     confirm: (text, words = {}) => projectsUi.confirm({ title: t('session.delete_title'), text, ok: words.ok || t('session.delete_ok'), cancel: words.cancel || t('session.delete_cancel') }),
-    descendants: (id) => descendantsOf(sessionList(current.model), id),
+    descendants: (id) => descendantsOf(threadList(current.model), id),
     linkFor: (id) => {
       const loc = win && win.location;
       return `${loc ? loc.origin + loc.pathname : ''}#s=${encodeURIComponent(id)}`;
@@ -306,17 +306,17 @@ export function createView(doc, refs, deps) {
   const expandedGroups = new Set();
   let activeProject = null; // проект выбранной сессии или черновика ('' - без проекта), null - ничего не выбрано
   /** Номер и название задачи сессии, если у неё есть задача с номером; иначе null. */
-  function sessionTask(s) {
+  function threadTask(s) {
     const task = s.routeState && s.routeState.task;
     return task?.number ? { number: task.number, title: task.title || '' } : null;
   }
 
   function sidebarTask(s) {
-    return sessionTask(s) || ((s.routeStep < 0 || s.indexTaskState === 'done') && s.indexTaskNumber
+    return threadTask(s) || ((s.routeStep < 0 || s.indexTaskState === 'done') && s.indexTaskNumber
       ? { number: s.indexTaskNumber, title: s.indexTaskTitle } : null);
   }
 
-  function sessionRow({ session: s, depth, kids = 0, collapsed = false, hidden = [] }, ui, pins, gctx) {
+  function threadRow({ session: s, depth, kids = 0, collapsed = false, hidden = [] }, ui, pins, gctx) {
     const active = s.id === ui.selected;
     const pinned = pins.has(s.id);
     const unread = Boolean(ui.unread && ui.unread[s.id] === true);
@@ -425,7 +425,7 @@ export function createView(doc, refs, deps) {
   const projectSections = new Map(Array.isArray(sidebarLayout?.projects)
     ? sidebarLayout.projects.filter(entry => Array.isArray(entry) && typeof entry[0] === 'string' && sectionIds.includes(entry[1]))
     : []);
-  const sessionSections = new Map(Array.isArray(sidebarLayout?.sessions)
+  const threadSections = new Map(Array.isArray(sidebarLayout?.sessions)
     ? sidebarLayout.sessions.filter(entry => Array.isArray(entry) && typeof entry[0] === 'string' && sectionIds.includes(entry[1]))
     : []);
   const sectionRows = new Map(Array.isArray(sidebarLayout?.sessionOrder)
@@ -438,7 +438,7 @@ export function createView(doc, refs, deps) {
   ])];
 
   function saveSidebar() {
-    try { win?.localStorage?.setItem(sidebarKey, JSON.stringify({ order: sectionOrder, parents: [...foldedParents], collapsed: [...collapsedGroups], custom: customSections, projects: [...projectSections], sessions: [...sessionSections], sessionOrder: [...sectionRows] })); }
+    try { win?.localStorage?.setItem(sidebarKey, JSON.stringify({ order: sectionOrder, parents: [...foldedParents], collapsed: [...collapsedGroups], custom: customSections, projects: [...projectSections], sessions: [...threadSections], sessionOrder: [...sectionRows] })); }
     catch { /* storage unavailable */ }
   }
 
@@ -468,8 +468,8 @@ export function createView(doc, refs, deps) {
     renderList(current.model, current.ui);
   }
 
-  function moveSessionToSection(session, section) {
-    sessionSections.set(session, section);
+  function moveThreadToSection(session, section) {
+    threadSections.set(session, section);
     collapsedGroups.delete(section);
     refreshSidebar();
   }
@@ -527,7 +527,7 @@ export function createView(doc, refs, deps) {
       : (() => {
         const expanded = expandedGroups.has(group ? group.id : title);
         const visible = expanded ? rows : rows.slice(0, SIDEBAR_PAGE_SIZE);
-        const list = h(doc, 'ul', { class: 'group-list' }, ...visible.map((r) => sessionRow(r, ui, pins, gctx)));
+        const list = h(doc, 'ul', { class: 'group-list' }, ...visible.map((r) => threadRow(r, ui, pins, gctx)));
         if (rows.length > SIDEBAR_PAGE_SIZE) {
           const label = expanded ? t('sessions.show_less') : t('sessions.show_more', { n: rows.length - SIDEBAR_PAGE_SIZE });
           const more = h(doc, 'button', { type: 'button', class: 'link-btn group-show-more', text: label });
@@ -544,13 +544,13 @@ export function createView(doc, refs, deps) {
     const active = Boolean(group) && activeProject !== null && group.id === activeProject;
     const section = h(doc, 'section', { class: 'group', 'aria-label': sectionId === 'recent' ? t('sessions.recent') : title, 'data-active': active ? 'true' : false, 'data-project': isProject ? 'true' : false }, head, body);
     collapseControl(toggle, body, sectionId || `project:${group.id || title}`);
-    if (isProject) sideKit.projectDnd({ section, head, projectId: group.id, isPlaced: session => sessionSections.has(session) || pins.has(session), moveSession: (session, project) => {
-      sessionSections.delete(session);
+    if (isProject) sideKit.projectDnd({ section, head, projectId: group.id, isPlaced: session => threadSections.has(session) || pins.has(session), moveThread: (session, project) => {
+      threadSections.delete(session);
       if (pins.has(session)) handlers.onPin(session, false);
-      handlers.onMoveSession(session, project);
+      handlers.onMoveThread(session, project);
       refreshSidebar();
     } });
-    if (sectionId) sideKit.sectionDnd(section, head, sectionId, reorderSection, moveSessionToSection);
+    if (sectionId) sideKit.sectionDnd(section, head, sectionId, reorderSection, moveThreadToSection);
     return section;
   }
 
@@ -584,7 +584,7 @@ export function createView(doc, refs, deps) {
       if (loading) {
         const entries = [
           ['projects', 'loading.projects', 'projects.load_failed', handlers.onRetryProjects],
-          ['sessions', 'loading.sessions', 'loading.sessions_error', handlers.onRetrySessions],
+          ['sessions', 'loading.sessions', 'loading.sessions_error', handlers.onRetryThreads],
         ];
         for (const [key, label, errorLabel, retry] of entries) {
           const source = loading[key];
@@ -607,19 +607,19 @@ export function createView(doc, refs, deps) {
     projectGroups.hidden = !query.trim() && collapsedGroups.has('projects');
     projectsToggle.setAttribute('aria-expanded', String(!projectGroups.hidden));
     projectsList = ui.projects ?? null;
-    const all = sessionList(model).filter((x) => !x.draft);
+    const all = threadList(model).filter((x) => !x.draft);
     const working = new Set(all.filter(s => s.state === 'answering').map(s => s.id));
     for (const id of workAnimationStarts.keys()) if (!working.has(id)) workAnimationStarts.delete(id);
     for (const id of working) if (!workAnimationStarts.has(id)) workAnimationStarts.set(id, now());
-    const selectedSession = ui.selected ? model.sessions[ui.selected] : undefined;
-    activeProject = selectedSession ? (selectedSession.projectId || '') : null;
+    const selectedThread = ui.selected ? model.sessions[ui.selected] : undefined;
+    activeProject = selectedThread ? (selectedThread.projectId || '') : null;
     const pins = effectivePins(all, ui.pins);
-    const matches = filterSessions(all, query);
-    const filtered = matches.filter(s => !sessionSections.has(s.id));
-    const groups = groupSessions(filtered, { pinned: pins, projects: projectsList, includeEmpty: query.trim() === '', collapsed: query.trim() ? new Set() : foldedParents });
+    const matches = filterThreads(all, query);
+    const filtered = matches.filter(s => !threadSections.has(s.id));
+    const groups = groupThreads(filtered, { pinned: pins, projects: projectsList, includeEmpty: query.trim() === '', collapsed: query.trim() ? new Set() : foldedParents });
     const placedRows = new Map();
     for (const session of matches.sort(byOrder)) {
-      const section = sessionSections.get(session.id);
+      const section = threadSections.get(session.id);
       if (!section) continue;
       const rows = placedRows.get(section) || [];
       rows.push({ session, depth: 0, kids: 0, collapsed: false });
@@ -652,10 +652,10 @@ export function createView(doc, refs, deps) {
         const head = h(doc, 'div', { class: 'projects-head' }, h(doc, 'h3', {}, toggle));
         const rows = rowsIn(id);
         const gctx = { key: id, ids: rows.map(row => row.session.id), draggable: true, reorder: ids => { sectionRows.set(id, ids); refreshSidebar(); } };
-        const body = h(doc, 'div', {}, ...projectNodes(id), rows.length ? h(doc, 'ul', { class: 'group-list' }, ...rows.map(row => sessionRow(row, ui, pins, gctx))) : false);
+        const body = h(doc, 'div', {}, ...projectNodes(id), rows.length ? h(doc, 'ul', { class: 'group-list' }, ...rows.map(row => threadRow(row, ui, pins, gctx))) : false);
         const section = h(doc, 'section', { class: 'sidebar-projects-section' }, head, body);
         collapseControl(toggle, body, id);
-        sideKit.sectionDnd(section, head, id, reorderSection, moveSessionToSection);
+        sideKit.sectionDnd(section, head, id, reorderSection, moveThreadToSection);
         sections[id] = section;
       }
       groupsBox.replaceChildren(...sectionOrder.map(id => sections[id]).filter(Boolean));
@@ -1092,7 +1092,7 @@ export function createView(doc, refs, deps) {
   daemonBranch.addEventListener('change', () => handlers.onDraftEnvironmentBranch(currentTrace, daemonBranch.value));
   presetSelect.addEventListener('change', () => {
     if (!currentTrace) return;
-    if (presetSelect.dataset.draft === 'true') handlers.onDraftPreset(currentTrace, presetSelect.value); else handlers.onSessionPreset(currentTrace, presetSelect.value);
+    if (presetSelect.dataset.draft === 'true') handlers.onDraftPreset(currentTrace, presetSelect.value); else handlers.onThreadPreset(currentTrace, presetSelect.value);
   });
   // Задача 192.4: где идёт работа (main, ветка папки проекта или своя ветка wip/задачи)
   const whereNote = h(doc, 'p', { class: 'where-note', hidden: true });
@@ -1126,7 +1126,7 @@ export function createView(doc, refs, deps) {
   });
   function renderWorkspaceDiff() {
     const key = 'workspace-diff:' + currentTrace;
-    workspaceDiffButton.hidden = !currentSession?.workspaceCwd || Boolean(currentSession.workspaceState);
+    workspaceDiffButton.hidden = !currentThread?.workspaceCwd || Boolean(currentThread.workspaceState);
     const expanded = !workspaceDiffButton.hidden && open.has(key);
     workspaceDiffButton.textContent = expanded ? 'Скрыть изменения' : 'Показать изменения';
     workspaceDiffButton.setAttribute('aria-expanded', String(expanded));
@@ -1182,14 +1182,14 @@ export function createView(doc, refs, deps) {
   }
   function updateRemoteGit(path) {
     const branch = remoteGit?.ok ? remoteGit.branch : '';
-    const worktree = currentSession?.draft && currentSession.worktree;
-    const reuse = currentSession?.environmentPath;
+    const worktree = currentThread?.draft && currentThread.worktree;
+    const reuse = currentThread?.environmentPath;
     const sources = remoteGit?.sources || [];
-    daemonBranch.hidden = !worktree || currentSession.route === 'planning' || !remoteGit?.ok || remoteGit.isRepo === false;
+    daemonBranch.hidden = !worktree || currentThread.route === 'planning' || !remoteGit?.ok || remoteGit.isRepo === false;
     if (!daemonBranch.hidden) {
       daemonBranch.replaceChildren(h(doc, 'option', { value: '', text: 'Создать от текущей ветки' }),
         ...sources.map(source => h(doc, 'option', { value: source, text: 'Создать от ' + source.replace(/^refs\/(heads|remotes)\//, '') })));
-      daemonBranch.value = currentSession.sourceBranch || '';
+      daemonBranch.value = currentThread.sourceBranch || '';
     }
     worktreeButton.textContent = reuse ? 'Существующая среда' : worktree ? 'Рабочее дерево' : branch ? 'Папка проекта · ' + branch : 'Папка проекта';
     worktreeButton.title = reuse || (remoteGit?.ok ? remoteGit.path : remoteGit?.error || path || missingMachineSource);
@@ -1197,7 +1197,7 @@ export function createView(doc, refs, deps) {
   }
   let options = null;
   let currentAgent = '';
-  let currentSession = null;
+  let currentThread = null;
   let currentRoute = INTERACTIVE_STATE.route;
   let menuQuery = '';
   let menuSig = '';
@@ -1211,17 +1211,17 @@ export function createView(doc, refs, deps) {
   // Режимы и усилие — по-русски там, где перевод известен; оригинал агента остаётся в title (labels-ru.js).
   const labelFor = (kind, list, id) => labelOf(kind, list.find((c) => c.id === id) || { name: '' });
   function directModelsFor(family) {
-    const session = currentSession;
+    const session = currentThread;
     const metadata = modelMetadata();
     const catalogModels = metadata?.status === 'ready' && metadata.expiresAt > now() ? metadata.families?.[family] : undefined;
     if (family === 'codex' && catalogModels?.length) return catalogModels;
     if (!session?.draft && session?.agent === family && session.optionsAgent === family && session.options.models.length > 0) {
-      const sessionModels = session.options.models.map((model) => ({ ...model, efforts: session.options.efforts }));
-      if (family !== 'zai' || !catalogModels?.length) return sessionModels;
+      const threadModels = session.options.models.map((model) => ({ ...model, efforts: session.options.efforts }));
+      if (family !== 'zai' || !catalogModels?.length) return threadModels;
       // ZCode 0.97 advertises Coding Plan models under the account namespace.
       const modelKey = (id) => id.replace(/^account:zai-individual-coding-plan\\/i, '').toLowerCase();
-      const knownModels = new Set(sessionModels.map((model) => modelKey(model.id)));
-      return [...sessionModels, ...catalogModels.filter((model) => !knownModels.has(modelKey(model.id)))];
+      const knownModels = new Set(threadModels.map((model) => modelKey(model.id)));
+      return [...threadModels, ...catalogModels.filter((model) => !knownModels.has(modelKey(model.id)))];
     }
     if (catalogModels) return catalogModels;
     if (metadata && metadata.status === 'ready' && metadata.family === family && Number.isFinite(metadata.expiresAt) && metadata.expiresAt > now()) return metadata.models;
@@ -1280,8 +1280,8 @@ export function createView(doc, refs, deps) {
   }
 
   function pickSource(source, { keepMenu = false } = {}) {
-    if (!currentTrace || !currentSession) return;
-    if (currentSession.draft) handlers.onDraftSource?.(currentTrace, source);
+    if (!currentTrace || !currentThread) return;
+    if (currentThread.draft) handlers.onDraftSource?.(currentTrace, source);
     else if (typeof handlers.onSource === 'function') handlers.onSource(currentTrace, source);
     else handlers.onNotice?.('Этот сервер не поддерживает выбор источника агента');
     if (!keepMenu) closeMenu();
@@ -1325,7 +1325,7 @@ export function createView(doc, refs, deps) {
     return row;
   }
 
-  const daemonMenuSignature = () => JSON.stringify([selectedDaemon, daemonMachines(), daemonProject, currentSession?.worktree, currentSession?.folder]);
+  const daemonMenuSignature = () => JSON.stringify([selectedDaemon, daemonMachines(), daemonProject, currentThread?.worktree, currentThread?.folder]);
   function renderMenu() {
     const focusedDaemon = doc.activeElement?.dataset?.daemonId;
     menuList.replaceChildren();
@@ -1338,7 +1338,7 @@ export function createView(doc, refs, deps) {
         const unavailable = !hasMachineSource(daemonProject, machine.id);
         const remoteWithoutGit = machine.id === selectedDaemon && remoteGit?.isRepo === false;
         const treeSupported = machine.id === 'local' ? daemonProject?.folders
-          .some(folder => folder.path === currentSession?.folder && folder.repo !== false)
+          .some(folder => folder.path === currentThread?.folder && folder.repo !== false)
           : Boolean(projectsApi?.daemonGit) && !remoteWithoutGit && currentRoute === 'interactive';
         const heading = h(doc, 'div', { class: 'menu-head' },
           machine.id, ' · ', daemonStatus(machine.status));
@@ -1351,7 +1351,7 @@ export function createView(doc, refs, deps) {
           return menuRow({
             name: daemonProject ? (worktree ? 'Рабочее дерево' : 'Папка проекта') : machine.id,
             machine: disabled ? { ...machine, status: 'offline' } : machine,
-            checked: machine.id === selectedDaemon && (currentSession?.worktree === true) === worktree,
+            checked: machine.id === selectedDaemon && (currentThread?.worktree === true) === worktree,
             disabled,
             description: [daemonAddress(machine), reason || daemonStatus(machine.status), daemonContact(machine.last_contact)].filter(Boolean).join(' · '),
             onPick: () => {
@@ -1366,7 +1366,7 @@ export function createView(doc, refs, deps) {
       if (remoteGit?.worktrees?.length) {
         rows.push(h(doc, 'div', { class: 'menu-head', text: 'Использовать существующую среду' }));
         for (const path of remoteGit.worktrees) {
-          rows.push(menuRow({ name: path, checked: currentSession?.environmentPath === path,
+          rows.push(menuRow({ name: path, checked: currentThread?.environmentPath === path,
             onPick: () => { closeMenu(); handlers.onDraftEnvironmentPath(currentTrace, selectedDaemon, path); } }));
         }
       }
@@ -1393,7 +1393,7 @@ export function createView(doc, refs, deps) {
       const query = menuQuery.trim().toLocaleLowerCase();
       const rows = [];
       const sourceInfo = presets() || {};
-      const preset = (sourceInfo.presets || []).find((p) => p.name === (currentSession && currentSession.preset || sourceInfo.active || 'default'));
+      const preset = (sourceInfo.presets || []).find((p) => p.name === (currentThread && currentThread.preset || sourceInfo.active || 'default'));
       const pools = preset && preset.pools && typeof preset.pools === 'object' ? preset.pools : {};
       const source = pickerSource;
       const rawMetadata = modelMetadata() || {};
@@ -2962,15 +2962,15 @@ export function createView(doc, refs, deps) {
     }
     title.hidden = Boolean(session.draft);
     headMenu.hidden = Boolean(session.draft);
-    headCtx = session.draft ? null : { session, pinned: effectivePins(sessionList(model).filter((x) => !x.draft), ui.pins).has(session.id), unread: Boolean(ui.unread && ui.unread[session.id] === true) };
+    headCtx = session.draft ? null : { session, pinned: effectivePins(threadList(model).filter((x) => !x.draft), ui.pins).has(session.id), unread: Boolean(ui.unread && ui.unread[session.id] === true) };
     syncHeadMenu();
     if (!renaming) titleText.textContent = session.name;
-    const parentSession = session.parent ? model.sessions[session.parent] : undefined;
-    crumb.hidden = !parentSession;
-    crumbSep.hidden = !parentSession;
-    crumb.textContent = parentSession ? parentSession.name : '';
-    crumb.dataset.parent = parentSession ? parentSession.id : '';
-    crumb.title = parentSession ? t('chat.parent_crumb', { name: parentSession.name }) : '';
+    const parentThread = session.parent ? model.sessions[session.parent] : undefined;
+    crumb.hidden = !parentThread;
+    crumbSep.hidden = !parentThread;
+    crumb.textContent = parentThread ? parentThread.name : '';
+    crumb.dataset.parent = parentThread ? parentThread.id : '';
+    crumb.title = parentThread ? t('chat.parent_crumb', { name: parentThread.name }) : '';
     const taskInfo = sidebarTask(session);
     taskNo.hidden = !taskInfo;
     taskNo.textContent = taskInfo ? taskInfo.number : '';
@@ -3001,7 +3001,7 @@ export function createView(doc, refs, deps) {
     syncSend();
     options = shown.options;
     currentAgent = shown.agent;
-    currentSession = session;
+    currentThread = session;
     renderWorkspaceDiff();
     const executionRoute = session.route || INTERACTIVE_STATE.route;
     currentRoute = executionRoute === 'planning' ? 'planning' : 'interactive';
@@ -3547,10 +3547,10 @@ export function createView(doc, refs, deps) {
     return card(taskHeading(task),
       h(doc, 'p', { class: 'task-status-row' }, `${t('task.details_status')} · ${taskStatusLabel(status)}`,
         closeButton),
-      sessionTask(session) ? h(doc, 'p', { text: t('route.task_path', { name: taskRouteName(session.route) }) }) : false,
+      threadTask(session) ? h(doc, 'p', { text: t('route.task_path', { name: taskRouteName(session.route) }) }) : false,
       stage ? h(doc, 'p', { text: `${t('task.details_stage')} · ${stage}` }) : false,
-      sessionTask(session) ? taskRouteProgress(session, current.ui) : false,
-      sessionTask(session) && showSubtasks(session.routeState) && task.subtasks.length ? h(doc, 'section', {},
+      threadTask(session) ? taskRouteProgress(session, current.ui) : false,
+      threadTask(session) && showSubtasks(session.routeState) && task.subtasks.length ? h(doc, 'section', {},
         h(doc, 'h4', { text: t('task.checklist') }),
         h(doc, 'ul', { class: 'rsub-list' }, ...task.subtasks.map(sub => subtaskRow(session, task, sub)))) : false,
       h(doc, 'h4', { text: t('task.details_review') }),

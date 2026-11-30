@@ -5,7 +5,7 @@ module canopus.daemon
 import canopus.acp.{AgentLink, Inbound, connect_env, AuthLaunch, is_auth_descriptor, auth_trace_line, close_auth_terminal, ACP_WIRE_LINE_LIMIT, LEGACY_DAEMON_ID}
 import canopus.projects.{EnvEntry, normalize_folder_path}
 import canopus.process.{command_run_timed}
-import canopus.storage.{valid_session_name}
+import canopus.storage.{valid_thread_name}
 import std.fs.{metadata, create_dir_all, canonicalize}
 import std.os.{Command, Os, real_os, temp_dir}
 import std.text
@@ -32,7 +32,7 @@ const REVOKED_DAEMON_KEY = "revoked"
 type DaemonRequest { body JsonObject, reply ChanTx[str] }
 type DaemonFrame { value JsonValue, size int }
 type DaemonAgent {
-    session str,
+    thread str,
     instance str,
     link AgentLink,
     owner str,
@@ -149,7 +149,7 @@ fn DaemonAgent mut @command(body JsonObject, owner str, verb str, now int) Fs Pr
             if after == @head && @storage_problem != "" { return error("event_storage", @storage_problem) }
             ro committed = number(body, "ack") ?? 0
             if committed > after { return error("invalid_cursor", "acknowledgement is ahead of cursor") }
-            ro folder = direct_agent_dir(@direct_root, @session, @instance)
+            ro folder = direct_agent_dir(@direct_root, @thread, @instance)
             match durable_ack(folder, committed, @acked) {
                 Err(reason) => return error("event_storage", reason)
                 Ok(done) => if committed > @acked { @acked = committed }
@@ -189,7 +189,7 @@ fn DaemonAgent mut @command(body JsonObject, owner str, verb str, now int) Fs Pr
     ok(@, []JsonValue.new())
 }
 
-fn launch(body JsonObject, session str, owner str, now int, direct_root str) Fs Proc Detach Random Time -> Result[DaemonAgent, str] {
+fn launch(body JsonObject, thread str, owner str, now int, direct_root str) Fs Proc Detach Random Time -> Result[DaemonAgent, str] {
     ro program = text(body, "program")
     if program.byte_len() == 0 { return Err("program is required") }
     mut args = []str.new()
@@ -208,7 +208,7 @@ fn launch(body JsonObject, session str, owner str, now int, direct_root str) Fs 
     }
     match connect_env(program, args, text(body, "cwd"), env, wire: true) {
         Ok(link) => {
-            ro agent = DaemonAgent { session, instance: Hex.encode(Random.bytes(24)), link, owner, touched: now, stopping: false, exited: false, eof: false, stderr: "", head: 0, bytes: 0, frames: []DaemonFrame.new(), direct_root, acked: 0, storage_problem: "", launch: AuthLaunch { program, args, cwd: text(body, "cwd"), env }, auth_descriptor: "", descriptor_seq: 0, auth_terminal: None, auth_attempt: "", auth_deadline: 0 }
+            ro agent = DaemonAgent { thread, instance: Hex.encode(Random.bytes(24)), link, owner, touched: now, stopping: false, exited: false, eof: false, stderr: "", head: 0, bytes: 0, frames: []DaemonFrame.new(), direct_root, acked: 0, storage_problem: "", launch: AuthLaunch { program, args, cwd: text(body, "cwd"), env }, auth_descriptor: "", descriptor_seq: 0, auth_terminal: None, auth_attempt: "", auth_deadline: 0 }
             if direct_root != "" {
                 match durable_agent(direct_root, agent, text(body, "command_id")) {
                     Err(reason) => { link.stop(); return Err(reason) }
@@ -223,14 +223,14 @@ fn launch(body JsonObject, session str, owner str, now int, direct_root str) Fs 
 
 fn dispatch(mut agents []DaemonAgent, body JsonObject, now int, direct_root str) Fs Proc Detach Random Time -> str {
     ro verb = text(body, "op")
-    ro session = text(body, "session")
+    ro thread = text(body, "session")
     ro owner = text(body, "owner")
-    if session.byte_len() == 0 || session.byte_len() > 256 || owner.byte_len() == 0 || owner.byte_len() > 256 {
+    if thread.byte_len() == 0 || thread.byte_len() > 256 || owner.byte_len() == 0 || owner.byte_len() > 256 {
         return error("invalid_identity", "session and owner are required")
     }
     mut at = 0
     while at < agents.len() {
-        if agents[at].session == session {
+        if agents[at].thread == thread {
             mut agent = agents[at]
             if verb == "start" {
                 if agent.owner != owner { return error("session_exists", "attach to the existing agent instance") }
@@ -244,9 +244,9 @@ fn dispatch(mut agents []DaemonAgent, body JsonObject, now int, direct_root str)
     }
     if direct_root != "" && verb == "poll" { return durable_orphan(direct_root, body) }
     if verb != "start" { return error("no_agent", "daemon has no such agent") }
-    if direct_root != "" && !fixed_hex(session, 48) { return error("invalid_identity", "invalid direct agent session") }
+    if direct_root != "" && !fixed_hex(thread, 48) { return error("invalid_identity", "invalid direct agent session") }
     if agents.len() >= MAX_AGENTS { return error("agent_limit", "daemon agent limit reached") }
-    match launch(body, session, owner, now, direct_root) {
+    match launch(body, thread, owner, now, direct_root) {
         Ok(agent) => {
             agents.push(agent)
             ok(agent, []JsonValue.new())
@@ -360,7 +360,7 @@ fn project_git_reply(raw str, existing str) Fs Proc Time -> str {
     JsonValue.object(reply).to_str()
 }
 
-fn prepare_project_workspace(raw str, mode str, choice str, session str) Fs Proc Time -> Result[PreparedWorkspace, str] {
+fn prepare_project_workspace(raw str, mode str, choice str, thread str) Fs Proc Time -> Result[PreparedWorkspace, str] {
     ro root = workspace_root(raw)?
     if mode == "checkout" { return Ok(PreparedWorkspace { path: root, checkout: "", base: "", branch: "", commit: "" }) }
     if project_git_command(root, ["rev-parse", "--is-inside-work-tree"]).is_err() { return Err("В папке проекта на демоне нет Git.") }
@@ -370,7 +370,7 @@ fn prepare_project_workspace(raw str, mode str, choice str, session str) Fs Proc
         if !workspace_has(available, path) { return Err("Рабочее дерево не принадлежит копии проекта на демоне.") }
         return Ok(PreparedWorkspace { path, checkout: "", base: "", branch: "", commit: "" })
     }
-    if (mode != "worktree" && mode != "owned_worktree") || !valid_session_name(session) { return Err("Неверный выбор среды.") }
+    if (mode != "worktree" && mode != "owned_worktree") || !valid_thread_name(thread) { return Err("Неверный выбор среды.") }
     ro source = if choice == "" { "HEAD" } else { choice }
     if source != "HEAD" {
         if !(source.starts_with("refs/heads/") || source.starts_with("refs/remotes/")) ||
@@ -381,7 +381,7 @@ fn prepare_project_workspace(raw str, mode str, choice str, session str) Fs Proc
     ro commit = project_git_command(root, ["rev-parse", "--verify", "--end-of-options", "${source}^{commit}"])?.trim_ascii()
     ro parent = "${root}.canopus-worktrees"
     if create_dir_all(Path.from_bytes(parent.bytes())).is_err() { return Err("Не удалось создать каталог рабочих деревьев на демоне.") }
-    ro target = "${parent}/${session}"
+    ro target = "${parent}/${thread}"
     ro place = PreparedWorkspace { path: target, checkout: root, base: commit, branch: "", commit }
     if (try_exists(Path.from_bytes(target.bytes())) ?? false) {
         ro available = project_worktrees(root)?
@@ -404,8 +404,8 @@ fn workspace_git_value(path str, args []str) Proc Time -> str {
     }
 }
 
-fn project_workspace_reply(cwd str, mode str, choice str, session str) Fs Proc Time -> str {
-    match prepare_project_workspace(cwd, mode, choice, session) {
+fn project_workspace_reply(cwd str, mode str, choice str, thread str) Fs Proc Time -> str {
+    match prepare_project_workspace(cwd, mode, choice, thread) {
         Err(reason) => error("workspace_failed", reason)
         Ok(place) => {
             mut reply = JsonObject.new()
@@ -429,10 +429,10 @@ fn workspace_changes(tree str) Proc Time -> Result[str, str] =>
 
 fn worktree_remove(request JsonObject) Fs Proc Time -> Result[JsonObject, str] {
     ro cwd = workspace_root(text(request, "cwd"))?
-    ro session = text(request, "session")
+    ro thread = text(request, "session")
     ro tree = text(request, "tree")
     ro base = text(request, "base")
-    if !valid_session_name(session) || tree != "${cwd}.canopus-worktrees/${session}" || !workspace_oid(base) {
+    if !valid_thread_name(thread) || tree != "${cwd}.canopus-worktrees/${thread}" || !workspace_oid(base) {
         return Err("Рабочее дерево не принадлежит сессии.")
     }
     if !(try_exists(Path.from_bytes(tree.bytes())) ?? true) { return Ok(JsonObject.new()) }
@@ -627,7 +627,7 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                             ro cwd = text(request.body, "cwd")
                             ro mode = text(request.body, "mode")
                             ro choice = text(request.body, "choice")
-                            ro session = text(request.body, "session")
+                            ro thread = text(request.body, "session")
                             if workspace_mutation && workspace_busy {
                                 ro told = request.reply.try_send(error("workspace_busy", "Демон выполняет другую операцию с рабочим деревом. Повторите запрос."))
                                 continue
@@ -642,9 +642,9 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                             ro reply = request.reply
                             detach {
                                 ro result = if verb == "project_git" { project_git_reply(cwd, choice) }
-                                    else if verb == "project_workspace" { project_workspace_reply(cwd, mode, choice, session) }
-                                    else if verb == "project_diff" { workspace_operation_reply(workspace_review_diff(cwd, choice, text(body, "base"), session)) }
-                                    else if verb == "project_diff_review" { workspace_operation_reply(workspace_review_action(cwd, text(body, "base"), session, body)) }
+                                    else if verb == "project_workspace" { project_workspace_reply(cwd, mode, choice, thread) }
+                                    else if verb == "project_diff" { workspace_operation_reply(workspace_review_diff(cwd, choice, text(body, "base"), thread)) }
+                                    else if verb == "project_diff_review" { workspace_operation_reply(workspace_review_action(cwd, text(body, "base"), thread, body)) }
                                     else if verb == "project_worktree_remove" { workspace_operation_reply(worktree_remove(body)) }
                                     else if verb == "project_worktree_lifecycle" { with Os = real_os() { workspace_operation_reply(worktree_lifecycle(body)) } }
                                     // D454: a snapshot uses the daemon machine's actual temporary directory.

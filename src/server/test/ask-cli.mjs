@@ -117,7 +117,7 @@ async function waitForHub(port, hub) {
     throw new Error("test hub did not become ready");
 }
 
-async function checkWebFeed(port, session) {
+async function checkWebFeed(port, thread) {
     const page = new WebSocket(`ws://127.0.0.1:${port}/ws`);
     let sawCli = false;
     let pageTurn = "";
@@ -131,11 +131,11 @@ async function checkWebFeed(port, session) {
                 try {
                     const message = JSON.parse(data);
                     for (const event of Array.isArray(message) ? message : [message]) {
-                        if (event.trace !== session) continue;
+                        if (event.trace !== thread) continue;
                         const { turn, text } = event.input ?? {};
                         if (event.kind === "user_message" && text === "повтор CLI" && !sawCli) {
                             sawCli = true;
-                            page.send(JSON.stringify({ kind: "user_message", trace: session, input: { text: "browser probe" } }));
+                            page.send(JSON.stringify({ kind: "user_message", trace: thread, input: { text: "browser probe" } }));
                         }
                         if (event.kind === "user_message" && text === "browser probe") pageTurn = turn;
                         if (!pageTurn || pageTurn !== turn) continue;

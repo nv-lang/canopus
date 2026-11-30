@@ -58,7 +58,7 @@ fn Hub @shared_task_restore(mut s Dialog) Proc -> Dialog {
 fn Hub @shared_task_snapshot(at int, stage bool) Proc -> ShellOut => @shared_task_snapshot_withdraw(at, stage, "")
 
 fn Hub @shared_task_snapshot_withdraw(at int, stage bool, added str) Proc -> ShellOut {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     mut request = JsonObject.new()
     js(request, "session", s.id)
     js(request, "n", s.rt.number)

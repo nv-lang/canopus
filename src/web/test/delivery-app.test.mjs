@@ -22,7 +22,7 @@ const memory = () => {
   const map = new Map();
   return { getItem: k => map.get(k) ?? null, setItem: (k, v) => map.set(k, v), removeItem: k => map.delete(k) };
 };
-async function app(storage = memory(), sendResult = true, hash = '#s=s', sessionIndex, preview = {}, wire = {}) {
+async function app(storage = memory(), sendResult = true, hash = '#s=s', threadIndex, preview = {}, wire = {}) {
   const source = process.env.RED_260 === '1'
     ? execFileSync('git', ['show', 'f8b08227:src/web/app.js'], { encoding: 'utf8' })
     : fs.readFileSync(new URL('../app.js', import.meta.url), 'utf8');
@@ -43,7 +43,7 @@ async function app(storage = memory(), sendResult = true, hash = '#s=s', session
     setInterval() {}, setTimeout(fn, delay) { timeouts.push(fn); delays.push(delay); return timeouts.length; }, clearTimeout() {},
     fetch: async (url, options) => url.startsWith('/api/session-image/') && wire.postImage
       ? wire.postImage(url, options)
-      : ({ ok: true, json: async () => url === '/api/sessions-index' ? sessionIndex : url.startsWith('/api/session-history/') ? preview[url.split('/').at(-1)] : ({ agents: [{ id: 'agent', label: 'Agent' }] }) }),
+      : ({ ok: true, json: async () => url === '/api/sessions-index' ? threadIndex : url.startsWith('/api/session-history/') ? preview[url.split('/').at(-1)] : ({ agents: [{ id: 'agent', label: 'Agent' }] }) }),
     createNotifier: () => ({ bellOn: () => false, soundOn: () => false, update() {} }),
     createProjectsApi: () => ({ list: async () => ({ ok: true, projects: wire.projects || [] }) }),
     createView: () => ({ render() { renderedDelivery.push(JSON.parse(storage.getItem(delivery.DELIVERY_KEY) || '[]')); }, tick() {}, setAgents() {} }),
@@ -424,11 +424,11 @@ test('индекс показывает сессии до готовности �
   assert.equal(page.sent[0].trace, 'two');
   assert.equal(page.sent[0].input.count, 3);
   assert.equal(page.sent[0].input.last, done.id);
-  page.callbacks.onSessionHistory('two', [], true);
+  page.callbacks.onThreadHistory('two', [], true);
   assert.equal(page.getModel().sessions.two.messages[0].text, 'история из файла');
   assert.equal(page.getModel().sessions.one.messages.length, 0);
   assert.equal(page.getUI().historyPending.has('two'), false);
-  page.callbacks.onSessionsIndex([entry('two', 'session_created',
+  page.callbacks.onThreadsIndex([entry('two', 'session_created',
     { ...index[1].input, task_number: '309', task_title: 'Индекс', task_state: 'done' }, 0)]);
   assert.equal(page.getModel().sessions.two.indexTaskNumber, '309');
   assert.equal(page.getModel().sessions.two.messages[0].text, 'история из файла');
@@ -482,7 +482,7 @@ test('предпросмотр показывает этапы, а сервер 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(page.getModel().sessions.two.routeState.steps[0].state, 'done');
   assert.equal(page.sent.at(-1).input.delta, true);
-  page.callbacks.onSessionHistory('two', [
+  page.callbacks.onThreadHistory('two', [
     { ...message, id: 'two:next', step: 2, input: { text: 'готово?', turn: 'next' } },
   ], false, 2);
   assert.deepEqual(page.getModel().sessions.two.messages.filter(item => item.role === 'user').map(item => item.text), ['первое', 'готово?']);
@@ -524,7 +524,7 @@ test('restored session metadata refreshes the sidebar after sessions_ready', asy
   for (const frame of frames.splice(0)) frame();
   const before = page.renderedDelivery.length;
 
-  page.callbacks.onSessionsIndex([{
+  page.callbacks.onThreadsIndex([{
     id: 'summary-restoring', trace: 'restoring', step: 0, kind: 'session_created', time: 1,
     input: { name: 'Restored chat', agent: 'agent', list_status: 'idle' },
   }]);

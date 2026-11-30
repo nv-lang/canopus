@@ -38,14 +38,14 @@ export fn scenario_machine_picker_children() Proc Detach Time Net Fs Os -> str {
     rk_project_page(rig, 1, "parent", "{\"name\":\"Parent\",\"agent\":\"opencode\",\"daemon_id\":\"parent-host\",\"worktree\":false}")
     ro parent = rig.hub.find("parent")
     if parent < 0 { return "parent session was not created" }
-    mut session = rig.hub.sessions[parent]
-    session.rt.task_open = true
-    session.rt.number = "42"
-    rig.hub.sessions[parent] = session
+    mut thread = rig.hub.threads[parent]
+    thread.rt.task_open = true
+    thread.rt.number = "42"
+    rig.hub.threads[parent] = thread
 
     for title in ["Inherited child", "Explicit child"] {
         ro offer = rig.hub.ct_offer(parent, proposal_new("new", title, title, 0, ["${title}.txt"], "high"))
-        ro id = rig.hub.sessions[parent].rt.prop_serial
+        ro id = rig.hub.threads[parent].rt.prop_serial
         ro override = if title == "Explicit child" { ",\"daemon_id\":\"override\"" } else { "" }
         rig.page(1, "route_prop", "parent", "{\"id\":${id},\"action\":\"start\",\"mode\":\"child\",\"target\":42${override}}")
         ro trace = ck_find(rig, 1, title)

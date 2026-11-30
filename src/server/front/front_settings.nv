@@ -243,5 +243,5 @@ export fn front_settings_selected(file str, home str, sets []str, config_file st
     ro hub_args = base.hub_args
     ro tools = match merged.get("tools_dir") { Some(v) => v.str() ?? "", None => "" }
     ro stt_dir = if base.stt_dir.byte_len() > 0 { base.stt_dir } else if tools.byte_len() > 0 { "${tools}/whisper" } else { fs_default_stt_dir(layout) }
-    Ok({ port: base.port, web_dir: installed.web, hub_program, hub_args, agents: base.agents, stt_url: base.stt_url, stt_language: base.stt_language, stt_managed: base.stt_managed, stt_dir, stt_model: base.stt_model, data_dir: layout.sessions, max_image_bytes: base.max_image_bytes, layout, preset: base.preset, reviewer_order: base.reviewer_order })
+    Ok({ port: base.port, web_dir: installed.web, hub_program, hub_args, agents: base.agents, stt_url: base.stt_url, stt_language: base.stt_language, stt_managed: base.stt_managed, stt_dir, stt_model: base.stt_model, data_dir: layout.threads, max_image_bytes: base.max_image_bytes, layout, preset: base.preset, reviewer_order: base.reviewer_order })
 }

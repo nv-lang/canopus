@@ -36,7 +36,7 @@ export function moveInOrder(ids, id, targetId, after) {
 }
 
 /** Сессии, чьё название содержит запрос (без учёта регистра); пустой запрос — все. */
-export function filterSessions(sessions, query) {
+export function filterThreads(sessions, query) {
   const q = typeof query === 'string' ? query.trim().toLowerCase() : '';
   if (!q) return [...sessions];
   return sessions.filter((s) => String(s.name).toLowerCase().includes(q));
@@ -72,7 +72,7 @@ export function effectivePins(sessions, overrides = {}) {
 }
 
 /** Статус списка: причина из холодного индекса важнее отсутствующего локального хода. */
-export function sessionGlyph(session, ctx = {}) {
+export function threadGlyph(session, ctx = {}) {
   const reason = session.waitingReason || '';
   const a = attention(session, ctx).state;
   if (a === 'error' || /сбой транспорта|провайдер отклонил/u.test(reason)) return 'error';
@@ -88,7 +88,7 @@ const glyphPriority = { done: 0, running: 1, silent: 2, permission: 3, question:
 
 /** Свёрнутая ветка сохраняет самый требующий внимания статус всех скрытых потомков. */
 export function branchGlyph(session, descendants = [], ctx = {}) {
-  return [session, ...descendants].map(s => sessionGlyph(s, ctx))
+  return [session, ...descendants].map(s => threadGlyph(s, ctx))
     .reduce((worst, status) => glyphPriority[status] > glyphPriority[worst] ? status : worst, 'done');
 }
 
@@ -140,7 +140,7 @@ function buildTree(list, collapsed = new Set()) {
  * проекта в нём нет (удалён), сессия уходит в «Без проекта». Сессия только с именем project — в группе по имени (id пуст).
  * includeEmpty добавляет известные проекты без сессий (в конец, по имени): у них тоже есть кнопка «+».
  */
-export function groupSessions(sessions, { pinned = new Set(), projects = null, includeEmpty = false, collapsed = new Set() } = {}) {
+export function groupThreads(sessions, { pinned = new Set(), projects = null, includeEmpty = false, collapsed = new Set() } = {}) {
   const pinnedList = [];
   const known = projects ? new Map(projects.map((p) => [p.id, p])) : null;
   const byKey = new Map();

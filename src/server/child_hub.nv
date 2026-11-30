@@ -18,8 +18,8 @@ import std.encoding.json.{Json, JsonValue, JsonObject}
 fn Hub @cs_kids(parent_id str) -> []int {
     mut out = []int.new()
     mut i = 0
-    while i < @sessions.len() {
-        if @sessions[i].rt.kind == "child" && @sessions[i].rt.parent == parent_id { out.push(i) }
+    while i < @threads.len() {
+        if @threads[i].rt.kind == "child" && @threads[i].rt.parent == parent_id { out.push(i) }
         i += 1
     }
     out
@@ -27,7 +27,7 @@ fn Hub @cs_kids(parent_id str) -> []int {
 
 // The state of a child: "merged", "waits", "ready" or "running".
 fn Hub @cs_state(i int) -> str {
-    ro s = @sessions[i]
+    ro s = @threads[i]
     if s.rt.merged_c || s.rt.tstate == "done" { return "merged" }
     if s.rt.waits_sib.byte_len() > 0 || s.rt.queued_c { return "waits" }
     if s.rt.tstate == "ready" { return "ready" }
@@ -39,9 +39,9 @@ fn Hub @cs_state(i int) -> str {
 fn Hub @cs_active_all() -> int {
     mut n = 0
     mut i = 0
-    while i < @sessions.len() {
-        n += @ct_running_old(@sessions[i]).len()
-        if @sessions[i].rt.kind == "child" && @cs_state(i) == "running" { n += 1 }
+    while i < @threads.len() {
+        n += @ct_running_old(@threads[i]).len()
+        if @threads[i].rt.kind == "child" && @cs_state(i) == "running" { n += 1 }
         i += 1
     }
     n
@@ -57,7 +57,7 @@ fn Hub @cs_taken_names(s Dialog) -> []str {
     } else {
         for n in dir_names("${@settings.data_dir}/${s.id}/tasks") { names.push(n) }
     }
-    for x in @sessions {
+    for x in @threads {
         if x.rt.task_id.byte_len() > 0 { names.push(x.rt.task_id) }
     }
     names
@@ -67,7 +67,7 @@ fn Hub @cs_taken_names(s Dialog) -> []str {
 fn Hub @cs_rows(parent_id str, progress bool) -> []ChildRow {
     mut rows = []ChildRow.new()
     for i in @cs_kids(parent_id) {
-        ro c = @sessions[i]
+        ro c = @threads[i]
         ro st = @cs_state(i)
         mut done = 0
         mut total = 0
@@ -76,7 +76,7 @@ fn Hub @cs_rows(parent_id str, progress bool) -> []ChildRow {
             done = prog.done
             total = prog.total
         }
-        rows.push(ChildRow { k: c.rt.child_no, number: c.rt.number, kind: child_kind_word(c.rt.parent_kind), title: c.rt.title, folder: c.rt.task_id, branch: c.rt.branch, session: c.id, state: child_state_word(st, c.rt.waits_k), waits: c.rt.waits_k, touches: c.rt.touches, done, total })
+        rows.push(ChildRow { k: c.rt.child_no, number: c.rt.number, kind: child_kind_word(c.rt.parent_kind), title: c.rt.title, folder: c.rt.task_id, branch: c.rt.branch, thread: c.id, state: child_state_word(st, c.rt.waits_k), waits: c.rt.waits_k, touches: c.rt.touches, done, total })
     }
     // by the order of the creation
     mut a = 0
@@ -93,16 +93,16 @@ fn Hub @cs_rows(parent_id str, progress bool) -> []ChildRow {
         a += 1
     }
     ro pat = @find(parent_id)
-    if pat >= 0 && @sessions[pat].rt.task_open && @sessions[pat].rt.task_dir.byte_len() > 0 {
+    if pat >= 0 && @threads[pat].rt.task_open && @threads[pat].rt.task_dir.byte_len() > 0 {
         mut top = 0
         for r in rows { if r.k > top { top = r.k } }
-        for old in children_parse(cs_children_text(@sessions[pat].rt.task_dir)) {
+        for old in children_parse(cs_children_text(@threads[pat].rt.task_dir)) {
             mut live = false
             for r in rows { if r.number == old.number { live = true } }
             if !live {
                 // a session that was deleted: the row stays as it was written
                 top += 1
-                rows.push(ChildRow { k: top, number: old.number, kind: old.kind, title: old.title, folder: old.folder, branch: old.branch, session: old.session, state: old.state, waits: old.waits, touches: old.touches, done: 0, total: 0 })
+                rows.push(ChildRow { k: top, number: old.number, kind: old.kind, title: old.title, folder: old.folder, branch: old.branch, thread: old.thread, state: old.state, waits: old.waits, touches: old.touches, done: 0, total: 0 })
             }
         }
     }
@@ -113,7 +113,7 @@ fn Hub @cs_rows(parent_id str, progress bool) -> []ChildRow {
 fn Hub @cs_unmerged(s Dialog) -> []str {
     mut out = []str.new()
     for i in @cs_kids(s.id) {
-        if @cs_state(i) != "merged" { out.push(@sessions[i].rt.number) }
+        if @cs_state(i) != "merged" { out.push(@threads[i].rt.number) }
     }
     out
 }
@@ -123,27 +123,27 @@ fn Hub @cs_in_branch(s Dialog) -> []str {
     mut out = []str.new()
     if s.rt.worktree.byte_len() == 0 { return out }
     for i in @cs_kids(s.id) {
-        if @sessions[i].rt.ptree.byte_len() > 0 && @cs_state(i) != "merged" { out.push(@sessions[i].rt.number) }
+        if @threads[i].rt.ptree.byte_len() > 0 && @cs_state(i) != "merged" { out.push(@threads[i].rt.number) }
     }
     out
 }
 
 /// The state of the page with the children, the info of a child and the mark of an epic added (called from `ct_view`).
 fn Hub @cs_view(at int, base str) -> str {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro rows = @cs_rows(s.id, true)
     mut info = ChildInfo { parent: "", parent_name: "", kind: "", parent_no: "", k: 0, target: "", pbranch: "" }
     if s.rt.kind == "child" {
         ro pat = @find(s.rt.parent)
-        info = ChildInfo { parent: s.rt.parent, parent_name: if pat >= 0 { @sessions[pat].name } else { "" }, kind: s.rt.parent_kind, parent_no: s.rt.parent_no, k: s.rt.child_no, target: if s.rt.ptree.byte_len() > 0 { "parent" } else { "main" }, pbranch: s.rt.pbranch }
+        info = ChildInfo { parent: s.rt.parent, parent_name: if pat >= 0 { @threads[pat].name } else { "" }, kind: s.rt.parent_kind, parent_no: s.rt.parent_no, k: s.rt.child_no, target: if s.rt.ptree.byte_len() > 0 { "parent" } else { "main" }, pbranch: s.rt.pbranch }
     }
     mut targets = []ChildTarget.new()
     mut xi = 0
-    for x in @sessions {
+    for x in @threads {
         xi += 1
         if !@ct_related(at, xi - 1) { continue }
         if x.rt.task_open && !x.rt.task_closed && x.rt.number.byte_len() > 0 {
-            targets.push(ChildTarget { number: cs_number_int(x.rt.number), title: x.rt.title, session: x.id, epic: x.rt.epic })
+            targets.push(ChildTarget { number: cs_number_int(x.rt.number), title: x.rt.title, thread: x.id, epic: x.rt.epic })
         }
     }
     children_view_extend(base, rows, @cs_unmerged(s), info, s.rt.epic, targets)
@@ -163,16 +163,16 @@ fn cs_children_text(dir str) -> str {
 
 // The table `children.md` is written when it changed (the hub keeps it; a hand may edit it, the rows are read back).
 fn Hub mut @cs_sync(at int) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if !s.rt.task_open || s.rt.task_dir.byte_len() == 0 { return }
     if @cs_kids(s.id).len() == 0 { return }
     ro text = children_table_text(s.rt.number, @cs_rows(s.id, false))
     if text == s.rt.tbl && path_there(cs_children_path(s.rt.task_dir)) { return }
     ro wrote = write_file(cs_children_path(s.rt.task_dir), text)
     if !wrote { @say_log("the table of the children cannot be written in ${s.rt.task_dir}"); return }
-    mut me = @sessions[at]
+    mut me = @threads[at]
     me.rt.tbl = text
-    @sessions[at] = me
+    @threads[at] = me
 }
 
 // ----- the creation -----
@@ -191,7 +191,7 @@ fn Hub @cs_new_id(parent_id str, k int) -> str {
 
 // The session `at` is an epic now: the mark, the table of its children (empty yet) in the folder of its task. Called when the owner chose the way "Эпик" and when the first child appears.
 fn Hub mut @cs_make_epic(at int) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if !s.rt.epic {
         mut mark = JsonObject.new()
         ji(mark, "on", 1)
@@ -200,9 +200,9 @@ fn Hub mut @cs_make_epic(at int) Proc Detach Time -> () {
     if s.rt.task_open && s.rt.task_dir.byte_len() > 0 && @cs_kids(s.id).len() == 0 && cs_children_text(s.rt.task_dir) == "" {
         ro text = children_table_text(s.rt.number, []ChildRow.new())
         ro wrote = write_file(cs_children_path(s.rt.task_dir), text)
-        mut me = @sessions[at]
+        mut me = @threads[at]
         me.rt.tbl = text
-        @sessions[at] = me
+        @threads[at] = me
         if !wrote { @say_log("the table of the children cannot be written in ${s.rt.task_dir}"); return }
     }
 }
@@ -211,8 +211,8 @@ fn Hub mut @cs_make_epic(at int) Proc Detach Time -> () {
 fn Hub @cs_find_number(n int) -> int {
     if n <= 0 { return -1 }
     mut i = 0
-    while i < @sessions.len() {
-        ro s = @sessions[i]
+    while i < @threads.len() {
+        ro s = @threads[i]
         if s.rt.task_open && !s.rt.task_closed && s.rt.number.byte_len() > 0 {
             match s.rt.number.to_int() {
                 Ok(v) => { if v == n { return i } }
@@ -235,7 +235,7 @@ fn cs_number_int(text str) -> int {
 fn Hub @cs_task_lines(at int) -> []SubLine {
     mut out = []SubLine.new()
     mut i = 0
-    for s in @sessions {
+    for s in @threads {
         i += 1
         if !@ct_related(at, i - 1) { continue }
         if s.rt.task_open && !s.rt.task_closed && s.rt.number.byte_len() > 0 {
@@ -250,8 +250,8 @@ fn Hub @cs_task_lines(at int) -> []SubLine {
 fn Hub @cs_running_all() -> []RunSub {
     mut out = []RunSub.new()
     mut i = 0
-    while i < @sessions.len() {
-        if @sessions[i].rt.kind == "child" && @cs_state(i) == "running" { out.push(RunSub { n: cs_number_int(@sessions[i].rt.number), touches: @sessions[i].rt.touches }) }
+    while i < @threads.len() {
+        if @threads[i].rt.kind == "child" && @cs_state(i) == "running" { out.push(RunSub { n: cs_number_int(@threads[i].rt.number), touches: @threads[i].rt.touches }) }
         i += 1
     }
     out
@@ -261,7 +261,7 @@ fn Hub @cs_running_all() -> []RunSub {
 /// `p.parent` or a task of the epic `p.epic` only when the card or the agent said so. It starts at once, or waits (`how` "wait", `queued`).
 fn Hub mut @cs_spawn(at int, p Proposal, how str, queued bool) Proc Detach Time -> () {
     if !@work_require(at, "execute") { return }
-    ro cur = @sessions[at]
+    ro cur = @threads[at]
     if cur.project_id.byte_len() == 0 {
         @tell_error(0, cur.id, cur.engine.step_number(), "", "Для Git-задачи сначала выберите проект; переписка без проекта останется в данных сессии")
         return
@@ -278,13 +278,13 @@ fn Hub mut @cs_spawn(at int, p Proposal, how str, queued bool) Proc Detach Time 
     if pat < 0 && cur.rt.wip_tree.byte_len() > 0 && cur.rt.kind != "child" && (!cur.rt.task_open || cur.rt.task_id == "draft") && p.kids.byte_len() == 0 {
         if @wip_take(at, p, how, queued) { return }
     }
-    ro parent_daemon = if pat >= 0 { Some(@sessions[pat].daemon_id) } else { None }
-    ro daemon_id = match @new_session_daemon(cur.project_id, p.daemon_id, parent_daemon) {
+    ro parent_daemon = if pat >= 0 { Some(@threads[pat].daemon_id) } else { None }
+    ro daemon_id = match @new_thread_daemon(cur.project_id, p.daemon_id, parent_daemon) {
         Ok(id) => id
         Err(reason) => { @tell_error(0, cur.id, cur.engine.step_number(), "", "задача не создана: ${reason}"); return }
     }
     // any open task becomes an epic with its first child: the mark and the table of the children
-    ro par = if pat >= 0 { @sessions[pat] } else { cur }
+    ro par = if pat >= 0 { @threads[pat] } else { cur }
     ro parent_no = if pat >= 0 { par.rt.number } else { "" }
     ro parent_slug = if pat < 0 { "" } else if par.rt.kind == "child" { task_slug(par.rt.title) } else { task_slug_of(par.rt.task_id) }
     mut k = 0
@@ -319,7 +319,7 @@ fn Hub mut @cs_spawn(at int, p Proposal, how str, queued bool) Proc Detach Time 
         if !tree.ok { @say_log("the tree of the task ${folder} cannot be made: ${tree.text}") }
         if !tree.ok && source.rt.result_repo.byte_len() > 0 { return }
     }
-    ro cid = @cs_new_id(cur.id, @sessions.len() + 1)
+    ro cid = @cs_new_id(cur.id, @threads.len() + 1)
     ro dir = jtext(allocation, "dir")
     ro shown = dir
     // the family of the session: the one chosen on the card, else the one of the session where the talk is
@@ -329,11 +329,11 @@ fn Hub mut @cs_spawn(at int, p Proposal, how str, queued bool) Proc Detach Time 
     if how == "wait" {
         ro sat = @cs_find_number(p.with_n)
         if sat >= 0 {
-            sib = @sessions[sat].id
+            sib = @threads[sat].id
             sib_no = p.with_n
         }
     }
-    ro cat = @cs_make_session(cid, p.title, agent, cur.folder, cur.project_id, if pat >= 0 { par.id } else { "" }, ptype, route, daemon_id)
+    ro cat = @cs_make_thread(cid, p.title, agent, cur.folder, cur.project_id, if pat >= 0 { par.id } else { "" }, ptype, route, daemon_id)
     mut binding = JsonObject.new()
     js(binding, "repo", source.rt.result_repo)
     js(binding, "repo_label", source.rt.result_label)
@@ -380,7 +380,7 @@ fn Hub mut @cs_spawn(at int, p Proposal, how str, queued bool) Proc Detach Time 
     }
     @route_save_images(cat, files)
     @ct_drop(at, p.id, false)
-    ro c = @sessions[cat]
+    ro c = @threads[cat]
     // the way "Эпик": this very task is the epic from the start (the mark and the table, no children yet)
     if p.kind == "epic" && pat < 0 { @cs_make_epic(cat) }
     @rt_note(cat, if pat >= 0 { "▸ задача ${number}: дочерняя задача эпика ${parent_no} «${par.name}»" } else if p.kind == "epic" { "▸ задача ${number}: эпик" } else { "▸ задача ${number}: самостоятельная" })
@@ -415,7 +415,7 @@ fn Hub mut @cs_extend(at int, p Proposal, k int) Proc Detach Time -> bool {
     if !@settings.route_children { return false }
     ro found = @cs_find_number(k)
     if found < 0 { return false }
-    ro c = @sessions[found]
+    ro c = @threads[found]
     ro added = append_file(c.rt.message_path(c.rt.last_sub()), canopus_addition_text(p.summary, p.source, now_millis()))
     if c.rt.tstate != "active" { @rt_state(found, "active", "") }
     @ct_drop(at, p.id, false)
@@ -432,8 +432,8 @@ fn Hub mut @cs_extend(at int, p Proposal, k int) Proc Detach Time -> bool {
 // A waiting child starts when the sibling it waits for is ready (or merged) and the limit allows; one start for a look.
 fn Hub mut @cs_start_waiting() Proc Detach Time -> () {
     mut i = 0
-    while i < @sessions.len() {
-        ro c = @sessions[i]
+    while i < @threads.len() {
+        ro c = @threads[i]
         if @work_allowed(i, "execute") && c.rt.kind == "child" && (c.rt.waits_sib.byte_len() > 0 || c.rt.queued_c) && !c.rt.merged_c {
             mut free = true
             if c.rt.waits_sib.byte_len() > 0 {
@@ -461,7 +461,7 @@ fn Hub mut @cs_start_waiting() Proc Detach Time -> () {
 // Once in a while (with the observer): the table is written; an epic whose tasks are all merged is ready.
 fn Hub mut @cs_observe(at int) Proc Detach Time -> () {
     @cs_sync(at)
-    ro s = @sessions[at]
+    ro s = @threads[at]
     // an epic with no branch of its own (nothing to merge) is ready when all its children are merged; an epic with a branch is finished by its owner
     if s.rt.epic && s.rt.task_open && s.rt.tstate == "active" && s.rt.worktree.byte_len() == 0 {
         ro kids = @cs_kids(s.id)
@@ -479,9 +479,9 @@ fn Hub mut @cs_observe(at int) Proc Detach Time -> () {
 
 // A child task of an epic whose branch went to main: the branch it was cut from is gone, so it merges into main by its own button.
 fn Hub mut @cs_detach_kids(at int) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     for i in @cs_kids(s.id) {
-        if @sessions[i].rt.ptree.byte_len() > 0 && @cs_state(i) != "merged" {
+        if @threads[i].rt.ptree.byte_len() > 0 && @cs_state(i) != "merged" {
             mut o = JsonObject.new()
             @rt_task_op(i, "child_detach", o)
             @rt_note(i, "▸ эпик ${s.rt.number} влит в main: эта задача сливается в main отдельно")
@@ -494,22 +494,22 @@ fn Hub mut @cs_detach_kids(at int) Proc Detach Time -> () {
 fn Hub mut @cs_chain_signal(trace str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    if @cs_in_branch(@sessions[at]).len() == 0 { return }
-    mut me = @sessions[at]
+    if @cs_in_branch(@threads[at]).len() == 0 { return }
+    mut me = @threads[at]
     me.rt.chain = true
-    @sessions[at] = me
+    @threads[at] = me
     @rt_note(at, "▸ дочерние задачи вливаются по порядку")
     @route_broadcast(at, true)
 }
 
 // The chain "Слить подзадачи по порядку": the next child that is not merged is merged when the previous one is done; a child that cannot be merged stops the chain.
 fn Hub mut @cs_chain(at int) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if !s.rt.chain { return }
     mut next = -1
     mut best = 1000000
     for i in @cs_kids(s.id) {
-        ro c = @sessions[i]
+        ro c = @threads[i]
         if c.rt.job == "cmerge" || c.rt.job == "cresolve" { return }
         if c.rt.ptree.byte_len() > 0 && @cs_state(i) != "merged" && c.rt.child_no < best {
             next = i
@@ -517,45 +517,45 @@ fn Hub mut @cs_chain(at int) Proc Detach Time -> () {
         }
     }
     if next < 0 {
-        mut done = @sessions[at]
+        mut done = @threads[at]
         done.rt.chain = false
-        @sessions[at] = done
+        @threads[at] = done
         @rt_note(at, "▸ все дочерние задачи влиты в ветку эпика")
         @route_broadcast(at, true)
         return
     }
-    ro c = @sessions[next]
+    ro c = @threads[next]
     if c.rt.running || c.rt.job.byte_len() > 0 || c.rt.awaiting { return }
     if c.clients.len() > 0 && !@takes_message_at(next) { return }
     ro started = @cs_merge(next)
     if !started {
-        mut stop = @sessions[at]
+        mut stop = @threads[at]
         stop.rt.chain = false
-        @sessions[at] = stop
+        @threads[at] = stop
     }
 }
 
 // ----- the merge into the branch of the parent -----
 
 fn Hub mut @cs_fail(cat int, why str) Proc Detach Time -> () {
-    mut me = @sessions[cat]
+    mut me = @threads[cat]
     me.rt.job = ""
     me.rt.attempt = 0
-    @sessions[cat] = me
+    @threads[cat] = me
     @rt_state(cat, "ready", why)
     @rt_note(cat, "▸ слияние в ветку эпика остановлено: ${why}")
     ro pat = @find(me.rt.parent)
     if pat >= 0 {
-        mut p = @sessions[pat]
+        mut p = @threads[pat]
         p.rt.chain = false
-        @sessions[pat] = p
+        @threads[pat] = p
         @route_broadcast(pat, true)
     }
     @route_broadcast(cat, true)
 }
 
 fn Hub mut @cs_merged(cat int) Proc Detach Time -> () {
-    ro s = @sessions[cat]
+    ro s = @threads[cat]
     if !tk_same_repo(s.rt.ptree, s.rt.worktree) { @cs_fail(cat, "репозитории дерева эпика и дочерней задачи различаются"); return }
     match @route_bound_main(s) {
         Ok(dir) => ()
@@ -571,11 +571,11 @@ fn Hub mut @cs_merged(cat int) Proc Detach Time -> () {
         js(o, "shown", merged_dir)
     }
     @rt_task_op(cat, "child_merged", o)
-    mut me = @sessions[cat]
+    mut me = @threads[cat]
     me.rt.job = ""
     me.rt.attempt = 0
     me.rt.unmerged = 0
-    @sessions[cat] = me
+    @threads[cat] = me
     @rt_note(cat, "▸ задача ${s.rt.number} влита в ветку эпика")
     ro pat = @find(s.rt.parent)
     if pat >= 0 {
@@ -589,7 +589,7 @@ fn Hub mut @cs_merged(cat int) Proc Detach Time -> () {
 /// The button "Влить в родителя" of a child: what the agent left is committed, the branch is merged into the tree of the parent; a conflict is resolved by the agent of the child.
 /// true - the merge is done or the resolving has started, false - it did not start (the owner was told why).
 fn Hub mut @cs_merge(cat int) Proc Detach Time -> bool {
-    ro s = @sessions[cat]
+    ro s = @threads[cat]
     if !@route_documents_allow(cat, ROUTE_DELIVERY_STAGE) || !@task_check_gate(cat) { return false }
     if !tk_same_repo(s.rt.ptree, s.rt.worktree) { @cs_fail(cat, "репозитории дерева эпика и дочерней задачи различаются"); return false }
     match @route_bound_main(s) {
@@ -611,7 +611,7 @@ fn Hub mut @cs_merge(cat int) Proc Detach Time -> bool {
     }
     // one merge at a time into the tree of the parent
     for i in @cs_kids(s.rt.parent) {
-        if @sessions[i].rt.job == "cmerge" || @sessions[i].rt.job == "cresolve" {
+        if @threads[i].rt.job == "cmerge" || @threads[i].rt.job == "cresolve" {
             @tell_error(0, s.id, s.engine.step_number(), "", "идёт слияние другой дочерней задачи: подождите")
             return false
         }
@@ -630,11 +630,11 @@ fn Hub mut @cs_merge(cat int) Proc Detach Time -> bool {
         return true
     }
     if r.status == "conflict" {
-        mut me = @sessions[cat]
+        mut me = @threads[cat]
         me.rt.job = "cresolve"
         me.rt.attempt = 1
         me.rt.conflict_files = r.files
-        @sessions[cat] = me
+        @threads[cat] = me
         @cs_resolve_turn(cat, r.files)
         return true
     }
@@ -645,14 +645,14 @@ fn Hub mut @cs_merge(cat int) Proc Detach Time -> bool {
 fn Hub mut @cs_resolve_turn(cat int, files []str) Proc Detach Time -> () {
     ro reason = @route_agent_turn(cat, "Служебный ход: разрешение конфликта слияния в ветку эпика", "[canopus] ${tk_resolve_text(files)}")
     if reason.byte_len() > 0 {
-        ro dropped = tk_merge_abort(@sessions[cat].rt.ptree)
+        ro dropped = tk_merge_abort(@threads[cat].rt.ptree)
         @cs_fail(cat, "агент не смог начать ход: ${reason}")
     }
 }
 
 // The agent of the child has worked on the conflict of the merge into the parent: finish it, or try again.
 fn Hub mut @cs_after_resolve(cat int) Proc Detach Time -> () {
-    ro s = @sessions[cat]
+    ro s = @threads[cat]
     ro verdict = tests_verdict(answer_of(s.lines, s.turn))
     if verdict == "green" {
         ro r = tk_merge_finish(s.rt.ptree)
@@ -677,10 +677,10 @@ fn Hub mut @cs_after_resolve(cat int) Proc Detach Time -> () {
 }
 
 fn Hub mut @cs_again(cat int, files []str) Proc Detach Time -> () {
-    mut s = @sessions[cat]
+    mut s = @threads[cat]
     s.rt.attempt += 1
     s.rt.conflict_files = files
-    @sessions[cat] = s
+    @threads[cat] = s
     @cs_resolve_turn(cat, files)
 }
 
@@ -688,7 +688,7 @@ fn Hub mut @cs_again(cat int, files []str) Proc Detach Time -> () {
 fn Hub mut @cs_pump() Proc Detach Time -> () {
     @cs_start_waiting()
     mut at = 0
-    while at < @sessions.len() {
+    while at < @threads.len() {
         @cs_chain(at)
         at += 1
     }

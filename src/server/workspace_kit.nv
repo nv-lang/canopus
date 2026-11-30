@@ -26,14 +26,14 @@ export fn scenario_workspace(settings ServerSettings) Proc Detach Time Net Fs Os
     rig.run(50)
     ro bad = rig.hub.find("s-badsrc")
     c.expect(bad >= 0, "a bad source leaves a visible session")
-    if bad >= 0 { c.expect(rig.hub.sessions[bad].setup_blocked, "a missing source blocks agent launch") }
+    if bad >= 0 { c.expect(rig.hub.threads[bad].setup_blocked, "a missing source blocks agent launch") }
     rig.page(1, "session_created", "s-empty", "{\"name\":\"No project\",\"agent\":\"opencode\",\"worktree\":true,\"workspace_explicit\":true}")
     rig.page(1, "session_workspace", "s-empty", "{\"worktree\":true,\"source_branch\":\"refs/heads/chosen\"}")
     rig.page(1, "session_worktree", "s-empty", "{\"on\":true}")
     rig.run(50)
     ro empty_at = rig.hub.find("s-empty")
     c.expect(empty_at >= 0, "ordinary projectless chat is still available")
-    if empty_at >= 0 { c.expect(!rig.hub.sessions[empty_at].rt.use_tree && rig.hub.sessions[empty_at].rt.source_branch == "", "forged choices cannot give projectless chat a Git context") }
+    if empty_at >= 0 { c.expect(!rig.hub.threads[empty_at].rt.use_tree && rig.hub.threads[empty_at].rt.source_branch == "", "forged choices cannot give projectless chat a Git context") }
     c.expect(wk_pwd(rig, "s-empty", "ordinary-projectless").contains("cwd:"), "explicit projectless chat still has ordinary conversation without waiting for WIP")
     rig.page(1, "session_created", "s-folder", "{\"name\":\"Project folder\",\"agent\":\"opencode\",\"project_id\":\"${id}\",\"worktree\":false,\"workspace_explicit\":true,\"source_branch\":\"refs/heads/chosen\"}")
     c.expect(wk_pwd(rig, "s-folder", "ordinary-folder").contains(repo), "explicit folder mode does not wait for a WIP copy")
@@ -50,7 +50,7 @@ export fn scenario_workspace(settings ServerSettings) Proc Detach Time Net Fs Os
     rig.run(50)
     ro notes_at = rig.hub.find("s-notes")
     c.expect(notes_at >= 0, "ordinary no-git project chat is still available")
-    if notes_at >= 0 { c.expect(!rig.hub.sessions[notes_at].rt.use_tree && rig.hub.sessions[notes_at].rt.source_branch == "", "forged choices cannot give a no-git project a fictional branch") }
+    if notes_at >= 0 { c.expect(!rig.hub.threads[notes_at].rt.use_tree && rig.hub.threads[notes_at].rt.source_branch == "", "forged choices cannot give a no-git project a fictional branch") }
     c.expect(git_run(repo, ["worktree", "list", "--porcelain"]).text == trees_before && !path_there("${notes}/.git"), "negative projectless/no-git/source probes have no Git side effects")
     rig.page(1, "session_created", "s-ws", "{\"name\":\"Workspace\",\"agent\":\"opencode\",\"project_id\":\"${id}\",\"route\":\"planning\",\"worktree\":true,\"source_branch\":\"refs/heads/chosen\"}")
     rig.run(100)
@@ -64,18 +64,18 @@ export fn scenario_workspace(settings ServerSettings) Proc Detach Time Net Fs Os
     rig.page(1, "user_message", "s-ws", "{\"turn\":\"p\",\"text\":\"Подготовь задание\"}")
     rig.run(100)
     c.expect(git_run(repo, ["worktree", "list", "--porcelain"]).text == trees_before, "preparation and forged signals never change Git")
-    c.expect(rig.hub.sessions[at].clients.len() == 0, "the fail-closed Preparation backend remains closed")
-    c.expect(rig.hub.sessions[at].rt.source_branch == "refs/heads/chosen", "preparation saves only the preference")
+    c.expect(rig.hub.threads[at].clients.len() == 0, "the fail-closed Preparation backend remains closed")
+    c.expect(rig.hub.threads[at].rt.source_branch == "refs/heads/chosen", "preparation saves only the preference")
     rig.page(1, "session_route", "s-ws", "{\"route\":\"interactive\"}")
     rig.run(100)
     c.expect(git_run(repo, ["worktree", "list", "--porcelain"]).text == trees_before, "changing mode alone creates nothing")
     c.expect(rk_git(repo, ["branch", "-D", "chosen"]), "the selected source can disappear before execution")
     rig.page(1, "user_message", "s-ws", "{\"turn\":\"missing-source\",\"text\":\"Не исполнять без выбранной ветки\"}")
     rig.run(100)
-    c.expect(git_run(repo, ["worktree", "list", "--porcelain"]).text == trees_before && rig.hub.sessions[at].clients.len() == 0, "a disappeared source is refused before a copy or agent execution")
+    c.expect(git_run(repo, ["worktree", "list", "--porcelain"]).text == trees_before && rig.hub.threads[at].clients.len() == 0, "a disappeared source is refused before a copy or agent execution")
     c.expect(rk_git(repo, ["branch", "chosen", chosen]), "the source is restored for explicit retry")
     ro pwd = wk_pwd(rig, "s-ws", "first-execution")
-    ro tree = rig.hub.sessions[at].rt.wip_tree
+    ro tree = rig.hub.threads[at].rt.wip_tree
     c.expect(tree.byte_len() > 0 && pwd.contains(tree), "first execution works in the detached copy: ${pwd}")
     if tree.byte_len() == 0 { rig.shut(); return c.report() }
     c.expect(git_run(tree, ["rev-parse", "HEAD"]).text.trim_ascii() == chosen && wk_branch(tree) == "", "the selected commit is detached, without a task branch")
@@ -88,17 +88,17 @@ export fn scenario_workspace(settings ServerSettings) Proc Detach Time Net Fs Os
     ro resumed = again.hub.find("s-ws")
     c.expect(resumed >= 0, "restart restores the session")
     if resumed >= 0 {
-        c.expect(again.hub.sessions[resumed].rt.source_branch == "refs/heads/chosen" && again.hub.sessions[resumed].rt.wip_tree == tree, "restart restores source preference and exact worktree")
+        c.expect(again.hub.threads[resumed].rt.source_branch == "refs/heads/chosen" && again.hub.threads[resumed].rt.wip_tree == tree, "restart restores source preference and exact worktree")
         c.expect(path_there("${tree}/loose.txt"), "restart preserves dirty work")
         again.page(1, "session_workspace", "s-ws", "{\"worktree\":false,\"source_branch\":\"refs/heads/main\"}")
         again.run(100)
-        c.expect(again.hub.sessions[resumed].rt.wip_tree == tree && path_there("${tree}/loose.txt"), "forged relocation preserves the dirty tree")
+        c.expect(again.hub.threads[resumed].rt.wip_tree == tree && path_there("${tree}/loose.txt"), "forged relocation preserves the dirty tree")
         c.expect(ck_idle(again, "s-ws", 20000), "the resumed agent is idle")
         c.expect(ck_list(again, "s-ws", "take", [ck_item("new", "Selected work", 0, 0, ["loose.txt"])], "Selected work"), "the task is recognised without a branch")
         c.expect(wk_branch(tree) == "", "recognition alone leaves HEAD detached")
         ck_press(again, "s-ws", "Selected work", "start")
         again.run(1500)
-        c.expect(again.hub.sessions[resumed].rt.worktree == tree && again.hub.sessions[resumed].rt.branch.starts_with("task/"), "only explicit work creates the task branch in the same copy")
+        c.expect(again.hub.threads[resumed].rt.worktree == tree && again.hub.threads[resumed].rt.branch.starts_with("task/"), "only explicit work creates the task branch in the same copy")
         c.expect(path_there("${tree}/loose.txt"), "task adoption preserves the dirty file")
         again.page(1, "session_delete", "s-ws", "{\"branch\":\"keep\"}")
         again.run(100)
@@ -127,13 +127,13 @@ export fn scenario_workspace_failures(settings ServerSettings) Proc Detach Time 
     rig.attach(1)
     rig.page(1, "session_created", "s-fail", "{\"name\":\"Failure\",\"agent\":\"opencode\",\"project_id\":\"${id}\",\"worktree\":true,\"workspace_explicit\":true}")
     ro cold_fail = rig.hub.find("s-fail")
-    if cold_fail >= 0 { c.expect(rig.hub.sessions[cold_fail].clients.len() == 0, "an explicit pending tree never initializes ACP in main") }
+    if cold_fail >= 0 { c.expect(rig.hub.threads[cold_fail].clients.len() == 0, "an explicit pending tree never initializes ACP in main") }
     rig.page(1, "user_message", "s-fail", "{\"turn\":\"failure\",\"text\":\"ACP-PROMPT-FAILURE-275\"}")
     c.expect(rig.until("Сообщение не отправлено агенту", 20000), "a real git worktree add failure is explicit")
     ro at = rig.hub.find("s-fail")
     c.expect(at >= 0, "the failed chat remains reachable")
     if at < 0 { rig.shut(); return c.report() }
-    c.expect(rig.hub.sessions[at].rt.workspace_failed && !ws_has_prompt(rig, "s-fail", "ACP-PROMPT-FAILURE-275"), "explicit default-source failure cannot prompt the agent in main")
+    c.expect(rig.hub.threads[at].rt.workspace_failed && !ws_has_prompt(rig, "s-fail", "ACP-PROMPT-FAILURE-275"), "explicit default-source failure cannot prompt the agent in main")
     rig.page(1, "user_message", "s-fail", "{\"turn\":\"repeat\",\"text\":\"ACP-PROMPT-REPEAT-275\"}")
     rig.run(100)
     c.expect(!ws_has_prompt(rig, "s-fail", "ACP-PROMPT-REPEAT-275"), "resending without an explicit workspace retry stays blocked")
@@ -142,10 +142,10 @@ export fn scenario_workspace_failures(settings ServerSettings) Proc Detach Time 
     rig.run(500)
     ro ready_at = rig.hub.find("s-ready")
     if ready_at >= 0 {
-        c.expect(rig.hub.sessions[ready_at].clients.len() > 0, "folder mode can initialize the ordinary client")
+        c.expect(rig.hub.threads[ready_at].clients.len() > 0, "folder mode can initialize the ordinary client")
         rig.page(1, "session_workspace", "s-ready", "{\"worktree\":true,\"source_branch\":\"\"}")
         ro reason = rig.hub.ensure_client(ready_at)
-        c.expect(reason.byte_len() > 0 && rig.hub.sessions[ready_at].clients.len() == 0, "a ready/cold client cannot bypass centralized workspace readiness")
+        c.expect(reason.byte_len() > 0 && rig.hub.threads[ready_at].clients.len() == 0, "a ready/cold client cannot bypass centralized workspace readiness")
     } else { c.expect(false, "the ready-client probe exists") }
 
     rig.page(1, "session_created", "s-timeout", "{\"name\":\"Timeout\",\"agent\":\"opencode\",\"project_id\":\"${good}\",\"worktree\":true,\"workspace_explicit\":true}")
@@ -153,12 +153,12 @@ export fn scenario_workspace_failures(settings ServerSettings) Proc Detach Time 
     c.expect(tat >= 0, "the timeout chat exists")
     if tat < 0 { rig.shut(); return c.report() }
     ro generation = now_millis() - settings.wip_timeout_ms - 1
-    mut pending = rig.hub.sessions[tat]
+    mut pending = rig.hub.threads[tat]
     pending.rt.wip_prep = generation
-    rig.hub.sessions[tat] = pending
+    rig.hub.threads[tat] = pending
     rig.hub.wip_hold("s-timeout", "ACP-PROMPT-TIMEOUT-275", []JsonValue.new())
     rig.hub.wip_poll()
-    c.expect(rig.hub.sessions[tat].rt.workspace_failed && rig.hub.held.len() == 0, "timeout stops the explicit dispatch and discards only held transport data")
+    c.expect(rig.hub.threads[tat].rt.workspace_failed && rig.hub.held.len() == 0, "timeout stops the explicit dispatch and discards only held transport data")
     ro plan = tk_wip_plan(repo, "late275", "worktrees")
     c.expect(plan.ok, "a late copy can still physically complete")
     if plan.ok {
@@ -166,7 +166,7 @@ export fn scenario_workspace_failures(settings ServerSettings) Proc Detach Time 
         c.expect(made.code == 0, "the late copy is a real Git worktree")
         ro dirty = write_file("${plan.plan.path}/late.txt", "keep late work\n")
         rig.hub.wip_done(TreeDone { trace: "s-timeout", generation, code: 0, err: []u8.new(), note: "", path: plan.plan.path, base: plan.plan.base })
-        c.expect(rig.hub.sessions[tat].rt.wip_tree == "" && path_there("${plan.plan.path}/late.txt") && rig.hub.sessions[tat].rt.workspace_late_tree == plan.plan.path, "late completion neither dispatches nor deletes or forgets the copy")
+        c.expect(rig.hub.threads[tat].rt.wip_tree == "" && path_there("${plan.plan.path}/late.txt") && rig.hub.threads[tat].rt.workspace_late_tree == plan.plan.path, "late completion neither dispatches nor deletes or forgets the copy")
         c.expect(!ws_has_prompt(rig, "s-timeout", "ACP-PROMPT-TIMEOUT-275"), "no timeout marker reaches the agent")
     }
     c.expect(tk_head(repo) == head && git_run(repo, ["status", "--porcelain"]).text == status, "failure and timeout leave main HEAD and files untouched")
@@ -174,17 +174,17 @@ export fn scenario_workspace_failures(settings ServerSettings) Proc Detach Time 
     mut again = rig_open(settings)
     again.attach(1)
     ro restored = again.hub.find("s-timeout")
-    c.expect(restored >= 0 && again.hub.sessions[restored].rt.workspace_failed, "restart preserves the failed dispatch stop")
-    if restored >= 0 && plan.ok { c.expect(again.hub.sessions[restored].rt.workspace_late_tree == plan.plan.path, "restart preserves late-copy diagnostic identity") }
+    c.expect(restored >= 0 && again.hub.threads[restored].rt.workspace_failed, "restart preserves the failed dispatch stop")
+    if restored >= 0 && plan.ok { c.expect(again.hub.threads[restored].rt.workspace_late_tree == plan.plan.path, "restart preserves late-copy diagnostic identity") }
     if restored >= 0 {
         again.page(1, "session_workspace", "s-timeout", "{\"worktree\":true,\"source_branch\":\"\"}")
-        c.expect(!again.hub.sessions[restored].rt.workspace_failed, "only a new explicit workspace choice clears failure")
+        c.expect(!again.hub.threads[restored].rt.workspace_failed, "only a new explicit workspace choice clears failure")
         if plan.ok {
-            mut retry = again.hub.sessions[restored]
+            mut retry = again.hub.threads[restored]
             retry.rt.wip_prep = now_millis()
-            again.hub.sessions[restored] = retry
+            again.hub.threads[restored] = retry
             again.hub.wip_done(TreeDone { trace: "s-timeout", generation, code: 0, err: []u8.new(), note: "", path: plan.plan.path, base: plan.plan.base })
-            c.expect(again.hub.sessions[restored].rt.wip_tree == "", "an old generation cannot confirm a new explicit attempt")
+            c.expect(again.hub.threads[restored].rt.wip_tree == "", "an old generation cannot confirm a new explicit attempt")
         }
     }
     again.shut()

@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { initialModel, reduce, addDraft, dropDrafts, patchDraft, nameFromText, sessionList } from '../state.js';
+import { initialModel, reduce, addDraft, dropDrafts, patchDraft, nameFromText, threadList } from '../state.js';
 import { uniqueProjectName } from '../projects.js';
 import { t } from '../strings.js';
 
@@ -35,7 +35,7 @@ test('черновик новой сессии: есть в модели, пом
   // настоящая сессия после создания приходит событием и черновиком не является
   const real = reduce(m, { id: 'srv-1', trace: 'd2', step: 0, kind: 'session_created', input: { name: 'Привет', agent: 'codex' }, time: 7 });
   assert.equal(real.sessions.d2.draft, undefined);
-  assert.deepEqual(sessionList(real).map((x) => x.id), ['d2']);
+  assert.deepEqual(threadList(real).map((x) => x.id), ['d2']);
 });
 
 test('поздний ответ выбора папки не применяет её после смены чата', async () => {
@@ -69,7 +69,7 @@ test('список групп имеет show-more, ограничивает п�
   assert.match(viewSrc, /const SIDEBAR_PAGE_SIZE = 12/);
   assert.match(viewSrc, /rows\.slice\(0, SIDEBAR_PAGE_SIZE\)/);
   assert.match(viewSrc, /t\('sessions\.show_more'/);
-  assert.match(viewSrc, /groupSessions\(filtered, \{ pinned: pins, projects: projectsList/);
+  assert.match(viewSrc, /groupThreads\(filtered, \{ pinned: pins, projects: projectsList/);
   assert.equal(t('sessions.show_more', { n: 3 }), 'Показать больше (3)');
 });
 

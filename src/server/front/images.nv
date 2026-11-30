@@ -7,7 +7,7 @@
 // This file holds what needs no routes: the check of an upload, the answer, the read of a file. The files and the numbers are `canopus.storage` (images.nv there).
 module canopus.server.front
 
-import canopus.storage.{image_ext, image_number, save_image, find_image, read_image, valid_session_name}
+import canopus.storage.{image_ext, image_number, save_image, find_image, read_image, valid_thread_name}
 import std.encoding.json.{JsonValue, JsonObject}
 import std.fs.{Fs, real_fs}
 
@@ -60,8 +60,8 @@ export fn img_refusal(mime str, bytes []u8, limit int) -> ImageReply {
     ImageReply { status: 0, mime: "", body: []u8.new() }
 }
 
-fn img_put_in(root str, session str, mime str, bytes []u8) Fs -> ImageReply {
-    ro saved = save_image(root, session, mime, bytes)
+fn img_put_in(root str, thread str, mime str, bytes []u8) Fs -> ImageReply {
+    ro saved = save_image(root, thread, mime, bytes)
     if saved.reason.byte_len() > 0 { return img_failure(500, "internal", saved.reason) }
     mut o = JsonObject.new()
     ro n_set = o.insert("n", JsonValue.int(saved.n))
@@ -70,17 +70,17 @@ fn img_put_in(root str, session str, mime str, bytes []u8) Fs -> ImageReply {
 }
 
 /// An upload: check it (`img_refusal`), keep it as the next number of the session. The answer is `{"n": 3, "bytes": 1234}` or `{"error": "...", "code": "..."}`.
-export fn img_put(root str, session str, content_type str, bytes []u8, limit int) -> ImageReply {
-    if !valid_session_name(session) { return img_failure(400, "invalid_parameter", "the session id is not a safe name") }
+export fn img_put(root str, thread str, content_type str, bytes []u8, limit int) -> ImageReply {
+    if !valid_thread_name(thread) { return img_failure(400, "invalid_parameter", "the session id is not a safe name") }
     ro mime = img_mime_of(content_type)
     ro refused = img_refusal(mime, bytes, limit)
     if refused.status != 0 { return refused }
     // D454: boundary override inside non-test code, see module-conventions (Fs would leak to the polaris Handler route closure)
-    with Fs = real_fs() { img_put_in(root, session, mime, bytes) }
+    with Fs = real_fs() { img_put_in(root, thread, mime, bytes) }
 }
 
-fn img_get_in(root str, session str, n int) Fs -> ImageReply {
-    match find_image(root, session, n) {
+fn img_get_in(root str, thread str, n int) Fs -> ImageReply {
+    match find_image(root, thread, n) {
         None => img_failure(404, "not_found", "no such picture")
         Some(file) => match read_image(file) {
             None => img_failure(404, "not_found", "no such picture")
@@ -91,11 +91,11 @@ fn img_get_in(root str, session str, n int) Fs -> ImageReply {
 
 /// A picture for the page. `number` is the text of the address: digits only, or it is not ours (400); an unknown picture is 404.
 /// Nothing is joined from the text of the address except a checked session name and a checked number, so no address leaves the images folder.
-export fn img_get(root str, session str, number str) -> ImageReply {
-    if !valid_session_name(session) { return img_failure(400, "invalid_parameter", "the session id is not a safe name") }
+export fn img_get(root str, thread str, number str) -> ImageReply {
+    if !valid_thread_name(thread) { return img_failure(400, "invalid_parameter", "the session id is not a safe name") }
     match image_number(number) {
         None => img_failure(400, "invalid_parameter", "the number of a picture is digits")
         // D454: boundary override inside non-test code, see module-conventions (Fs would leak to the polaris Handler route closure)
-        Some(n) => with Fs = real_fs() { img_get_in(root, session, n) }
+        Some(n) => with Fs = real_fs() { img_get_in(root, thread, n) }
     }
 }

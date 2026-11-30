@@ -27,7 +27,7 @@ export fn scenario_preparation_backend(settings ServerSettings) Proc Detach Time
     mut configured = ServerSettings { ...settings }
     configured.agents.push(AgentSpec { id: "future-agent", label: "Future", program: "canopus-never-start-this", args: []str.new(), ask: "off", preparation: ["node", adapter, "--service-registration", registration, "--model", "fixture/selected", "--root", "${settings.data_dir}/s-safe/tasks/draft"] })
     mut rig = rig_open(configured)
-    rig.hub.preparation_fixtures.push(PreparationFixture { session: "s-safe", registration, model: "fixture/selected", variant: "", adapter })
+    rig.hub.preparation_fixtures.push(PreparationFixture { thread: "s-safe", registration, model: "fixture/selected", variant: "", adapter })
     rig.attach(1)
     rk_project_page(rig, 1, "s-safe", "{\"name\":\"Подготовка\",\"agent\":\"opencode\",\"route\":\"planning\",\"worktree\":true}")
     c.expect(rig.until("\"kind\":\"session_created\"", 5000), "the session is created")
@@ -53,7 +53,7 @@ export fn scenario_preparation_backend(settings ServerSettings) Proc Detach Time
     c.expect(jtext(rk_task(state), "branch") == "" && jtext(rk_task(state), "worktree") == "", "the backend creates no branch or worktree")
     rig.shut()
     mut again = rig_open(configured)
-    again.hub.preparation_fixtures.push(PreparationFixture { session: "s-safe", registration, model: "fixture/selected", variant: "", adapter })
+    again.hub.preparation_fixtures.push(PreparationFixture { thread: "s-safe", registration, model: "fixture/selected", variant: "", adapter })
     again.attach(1)
     again.forget()
     again.page(1, "user_message", "s-safe", "{\"turn\":\"restored\",\"text\":\"Уточним критерий\"}")

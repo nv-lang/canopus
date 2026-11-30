@@ -30,7 +30,7 @@ fn Hub mut @approval_result(trace str, family str, refused bool, options str = "
 fn Hub mut @family_approval(trace str, family str, value str, start_agent bool) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if @settings.agent(family).is_none() || value.byte_len() == 0 {
         @approval_result(trace, family, true)
         return
@@ -49,20 +49,20 @@ fn Hub mut @family_approval(trace str, family str, value str, start_agent bool) 
     s.chosen = chosen_put(s.chosen, family, "mode", value)
     accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("setting_chosen", chosen_text(family, "mode", value, now_millis())))
     ro apply = work_mode_allows(@approval_policy, if offered { "offered" } else { "unknown" }, "apply")
-    @sessions[at] = s
+    @threads[at] = s
     // Preserve the existing explicit setting API for a cold current family. Never start an inactive family,
     // a session being created before its work mode is installed, or a backend forbidden by WorkModePolicy.
     if start_agent && family == s.agent && @work_allowed(at, "execute") {
         ro reason = @ensure_client(at)
         if reason.byte_len() > 0 { @approval_result(trace, family, true); return }
-        s = @sessions[at]
+        s = @threads[at]
     }
     if family == s.agent && s.clients.len() > 0 {
         // ACP validates current offers again and blocks its queue on an unknown id.
         if start_agent { s.approval_pending = family }
         s.clients[0].require_mode(value)
     }
-    @sessions[at] = s
+    @threads[at] = s
     @drain(at)
     if s.approval_pending != family { @approval_result(trace, family, !apply) }
 }

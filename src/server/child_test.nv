@@ -14,7 +14,7 @@ fn cht_j(text str) -> JsonValue {
 fn cht_int(o JsonObject, key str) -> int => (o.get(key) ?? JsonValue.null()).int() ?? 0
 
 fn cht_row(k int, number str, state str) -> ChildRow {
-    ChildRow { k, number, kind: "дочерняя", title: "Панель | пульта", folder: "${number}-panel", branch: "task/${number}-panel", session: "s-p-c${k}", state, waits: 0, touches: ["src/web/view.js", "src/web/app.css"], done: 0, total: 0 }
+    ChildRow { k, number, kind: "дочерняя", title: "Панель | пульта", folder: "${number}-panel", branch: "task/${number}-panel", thread: "s-p-c${k}", state, waits: 0, touches: ["src/web/view.js", "src/web/app.css"], done: 0, total: 0 }
 }
 
 test "child: the slug of a child is the plain slug of its title, the epic is not in it" {
@@ -54,7 +54,7 @@ test "child: the table is written and read back, a hand-edited table is read too
     assert(back[0].kind == "дочерняя")
     assert(back[0].folder == "233-panel")
     assert(back[0].branch == "task/233-panel")
-    assert(back[0].session == "s-p-c1")
+    assert(back[0].thread == "s-p-c1")
     assert(back[0].state == "идёт")
     assert(back[0].touches.len() == 2)
     assert(back[1].waits == 233)
@@ -67,7 +67,7 @@ test "child: the table is written and read back, a hand-edited table is read too
     assert(hand[0].number == "240")
     assert(hand[0].kind == "задача эпика")
     assert(hand[0].state == "готово")
-    assert(hand[0].session == "")
+    assert(hand[0].thread == "")
     assert(hand[0].touches.len() == 0)
     assert(children_parse("").len() == 0)
     assert(children_parse("| битая строка |").len() == 0)
@@ -103,7 +103,7 @@ test "child: the words of the states and their keys for the page" {
 test "child: the view carries the children, the unmerged children, the info of a child, the epic and the targets" {
     ro rows = [cht_row(1, "233", "идёт"), cht_row(2, "234", "слита")]
     ro info = ChildInfo { parent: "s-top", parent_name: "Оркестратор", kind: "epic", parent_no: "232", k: 1, target: "parent", pbranch: "task/232-privet" }
-    ro targets = [ChildTarget { number: 232, title: "Привет", session: "s-top", epic: false }]
+    ro targets = [ChildTarget { number: 232, title: "Привет", thread: "s-top", epic: false }]
     ro text = children_view_extend("{\"route\":\"interactive\"}", rows, ["233"], info, true, targets)
     ro o = cht_j(text).object() ?? JsonObject.new()
     assert(cht_int(o, "children_merged") == 1)

@@ -13,7 +13,7 @@ import std.fs.{Fs, Path, read_dir, rename, try_exists}
 
 /// Migration: the result of one run. `sessions` - how many sessions had at least one thing moved, `moved` - how many things in all,
 /// `kept` - one line for every flat file that was left in place.
-export type Migration { sessions int, moved int, kept []str }
+export type Migration { threads int, moved int, kept []str }
 
 // The flat names of the older form, in the order they are moved (the snapshot is the last); the name inside the folder of the session.
 // `dir` - the thing must be a folder.
@@ -47,7 +47,7 @@ fn flat_items(root str) Fs -> []FlatItem {
                         for kind in kinds {
                             match file.strip_suffix(kind.suffix) {
                                 Some(id) => {
-                                    if entry.is_dir() == kind.dir && valid_session_name(id) {
+                                    if entry.is_dir() == kind.dir && valid_thread_name(id) {
                                         items.push(FlatItem { id, flat: file, name: kind.name, rank })
                                     }
                                 }
@@ -89,31 +89,31 @@ fn item_ids(items []FlatItem) -> []str {
 
 /// Move the flat files of the older form into the folders of their sessions. A data folder that does not exist has nothing to move.
 /// Only names of the exact old form are touched (`<safe id>` + one of the suffixes, a folder only for `.images`); every other file stays.
-export fn migrate_flat_sessions(root str) Fs -> Migration {
-    mut sessions = 0
+export fn migrate_flat_threads(root str) Fs -> Migration {
+    mut threads = 0
     mut moved = 0
     mut kept = []str.new()
     ro items = flat_items(root)
     ro kind_count = flat_kinds().len()
     for id in item_ids(items) {
-        if !ensure_session_dir(root, id) {
-            kept.push("the folder of the session ${id} cannot be made: its flat files stay where they are")
+        if !ensure_thread_dir(root, id) {
+            kept.push("the folder of the thread ${id} cannot be made: its flat files stay where they are")
         } else {
             mut rank = 0
-            mut session_moved = 0
+            mut thread_moved = 0
             // in the order of the kinds: the snapshot is the last
             while rank < kind_count {
                 for item in items {
                     if item.id == id && item.rank == rank {
                         ro from = Path.from_bytes(root.bytes()).join(item.flat)
-                        match session_file(root, id, item.name) {
+                        match thread_file(root, id, item.name) {
                             None => ()
                             Some(to) => {
                                 if is_there(to) {
                                     kept.push("${item.flat} stays in place: ${id}/${item.name} is there already")
                                 } else {
                                     match rename(from, to) {
-                                        Ok(done) => { session_moved += 1 }
+                                        Ok(done) => { thread_moved += 1 }
                                         Err(e) => { kept.push("${item.flat} stays in place: it cannot be moved to ${id}/${item.name}") }
                                     }
                                 }
@@ -123,9 +123,9 @@ export fn migrate_flat_sessions(root str) Fs -> Migration {
                 }
                 rank += 1
             }
-            if session_moved > 0 { sessions += 1 }
-            moved += session_moved
+            if thread_moved > 0 { threads += 1 }
+            moved += thread_moved
         }
     }
-    Migration { sessions, moved, kept }
+    Migration { threads, moved, kept }
 }

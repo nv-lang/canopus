@@ -71,7 +71,7 @@ fn machine_part(snapshot JsonObject, key str) -> JsonValue {
 
 // The text of the event `machine_state` of the session at `at`, `since` is the time the machine came into the state.
 fn Hub @machine_event_text(at int, since int) -> str {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     ro snapshot = jobject(@machine.encode_state(s.engine.state())) ?? JsonObject.new()
     mut input = JsonObject.new()
     jput(input, "machine", JsonValue.str(@machine.name()))
@@ -92,7 +92,7 @@ fn Hub mut @machine_line(conn int, at int, since int) Time -> () {
 
 /// `machine_state` to every page when the state changed (the data alone - not oftener than a pause); `force`: always.
 fn Hub mut @machine_broadcast(at int, force bool) Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro key = @machine.encode_state(s.engine.state())
     ro state = @machine.state_name(s.engine.state())
     ro now = now_millis()
@@ -124,8 +124,8 @@ fn Hub @machine_since(id str) -> int {
 /// `machine_state` of every session to a page that attached.
 fn Hub mut @machine_attach(conn int) Time -> () {
     mut at = 0
-    while at < @sessions.len() {
-        @machine_line(conn, at, @machine_since(@sessions[at].id))
+    while at < @threads.len() {
+        @machine_line(conn, at, @machine_since(@threads[at].id))
         at += 1
     }
 }
@@ -141,7 +141,7 @@ fn Hub mut @machine_get(trace str) Time -> () {
 fn Hub mut @machine_pump() Time -> () {
     if @conns.len() == 0 { return }
     mut at = 0
-    while at < @sessions.len() {
+    while at < @threads.len() {
         @machine_broadcast(at, false)
         at += 1
     }

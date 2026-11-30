@@ -50,9 +50,9 @@ test "diff api: an unknown session and an unsafe name are a 404, not a crash" {
     ro source = ReviewSource { data: "no_such_root", state: "", store: "files",
         pg: { host: "", port: 0, database: "", user: "", password: "" } }
     with Fs = real_fs(), Net = real_net(), Proc = real_proc(), Os = real_os(), Random = real_random() {
-        ro missing = session_diff_result(source, "s-1", "", JsonObject.new())
+        ro missing = thread_diff_result(source, "s-1", "", JsonObject.new())
         assert(missing.status == 404 && missing.body.contains("error"))
-        ro bad_name = session_diff_result(source, "../x", "", JsonObject.new())
+        ro bad_name = thread_diff_result(source, "../x", "", JsonObject.new())
         assert(bad_name.status == 404)
     }
 }

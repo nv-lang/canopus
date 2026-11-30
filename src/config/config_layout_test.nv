@@ -61,16 +61,17 @@ test "home: runtime home ignores retired environment and uses the user folder" {
 
 test "layout: the five folders under the root, sessions inside data" {
     ro l = layout_in("C:/work/inst/", "")
-    assert(l.config == "C:/work/inst" && l.data == "C:/work/inst/data" && l.sessions == "C:/work/inst/data/sessions")
+    assert(l.config == "C:/work/inst" && l.data == "C:/work/inst/data" && l.threads == "C:/work/inst/data/sessions")
     assert(l.state == "C:/work/inst/state" && l.cache == "C:/work/inst/cache" && l.tools == "C:/work/inst/tools" && !l.legacy)
 }
 
+
 test "layout: an old data_dir is flat and keeps everything in one folder" {
     ro l = layout_with_data_dir("C:/work/inst", "C:/work/old/data", "")
-    assert(l.legacy && l.data == "C:/work/old/data" && l.sessions == "C:/work/old/data" && l.state == "C:/work/old/data" && l.cache == "C:/work/old/data")
+    assert(l.legacy && l.data == "C:/work/old/data" && l.threads == "C:/work/old/data" && l.state == "C:/work/old/data" && l.cache == "C:/work/old/data")
     assert(l.config == "C:/work/inst")
     ro flat = legacy_layout("x")
-    assert(flat.config == "" && flat.sessions == "x")
+    assert(flat.config == "" && flat.threads == "x")
 }
 
 test "args: retired overrides fail without echoing values" {

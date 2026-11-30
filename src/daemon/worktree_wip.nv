@@ -5,7 +5,7 @@ module canopus.daemon
 
 import canopus.process.{command_run_timed}
 import canopus.projects.{normalize_folder_path}
-import canopus.storage.{valid_session_name}
+import canopus.storage.{valid_thread_name}
 import std.encoding.hex.{Hex}
 import std.encoding.json.{JsonObject, JsonValue}
 import std.fs.{Fs, Path, Permissions, canonicalize, copy_file, create_dir, read_dir, read_text, remove_dir_all, set_permissions, symlink_metadata, try_exists, write_text}
@@ -269,17 +269,17 @@ fn wip_fill(cwd str, tree str, stage str, archive WipArchive, scratch Path) Fs P
 
 fn worktree_lifecycle(request JsonObject) Fs Proc Os Time -> Result[JsonObject, str] {
     ro cwd = workspace_root(text(request, "cwd"))?
-    ro session = text(request, "session")
+    ro thread = text(request, "session")
     ro tree = text(request, "tree")
     ro token = text(request, "token")
     ro mode = text(request, "mode")
-    if !valid_session_name(session) || tree != "${cwd}.canopus-worktrees/${session}" ||
+    if !valid_thread_name(thread) || tree != "${cwd}.canopus-worktrees/${thread}" ||
         !workspace_oid(text(request, "base")) || token.byte_len() != 32 || !workspace_hex(token) ||
         (mode != "close" && mode != "open") {
         return Err("Рабочее дерево не принадлежит сессии.")
     }
-    ro archive_ref = "refs/canopus/worktree-wip/${session}-wip"
-    ro closing_tree = "${cwd}.canopus-worktrees/.canopus-close-${session}"
+    ro archive_ref = "refs/canopus/worktree-wip/${thread}-wip"
+    ro closing_tree = "${cwd}.canopus-worktrees/.canopus-close-${thread}"
     if mode == "close" {
         if !wip_exists(Path.from_bytes(tree.bytes()))? {
             ro saved = wip_read(cwd, archive_ref, token)?

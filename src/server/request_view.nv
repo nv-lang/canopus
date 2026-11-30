@@ -80,7 +80,7 @@ export fn req_hub_tools(tools str) -> JsonValue {
 /// The tools of the MCP server of the hub by the address that was given to the agent ("" - no server).
 export fn req_tools_of_url(url str) -> str {
     if url.byte_len() == 0 { return "" }
-    tools_of_session(url)
+    tools_of_thread(url)
 }
 
 fn req_first_word(title str) -> str {
@@ -143,7 +143,7 @@ fn req_values(texts []str) -> JsonValue {
 
 /// The event `turn_request` (the JSON text of the line for the page). `hub_tools` - the value of `req_hub_tools`, `agent_tools` - the entries of `req_agent_tools_scan`,
 /// `mcp_kind` - the kind of the MCP server of the hub ("" - none), `from_line` - the number of the first line of `acp.jsonl` that this turn writes (0 - the trace is off).
-export fn req_event_text(id str, session str, step int, turn int, at int, agent str, cwd str, mode str, route str, model str, effort str, label str, parts []ReqPart, hub_tools JsonValue, agent_tools []str, mcp_kind str, from_line int, commands []str) -> str {
+export fn req_event_text(id str, thread str, step int, turn int, at int, agent str, cwd str, mode str, route str, model str, effort str, label str, parts []ReqPart, hub_tools JsonValue, agent_tools []str, mcp_kind str, from_line int, commands []str) -> str {
     mut views = []JsonValue.new()
     for p in parts { views.push(req_part_view(p)) }
     mut tools = JsonObject.new()
@@ -164,7 +164,7 @@ export fn req_event_text(id str, session str, step int, turn int, at int, agent 
     jput(raw, "from_line", JsonValue.int(from_line))
     jput(raw, "to_line", JsonValue.int(0))
     mut o = JsonObject.new()
-    jput(o, "session", JsonValue.str(session))
+    jput(o, "session", JsonValue.str(thread))
     jput(o, "turn", JsonValue.int(turn))
     jput(o, "at", JsonValue.int(at))
     jput(o, "agent", JsonValue.str(agent))
@@ -178,7 +178,7 @@ export fn req_event_text(id str, session str, step int, turn int, at int, agent 
     jput(o, "tools", JsonValue.object(tools))
     jput(o, "mcp", JsonValue.array(mcp))
     jput(o, "raw_ref", JsonValue.object(raw))
-    event_line(id, session, step, "turn_request", o, at)
+    event_line(id, thread, step, "turn_request", o, at)
 }
 
 /// The event with the end of its lines in `acp.jsonl` told (`raw_ref.to_line`): the turn ended where the next one began.
@@ -210,9 +210,9 @@ export fn req_find(list []str, turn int) -> str {
 // A part of the request of the next turn is put aside (the turn collects them and `req_commit` takes them).
 fn Hub mut @req_part(at int, kind str, title str, text str) -> () {
     if text.byte_len() == 0 { return }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     s.rt.req_parts.push(ReqPart { kind, title, text })
-    @sessions[at] = s
+    @threads[at] = s
 }
 
 fn Hub @req_setting(s Dialog, setting str) -> str {
@@ -224,7 +224,7 @@ fn Hub @req_setting(s Dialog, setting str) -> str {
 
 /// The turn goes to the agent: the parts put aside and `extra` become one event `turn_request`, kept (the last 20) and sent to every page. Nothing is written to the journal.
 fn Hub mut @req_commit(at int, label str, extra []ReqPart, native_command bool = false) -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     mut parts = []ReqPart.new()
     for p in s.rt.req_parts { parts.push(p) }
     s.rt.req_parts = []ReqPart.new()
@@ -255,13 +255,13 @@ fn Hub mut @req_commit(at int, label str, extra []ReqPart, native_command bool =
         @send(0, closed)
     }
     s.rt.reqs = req_kept(s.rt.reqs, text)
-    @sessions[at] = s
+    @threads[at] = s
     @send(0, text)
 }
 
 /// A page attached: the last turns of every session.
 fn Hub mut @req_attach(conn int) -> () {
-    for s in @sessions {
+    for s in @threads {
         for t in s.rt.reqs { @send(conn, t) }
     }
 }
@@ -270,7 +270,7 @@ fn Hub mut @req_attach(conn int) -> () {
 fn Hub mut @req_get(trace str, turn int) -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    ro text = req_find(@sessions[at].rt.reqs, turn)
+    ro text = req_find(@threads[at].rt.reqs, turn)
     if text.byte_len() > 0 { @send(0, text) }
 }
 
@@ -288,13 +288,13 @@ export fn req_owner_parts(text str, files []AcpImage) -> []ReqPart {
 
 // The parts put aside for a turn that did not go out are forgotten.
 fn Hub mut @req_drop(at int) -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     s.rt.req_parts = []ReqPart.new()
-    @sessions[at] = s
+    @threads[at] = s
 }
 
 // A service turn of the hub (a step of the mode, the recognition of the tasks, the decision on a task): the parts put aside, or the whole text as one note of the hub.
 fn Hub mut @req_service(at int, label str, prelude str) -> () {
-    if @sessions[at].rt.req_parts.len() == 0 { @req_part(at, "hub_note", label, prelude) }
+    if @threads[at].rt.req_parts.len() == 0 { @req_part(at, "hub_note", label, prelude) }
     @req_commit(at, label, []ReqPart.new())
 }

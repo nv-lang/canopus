@@ -209,7 +209,7 @@ fn with_layout_defaults(layout ConfigLayout, mut entries []Entry) -> () {
     for e in entries {
         if e.key == "data_dir" && !empty_text(e.value) && e.value.is_str() { has = true }
     }
-    if !has { put_entry(entries, Entry { key: "data_dir", value: JsonValue.str(layout.sessions), origin: "default", file: "" }) }
+    if !has { put_entry(entries, Entry { key: "data_dir", value: JsonValue.str(layout.threads), origin: "default", file: "" }) }
 }
 
 /// The layers over the defaults, for list and get: the files, the variables, the arguments.
@@ -336,7 +336,7 @@ fn folder_lines(layout ConfigLayout) Fs -> []str {
     mut out = []str.new()
     for l in folder_line("config", layout.config) { out.push(l) }
     for l in folder_line("data", layout.data) { out.push(l) }
-    for l in folder_line("sessions", layout.sessions) { out.push(l) }
+    for l in folder_line("sessions", layout.threads) { out.push(l) }
     for l in folder_line("state", layout.state) { out.push(l) }
     for l in folder_line("cache", layout.cache) { out.push(l) }
     for l in folder_line("tools", layout.tools) { out.push(l) }

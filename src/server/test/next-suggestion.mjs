@@ -83,8 +83,8 @@ try {
   const turn = done.input.turn;
   const suggestions = pick('next_suggestion');
   assert.deepEqual(suggestions.map(e => e.input), [
-    { prompt: 'Покажи тесты', turn, session: trace },
-    { prompt, turn, session: trace },
+    { prompt: 'Покажи тесты', turn, thread: trace },
+    { prompt, turn, thread: trace },
   ]);
   const answer = pick('agent_chunk').map(e => e.input.text).join('');
   assert.match(answer, /ctl canopus_next: .*next_message.* \| Предложение записано\./);
@@ -101,7 +101,7 @@ try {
     agents: [{ id: 'opencode' }], now: () => 0,
     handlers: {
       queued: () => 0, queuedItems: () => [],
-      onSend: (session, text) => { assert.equal(session, trace); send('user_message', { text }); return true; },
+      onSend: (thread, text) => { assert.equal(thread, trace); send('user_message', { text }); return true; },
     },
   });
   const draw = () => view.render(events.reduce(reduce, initialModel()), { selected: trace, projects: [], pins: {}, theme: 'system' }, { state: 'connected' });

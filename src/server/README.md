@@ -45,7 +45,7 @@ The first slice of the MVP: **open the page in a browser, create a session, talk
 (`alula.engine` of the package `alula`) per session: the machine of a many-turn dialog, **written as data in Alula and run by `AlulaMachine`**
 (task 114, "The chat runs on Alula" below), the store and the journal in files ([`src/storage`](../storage/files.nv)) or in PostgreSQL
 ([`src/pg`](../pg/README.md)), the agent over ACP ([`src/acp`](../acp/README.md), by default `opencode acp`). Task 099
-(`docs/tasks/099-session-server/`). The integrated Windows build is verified with **Nova Oracle 0.1.3 (Clang)**.
+(`docs/tasks/099-thread-server/`). The integrated Windows build is verified with **Nova Oracle 0.1.3 (Clang)**.
 
 ## Canopus process
 

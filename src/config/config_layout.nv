@@ -17,12 +17,12 @@ import std.fs.{Fs, read_text, Path, try_exists, metadata}
 import std.os.{Os, env, home_dir, cwd}
 
 /// ConfigLayout: the folders of an instance. `legacy` - the folders come from an old `data_dir` (everything in one folder) and not from the root `home`.
-/// `sessions` is the folder with a folder per session; `data` holds projects.json; `project` is the `.canopus` folder of the project ("" - none).
-export type ConfigLayout { home str, config str, config_file str, data str, sessions str, state str, cache str, tools str, project str, legacy bool }
+/// `threads` is the folder with a folder per thread; `data` holds projects.json; `project` is the `.canopus` folder of the project ("" - none).
+export type ConfigLayout { home str, config str, config_file str, data str, threads str, state str, cache str, tools str, project str, legacy bool }
 
 /// The flat layout of an old `data_dir`: all five folders are that one (the stands that started before the layout keep their files where they are).
 export fn legacy_layout(dir str) -> ConfigLayout =>
-    { home: "", config: "", config_file: "", data: dir, sessions: dir, state: dir, cache: dir, tools: "", project: "", legacy: true }
+    { home: "", config: "", config_file: "", data: dir, threads: dir, state: dir, cache: dir, tools: "", project: "", legacy: true }
 
 export fn ign(o Option[JsonValue]) -> () { }
 
@@ -38,20 +38,20 @@ fn trim_slash(p str) -> str {
 export fn layout_in(home str, project str) -> ConfigLayout {
     ro h = trim_slash(home)
     if h.byte_len() == 0 { return legacy_layout("") }
-    { home: h, config: h, config_file: "${h}/config.json", data: "${h}/data", sessions: "${h}/data/sessions", state: "${h}/state", cache: "${h}/cache", tools: "${h}/tools", project, legacy: false }
+    { home: h, config: h, config_file: "${h}/config.json", data: "${h}/data", threads: "${h}/data/sessions", state: "${h}/state", cache: "${h}/cache", tools: "${h}/tools", project, legacy: false }
 }
 
 /// The chosen global file may have any name; its parent remains the instance root.
 export fn layout_for_config(selection ConfigSelection, project str) -> ConfigLayout {
     ro at = layout_in(selection.root, project)
-    { home: at.home, config: at.config, config_file: selection.file, data: at.data, sessions: at.sessions, state: at.state, cache: at.cache, tools: at.tools, project: at.project, legacy: at.legacy }
+    { home: at.home, config: at.config, config_file: selection.file, data: at.data, threads: at.threads, state: at.state, cache: at.cache, tools: at.tools, project: at.project, legacy: at.legacy }
 }
 
 /// The layout when `data_dir` was named by the old settings: `data`, `sessions`, `state` and `cache` are that folder, `config` and `tools` stay under the root (when there is one).
 export fn layout_with_data_dir(home str, data_dir str, project str) -> ConfigLayout {
     ro h = trim_slash(home)
     ro d = trim_slash(data_dir)
-    { home: h, config: h, config_file: "${h}/config.json", data: d, sessions: d, state: d, cache: d, tools: if h.byte_len() > 0 { "${h}/tools" } else { "" }, project, legacy: true }
+    { home: h, config: h, config_file: "${h}/config.json", data: d, threads: d, state: d, cache: d, tools: if h.byte_len() > 0 { "${h}/tools" } else { "" }, project, legacy: true }
 }
 
 /// The root of the instance from the three sources, in the order of the rule: the argument, the variable, the folder of the user. "" - none of them is known.

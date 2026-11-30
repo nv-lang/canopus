@@ -25,9 +25,9 @@ export function createLoading({ timers, projects, changed }) {
       if (result.ok) finish('projects', result.projects);
       else finish('projects', null, result.error || 'offline');
     },
-    sessionsStart() { begin('sessions'); },
-    sessionsReady() { finish('sessions', true); },
-    sessionsError() { finish('sessions', null, 'offline'); },
+    threadsStart() { begin('sessions'); },
+    threadsReady() { finish('sessions', true); },
+    threadsError() { finish('sessions', null, 'offline'); },
     stop() { stopped = true; generation += 1; clear('projects'); clear('sessions'); },
   };
 }

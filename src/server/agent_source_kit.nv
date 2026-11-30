@@ -96,7 +96,7 @@ export fn scenario_agent_source(settings ServerSettings) Proc Detach Time Net Fs
     ro review_at = again.hub.find("s-weight")
     again.hub.route_start_review(review_at, 0, RouteStep { id: "check", kind: "independent", title: "Проверка", required: true, prompt: "review" })
     again.run(3000)
-    mut reviewed = again.hub.sessions[review_at]
+    mut reviewed = again.hub.threads[review_at]
     mut confirmed_review = false
     mut review_details = "no review_selected"
     for event in history_in(configured.store == "pg", configured.data_dir, reviewed) {
@@ -111,7 +111,7 @@ export fn scenario_agent_source(settings ServerSettings) Proc Detach Time Net Fs
     again.page(1, "session_preset", "s-weight", "{\"preset\":\"reviewpool269\",\"weight\":\"heavy\"}")
     again.hub.route_start_review(review_at, 0, RouteStep { id: "check", kind: "independent", title: "Проверка", required: true, prompt: "review" })
     again.run(3000)
-    reviewed = again.hub.sessions[review_at]
+    reviewed = again.hub.threads[review_at]
     mut pool_confirmed = false
     for event in history_in(configured.store == "pg", configured.data_dir, reviewed) {
         if event.kind == EventKind.Input && event.name == "review_selected" {
@@ -174,9 +174,9 @@ export fn scenario_context_handoff(settings ServerSettings, previous str, target
     rig.page(1, "session_created", "s-handoff", "{\"name\":\"Handoff\",\"agent\":\"${previous}\"}")
     c.expect(kit_ask(rig, "s-handoff", "first fact").byte_len() > 0, "the original turn completed")
     ro at = rig.hub.find("s-handoff")
-    mut restored = rig.hub.sessions[at]
+    mut restored = rig.hub.threads[at]
     restored.rt.cwd_now = ""
-    rig.hub.sessions[at] = restored
+    rig.hub.threads[at] = restored
     rig.forget()
     rig.page(1, "user_message", "s-handoff", "{\"text\":\"failed transfer\",\"handoff\":{\"family\":\"${target}\",\"model\":\"missing-model\"}}")
     c.expect(rig.until("${previous} остаётся активным", 15000), "a refused model keeps the previous agent active")
@@ -187,7 +187,7 @@ export fn scenario_context_handoff(settings ServerSettings, previous str, target
     c.expect(kit_with(rig.lines_for(1), "\"kind\":\"handoff_progress\"") > 0, "overflow announces history compaction")
     c.expect(rig.until(KIT_DONE, 15000), "the combined prompt completed")
     c.expect(kit_with(rig.lines_for(1), "fixture: history and question in one prompt") > 0, "summary, recent history and new text reached the same prompt")
-    ro promoted = rig.hub.sessions[at]
+    ro promoted = rig.hub.threads[at]
     c.expect(promoted.clients.len() > 0 && promoted.rt.cwd_now.byte_len() > 0
         && promoted.rt.cwd_now == promoted.clients[0].config.cwd, "a restored chat keeps the handoff client's working folder")
     c.expect(kit_ask(rig, "s-handoff", "mode") == "mode: default model: fake-model-b effort: high", "the next turn uses the chosen destination source")
@@ -206,7 +206,7 @@ export fn scenario_context_handoff(settings ServerSettings, previous str, target
     resumed.attach(1)
     ro saved_at = resumed.hub.find("s-handoff")
     if saved_at >= 0 {
-        ro dialog = resumed.hub.sessions[saved_at]
+        ro dialog = resumed.hub.threads[saved_at]
         ro saved = resumed.hub.handoff_checkpoint(dialog, dialog.lines.len())
         c.expect(jtext(saved, "summary").contains("earlier decision preserved") && jtext(saved, "tail").contains("first fact"),
             "restart reuses the checkpoint anchored in the original history")

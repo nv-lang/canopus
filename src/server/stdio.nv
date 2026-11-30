@@ -184,10 +184,10 @@ export fn run_hub_loop(settings ServerSettings, commands ChanRx[HubCommand], eve
                 trace_ready_stage(trace_ready, "restore", restore_started)
                 // A preview is a cache. Give the browser time to submit after receiving the history.
                 if outgoing.len() > 0 { preview_due = Time.now().unix_millis() + 250 }
-                ro metadata_changed = if running { running_hub.hub.pump_session_index_metadata() } else { false }
+                ro metadata_changed = if running { running_hub.hub.pump_thread_index_metadata() } else { false }
                 if metadata_changed || saved_index.byte_len() == 0 || outgoing.len() > 0 {
                     ro index_started = if trace_ready { Time.now().unix_millis() } else { 0 }
-                    ro index = running_hub.hub.session_index()
+                    ro index = running_hub.hub.thread_index()
                     if index != saved_index && replace_file(index_path, index) { saved_index = index }
                     trace_ready_stage(trace_ready, "index", index_started)
                 }

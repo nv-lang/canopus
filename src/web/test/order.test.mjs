@@ -1,7 +1,7 @@
 // Порядок сессий и проектов (задача 192): чистые функции и события session_placed / session_deleted.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { byOrder, moveInOrder, groupSessions, initialModel, reduce, sessionList } from '../state.js';
+import { byOrder, moveInOrder, groupThreads, initialModel, reduce, threadList } from '../state.js';
 
 const S = (id, extra = {}) => ({ id, name: id, updatedAt: 1, project: '', projectId: 'p1', ...extra });
 const ids = (list) => list.map((s) => s.id);
@@ -35,7 +35,7 @@ test('groupSessions: внутри проекта действует ручной
     S('b', { rank: 0, updatedAt: 1 }),
     S('c', { projectId: 'p2', updatedAt: 5 }),
   ];
-  const g = groupSessions(list, { projects });
+  const g = groupThreads(list, { projects });
   assert.deepEqual(g.projects.map((x) => x.id), ['p2', 'p1'], 'порядок проектов — как в списке сервера, а не по активности');
   assert.deepEqual(g.projects[1].rows.map((r) => r.session.id), ['b', 'a']);
 });
@@ -60,8 +60,8 @@ test('session_placed: место, перенос в другой проект и
 test('session_deleted: сессия уходит из модели, повтор и чужая цепочка безвредны', () => {
   let m = made('s1');
   m = reduce(m, { id: 'srv-1', trace: 's1', step: 0, kind: 'session_deleted', time: 5, input: {} });
-  assert.deepEqual(sessionList(m), []);
+  assert.deepEqual(threadList(m), []);
   assert.equal(reduce(m, { id: 'srv-1', trace: 's1', step: 0, kind: 'session_deleted', time: 5, input: {} }), m);
   const again = reduce(m, { id: 'srv-2', trace: 'nope', step: 0, kind: 'session_deleted', time: 5, input: {} });
-  assert.deepEqual(sessionList(again), []);
+  assert.deepEqual(threadList(again), []);
 });

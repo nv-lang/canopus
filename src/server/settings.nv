@@ -381,7 +381,7 @@ export fn server_settings_selected(file str, home str, sets []str, config_file s
     ro layout = if data_set { layout_with_data_dir(home, parsed.data_dir, project) } else if home.byte_len() > 0 { at } else { legacy_layout(parsed.data_dir) }
     ro installed = install_paths()
     ro base = ServerSettings {
-        port: parsed.port, data_dir: layout.sessions, store: parsed.store, pg: parsed.pg, agents: parsed.agents, idle_term_ms: parsed.idle_term_ms, provider_resume_attempts: parsed.provider_resume_attempts, task_check_continue_attempts: parsed.task_check_continue_attempts, workdir: parsed.workdir, web_dir: installed.web, machines_dir: installed.machines,
+        port: parsed.port, data_dir: layout.threads, store: parsed.store, pg: parsed.pg, agents: parsed.agents, idle_term_ms: parsed.idle_term_ms, provider_resume_attempts: parsed.provider_resume_attempts, task_check_continue_attempts: parsed.task_check_continue_attempts, workdir: parsed.workdir, web_dir: installed.web, machines_dir: installed.machines,
         hub_program: installed.hub, hub_args: parsed.hub_args, acp_trace: parsed.acp_trace, ask_form: parsed.ask_form, ask_timeout_ms: parsed.ask_timeout_ms, stt_url: parsed.stt_url,
         stt_language: parsed.stt_language, max_image_bytes: parsed.max_image_bytes, routes_dir: if routes_set { parsed.routes_dir } else { "" }, route_reviewer_order: parsed.route_reviewer_order,
         route_task_limit: parsed.route_task_limit, route_task_messages: parsed.route_task_messages, route_fix_attempts: parsed.route_fix_attempts, route_worktree_ask: parsed.route_worktree_ask,

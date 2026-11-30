@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { initialModel, reduce } from '../state.js';
 import * as lists from '../lists.js';
-const { groupSessions, sessionGlyph, branchGlyph } = lists;
+const { groupThreads, threadGlyph, branchGlyph } = lists;
 import { createView } from '../view.js';
 import { createFakeDocument, input } from './fake-dom.mjs';
 
@@ -68,12 +68,12 @@ test('334: глифы причин ожидания холодного инде�
   const s = { state: 'idle', messages: [] };
   for (const [reason, glyph] of [['ждёт ответа владельца', 'question'], ['ждёт разрешения', 'permission'],
     ['занята другим ходом', 'running'], ['провайдер молчит с 12:00', 'silent'], ['сбой транспорта провайдера', 'error'], ['', 'done']]) {
-    assert.equal(sessionGlyph({ ...s, waitingReason: reason }), glyph);
+    assert.equal(threadGlyph({ ...s, waitingReason: reason }), glyph);
   }
   assert.equal(branchGlyph({ ...s, state: 'answering' }, [{ ...s, waitingReason: 'ждёт ответа владельца' }]), 'question');
   const sessions = Object.values(fixture().sessions);
   sessions.push({ ...s, id: 'root-c1-c1', parent: 'root-c1', projectId: 'p', waitingReason: 'сбой транспорта провайдера' });
-  const rows = groupSessions(sessions, { collapsed: new Set(['root']) }).projects.find(p => p.id === 'p').rows;
+  const rows = groupThreads(sessions, { collapsed: new Set(['root']) }).projects.find(p => p.id === 'p').rows;
   assert.equal(rows.length, 1);
   assert.equal(rows[0].hidden.length, 3);
   assert.equal(branchGlyph(rows[0].session, rows[0].hidden), 'error');
@@ -81,7 +81,7 @@ test('334: глифы причин ожидания холодного инде�
 
 test('334: старые журналы без детей и список из 75 сессий не теряют строки проекции', () => {
   const model = fixture(75);
-  const groups = groupSessions(Object.values(model.sessions));
+  const groups = groupThreads(Object.values(model.sessions));
   assert.equal(groups.projects.flatMap(p => p.rows).length, 75);
   const legacy = page(fixture(1));
   assert.equal(legacy.rows().length, 1);

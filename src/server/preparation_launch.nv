@@ -4,7 +4,7 @@ import canopus.acp.{AcpConfig, AcpPreset, no_ask}
 import canopus.projects.{EnvEntry}
 import alula.engine.{Incoming}
 import std.time.{Time}
-import canopus.storage.{valid_session_name, ensure_session_dir}
+import canopus.storage.{valid_thread_name, ensure_thread_dir}
 import std.os.{Os, real_os}
 import std.fs.{Fs, real_fs}
 import canopus.config.{load_presets, preset_named, preset_pick, install_paths}
@@ -17,7 +17,7 @@ const PREPARATION_DEFAULT_VARIANT = ""
 const PREPARATION_ADAPTER_FILE = "preparation-agent.mjs"
 
 // Trusted host/test DI only; no browser, model response or ACP method can set it.
-type PreparationFixture { session str, registration str, model str, variant str, adapter str }
+type PreparationFixture { thread str, registration str, model str, variant str, adapter str }
 
 export fn preparation_same_launch(a AcpConfig, b AcpConfig) -> bool {
     if a.program != b.program || a.cwd != b.cwd || a.args.len() != b.args.len() { return false }
@@ -38,23 +38,23 @@ export fn preparation_choice_allowed(offered JsonObject, setting str, value str)
     false
 }
 
-export fn preparation_launch(registration str, model str, variant str, adapter str, data str, session str) -> Result[AcpConfig, str] {
-    if !valid_session_name(session) { return Err("Подготовка: недопустимая сессия") }
+export fn preparation_launch(registration str, model str, variant str, adapter str, data str, thread str) -> Result[AcpConfig, str] {
+    if !valid_thread_name(thread) { return Err("Подготовка: недопустимая сессия") }
     if model.byte_len() == 0 || adapter.byte_len() == 0 {
         return Err("Подготовка задачи недоступна: ограниченный backend не подключён (нужны выбранная модель и транспорт); обычный ACP запрещён")
     }
     ro slash = model.find("/") ?? -1
     if slash <= 0 || slash == model.byte_len() - 1 { return Err("Подготовка: модель задаётся как provider/model") }
-    mut arguments = [adapter, "--model", model, "--variant", variant, "--root", "${data}/${session}/tasks/draft"]
+    mut arguments = [adapter, "--model", model, "--variant", variant, "--root", "${data}/${thread}/tasks/draft"]
     if registration.byte_len() > 0 { arguments.push("--service-registration"); arguments.push(registration) }
-    Ok(AcpConfig { program: "node", args: arguments, cwd: "${data}/${session}", inbox_path: "" })
+    Ok(AcpConfig { program: "node", args: arguments, cwd: "${data}/${thread}", inbox_path: "" })
 }
 
 fn Hub @preparation_config(mut s Dialog) -> Result[AcpConfig, str] {
     if @has_registered_preparation(s.agent) { return @restricted_handoff_config(s, s.agent, s.dispatch.source ?? JsonObject.new()) }
     // Exact-session trusted injection returns before production preset and installation discovery.
     for fixture in @preparation_fixtures {
-        if fixture.session == s.id {
+        if fixture.thread == s.id {
             if fixture.registration.byte_len() == 0 || !path_there(fixture.adapter) {
                 return Err("Подготовка: неполная изолированная конфигурация")
             }
@@ -117,7 +117,7 @@ fn Hub @preparation_config_at(mut s Dialog, registration str, model str, variant
         preparation_kimi_launch(native.program, native.args, model, variant, tk_canon(adapter), tk_canon(@settings.data_dir), s.id)?
     } else { preparation_launch(registration, model, variant, tk_canon(adapter), tk_canon(@settings.data_dir), s.id)? }
     // D454: boundary override inside non-test code, see module-conventions
-    ro made = with Fs = real_fs() { ensure_session_dir(@settings.data_dir, s.id) }
+    ro made = with Fs = real_fs() { ensure_thread_dir(@settings.data_dir, s.id) }
     if !made {
         return Err("Подготовка: session-owned каталог недоступен")
     }
@@ -148,13 +148,13 @@ fn Hub @preparation_config_at(mut s Dialog, registration str, model str, variant
     Ok(config)
 }
 
-export fn preparation_kimi_launch(program str, native_args []str, model str, variant str, adapter str, data str, session str) -> Result[AcpConfig, str] {
-    if !valid_session_name(session) || program.byte_len() == 0 || model.byte_len() == 0 || adapter.byte_len() == 0 { return Err("Подготовка Kimi: неполный назначенный источник") }
+export fn preparation_kimi_launch(program str, native_args []str, model str, variant str, adapter str, data str, thread str) -> Result[AcpConfig, str] {
+    if !valid_thread_name(thread) || program.byte_len() == 0 || model.byte_len() == 0 || adapter.byte_len() == 0 { return Err("Подготовка Kimi: неполный назначенный источник") }
     if native_args.len() == 0 || native_args[native_args.len() - 1] != "acp" { return Err("Подготовка Kimi: нужен настроенный нативный ACP; обычный агент запрещён") }
     mut encoded = []JsonValue.new()
     for arg in native_args { encoded.push(JsonValue.str(arg)) }
-    ro arguments = [adapter, "--backend", "kimi", "--native-program", program, "--native-args", JsonValue.array(encoded).to_str(), "--model", model, "--variant", variant, "--root", "${data}/${session}/tasks/draft"]
-    Ok(AcpConfig { program: "node", args: arguments, cwd: "${data}/${session}", inbox_path: "" })
+    ro arguments = [adapter, "--backend", "kimi", "--native-program", program, "--native-args", JsonValue.array(encoded).to_str(), "--model", model, "--variant", variant, "--root", "${data}/${thread}/tasks/draft"]
+    Ok(AcpConfig { program: "node", args: arguments, cwd: "${data}/${thread}", inbox_path: "" })
 }
 
 fn Hub mut @preparation_handoff(s Dialog, source JsonObject) Proc Detach Time -> Result[ContextHandoff, str] {
@@ -169,7 +169,7 @@ fn Hub mut @preparation_handoff(s Dialog, source JsonObject) Proc Detach Time ->
     Ok(ContextHandoff { trace: s.id, previous: s.agent, source, client, inbox: "", transfer, tail: handoff_tail(s.lines), history_end: s.lines.len(), preflight: true, reused_summary: false, stage: 0, summary: "", prompt: None, events: []Incoming.new(), observed: false, deadline: now_millis() + 120000, daemon: "" })
 }
 fn Hub @restricted_handoff_config(s Dialog, family str, source JsonObject) -> Result[AcpConfig, str] {
-    if !valid_session_name(s.id) { return Err("Подготовка: недопустимая сессия") }
+    if !valid_thread_name(s.id) { return Err("Подготовка: недопустимая сессия") }
     ro agent = match @settings.agent(family) { Some(a) => a, None => return Err("Источник ${family} не настроен") }
     if agent.preparation.len() == 0 { return Err("preparation_profile_missing") }
     mut args = []str.new()

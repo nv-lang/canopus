@@ -168,12 +168,12 @@ test "mcp: the reply of a tool call carries the text, an error carries the flag"
 }
 
 test "mcp server: the query that OpenCode adds to the address is not a part of the session" {
-    assert((session_of("/mcp/abc/list?codemode=false") ?? "none") == "abc/list")
-    assert((session_of("/mcp/abc?x=1&y=2") ?? "none") == "abc")
-    assert((session_of("/mcp?codemode=false") ?? "none") == "")
-    assert((session_of("/other?x") ?? "none") == "none")
-    assert(tools_of_session(session_of("/mcp/abc/list?codemode=false") ?? "") == "list")
-    assert(session_plain(session_of("/mcp/abc/list?codemode=false") ?? "") == "abc")
+    assert((thread_of("/mcp/abc/list?codemode=false") ?? "none") == "abc/list")
+    assert((thread_of("/mcp/abc?x=1&y=2") ?? "none") == "abc")
+    assert((thread_of("/mcp?codemode=false") ?? "none") == "")
+    assert((thread_of("/other?x") ?? "none") == "none")
+    assert(tools_of_thread(thread_of("/mcp/abc/list?codemode=false") ?? "") == "list")
+    assert(thread_plain(thread_of("/mcp/abc/list?codemode=false") ?? "") == "abc")
 }
 
 test "mcp: next exposes only its own tool and accepts its legacy name" {

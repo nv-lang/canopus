@@ -23,7 +23,7 @@ const UNMERGED_MS = 10000
 
 // An independent review in flight: a hidden agent of another family, its answer is collected here.
 // `purpose` is "review" (a step of the mode) or "tests" (the button "Прогнать тесты": the hidden agent runs the tests in the tree and says the verdict).
-type Review { session str, step int, family str, title str, clients []AcpClient, sent bool, text str, failed str, started_at int, prompt str, purpose str, selection str }
+type Review { thread str, step int, family str, title str, clients []AcpClient, sent bool, text str, failed str, started_at int, prompt str, purpose str, selection str }
 
 fn jint(o JsonObject, key str) -> int {
     match o.get(key) {
@@ -107,14 +107,14 @@ fn Hub mut @task_details_get(conn int, trace str) Time -> () {
         Some(item) => jchild(item.object() ?? JsonObject.new(), "input") ?? JsonObject.new()
         None => JsonObject.new()
     }
-    ro project = if at >= 0 { @sessions[at].project_id } else { jtext(indexed_input, "project_id") }
-    ro folder = if at >= 0 { @sessions[at].folder } else { jtext(indexed_input, "folder") }
+    ro project = if at >= 0 { @threads[at].project_id } else { jtext(indexed_input, "project_id") }
+    ro folder = if at >= 0 { @threads[at].folder } else { jtext(indexed_input, "folder") }
     mut dir = ""
     mut number = ""
     mut message_name = "message.1.md"
     mut progress_name = "progress.1.md"
     if at >= 0 {
-        ro rt = @sessions[at].rt
+        ro rt = @threads[at].rt
         if rt.task_open {
             dir = rt.task_dir
             number = rt.number
@@ -123,9 +123,9 @@ fn Hub mut @task_details_get(conn int, trace str) Time -> () {
         }
     }
     if dir == "" && project != "" && folder != "" {
-        mut sessions = []str.new()
-        sessions.push(trace)
-        ro indexed = jchild(indexed_task_records(project_task_directory(folder), sessions), trace) ?? JsonObject.new()
+        mut threads = []str.new()
+        threads.push(trace)
+        ro indexed = jchild(indexed_task_records(project_task_directory(folder), threads), trace) ?? JsonObject.new()
         dir = jtext(indexed, "directory")
         number = task_number_text(jnumber(indexed, "n"))
     }
@@ -159,7 +159,7 @@ fn Hub mut @task_details_get(conn int, trace str) Time -> () {
 
 // The input of `route_state` of a session now.
 fn Hub @route_state_text(at int) -> str {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro doc = @route_doc(s.rt.route)
     mut progress = []Progress.new()
     for sub in s.rt.subs {
@@ -192,11 +192,11 @@ fn Hub mut @route_line(conn int, id str, input str) Time -> () {
 
 // `route_state` to every page when it changed (`force`: always).
 fn Hub mut @route_broadcast(at int, force bool) Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     ro text = @route_state_text(at)
     if force || text != s.rt.last_state {
         s.rt.last_state = text
-        @sessions[at] = s
+        @threads[at] = s
         @route_line(0, s.id, text)
     }
 }
@@ -204,8 +204,8 @@ fn Hub mut @route_broadcast(at int, force bool) Time -> () {
 /// `route_state` of every session to a page that attached.
 fn Hub mut @route_attach(conn int) Time -> () {
     mut at = 0
-    while at < @sessions.len() {
-        ro s = @sessions[at]
+    while at < @threads.len() {
+        ro s = @threads[at]
         @route_line(conn, s.id, @route_state_text(at))
         at += 1
     }
@@ -215,7 +215,7 @@ fn Hub mut @route_attach(conn int) Time -> () {
 
 fn Hub mut @rt_journal(at int, name str, text str) Proc Detach Time -> () {
     if !is_route_signal(name) { return }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal(name, text))
     ro previous_number = s.rt.number
     ro previous_dir = s.rt.task_dir
@@ -238,7 +238,7 @@ fn Hub mut @rt_journal(at int, name str, text str) Proc Detach Time -> () {
             if !saved.ok { @say_log("shared task persistence: ${saved.text}") }
         } else { @say_log("shared task persistence: event evidence could not be written") }
     }
-    @sessions[at] = s
+    @threads[at] = s
     @drain(at)
 }
 
@@ -251,7 +251,7 @@ fn Hub mut @rt_task_op(at int, op str, mut fields JsonObject) Proc Detach Time -
 fn Hub mut @route_task_close(trace str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if !s.rt.task_open || s.rt.task_closed { return }
     if !@route_documents_allow(at, ROUTE_DELIVERY_STAGE) || !@task_check_gate(at) { return }
     @rt_state(at, "done", "закрыта владельцем из UI")
@@ -284,11 +284,11 @@ fn no_task() -> TaskMade => { ok: false, id: "", number: "", dir: "", shown: "",
 
 // The numbers taken: the folders of `docs/tasks` of the repository and the task branches; outside a repository - the folders of the session in the data folder.
 // The repository the tasks of a session live in: the folder of its project (the working folder of the agent without a task), else the working folder of the hub.
-fn Hub @route_repo_dir(session str) -> str {
-    ro at = @find(session)
+fn Hub @route_repo_dir(thread str) -> str {
+    ro at = @find(thread)
     if at < 0 { return "" }
-    if @sessions[at].project_id.byte_len() == 0 { return "" }
-    @cwd_of(@sessions[at].folder)
+    if @threads[at].project_id.byte_len() == 0 { return "" }
+    @cwd_of(@threads[at].folder)
 }
 
 /// RouteTarget: the repository the RESULT of the task of a session goes to (task 257): its main copy and the folder of its trees.
@@ -297,15 +297,15 @@ type RouteTarget { dir str, trees str }
 // The repository of the result (task 257): `rt.result_repo` is an owner-confirmed registry id ("" - the repository of the
 // session itself), resolved EVERY time. A removed or replaced repository, or a changed main copy, is an `Err`:
 // do not silently redirect work after restart. Never a path from the outside: only an id that exists and matches its pinned identity.
-fn Hub @route_target(session str) Proc -> Result[RouteTarget, str] {
-    ro at = @find(session)
+fn Hub @route_target(thread str) Proc -> Result[RouteTarget, str] {
+    ro at = @find(thread)
     if at < 0 { return Err("the session is gone") }
-    ro repo = @sessions[at].rt.result_repo
-    if repo.byte_len() == 0 { return Ok(RouteTarget { dir: @route_repo_dir(session), trees: @route_trees(session) }) }
+    ro repo = @threads[at].rt.result_repo
+    if repo.byte_len() == 0 { return Ok(RouteTarget { dir: @route_repo_dir(thread), trees: @route_trees(thread) }) }
     ro p = result_repo_validate(@settings.layout.data, repo)?
     ro dir = p.dir
     ro common = tk_common_dir(dir)
-    ro rt = @sessions[at].rt
+    ro rt = @threads[at].rt
     if rt.result_url != p.url || rt.result_remote != p.remote || rt.result_ref != p.branch {
         return Err("the result remote URL or ref was changed")
     }
@@ -318,7 +318,7 @@ fn Hub @route_target(session str) Proc -> Result[RouteTarget, str] {
 
 // The main copy the publish and the clean-up of the tree of this session go to (task 257): the one pinned to the tree when it was made
 // (`repo_dir`), else the folder of the session - a tree made before this task or without a target lives in the repository of the session.
-fn Hub @route_main_copy(s Dialog) -> str => if s.rt.repo_dir.byte_len() > 0 { s.rt.repo_dir } else { @session_cwd(s) }
+fn Hub @route_main_copy(s Dialog) -> str => if s.rt.repo_dir.byte_len() > 0 { s.rt.repo_dir } else { @thread_cwd(s) }
 
 // Resolve again before any publication or cleanup; neither the project registry nor the saved path alone is sufficient.
 fn Hub @route_bound_main(s Dialog) Proc -> Result[str, str] {
@@ -343,7 +343,7 @@ fn Hub mut @route_repo(trace str, repo str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
     if !@work_require(at, "repository") { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if s.project_id.byte_len() == 0 && repo.byte_len() > 0 {
         @tell_error(0, trace, s.engine.step_number(), "", "Сначала выберите проект: чат без проекта не использует репозитории")
         return
@@ -377,37 +377,37 @@ fn Hub mut @route_repo(trace str, repo str) Proc Detach Time -> () {
 }
 
 // The folder of the trees of the project of the session (task 192.5, the setting "папка деревьев" of the project): "" - beside the main copy; a session with no project has no setting.
-fn Hub @route_trees(session str) -> str {
-    ro at = @find(session)
-    if at < 0 || @sessions[at].project_id.byte_len() == 0 { return "" }
-    match projects_get(@settings.layout.data, @sessions[at].project_id) {
+fn Hub @route_trees(thread str) -> str {
+    ro at = @find(thread)
+    if at < 0 || @threads[at].project_id.byte_len() == 0 { return "" }
+    match projects_get(@settings.layout.data, @threads[at].project_id) {
         Ok(p) => p.worktrees_dir
         Err(f) => ""
     }
 }
 
 // Task numbers are reserved by the shared disk store for both clients.
-fn Hub mut @route_make_task(session str, route str, text str, use_tree bool) Proc Detach Time -> TaskMade {
-    ro preparation_at = @find(session)
+fn Hub mut @route_make_task(thread str, route str, text str, use_tree bool) Proc Detach Time -> TaskMade {
+    ro preparation_at = @find(thread)
     if preparation_at >= 0 && !@work_allowed(preparation_at, "execute") {
-        ro dir = "${@settings.data_dir}/${session}/tasks/draft/task"
+        ro dir = "${@settings.data_dir}/${thread}/tasks/draft/task"
         return { ok: true, id: "draft", number: "", dir, shown: dir, branch: "", worktree: "", base: "", repo_dir: "" }
     }
-    ro own = @route_repo_dir(session)
+    ro own = @route_repo_dir(thread)
     // task 257: the result may go to another known repository (the project of `rt.result_repo`): the number and the folder of the task stay
     // with the session that asked, the tree and the publish go to the repository of the result. A target that cannot be resolved - no tree.
     mut base = own
-    mut trees = @route_trees(session)
-    match @route_target(session) {
+    mut trees = @route_trees(thread)
+    match @route_target(thread) {
         Ok(t) => { base = t.dir; trees = t.trees }
         Err(e) => {
-            @say_log("the repository of the result of ${session} cannot be resolved: ${e}")
+            @say_log("the repository of the result of ${thread} cannot be resolved: ${e}")
             return no_task()
         }
     }
     ro repo = tk_is_repo(base)
-    ro at = @find(session)
-    ro explicit = at >= 0 && @sessions[at].rt.result_repo.byte_len() > 0
+    ro at = @find(thread)
+    ro explicit = at >= 0 && @threads[at].rt.result_repo.byte_len() > 0
     if explicit && !use_tree && route != "planning" { return no_task() }
     // a tree is made when the session wants one (the switch "Worktree") and the mode is not the planning (it writes the task and touches no code: the tree comes later)
     ro want_tree = repo && use_tree && route != "planning"
@@ -432,7 +432,7 @@ fn Hub mut @route_make_task(session str, route str, text str, use_tree bool) Pro
 }
 
 fn Hub mut @route_write_sub(at int, n int, text str) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro doc = @route_doc(s.rt.route)
     ro wrote = write_file("${s.rt.task_dir}/message.${n}.md", message_file_text(n, text, now_millis()))
     ro made = write_file("${task_artifact_dir(s.rt.task_dir)}/progress.${n}.md", progress_template(n, doc.steps))
@@ -442,7 +442,7 @@ fn Hub mut @route_write_sub(at int, n int, text str) Proc Detach Time -> () {
 // Execution messages change a task only after an explicit subtask choice. Preparation keeps a local draft.
 // Returns the line for the feed ("subtask 2: new"), "" when the mode keeps no task.
 fn Hub mut @route_on_message(at int, text str) Proc Detach Time -> str {
-    ro s0 = @sessions[at]
+    ro s0 = @threads[at]
     // Only the confirmed proposal path can allocate a numbered task.
     if s0.rt.route == "interactive" {
         // task 192.4: the first message of a session with the switch "Worktree" makes a tree on a detached head (no branch, no task, no number)
@@ -468,7 +468,7 @@ fn Hub mut @route_on_message(at int, text str) Proc Detach Time -> str {
         return "подзадача 1: новая (задача ${made.id})"
     }
     if s0.rt.tstate != "active" { @rt_state(at, "active", "") }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro last = s.rt.last_sub()
     ro prog = parse_progress(read_file("${task_artifact_dir(s.rt.task_dir)}/${s.rt.prog_file(last)}") ?? "")
     mut marked = false
@@ -495,18 +495,18 @@ fn Hub mut @route_on_message(at int, text str) Proc Detach Time -> str {
 
 // The folder of the agent follows the mode: a tree of the task or of the subtask; an agent that works in another folder is closed (it is started again in the right one).
 fn Hub mut @route_sync_cwd(at int) Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     ro want = if !@work_allowed(at, "execute") { "${tk_canon(@settings.data_dir)}/${s.id}" } else { @agent_cwd(s) }
     if s.clients.len() > 0 && s.rt.cwd_now != want {
         s.clients[0].close()
         s.clients = []AcpClient.new()
-        @sessions[at] = s
+        @threads[at] = s
     }
 }
 
 // The short reminder of the main before every MESSAGE of the owner (not before the service turns of the hub): the mode, the step now, where the task and the branch are, when to call the tools.
 fn Hub @route_reminder_of(at int) -> str {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro doc = @route_doc(s.rt.route)
     ro step_title = if s.rt.current >= 0 && s.rt.current < doc.steps.len() { doc.steps[s.rt.current].title } else { "" }
     route_reminder_t(@prompt("route_reminder", REMINDER_TEXT), s.rt.route, step_title, s.rt.task_shown, s.rt.branch)
@@ -514,12 +514,12 @@ fn Hub @route_reminder_of(at int) -> str {
 
 // The hidden note before the message of the owner: "" in the mode "interactive".
 fn Hub mut @route_message_prelude(at int) Proc -> str {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     ro hint = @route_files_hint_of(s)
     ro doc = @route_doc(s.rt.route)
     ro text = route_prelude(doc, !s.rt.told, s.rt.task_shown, s.rt.pn(s.rt.last_sub()), "")
     s.rt.told = true
-    @sessions[at] = s
+    @threads[at] = s
     // task 192.2: the list of the tasks of the session, so that the agent can say that a work belongs to one of them
     ro tasks = tasks_hint_t(@prompt("tasks_hint", TASKS_HINT_TEXT), s.rt.task_dir, @ct_lines(at))
     mut parts = []str.new()
@@ -549,7 +549,7 @@ fn Hub @route_files_hint_of(s Dialog) -> str {
 
 // The pictures of a message of the owner go beside the task: `images/` of its folder, and a line `![name](images/file)` for each is added to the message file of the subtask.
 fn Hub mut @route_save_images(at int, files []AcpImage) Proc -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if !s.rt.task_open || s.rt.last_sub() == 0 || files.len() == 0 { return }
     mut lines = []str.new()
     for f in files {
@@ -579,30 +579,30 @@ fn Hub mut @route_set(trace str, route str) Proc Detach Time -> () {
         @say_log("a mode of work that does not exist: ${route}")
         return
     }
-    if !work_mode_allows(@work_mode, route, "tree") && (@sessions[at].rt.worktree.byte_len() > 0 || @sessions[at].rt.wip_tree.byte_len() > 0 || @sessions[at].rt.wip_prep > 0) {
-        @tell_error(0, trace, @sessions[at].engine.step_number(), "", "Для Подготовки нужен чат без рабочего дерева; существующая работа не переносится и не удаляется")
+    if !work_mode_allows(@work_mode, route, "tree") && (@threads[at].rt.worktree.byte_len() > 0 || @threads[at].rt.wip_tree.byte_len() > 0 || @threads[at].rt.wip_prep > 0) {
+        @tell_error(0, trace, @threads[at].engine.step_number(), "", "Для Подготовки нужен чат без рабочего дерева; существующая работа не переносится и не удаляется")
         return
     }
-    if @sessions[at].rt.route != route {
-        ro was = @sessions[at].rt.route
+    if @threads[at].rt.route != route {
+        ro was = @threads[at].rt.route
         @route_stop(at)
         if was == "planning" || route == "planning" {
-            mut changed = @sessions[at]
+            mut changed = @threads[at]
             mut i = 0
             while i < changed.clients.len() { changed.clients[i].close(); i += 1 }
             changed.clients = []AcpClient.new()
-            @sessions[at] = changed
+            @threads[at] = changed
         }
         mut o = JsonObject.new()
         js(o, "route", route)
         @rt_journal(at, "route_set", JsonValue.object(o).to_str())
         if !@work_allowed(at, "execute") {
             ro reason = @ensure_client(at)
-            if reason.byte_len() > 0 { @tell_error(0, trace, @sessions[at].engine.step_number(), "", reason) }
+            if reason.byte_len() > 0 { @tell_error(0, trace, @threads[at].engine.step_number(), "", reason) }
         }
         if was == "planning" { @route_leave_planning(at) }
         // the checklist of the last subtask is made again when the new mode has steps and the file has no boxes yet
-        ro s = @sessions[at]
+        ro s = @threads[at]
         if s.rt.task_open && s.rt.last_sub() > 0 {
             ro n = s.rt.last_sub()
             ro path = "${task_artifact_dir(s.rt.task_dir)}/${s.rt.prog_file(n)}"
@@ -617,10 +617,10 @@ fn Hub mut @route_set(trace str, route str) Proc Detach Time -> () {
 // The planning is left for a mode that does the task: the task (its number, `message.N.md` with the assignment, `images/`) goes into a tree of its own when the session has the switch
 // "Worktree" on, and the checklist of the subtask is made again for the steps of the new mode.
 fn Hub mut @route_leave_planning(at int) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if !s.rt.task_open || s.rt.last_sub() == 0 { return }
     // Changing a chat mode is not an instruction to create a branch or start a task.
-    ro me = @sessions[at]
+    ro me = @threads[at]
     ro n = me.rt.last_sub()
     ro wrote = write_file("${task_artifact_dir(me.rt.task_dir)}/${me.rt.prog_file(n)}", progress_template(n, @route_doc(me.rt.route).steps))
 }
@@ -629,7 +629,7 @@ fn Hub mut @route_leave_planning(at int) Proc Detach Time -> () {
 // Task 257: the tree is cut in the repository of the RESULT (`rt.result_repo`); a tree of a foreign repository does not take the folder of the task in.
 fn Hub mut @route_attach_tree(at int) Proc Detach Time -> bool {
     if !@work_require(at, "tree") { return false }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if !s.rt.task_open || s.rt.worktree.byte_len() > 0 { return false }
     if s.project_id.byte_len() == 0 {
         @tell_error(0, s.id, s.engine.step_number(), "", "Сначала выберите проект: чат без проекта не создаёт Git-деревья")
@@ -675,7 +675,7 @@ fn Hub mut @route_worktree(trace str, on bool) Proc Detach Time -> () {
     if !@work_require(preparation_at, "tree") { return }
     ro at = @find(trace)
     if at < 0 { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if on && s.project_id.byte_len() == 0 {
         @tell_error(0, trace, s.engine.step_number(), "", "Сначала выберите проект: чат без проекта не включает Git-worktree")
         return
@@ -698,14 +698,14 @@ fn Hub mut @route_worktree(trace str, on bool) Proc Detach Time -> () {
     jput(o, "worktree", JsonValue.bool(on))
     jput(o, "workspace_explicit", JsonValue.bool(true))
     @rt_journal(at, "route_set", JsonValue.object(o).to_str())
-    if on && @sessions[at].rt.task_open && @sessions[at].rt.worktree.byte_len() == 0 { ro made = @route_attach_tree(at) }
+    if on && @threads[at].rt.task_open && @threads[at].rt.worktree.byte_len() == 0 { ro made = @route_attach_tree(at) }
     @route_broadcast(at, true)
 }
 
 fn Hub mut @route_run(trace str, source Option[JsonObject]) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro doc = @route_doc(s.rt.route)
     if s.rt.route == "interactive" && task_check_declared(s.rt, task_check_card(s.rt)) {
         if @takes_message_at(at) { @task_check_control(at, "resume") }
@@ -744,17 +744,17 @@ fn Hub mut @route_run(trace str, source Option[JsonObject]) Proc Detach Time -> 
             j += 1
         }
     }
-    mut me = @sessions[at]
+    mut me = @threads[at]
     me.rt.running = true
     me.rt.run_source = source
     me.rt.current = -1
-    @sessions[at] = me
+    @threads[at] = me
     @route_broadcast(at, false)
 }
 
 // The end of the run (the owner stopped it, or a step could not be made): nothing is in flight any more, a step that was running is pending again.
 fn Hub mut @route_stop(at int) Proc Detach Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if !s.rt.running && !s.rt.awaiting && !s.rt.reviewing && s.rt.job.byte_len() == 0 { return }
     if s.rt.reviewing { @route_drop_review(s.id) }
     if s.rt.awaiting && !@takes_message_at(at) { @cancel(s.id) }
@@ -763,21 +763,21 @@ fn Hub mut @route_stop(at int) Proc Detach Time -> () {
         if s.rt.states[i] == "running" { @rt_step(at, i + 1, "pending") }
         i += 1
     }
-    s = @sessions[at]
+    s = @threads[at]
     s.rt.running = false
     s.rt.run_source = None
     s.rt.awaiting = false
     s.rt.reviewing = false
     s.rt.job = ""
     s.rt.current = -1
-    @sessions[at] = s
+    @threads[at] = s
     @route_broadcast(at, false)
 }
 
 fn Hub mut @route_stop_signal(trace str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at >= 0 {
-        ro s = @sessions[at]
+        ro s = @threads[at]
         if task_check_declared(s.rt, task_check_card(s.rt)) {
             @task_check_control(at, "pause")
             @rt_note(at, waiting_text("task_check_manual", ""))
@@ -795,7 +795,7 @@ fn Hub mut @route_subtree_signal(trace str, n int) Proc Detach Time -> () {
 fn Hub mut @route_reset(trace str, n int) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro doc = @route_doc(s.rt.route)
     if !s.rt.task_open || s.rt.running || s.rt.reviewing || s.rt.awaiting || s.rt.job.byte_len() > 0 || !@takes_message_at(at) { return }
     if n < 1 || n > doc.steps.len() || s.rt.step_state(n) != "done" { return }
@@ -813,7 +813,7 @@ fn Hub mut @route_reset(trace str, n int) Proc Detach Time -> () {
 fn Hub mut @route_skip(trace str, n int) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro doc = @route_doc(s.rt.route)
     if n < 1 || n > doc.steps.len() { return }
     ro step = doc.steps[n - 1]
@@ -826,12 +826,12 @@ fn Hub mut @route_skip(trace str, n int) Proc Detach Time -> () {
     if s.rt.current == n - 1 && (s.rt.awaiting || s.rt.reviewing) {
         if s.rt.reviewing { @route_drop_review(s.id) }
         if s.rt.awaiting && s.clients.len() > 0 && !@takes_message_at(at) { @cancel(s.id) }
-        mut me = @sessions[at]
+        mut me = @threads[at]
         me.rt.awaiting = false
         me.rt.reviewing = false
         me.rt.job = ""
         me.rt.current = -1
-        @sessions[at] = me
+        @threads[at] = me
     }
     @rt_step(at, n, "skipped")
     @route_mark_progress(at, step.title, true)
@@ -841,7 +841,7 @@ fn Hub mut @route_skip(trace str, n int) Proc Detach Time -> () {
 fn Hub mut @route_force(trace str, mode str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    if !@sessions[at].rt.task_open { return }
+    if !@threads[at].rt.task_open { return }
     mut o = JsonObject.new()
     js(o, "mode", mode)
     @rt_task_op(at, "force", o)
@@ -860,7 +860,7 @@ fn Hub mut @route_parallel(trace str, n int, on bool) Proc Detach Time -> () {
 
 // Mark the box of the step in the progress file of the last subtask.
 fn Hub mut @route_mark_progress(at int, title str, skipped bool) -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if !s.rt.task_open || s.rt.last_sub() == 0 { return }
     ro path = "${task_artifact_dir(s.rt.task_dir)}/${s.rt.prog_file(s.rt.last_sub())}"
     match read_file(path) {
@@ -873,8 +873,8 @@ fn Hub mut @route_mark_progress(at int, title str, skipped bool) -> () {
 
 // A turn of the agent with a hidden note: the visible line is `label`, the note goes before it in the prompt. "" - sent, else why not.
 fn Hub mut @route_agent_turn(at int, label str, prelude str, source Option[JsonObject] = None, context str = "") Proc Detach Time -> str {
-    if @sessions[at].rt.result_repo.byte_len() > 0 {
-        match @route_target(@sessions[at].id) {
+    if @threads[at].rt.result_repo.byte_len() > 0 {
+        match @route_target(@threads[at].id) {
             Ok(t) => ()
             Err(e) => return "репозиторий результата: ${e}"
         }
@@ -882,7 +882,7 @@ fn Hub mut @route_agent_turn(at int, label str, prelude str, source Option[JsonO
     @route_sync_cwd(at)
     match source {
         Some(choice) => {
-            mut s = @sessions[at]
+            mut s = @threads[at]
             ro family = jtext(choice, "family")
             if family.byte_len() > 0 && family != s.agent && s.dispatch.has_messages {
                 mut job = match @combined_handoff(at, choice) {
@@ -899,7 +899,7 @@ fn Hub mut @route_agent_turn(at int, label str, prelude str, source Option[JsonO
                 }
                 @handoffs.push(job)
                 s.rt.awaiting = true
-                @sessions[at] = s
+                @threads[at] = s
                 @drain(at)
                 return ""
             }
@@ -913,7 +913,7 @@ fn Hub mut @route_agent_turn(at int, label str, prelude str, source Option[JsonO
         @req_drop(at)
         return reason
     }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if !@takes_message_at(at) {
         @req_drop(at)
         return "ход ещё идёт"
@@ -923,7 +923,7 @@ fn Hub mut @route_agent_turn(at int, label str, prelude str, source Option[JsonO
     if context != "" { s.clients[0].set_handoff_context(context) }
     feed_turn(@settings.store == "pg", @settings.data_dir, @settings.layout.state, s, s.clients[0], Incoming.signal("user_message", label))
     s.rt.awaiting = true
-    @sessions[at] = s
+    @threads[at] = s
     @drain(at)
     ""
 }
@@ -932,7 +932,7 @@ const ROUTE_DELIVERY_STAGE = 9
 
 // Stage numbers follow the built-in fast and full routes. A stage needs the
 // documents produced by earlier stages, including when a user skips a step.
-fn route_missing_document(rt RouteSession, stage int) -> str {
+fn route_missing_document(rt RouteThread, stage int) -> str {
     if !rt.canonical_docs { return "" }
     ro dir = task_artifact_dir(rt.task_dir)
     mut required = ["input/message.md", "log.md"]
@@ -950,7 +950,7 @@ fn route_missing_document(rt RouteSession, stage int) -> str {
 }
 
 fn Hub mut @route_documents_allow(at int, stage int) Time -> bool {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro missing = route_missing_document(s.rt, stage)
     if missing == "" { return true }
     @tell_error(0, s.id, s.engine.step_number(), "", "Переход остановлен: отсутствует обязательный документ ${missing}")
@@ -958,7 +958,7 @@ fn Hub mut @route_documents_allow(at int, stage int) Time -> bool {
 }
 
 fn Hub mut @route_next_step(at int) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro doc = @route_doc(s.rt.route)
     mut next = -1
     mut i = 0
@@ -990,17 +990,17 @@ fn Hub mut @route_next_step(at int) Proc Detach Time -> () {
         @route_stop(at)
         return
     }
-    mut me = @sessions[at]
+    mut me = @threads[at]
     me.rt.told = true
     me.rt.run_source = None
     me.rt.current = next
     me.rt.job = "step"
-    @sessions[at] = me
+    @threads[at] = me
     @route_broadcast(at, false)
 }
 
 fn Hub mut @route_step_finished(at int, index int) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro doc = @route_doc(s.rt.route)
     if !@route_documents_allow(at, index + 2) { @route_stop(at); return }
     if index >= 0 && index < doc.steps.len() && doc.steps[index].kind == "self" && doc.steps[index].prompt.contains("ТЕСТЫ: ЗЕЛЁНЫЕ") {
@@ -1011,20 +1011,20 @@ fn Hub mut @route_step_finished(at int, index int) Proc Detach Time -> () {
         @rt_step(at, index + 1, "done")
         @route_mark_progress(at, doc.steps[index].title, false)
     }
-    mut me = @sessions[at]
+    mut me = @threads[at]
     me.rt.current = -1
     me.rt.job = ""
-    @sessions[at] = me
+    @threads[at] = me
     @route_broadcast(at, false)
 }
 
 // All steps passed: a task with a tree is ready to be published (the card of the page), a task without one is closed.
 fn Hub mut @route_run_finished(at int) Proc Detach Time -> () {
     if !@route_documents_allow(at, ROUTE_DELIVERY_STAGE) { @route_stop(at); return }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     s.rt.running = false
     s.rt.current = -1
-    @sessions[at] = s
+    @threads[at] = s
     if s.rt.route == "planning" {
         // the planning does not finish the task: it stays open for the mode the owner chooses next
         @route_broadcast(at, false)
@@ -1049,9 +1049,9 @@ fn Hub mut @route_run_finished(at int) Proc Detach Time -> () {
         return
     }
     if s.rt.worktree.byte_len() > 0 {
-        mut me = @sessions[at]
+        mut me = @threads[at]
         me.rt.unmerged = tk_unmerged(me.rt.worktree)
-        @sessions[at] = me
+        @threads[at] = me
         @rt_state(at, "ready", if requires_check { s.rt.check.reason } else { "" })
     } else if requires_check {
         @rt_note(at, "Закрытие ожидает рабочее дерево.")
@@ -1077,7 +1077,7 @@ fn route_turn_succeeded(events []Incoming) -> bool {
 }
 // A turn of the agent that the hub started has ended (the engine is open for a message again).
 fn Hub mut @route_turn_done(at int) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro job = s.rt.job
     if job == "step" {
         @route_step_finished(at, s.rt.current)
@@ -1088,22 +1088,22 @@ fn Hub mut @route_turn_done(at int) Proc Detach Time -> () {
     } else if job == "pub_resolve" {
         @route_after_publish_resolve(at)
     } else {
-        mut me = @sessions[at]
+        mut me = @threads[at]
         me.rt.job = ""
-        @sessions[at] = me
+        @threads[at] = me
     }
 }
 
 // The work of a moment of a session: the turn of a step ended, the next step starts.
 fn Hub mut @route_tick(at int) Proc Detach Time -> () {
     if !@work_allowed(at, "execute") { @route_stop(at); return }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if s.rt.awaiting {
         if !@takes_message_at(at) { return }
         ro succeeded = route_turn_succeeded(s.machine_tail)
         if succeeded && s.rt.running && s.rt.job == "step" && @task_check_step(at, @task_continue_waiting(at), true) { return }
         s.rt.awaiting = false
-        @sessions[at] = s
+        @threads[at] = s
         if succeeded {
             @route_turn_done(at)
         } else {
@@ -1131,10 +1131,10 @@ fn Hub mut @route_close_reviews() Time -> () {
     @reviews = []Review.new()
 }
 
-fn Hub mut @route_drop_review(session str) Time -> () {
+fn Hub mut @route_drop_review(thread str) Time -> () {
     mut rest = []Review.new()
     for r in @reviews {
-        if r.session == session {
+        if r.thread == thread {
             mut mine = r
             if mine.clients.len() > 0 { mine.clients[0].close() }
         } else {
@@ -1147,7 +1147,7 @@ fn Hub mut @route_drop_review(session str) Time -> () {
 fn Hub mut @route_start_review(at int, index int, step RouteStep) Proc Detach Time -> () {
     // D454: boundary override inside non-test code, see module-conventions (Fs/Random would leak through @route_tick/@route_pump into a named fn of hub.nv)
     if !@work_require(at, "execute") { return }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     mut actual = PoolEntry { family: "", model: "", effort: "", active: true }
     mut selection = JsonObject.new()
     ro presets = match with Fs = real_fs() { load_presets(@settings.layout, @settings.route_reviewer_order) } {
@@ -1238,12 +1238,12 @@ fn Hub mut @route_start_review(at int, index int, step RouteStep) Proc Detach Ti
             ro prompt = review_prompt(instruction, message, cut_text(if status.ok { status.text } else { "(папка не репозиторий git)" }, 4000), cut_text(if diff.ok { diff.text } else { "" }, 60000), cut_text(answer, 20000))
             mut clients = []AcpClient.new()
             clients.push(configured)
-            @reviews.push(Review { session: s.id, step: index, family, title: step.title, clients, sent: false, text: "", failed: "", started_at: now_millis(), prompt, purpose: "review", selection: JsonValue.object(selection).to_str() })
+            @reviews.push(Review { thread: s.id, step: index, family, title: step.title, clients, sent: false, text: "", failed: "", started_at: now_millis(), prompt, purpose: "review", selection: JsonValue.object(selection).to_str() })
             @rt_step(at, index + 1, "running")
-            mut me = @sessions[at]
+            mut me = @threads[at]
             me.rt.reviewing = true
             me.rt.current = index
-            @sessions[at] = me
+            @threads[at] = me
             @say_log("the independent review of ${s.id}, step ${index + 1}, by ${family}")
             @route_broadcast(at, false)
         }
@@ -1267,19 +1267,19 @@ fn Hub mut @route_review_poll(i int) Proc Detach Time -> bool {
             ro options = jobject(r.clients[0].options()) ?? JsonObject.new()
             jput(selected, "model", JsonValue.str(jtext(options, "model_id")))
             jput(selected, "effort", JsonValue.str(jtext(options, "effort")))
-            ro at = @find(r.session)
+            ro at = @find(r.thread)
             if at < 0 { return true }
-            if @sessions[at].agent == r.family {
+            if @threads[at].agent == r.family {
                 r.failed = "Семья проверяющего совпала с фактическим исполнителем; проверка не отправлена"
                 @reviews[i] = r
                 return true
             }
-            accept_in(@settings.store == "pg", @settings.data_dir, @sessions[at], Incoming.signal("review_selected", JsonValue.object(selected).to_str()))
+            accept_in(@settings.store == "pg", @settings.data_dir, @threads[at], Incoming.signal("review_selected", JsonValue.object(selected).to_str()))
         }
         r.sent = true
         @serial += 1
         with Link = acp_link(r.clients[0]) {
-            Link.send(transfer_request("review-${@serial}", r.session, 0, r.prompt))
+            Link.send(transfer_request("review-${@serial}", r.thread, 0, r.prompt))
         }
     }
     for key in r.clients[0].pending_permissions() {
@@ -1330,12 +1330,12 @@ fn Hub mut @route_review_finish(i int) Proc Detach Time -> () {
     }
     @reviews = rest
     r.clients[0].close()
-    ro at = @find(r.session)
+    ro at = @find(r.thread)
     if at < 0 { return }
     if r.purpose == "tests" {
-        mut me = @sessions[at]
+        mut me = @threads[at]
         me.rt.testing = false
-        @sessions[at] = me
+        @threads[at] = me
         ro verdict = tests_verdict(r.text)
         if verdict == "" {
             @rt_note(at, "▸ прогон тестов не дал итога: ${if r.failed.byte_len() > 0 { r.failed } else { "агент не назвал результат" }}")
@@ -1347,17 +1347,17 @@ fn Hub mut @route_review_finish(i int) Proc Detach Time -> () {
         return
     }
     if r.failed.byte_len() > 0 {
-        @tell_error(0, r.session, @sessions[at].engine.step_number(), "", r.failed)
+        @tell_error(0, r.thread, @threads[at].engine.step_number(), "", r.failed)
         @route_stop(at)
         return
     }
-    ro rt = @sessions[at].rt
+    ro rt = @threads[at].rt
     if rt.canonical_docs {
         ro n = route_review_number(rt.task_dir)
         ro file = "review-${n}.md"
         ro text = r.text.trim_ascii()
         if !text.starts_with("Заход ${n}: существенных ") || !write_file("${task_artifact_dir(rt.task_dir)}/${file}", "${text}\n") {
-            @tell_error(0, r.session, @sessions[at].engine.step_number(), "", "Переход остановлен: отсутствует отчёт ${file} в требуемом формате")
+            @tell_error(0, r.thread, @threads[at].engine.step_number(), "", "Переход остановлен: отсутствует отчёт ${file} в требуемом формате")
             @route_stop(at)
             return
         }
@@ -1367,9 +1367,9 @@ fn Hub mut @route_review_finish(i int) Proc Detach Time -> () {
     ji(o, "step", r.step + 1)
     js(o, "text", "**Независимая проверка (${r.family})** — шаг «${r.title}»\n\n${r.text.trim_ascii()}")
     @rt_journal(at, "route_review", JsonValue.object(o).to_str())
-    mut me = @sessions[at]
+    mut me = @threads[at]
     me.rt.reviewing = false
-    @sessions[at] = me
+    @threads[at] = me
     @route_step_finished(at, r.step)
 }
 
@@ -1413,15 +1413,15 @@ fn Hub mut @route_git_start() Detach Time -> () {
     ro now = now_millis()
     mut oldest = now - UNMERGED_MS
     mut at = -1
-    for i in 0..@sessions.len() {
-        ro s = @sessions[i]
+    for i in 0..@threads.len() {
+        ro s = @threads[i]
         if s.rt.task_open && s.rt.worktree.byte_len() > 0 && s.rt.unmerged_at < oldest {
             oldest = s.rt.unmerged_at
             at = i
         }
     }
     if at < 0 { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro main_copy = if now - s.rt.ci_at > 120000 { @route_main_copy(s) } else { "" }
     ro request = RouteGitRequest { trace: s.id, task_id: s.rt.task_id, tree: s.rt.worktree, previous: oldest, tests_path: "${task_artifact_dir(s.rt.task_dir)}/tests-run.json", main_copy }
     ro tx = @route_git_tx
@@ -1435,7 +1435,7 @@ fn Hub mut @route_git_collect() Time -> () {
     ro request = result.request
     ro at = @find(request.trace)
     if at < 0 { return }
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if !s.rt.task_open || s.rt.task_id != request.task_id || s.rt.worktree != request.tree || s.rt.unmerged_at != request.previous { return }
     ro now = now_millis()
     s.rt.unmerged = result.unmerged.to_str_lossy().trim_ascii().to_int() ?? 0
@@ -1458,12 +1458,12 @@ fn Hub mut @route_git_collect() Time -> () {
     ro branch_tests = tests_rec_parse(read_file(request.tests_path) ?? "")
     ro head = result.head.to_str_lossy().trim_ascii()
     s.rt.extra = TaskExtra { branch_tests, head, main_tests, main_source: "ci", idle_days: days, stale: keep > 0 && days >= keep }
-    @sessions[at] = s
+    @threads[at] = s
     @route_broadcast(at, false)
 }
 
 fn Hub mut @route_observe(at int) Proc Detach Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if !s.rt.task_open {
         // task 192.4: no task - the branch of the folder, or the state of the wip tree
         if @wip_observe(at) { @route_broadcast(at, false) }
@@ -1486,12 +1486,12 @@ fn Hub mut @route_observe(at int) Proc Detach Time -> () {
                             ro shared = tk_overlap(mine, theirs)
                             if shared.len() > 0 {
                                 if @settings.route_worktree_ask {
-                                    mut me = @sessions[at]
+                                    mut me = @threads[at]
                                     me.rt.ov_n = sub.n
                                     me.rt.ov_with = other.n
                                     me.rt.ov_files = shared
                                     me.rt.ov_until = now_millis() + @settings.route_overlap_seconds * 1000
-                                    @sessions[at] = me
+                                    @threads[at] = me
                                 } else {
                                     @route_choose(at, sub.n, "own")
                                     return
@@ -1510,13 +1510,13 @@ fn Hub mut @route_observe(at int) Proc Detach Time -> () {
 
 // The choice for a subtask whose files overlap: "own" - a tree of its own, "shared" - the tree of the task.
 fn Hub mut @route_choose(at int, n int, tree str) Proc Detach Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     s.rt.ov_n = 0
     s.rt.ov_with = 0
     s.rt.ov_files = []str.new()
     s.rt.ov_until = 0
     s.rt.asked.push(n)
-    @sessions[at] = s
+    @threads[at] = s
     if tree == "own" { @route_subtree(at, n) }
     @route_broadcast(at, false)
 }
@@ -1524,11 +1524,11 @@ fn Hub mut @route_choose(at int, n int, tree str) Proc Detach Time -> () {
 fn Hub mut @route_choose_signal(trace str, n int, tree str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    if @sessions[at].rt.ov_n == n { @route_choose(at, n, tree) }
+    if @threads[at].rt.ov_n == n { @route_choose(at, n, tree) }
 }
 
 fn Hub mut @route_subtree(at int, n int) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if s.rt.worktree.byte_len() == 0 {
         @tell_error(0, s.id, s.engine.step_number(), "", "у задачи нет дерева: подзадаче нельзя сделать своё")
         return
@@ -1551,16 +1551,16 @@ fn Hub mut @route_subtree(at int, n int) Proc Detach Time -> () {
 }
 
 fn Hub mut @route_close_agent_in(at int, dir str) Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     if s.clients.len() > 0 && s.rt.cwd_now == dir {
         s.clients[0].close()
         s.clients = []AcpClient.new()
-        @sessions[at] = s
+        @threads[at] = s
     }
 }
 
 fn Hub mut @route_subtask_merged(at int, n int) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     mut tree = ""
     mut branch = ""
     for sub in s.rt.subs {
@@ -1575,10 +1575,10 @@ fn Hub mut @route_subtask_merged(at int, n int) Proc Detach Time -> () {
     mut o = JsonObject.new()
     ji(o, "n", n)
     @rt_task_op(at, "sub_merged", o)
-    mut me = @sessions[at]
+    mut me = @threads[at]
     me.rt.job = ""
     me.rt.attempt = 0
-    @sessions[at] = me
+    @threads[at] = me
     @rt_note(at, "▸ подзадача ${n} влита в ветку задачи")
     @route_broadcast(at, false)
 }
@@ -1588,10 +1588,10 @@ fn Hub mut @route_conflict_failed(at int, n int, why str) Proc Detach Time -> ()
     ji(o, "n", n)
     js(o, "text", why)
     @rt_task_op(at, "sub_conflict", o)
-    mut me = @sessions[at]
+    mut me = @threads[at]
     me.rt.job = ""
     me.rt.attempt = 0
-    @sessions[at] = me
+    @threads[at] = me
     @rt_note(at, "▸ подзадача ${n} готова, но не влита: ${why}")
     @route_broadcast(at, false)
 }
@@ -1599,7 +1599,7 @@ fn Hub mut @route_conflict_failed(at int, n int, why str) Proc Detach Time -> ()
 fn Hub mut @route_subtask_done(trace str, n int) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     mut found = false
     mut tree = ""
     mut branch = ""
@@ -1647,18 +1647,18 @@ fn Hub mut @route_subtask_done(trace str, n int) Proc Detach Time -> () {
 }
 
 fn Hub mut @route_resolve_start(at int, n int, files []str) Proc Detach Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     s.rt.job = "resolve:${n}"
     s.rt.attempt = 1
     s.rt.conflict_files = files
-    @sessions[at] = s
+    @threads[at] = s
     @route_resolve_turn(at, n, files)
 }
 
 fn Hub mut @route_resolve_turn(at int, n int, files []str) Proc Detach Time -> () {
     ro reason = @route_agent_turn(at, "Служебный ход: разрешение конфликта слияния подзадачи ${n}", "[crew] ${tk_resolve_text(files)}")
     if reason.byte_len() > 0 {
-        ro dropped = tk_merge_abort(@sessions[at].rt.worktree)
+        ro dropped = tk_merge_abort(@threads[at].rt.worktree)
         @route_conflict_failed(at, n, "агент не смог начать ход: ${reason}")
     }
 }
@@ -1671,7 +1671,7 @@ fn Hub @job_n(job str) -> int {
 }
 
 fn Hub mut @route_after_resolve(at int) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro n = @job_n(s.rt.job)
     ro verdict = tests_verdict(answer_of(s.lines, s.turn))
     if verdict == "green" {
@@ -1697,10 +1697,10 @@ fn Hub mut @route_after_resolve(at int) Proc Detach Time -> () {
 }
 
 fn Hub mut @route_resolve_again(at int, n int, files []str) Proc Detach Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     s.rt.attempt += 1
     s.rt.conflict_files = files
-    @sessions[at] = s
+    @threads[at] = s
     @route_resolve_turn(at, n, files)
 }
 
@@ -1719,7 +1719,7 @@ fn route_has_changes(lines []str, task_id str) -> bool {
 fn Hub mut @route_new_task(trace str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if s.project_id.byte_len() == 0 && (s.rt.worktree.byte_len() > 0 || s.rt.wip_tree.byte_len() > 0) {
         @tell_error(0, trace, s.engine.step_number(), "", "Сначала выберите проект, чтобы завершить Git-работу")
         return
@@ -1733,9 +1733,9 @@ fn Hub mut @route_new_task(trace str) Proc Detach Time -> () {
         ro count = tk_unmerged(s.rt.worktree)
         if count > 0 || @route_dirty(s) {
             // work in the tree is not dropped quietly and is not parked: the owner finishes the task (the card: merge, or the steps of the finishing)
-            mut me = @sessions[at]
+            mut me = @threads[at]
             me.rt.unmerged = count
-            @sessions[at] = me
+            @threads[at] = me
             @tell_error(0, trace, s.engine.step_number(), "", "в дереве задачи есть работа: слейте её в main или закончите шагами (карточка «Закончить задачу»), потом начинайте новую")
             @route_broadcast(at, false)
             return
@@ -1758,7 +1758,7 @@ fn Hub mut @route_new_task(trace str) Proc Detach Time -> () {
 fn Hub mut @route_tree_drop(trace str, force bool) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if s.project_id.byte_len() == 0 && (s.rt.worktree.byte_len() > 0 || s.rt.wip_tree.byte_len() > 0) {
         @tell_error(0, trace, s.engine.step_number(), "", "Git-дерево projectless-сессии не удалено; выберите проект и повторите действие явно")
         return
@@ -1803,10 +1803,10 @@ fn Hub mut @route_tree_drop(trace str, force bool) Proc Detach Time -> () {
     js(o, "shown", out)
     @rt_task_op(at, "attach_tree", o)
     @rt_note(at, "▸ дерево и ветка задачи ${s.rt.number} удалены")
-    mut me = @sessions[at]
+    mut me = @threads[at]
     me.rt.unmerged = 0
     me.rt.extra = task_extra_none()
-    @sessions[at] = me
+    @threads[at] = me
     @route_broadcast(at, true)
 }
 
@@ -1814,7 +1814,7 @@ fn Hub mut @route_tree_drop(trace str, force bool) Proc Detach Time -> () {
 fn Hub mut @route_diff(trace str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if s.project_id.byte_len() == 0 && (s.rt.worktree.byte_len() > 0 || s.rt.wip_tree.byte_len() > 0) {
         @tell_error(0, trace, s.engine.step_number(), "", "Для Git-diff сначала выберите проект")
         return
@@ -1829,7 +1829,7 @@ fn Hub mut @route_diff(trace str) Proc Detach Time -> () {
 fn Hub mut @route_merge(trace str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if s.project_id.byte_len() == 0 {
         @tell_error(0, trace, s.engine.step_number(), "", "Для слияния сначала выберите проект")
         return
@@ -1873,18 +1873,18 @@ fn Hub mut @route_merge(trace str) Proc Detach Time -> () {
             return
         }
     }
-    mut me = @sessions[at]
+    mut me = @threads[at]
     me.rt.job = "pub"
     me.rt.attempt = 0
-    @sessions[at] = me
+    @threads[at] = me
     @route_publish_step(at, "merge")
 }
 
 fn Hub mut @route_publish_fail(at int, why str) Proc Detach Time -> () {
-    mut me = @sessions[at]
+    mut me = @threads[at]
     me.rt.job = ""
     me.rt.attempt = 0
-    @sessions[at] = me
+    @threads[at] = me
     @rt_state(at, "ready", why)
     @rt_note(at, "▸ публикация задачи ${me.rt.number} остановлена: ${why}")
     @route_broadcast(at, false)
@@ -1892,7 +1892,7 @@ fn Hub mut @route_publish_fail(at int, why str) Proc Detach Time -> () {
 
 // One step of publishing and what to do with its answer.
 fn Hub mut @route_publish_step(at int, mode str) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     ro main = match @route_bound_main(s) {
         Ok(dir) => dir
         Err(e) => { @route_publish_fail(at, "репозиторий результата: ${e}"); return }
@@ -1905,10 +1905,10 @@ fn Hub mut @route_publish_step(at int, mode str) Proc Detach Time -> () {
     if mode == "final" || mode == "merge" { @route_close_agent_in(at, s.rt.worktree) }
     ro r = tk_publish(s.rt.worktree, main, mode)
     if r.status == "done" {
-        mut me = @sessions[at]
+        mut me = @threads[at]
         me.rt.job = ""
         me.rt.unmerged = 0
-        @sessions[at] = me
+        @threads[at] = me
         @rt_state(at, "done", "")
         @cs_detach_kids(at)
         ro tail = if r.cleanup.byte_len() > 0 { "; дерево: ${r.cleanup}" } else { "" }
@@ -1929,10 +1929,10 @@ fn Hub mut @route_publish_step(at int, mode str) Proc Detach Time -> () {
 }
 
 fn Hub mut @route_publish_resolve(at int, files []str) Proc Detach Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     s.rt.job = "pub_resolve"
     s.rt.attempt += 1
-    @sessions[at] = s
+    @threads[at] = s
     ro reason = @route_agent_turn(at, "Служебный ход: разрешение конфликтов при публикации", "[crew] ${tk_resolve_text(files)}")
     if reason.byte_len() > 0 {
         ro dropped = tk_rebase_abort(s.rt.worktree)
@@ -1942,9 +1942,9 @@ fn Hub mut @route_publish_resolve(at int, files []str) Proc Detach Time -> () {
 
 // The agent has worked on the conflicts: go on, git itself sees whether they are resolved.
 fn Hub mut @route_after_publish_resolve(at int) Proc Detach Time -> () {
-    mut s = @sessions[at]
+    mut s = @threads[at]
     s.rt.job = "pub"
-    @sessions[at] = s
+    @threads[at] = s
     @route_publish_step(at, "final")
 }
 
@@ -1960,13 +1960,13 @@ fn Hub @route_tests_prompt(s Dialog) -> str {
 
 // The record of the last run of the tests of the branch (`tests-run.json` in the folder of the task): the commit it ran on, the time, the result, what ran.
 fn Hub mut @route_tests_record(at int, verdict str, command str) Proc Detach Time -> () {
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if verdict != "green" && verdict != "red" { return }
     if !s.rt.task_open || s.rt.task_dir.byte_len() == 0 { return }
     ro wrote = write_file("${task_artifact_dir(s.rt.task_dir)}/tests-run.json", tests_rec_text(if s.rt.worktree.byte_len() > 0 { tk_head(s.rt.worktree) } else { "" }, now_millis(), verdict, command))
-    mut me = @sessions[at]
+    mut me = @threads[at]
     me.rt.unmerged_at = 0
-    @sessions[at] = me
+    @threads[at] = me
 }
 
 // The button "Прогнать тесты": a hidden agent of the family of the session runs the tests of the affected part in the tree, in the background (the chat is not blocked), and the record of the run is written.
@@ -1975,7 +1975,7 @@ fn Hub mut @route_tests_run(trace str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
     if !@work_require(at, "execute") { return }
-    ro s = @sessions[at]
+    ro s = @threads[at]
     if s.project_id.byte_len() == 0 {
         @tell_error(0, trace, s.engine.step_number(), "", "Для запуска Git-проверок сначала выберите проект")
         return
@@ -1993,10 +1993,10 @@ fn Hub mut @route_tests_run(trace str) Proc Detach Time -> () {
                 Ok(client) => {
                     mut clients = []AcpClient.new()
                     clients.push(client)
-                    @reviews.push(Review { session: s.id, step: -1, family: s.agent, title: "tests", clients, sent: false, text: "", failed: "", started_at: now_millis(), prompt: @route_tests_prompt(s), purpose: "tests", selection: "" })
-                    mut me = @sessions[at]
+                    @reviews.push(Review { thread: s.id, step: -1, family: s.agent, title: "tests", clients, sent: false, text: "", failed: "", started_at: now_millis(), prompt: @route_tests_prompt(s), purpose: "tests", selection: "" })
+                    mut me = @threads[at]
                     me.rt.testing = true
-                    @sessions[at] = me
+                    @threads[at] = me
                     @say_log("the run of the tests of ${s.id} by ${s.agent}")
                     @route_broadcast(at, false)
                 }
@@ -2026,8 +2026,8 @@ fn Hub mut @route_pump() Proc Detach Time -> () {
     @route_git_collect()
     @task_check_collect()
     mut at = 0
-    while at < @sessions.len() {
-        ro s = @sessions[at]
+    while at < @threads.len() {
+        ro s = @threads[at]
         if s.rt.awaiting || s.rt.running {
             if s.engine.step_number() >= 0 { @route_tick(at) }
         }
@@ -2040,7 +2040,7 @@ fn Hub mut @route_pump() Proc Detach Time -> () {
     if @restoring.keys().len() == 0 && now_millis() - @route_obs >= OBSERVE_MS && !@prioritize_agent_start() {
         @route_obs = now_millis()
         mut k = 0
-        while k < @sessions.len() {
+        while k < @threads.len() {
             @route_observe(k)
             @cs_observe(k)
             k += 1

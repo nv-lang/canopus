@@ -16,7 +16,7 @@ import std.fs.{Fs, real_fs, Path, create_dir_all, remove_dir_all, metadata}
 const MAX_NAME = 128
 
 /// Is this text a name that is safe inside the data folder?
-export fn valid_session_name(name str) -> bool {
+export fn valid_thread_name(name str) -> bool {
     ro bytes = name.bytes()
     if bytes.len() == 0 || bytes.len() > MAX_NAME { return false }
     if bytes[0] == (46 as u8) { return false }
@@ -35,22 +35,22 @@ export fn valid_session_name(name str) -> bool {
 }
 
 /// The folder of a session: `<root>/<id>`; None when the id is not a safe name. Nothing is made on the disk.
-export fn session_dir(root str, session str) -> Option[Path] {
-    if !valid_session_name(session) { return None }
-    Some(Path.from_bytes(root.bytes()).join(session))
+export fn thread_dir(root str, thread str) -> Option[Path] {
+    if !valid_thread_name(thread) { return None }
+    Some(Path.from_bytes(root.bytes()).join(thread))
 }
 
 /// A file (or a folder, like `images`) in the folder of a session: `<root>/<id>/<name>`; None when the id or the name is not a safe name.
 /// Nothing is made on the disk (`ensure_session_dir` makes the folder).
-export fn session_file(root str, session str, name str) -> Option[Path] {
-    if !valid_session_name(name) { return None }
-    Some(session_dir(root, session)?.join(name))
+export fn thread_file(root str, thread str, name str) -> Option[Path] {
+    if !valid_thread_name(name) { return None }
+    Some(thread_dir(root, thread)?.join(name))
 }
 
 /// The folder of a session, made with its parents when it is not there (the rights are those of the parent). False when it cannot be
 /// made (a file is in the way, no rights) or the id is not a safe name.
-export fn ensure_session_dir(root str, session str) Fs -> bool {
-    match session_dir(root, session) {
+export fn ensure_thread_dir(root str, thread str) Fs -> bool {
+    match thread_dir(root, thread) {
         None => false
         Some(dir) => match create_dir_all(dir) {
             Err(e) => false
@@ -64,16 +64,16 @@ export fn ensure_session_dir(root str, session str) Fs -> bool {
 
 /// `session_file` after `ensure_session_dir`: the path of a file whose folder is surely there. None when the id or the name is not
 /// safe or the folder cannot be made.
-export fn session_file_made(root str, session str, name str) -> Option[Path] {
-    ro path = session_file(root, session, name)?
+export fn thread_file_made(root str, thread str, name str) -> Option[Path] {
+    ro path = thread_file(root, thread, name)?
     // D454: boundary override inside non-test code, see module-conventions (Fs would leak to named Hub methods in hub.nv)
-    ro made = with Fs = real_fs() { ensure_session_dir(root, session) }
+    ro made = with Fs = real_fs() { ensure_thread_dir(root, thread) }
     if made { Some(path) } else { None }
 }
 
 /// Delete a session with everything in its folder; true when the folder is gone (it was not there is also true).
-export fn remove_session_dir(root str, session str) Fs -> bool {
-    match session_dir(root, session) {
+export fn remove_thread_dir(root str, thread str) Fs -> bool {
+    match thread_dir(root, thread) {
         None => false
         Some(dir) => match remove_dir_all(dir) {
             Ok(done) => true

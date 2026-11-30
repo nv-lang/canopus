@@ -9,7 +9,7 @@ fn check_parent_notifications(mode str) Proc Detach Time Net Fs Os -> str {
     mut rig = rig_open(ServerSettings { ...base, parent_notifications: mode })
     rig.attach(1)
     rig.page(1, "session_created", "parent", "{\"name\":\"Родитель\",\"agent\":\"opencode\"}")
-    ro child = rig.hub.cs_make_session("child", "Ребёнок", "opencode", base.workdir, "", "parent", "epic", "fast", "")
+    ro child = rig.hub.cs_make_thread("child", "Ребёнок", "opencode", base.workdir, "", "parent", "epic", "fast", "")
     rig.forget()
     c.expect(kit_ask(rig, "child", "итог ребёнка") == "Echo: итог ребёнка", "${mode}: the child completes a real turn")
     if mode == "auto" {

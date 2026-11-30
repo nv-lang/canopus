@@ -37,10 +37,10 @@ export type ChatEvent enum
 
 /// ChatSession: the machine. `party` is the id of the agent as a party of requests, `idle_term` the idle term in ms.
 /// The session is single-turn: it ends with the first answer or refusal (tasks 091, 095); the many-turn dialog of the hub is the table `dialog.alula.md`.
-export type ChatSession { party str, idle_term int }
+export type ChatThread { party str, idle_term int }
 
 /// The session with the default agent party and the idle term of 30 seconds.
-export fn chat_session() -> ChatSession => { party: "agent", idle_term: 30000 }
+export fn chat_thread() -> ChatThread => { party: "agent", idle_term: 30000 }
 
 // ----- the text form of the state (the border of the snapshot) -----
 
@@ -168,12 +168,12 @@ fn finish_refusal(code FailCode, text str, mut environment Environment) -> () {
 }
 
 /// The typed core of the machine: the transition and the orders for a state and an event. Nothing but its arguments is read.
-export fn chat_step(session ChatSession, state ChatState, event ChatEvent, mut environment Environment) -> Transition[ChatState] {
+export fn chat_step(thread ChatThread, state ChatState, event ChatEvent, mut environment Environment) -> Transition[ChatState] {
     match state {
         Idle => match event {
             UserMessage(text) => {
                 environment.write_journal(journal_event("user_message", [param("text", text)]))
-                environment.order_send(SendOrder { party: session.party, input: text, idle_term: session.idle_term })
+                environment.order_send(SendOrder { party: thread.party, input: text, idle_term: thread.idle_term })
                 environment.order_save()
                 Go(Awaiting { user: text, reply: "" })
             }
@@ -205,7 +205,7 @@ export fn chat_step(session ChatSession, state ChatState, event ChatEvent, mut e
             }
             Cancel => {
                 environment.write_journal(journal_event("cancelled_while_waiting", []JournalParam.new()))
-                environment.order_cancel(CancelOrder { party: session.party })
+                environment.order_cancel(CancelOrder { party: thread.party })
                 finish_refusal(FailCode.StoppedByHuman, "cancelled by the user", environment)
                 environment.order_save()
                 Go(Failed { code: FailCode.StoppedByHuman })
@@ -226,17 +226,17 @@ export fn chat_step(session ChatSession, state ChatState, event ChatEvent, mut e
 // ----- the machine for the engine (protocol `Machine[ChatState]`) -----
 
 /// The name of the machine for the journal.
-export fn ChatSession @name() -> str => "ChatSession"
+export fn ChatThread @name() -> str => "ChatSession"
 
 /// The initial state: Idle.
-export fn ChatSession @initial() -> ChatState => Idle
+export fn ChatThread @initial() -> ChatState => Idle
 
 /// The name of a state.
-export fn ChatSession @state_name(state ChatState) -> str => chat_state_name(state)
+export fn ChatThread @state_name(state ChatState) -> str => chat_state_name(state)
 
 /// One step: the incoming event is mapped to a `ChatEvent` and goes to the core; an event the machine does not know is a
 /// journal event, not a crash.
-export fn ChatSession @step(current ChatState, event Incoming, mut environment Environment) -> Transition[ChatState] {
+export fn ChatThread @step(current ChatState, event Incoming, mut environment Environment) -> Transition[ChatState] {
     match chat_event_of(event) {
         None => {
             environment.write_journal(journal_event("event_unknown", [param("name", event.name)]))
@@ -247,7 +247,7 @@ export fn ChatSession @step(current ChatState, event Incoming, mut environment E
 }
 
 /// The state as text, for the snapshot.
-export fn ChatSession @encode_state(state ChatState) -> str => encode_chat_state(state)
+export fn ChatThread @encode_state(state ChatState) -> str => encode_chat_state(state)
 
 /// The state from its text; text that is not a state is `None`.
-export fn ChatSession @decode_state(text str) -> Option[ChatState] => decode_chat_state(text)
+export fn ChatThread @decode_state(text str) -> Option[ChatState] => decode_chat_state(text)

@@ -12,7 +12,7 @@ import canopus.pgdb.{PgConfig}
 import canopus.config.{legacy_layout, layout_with_data_dir, install_paths}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import canopus.projects.{projects_create}
-import canopus.storage.{session_dir, session_file, session_images_dir, save_image, replace_file}
+import canopus.storage.{thread_dir, thread_file, thread_images_dir, save_image, replace_file}
 import std.fs.{Fs, real_fs, Path, try_exists, remove_dir_all, read_dir, rename, read_text, canonicalize}
 import std.os.{Os, real_os, cwd, temp_dir, pid}
 
@@ -308,7 +308,7 @@ export fn Rig mut @page(conn int, kind str, trace str, input str) Proc Detach Ti
     // A fresh test action needs a fresh identity even after recreating the Rig. The number
     // of heard frames resets on restart; the durable engine version does not. Replays use page_id.
     ro at = @hub.find(trace)
-    ro version = if at >= 0 { @hub.sessions[at].engine.step_number() } else { 0 }
+    ro version = if at >= 0 { @hub.threads[at].engine.step_number() } else { 0 }
     with Fs = real_fs() { @hub.handle(conn, kit_page_text(kind, trace, input).replace("page-${kind}-${trace}", "page-${kind}-${trace}-${version}")) }
     @collect()
 }
@@ -824,8 +824,8 @@ export fn scenario_question_mcp_timeout(settings ServerSettings) Proc Detach Tim
     c.expect(kit_with(rig.lines_for(1), "\"kind\":\"question_resolved\"") == 0, "the term does not take the form away: the owner can still answer")
     c.expect(rig.hub.mcp_waiting("s-mcpt").contains("Какой формат?"), "the hub knows what the session waits for")
     // A late answer is only a stale record: it cannot authorize a new turn or change the task.
-    ro before_turn = rig.hub.sessions[0].turn
-    ro before_task = rig.hub.sessions[0].rt.number
+    ro before_turn = rig.hub.threads[0].turn
+    ro before_task = rig.hub.threads[0].rt.number
     ro before_messages = kit_with(rig.lines_for(1), "\"kind\":\"user_message\"")
     rig.page(1, "question_answer", "s-mcpt", "{\"request\":\"${request}\",\"skipped\":false,\"answers\":[{\"index\":0,\"selected\":[\"YAML\"],\"other\":\"\"}]}")
     c.expect(rig.until("\"kind\":\"question_resolved\"", 5000), "the late answer settles the form")
@@ -843,7 +843,7 @@ export fn scenario_question_mcp_timeout(settings ServerSettings) Proc Detach Tim
     rig.run(150)
     c.expect(kit_with(rig.lines_for(1), "\"kind\":\"question_resolved\"") == 1, "a repeated answer is refused: the form was settled once")
     c.expect(rig.hub.ctl_letters.len() == 1, "a duplicate adds no recovery record")
-    c.expect(rig.hub.sessions[0].turn == before_turn && rig.hub.sessions[0].rt.number == before_task, "stale and duplicate answers do not change the opening or task")
+    c.expect(rig.hub.threads[0].turn == before_turn && rig.hub.threads[0].rt.number == before_task, "stale and duplicate answers do not change the opening or task")
     c.expect(kit_with(rig.lines_for(1), "\"kind\":\"user_message\"") == before_messages, "stale and duplicate answers start no agent turn")
     c.expect(kit_with(rig.hub.take_log(), "an answer for s-mcpt to a question that nobody asked") >= 1, "the refusal of the repeated answer is in the log")
     rig.shut()
@@ -877,13 +877,13 @@ export fn scenario_question_mcp_restart(settings ServerSettings) Proc Detach Tim
     c.expect(again.hub.mcp_waiting("s-mcpr").contains("Какой формат?"), "the question still waits for the owner")
     // A foreign session cannot consume the restored key or mutate either session.
     again.page(1, "session_created", "s-foreign", "{\"name\":\"Foreign\",\"agent\":\"opencode\"}")
-    ro before_turn = again.hub.sessions[0].turn
-    ro before_task = again.hub.sessions[0].rt.number
-    ro foreign_turn = again.hub.sessions[1].turn
+    ro before_turn = again.hub.threads[0].turn
+    ro before_task = again.hub.threads[0].rt.number
+    ro foreign_turn = again.hub.threads[1].turn
     again.page(1, "question_answer", "s-foreign", "{\"request\":\"${request}\",\"skipped\":true}")
     again.run(150)
     c.expect(again.hub.mcp_waiting("s-mcpr").contains("Какой формат?") && again.hub.ctl_letters.len() == 0, "a foreign answer preserves the pending and creates no recovery")
-    c.expect(again.hub.sessions[0].turn == before_turn && again.hub.sessions[1].turn == foreign_turn, "a foreign answer changes neither opening")
+    c.expect(again.hub.threads[0].turn == before_turn && again.hub.threads[1].turn == foreign_turn, "a foreign answer changes neither opening")
     again.page(1, "question_answer", "s-mcpr", "{\"request\":\"${request}\",\"skipped\":false,\"answers\":[{\"index\":0,\"selected\":[\"YAML\"],\"other\":\"\"}]}")
     c.expect(again.until("\"kind\":\"question_resolved\"", 5000), "the answer after the restart settles the form")
     again.run(300)
@@ -895,7 +895,7 @@ export fn scenario_question_mcp_restart(settings ServerSettings) Proc Detach Tim
     again.run(150)
     c.expect(kit_with(again.lines_for(1), "\"kind\":\"question_resolved\"") == 1, "a repeated answer after the restart is refused: the form was settled once")
     c.expect(again.hub.ctl_letters.len() == 1, "a duplicate creates no recovery")
-    c.expect(again.hub.sessions[0].turn == before_turn && again.hub.sessions[0].rt.number == before_task && again.hub.sessions[1].turn == foreign_turn, "stale and duplicate answers leave task and both openings unchanged")
+    c.expect(again.hub.threads[0].turn == before_turn && again.hub.threads[0].rt.number == before_task && again.hub.threads[1].turn == foreign_turn, "stale and duplicate answers leave task and both openings unchanged")
     c.expect(kit_with(again.hub.take_log(), "an answer for s-mcpr to a question that nobody asked") >= 1, "the refusal of the repeated answer is in the log")
     again.shut()
     // The durable answer is the outbox: a crash before inbox materialization cannot lose recovery.
@@ -922,7 +922,7 @@ export fn scenario_question_mcp_restart(settings ServerSettings) Proc Detach Tim
     last.page(1, "user_message", "s-mcpr", "{\"turn\":\"t2\",\"text\":\"askmcp go\"}")
     c.expect(last.until("\"kind\":\"question_request\"", 20000), "a new question is shown after restart")
     mut new_request = ""
-    for p in last.hub.mcp_pending { if p.session == "s-mcpr" { new_request = p.key } }
+    for p in last.hub.mcp_pending { if p.thread == "s-mcpr" { new_request = p.key } }
     c.expect(new_request.starts_with("mcp-") && new_request != request, "a settled key is never reused after restart")
     last.page(1, "question_answer", "s-mcpr", "{\"request\":\"${request}\",\"skipped\":true}")
     last.run(150)
@@ -1014,19 +1014,19 @@ export fn scenario_order_move_delete(settings ServerSettings) Proc Detach Time N
     // delete a session with an open turn
     again.page(2, "user_message", "s-oc", "{\"turn\":\"t1\",\"text\":\"slow go\"}")
     c.expect(again.until("\"text\":\"started\"", 15000), "the turn has begun")
-    ro folder = match session_dir(settings.data_dir, "s-oc") { Some(p) => p.display()
+    ro folder = match thread_dir(settings.data_dir, "s-oc") { Some(p) => p.display()
         None => "" }
     c.expect(kit_file_exists(folder), "the folder of the session is there")
     again.page(2, "session_delete", "s-oc", "{}")
     c.expect(again.until("\"kind\":\"session_deleted\"", 5000), "the deletion is told")
     c.expect(!kit_file_exists(folder), "the folder of the session is gone")
-    c.expect(!again.hub.session_ids().contains("s-oc") && again.hub.session_ids().len() == 2, "the hub has two sessions left")
+    c.expect(!again.hub.thread_ids().contains("s-oc") && again.hub.thread_ids().len() == 2, "the hub has two sessions left")
     c.expect(!again.hub.has_agent("s-oc"), "the agent is stopped")
     again.page(2, "user_message", "s-oc", "{\"turn\":\"t2\",\"text\":\"hello\"}")
     again.run(200)
     again.shut()
     mut third = rig_open(settings)
-    c.expect(third.hub.session_ids().len() == 2 && !third.hub.session_ids().contains("s-oc"), "a deleted session does not come back after a restart")
+    c.expect(third.hub.thread_ids().len() == 2 && !third.hub.thread_ids().contains("s-oc"), "a deleted session does not come back after a restart")
     third.shut()
     c.report()
 }
@@ -1148,7 +1148,7 @@ export fn scenario_switch_agent(settings ServerSettings) Proc Detach Time Net Fs
     c.expect(rig.until("\"kind\":\"agent_switched\"", 15000), "the change is told to the page")
     ro told = first_of(rig.lines_for(1), "agent_switched", 0)
     c.expect(line_input(told, "to") == "second" && line_input(told, "from") == "opencode", "the change names both agents")
-    c.expect(rig.hub.session_ids().len() == 1, "no new session")
+    c.expect(rig.hub.thread_ids().len() == 1, "no new session")
     rig.page(1, "user_message", "s-sw", "{\"turn\":\"t2\",\"text\":\"after the change\"}")
     c.expect(rig.until(KIT_DONE, 20000), "the next turn is answered by the new agent")
     ro lines = rig.lines_for(1)
@@ -1230,7 +1230,7 @@ export fn scenario_settings_persist(settings ServerSettings) Proc Detach Time Ne
     c.expect(kit_choose(rig, "s-set", "effort", "high", "\"effort\":\"high\""), "the effort is chosen")
     c.expect(kit_ask(rig, "s-set", "mode") == KIT_CHOSEN, "the agent holds the choices")
     rig.run(200)
-    ro journal = kit_file_text(kit_session_file(settings, "s-set", "journal"))
+    ro journal = kit_file_text(kit_thread_file(settings, "s-set", "journal"))
     c.expect(journal.contains("setting_chosen") && journal.contains("yolo") && journal.contains("fake-model-b"), "the journal keeps the choices")
     rig.shut()
 
@@ -1252,7 +1252,7 @@ export fn scenario_settings_persist(settings ServerSettings) Proc Detach Time Ne
     changed.page(1, "user_message", "s-set", "{\"turn\":\"blocked\",\"text\":\"mode\"}")
     c.expect(changed.until("agent mode not offered", 10000), "a revoked native mode is reported and blocks the adapter")
     c.expect(kit_with(changed.lines_for(1), "\"kind\":\"setting_dropped\"") == 0, "the mode intent is retained, not silently replaced with defaults")
-    c.expect(!kit_file_text(kit_session_file(settings, "s-set", "journal")).contains("setting_dropped"), "restart cannot forget a refused mode")
+    c.expect(!kit_file_text(kit_thread_file(settings, "s-set", "journal")).contains("setting_dropped"), "restart cannot forget a refused mode")
     changed.shut()
 
     mut last = rig_open(settings)
@@ -1304,15 +1304,15 @@ fn kit_file_text(path str) -> str {
     }
 }
 
-fn kit_session_file(settings ServerSettings, session str, name str) -> str {
-    match session_file(settings.data_dir, session, name) {
+fn kit_thread_file(settings ServerSettings, thread str, name str) -> str {
+    match thread_file(settings.data_dir, thread, name) {
         Some(path) => path.display()
         None => ""
     }
 }
 
-fn kit_image_path(settings ServerSettings, session str, file str) -> str {
-    match session_images_dir(settings.data_dir, session) {
+fn kit_image_path(settings ServerSettings, thread str, file str) -> str {
+    match thread_images_dir(settings.data_dir, thread) {
         Some(dir) => dir.join(file).display()
         None => ""
     }
@@ -1351,7 +1351,7 @@ export fn scenario_images(settings ServerSettings) Proc Detach Time Net Fs Os ->
     c.expect(kit_with(lines, KIT_PNG_B64) == 0, "the bytes are in no line of the page")
     c.expect(kit_first_answer(lines, "s-pic") == "Echo: look [blocks:text,image; image/png:12:iVBORw0K]", "the agent got a text block and an image block: ${kit_first_answer(lines, "s-pic")}")
     c.expect(kit_file_exists(kit_image_path(settings, "s-pic", "1.png")), "the picture is kept as a file")
-    ro journal = kit_file_text(kit_session_file(settings, "s-pic", "journal"))
+    ro journal = kit_file_text(kit_thread_file(settings, "s-pic", "journal"))
     c.expect(journal.contains("message_images") && !journal.contains(KIT_PNG_B64), "the journal holds the record, not the bytes")
 
     rig.page(1, "session_created", "s-nopic", "{\"name\":\"Без картинок\",\"agent\":\"opencode\"}")
@@ -1480,7 +1480,7 @@ export fn scenario_restart_idle(settings ServerSettings) Proc Detach Time Net Fs
     rig.shut()
 
     mut again = rig_open(settings)
-    c.expect(again.hub.session_ids().len() == 1 && again.hub.session_ids()[0] == "s-rest", "the session is found")
+    c.expect(again.hub.thread_ids().len() == 1 && again.hub.thread_ids()[0] == "s-rest", "the session is found")
     ro after = again.hub.page_lines("s-rest")
     c.expect(kit_text(after) == kit_text(before), "the lines of the page are the same after the restart")
     c.expect(again.hub.takes_message("s-rest"), "the session is idle")
@@ -1504,13 +1504,13 @@ export fn scenario_cold_page_index(settings ServerSettings) Proc Detach Time Net
     mut rig = rig_open(settings)
     rig.attach(1)
     rig.page(1, "session_created", "s-cold-index", "{\"name\":\"Cold index\",\"agent\":\"opencode\"}")
-    c.expect(rig.hub.session_ids().contains("s-cold-index"), "the source session exists")
+    c.expect(rig.hub.thread_ids().contains("s-cold-index"), "the source session exists")
     rig.shut()
 
     match start_hub_for_pages(settings) {
         Err(reason) => reason
         Ok(mut again) => {
-            c.expect(again.session_ids().len() == 0, "cache miss does not replay a journal during startup")
+            c.expect(again.thread_ids().len() == 0, "cache miss does not replay a journal during startup")
             again.attach_lazy(7)
             mut ready = false
             for event in again.take_output() {
@@ -1536,7 +1536,7 @@ export fn scenario_cold_page_index(settings ServerSettings) Proc Detach Time Net
 // The folder of a session back to the flat files of the older form (`<root>/<id>/journal` -> `<root>/<id>.journal`); the folder is removed.
 fn kit_flatten(root str, id str) Fs -> int {
     mut moved = 0
-    match session_dir(root, id) {
+    match thread_dir(root, id) {
         None => ()
         Some(dir) => {
             match read_dir(dir) {
@@ -1562,7 +1562,7 @@ fn kit_flatten(root str, id str) Fs -> int {
 }
 
 fn kit_there(root str, id str, name str) -> bool {
-    match session_file(root, id, name) {
+    match thread_file(root, id, name) {
         None => false
         Some(p) => with Fs = real_fs() {
             match try_exists(p) {
@@ -1594,8 +1594,8 @@ export fn scenario_migrate_flat(settings ServerSettings) Proc Detach Time Net Fs
     c.expect(!kit_there(root, "s-flat", "snapshot"), "the folder of the session is gone")
 
     mut again = rig_open(settings)
-    c.expect(kit_with(again.hub.take_log(), "migrated 1 sessions to per-session folders") == 1, "the hub says it migrated one session")
-    c.expect(again.hub.session_ids().len() == 1 && again.hub.session_ids()[0] == "s-flat", "the session is found in its folder")
+    c.expect(kit_with(again.hub.take_log(), "migrated 1 threads to per-thread folders") == 1, "the hub says it migrated one thread")
+    c.expect(again.hub.thread_ids().len() == 1 && again.hub.thread_ids()[0] == "s-flat", "the session is found in its folder")
     c.expect(kit_text(again.hub.page_lines("s-flat")) == kit_text(before), "the lines of the page are the same after the migration")
     c.expect(kit_there(root, "s-flat", "snapshot") && kit_there(root, "s-flat", "journal") && kit_there(root, "s-flat", "inbox"), "the files are in the folder")
     c.expect(again.hub.takes_message("s-flat"), "the session is idle")
@@ -1610,7 +1610,7 @@ export fn scenario_migrate_flat(settings ServerSettings) Proc Detach Time Net Fs
 
     mut third = rig_open(settings)
     c.expect(kit_with(third.hub.take_log(), "migrated") == 0, "the next start moves nothing")
-    c.expect(third.hub.session_ids().len() == 1, "the session is still there")
+    c.expect(third.hub.thread_ids().len() == 1, "the session is still there")
     third.shut()
     c.report()
 }
@@ -1701,7 +1701,7 @@ export fn scenario_rejects(settings ServerSettings) Proc Detach Time Net Fs Os -
     rig.page(1, "user_message", "s-bad", "{\"turn\":\"t\",\"text\":\"original request\"}")
     c.expect(kit_with(rig.hub.page_lines("s-bad"), "\"kind\":\"user_message\"") == 0, "a rejected setup never dispatches a turn")
     rig.page(1, "session_created", "bad/name", "{\"name\":\"x\",\"agent\":\"opencode\"}")
-    c.expect(!rig.hub.session_ids().contains("bad/name"), "an invalid trace cannot be stored")
+    c.expect(!rig.hub.thread_ids().contains("bad/name"), "an invalid trace cannot be stored")
     ro before = rig.lines_for(1).len()
     rig.page(1, "user_message", "nowhere", "{\"turn\":\"t\",\"text\":\"hello\"}")
     rig.page(1, "cancel", "nowhere", "{}")
@@ -1735,7 +1735,7 @@ export fn scenario_many(settings ServerSettings) Proc Detach Time Net Fs Os -> s
     rig.shut()
 
     mut again = rig_open(settings)
-    ro ids = again.hub.session_ids()
+    ro ids = again.hub.thread_ids()
     c.expect(ids.len() == 2 && ids[0] == "s-a" && ids[1] == "s-b", "both sessions are found, in order of their names")
     c.expect(kit_text(again.hub.page_lines("s-a")) == kit_text(a), "the first session is the same")
     c.expect(kit_text(again.hub.page_lines("s-b")) == kit_text(b), "the second session is the same")
@@ -1757,7 +1757,7 @@ export fn scenario_broken_agent(settings ServerSettings) Proc Detach Time Net Fs
     c.expect(line_input(told, "message").contains("Authentication required"), "the reason is told: ${line_input(told, "message")}")
     ro setup = kit_last_of(rig.lines_for(1), "session_setup")
     c.expect(line_input(setup, "status") == "failed" && line_input(setup, "reason") == "Агент требует вход.", "the card records the safe, specific failure cause")
-    c.expect(rig.hub.session_ids().len() == 1, "the session is kept")
+    c.expect(rig.hub.thread_ids().len() == 1, "the session is kept")
     rig.page(1, "user_message", "s-broken", "{\"turn\":\"t\",\"text\":\"hello\"}")
     c.expect(rig.until("\"kind\":\"agent_refused\"", 10000), "a message gets a refusal")
     c.expect(rig.hub.takes_message("s-broken"), "the session stays open")

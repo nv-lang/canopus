@@ -8,14 +8,14 @@ import alula.engine.{Incoming}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 
 test "335: a prepared draft does not start automatic continuation" {
-    mut rt = route_session_new()
+    mut rt = route_thread_new()
     rt.task_open = true
     rt.task_id = "draft"
     assert(task_continue_action(rt, true, false, 0) == "wait")
 }
 
 test "315: explaining the context counter does not finish task 311" {
-    mut rt = route_session_new()
+    mut rt = route_thread_new()
     rt.task_open = true
     rt.number = "311"
     assert(task_continue_action(rt, true, false, 0) == "continue")
@@ -35,7 +35,7 @@ test "315: explaining the context counter does not finish task 311" {
 }
 
 test "315: continuation is replayable and a stop requires a reason" {
-    mut rt = route_session_new()
+    mut rt = route_thread_new()
     rt.apply("task_continuation", "{\"turn\":\"t311\",\"count\":2,\"reason\":\"Необходим доступ к внешней сборке\"}")
     assert(rt.continue_turn == "t311")
     assert(rt.continue_count == 2)
@@ -118,7 +118,7 @@ fn rt_repo_file(name str) -> str {
 test "task documents: legacy cards read the root message and new routes require stage documents" {
     ro root = rk_root("task-documents")
     assert(write_file("${root}/message.md", "Родитель: 007\n\n# Задание: Старое\n"))
-    mut rt = route_session_new()
+    mut rt = route_thread_new()
     rt.apply("route_task", "{\"op\":\"open\",\"kind\":\"child\"}")
     rt.task_dir = "${root}/input"
     assert((read_file(rt.message_path(1)) ?? "").starts_with("Родитель: 007"))
@@ -253,8 +253,8 @@ test "routes: the reviewer is the first of the order that is not the family of t
     assert(pick_reviewer([]str.new(), []str.new(), "x") == "")
 }
 
-fn rt_sample() -> RouteSession {
-    mut rt = route_session_new()
+fn rt_sample() -> RouteThread {
+    mut rt = route_thread_new()
     rt.apply("route_set", "{\"route\":\"fast\"}")
     rt.apply("route_task", "{\"op\":\"open\",\"id\":\"007-sdelay\",\"number\":\"007\",\"dir\":\"/t/docs/tasks/007-sdelay/input\",\"shown\":\"docs/tasks/007-sdelay/input\",\"branch\":\"task/007-sdelay\",\"worktree\":\"/w/r-007-sdelay\",\"title\":\"Сделай X\"}")
     rt
@@ -319,7 +319,7 @@ test "routes: the state of a mode for the page: route, steps, the task with its 
 }
 
 test "routes: interactive has no steps and no task until a message; the task is null then" {
-    mut rt = route_session_new()
+    mut rt = route_thread_new()
     ro text = route_view_text(rt, []str.new(), []Progress.new(), false, 0, task_extra_none())
     ro o = rt_obj(text)
     assert(jtext(o, "route") == "interactive")
@@ -409,7 +409,7 @@ test "routes: the journal replays the state: the task, the steps, a new task cle
 }
 
 test "routes result repository: replay keeps the target and route_set cannot redirect an open task" {
-    mut rt = route_session_new()
+    mut rt = route_thread_new()
     rt.apply("route_set", "{\"repo\":\"projectb\",\"repo_label\":\"B\",\"repo_dir\":\"/result\",\"repo_common\":\"/result/.git\"}")
     rt.apply("route_task", "{\"op\":\"open\",\"id\":\"001-work\",\"number\":\"001\",\"dir\":\"/owner/docs/tasks/001-work/input\",\"worktree\":\"/result-work\",\"repo_dir\":\"/result\"}")
     rt.apply("route_set", "{\"route\":\"full\",\"repo\":\"projectc\",\"repo_dir\":\"/wrong\",\"repo_common\":\"/wrong/.git\"}")
@@ -422,7 +422,7 @@ test "routes result repository: replay keeps the target and route_set cannot red
 }
 
 test "routes: the working folder of the agent is the tree of the subtask, else the tree of the task, else the folder of the session" {
-    mut rt = route_session_new()
+    mut rt = route_thread_new()
     assert(rt.agent_dir("/repo") == "/repo")
     rt = rt_sample()
     assert(rt.agent_dir("/repo") == "/w/r-007-sdelay")
@@ -485,7 +485,7 @@ test "routes: the steps of the tests say the mark of the verdict, so the hub can
 }
 
 test "routes: the place of work: a tree by default, the key of route_set turns it off and on, a tree can be attached later, the old journal that parked a task forgets it" {
-    mut rt = route_session_new()
+    mut rt = route_thread_new()
     assert(rt.use_tree)
     rt.apply("route_set", "{\"route\":\"planning\",\"worktree\":false}")
     assert(rt.route == "planning")
@@ -584,7 +584,7 @@ test "routes: a changed file that is not committed is work: the card to finish i
 }
 
 test "routes: wip - the journal says the tree of a work that is not a task, the agent works in it, the task opened on that tree takes it over, the page is told where the work goes" {
-    mut rt = route_session_new()
+    mut rt = route_thread_new()
     // no tree: the folder of the session, and the page is told the branch of the folder
     rt.where_branch = "main"
     ro none = rt_obj(route_view_text(rt, [], [], false, 0, task_extra_none()))
@@ -606,12 +606,12 @@ test "routes: wip - the journal says the tree of a work that is not a task, the 
     ro task = rt_obj(route_view_text(rt, [], [], false, 0, task_extra_none()))
     assert((task.get("where") ?? JsonValue.null()).is_null())
     // a task that was opened without the wip tree does not touch a wip tree of another path
-    mut other = route_session_new()
+    mut other = route_thread_new()
     other.apply("route_task", "{\"op\":\"wip\",\"worktree\":\"/w/q\",\"base\":\"main\"}")
     other.apply("route_task", "{\"op\":\"open\",\"id\":\"002-y\",\"number\":\"002\",\"dir\":\"/d\",\"shown\":\"d\",\"branch\":\"task/002-y\",\"worktree\":\"/w/y\",\"title\":\"Y\"}")
     assert(other.wip_tree == "/w/q")
     // the owner drops the wip tree: the empty fields clear it, the agent goes back to the folder
-    mut dropped = route_session_new()
+    mut dropped = route_thread_new()
     dropped.apply("route_task", "{\"op\":\"wip\",\"worktree\":\"/w/z\",\"base\":\"main\"}")
     dropped.apply("route_task", "{\"op\":\"wip\",\"branch\":\"\",\"worktree\":\"\",\"base\":\"\"}")
     assert(dropped.wip_tree == "" && dropped.agent_dir("/repo") == "/repo")

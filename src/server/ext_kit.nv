@@ -31,9 +31,9 @@ fn ek_hints(rig Rig, trace str) -> str {
 }
 
 // The agent of the talk calls `canopus_task` once: the turn of the fake agent ends.
-fn ek_say(mut rig Rig, session str, turn str, item JsonValue) Proc Detach Time -> bool {
+fn ek_say(mut rig Rig, thread str, turn str, item JsonValue) Proc Detach Time -> bool {
     rig.run(1500)
-    rig.page(1, "user_message", session, rk_tasktool_page(turn, item))
+    rig.page(1, "user_message", thread, rk_tasktool_page(turn, item))
     ro done = rig.until(KIT_DONE, 20000)
     rig.run(500)
     done

@@ -42,7 +42,7 @@ test "ask: the frames of the hub are classified" {
 }
 
 test "ask: the messages of the page protocol" {
-    ro created = session_created_msg("ask-1", "opencode", "probe")
+    ro created = thread_created_msg("ask-1", "opencode", "probe")
     ro co = match Json.parse(created) { Ok(v) => v.object().unwrap(), Err(e) => panic("not json") }
     assert(co.get("kind").unwrap().str().unwrap() == "session_created")
     assert(co.get("trace").unwrap().str().unwrap() == "ask-1")
@@ -61,7 +61,7 @@ test "ask: the messages of the page protocol" {
     ro mi = mo.get("input").unwrap().object().unwrap()
     assert(mi.get("text").unwrap().str().unwrap() == "hello \"quoted\" world")
     // the id of a session is a safe name
-    ro id = ask_session_id()
+    ro id = ask_thread_id()
     assert(id.starts_with("ask-"))
     assert(id.byte_len() == 16)
 }

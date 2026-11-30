@@ -332,7 +332,7 @@ try {
     send("session_delete", remoteTrace, {});
     if (database) {
         const refusal = await waitFor(() => events.find((e) => e.trace === remoteTrace && e.kind === "error"), "PostgreSQL deletion refusal");
-        assert.match(JSON.stringify(refusal.input), /a session cannot be deleted over PostgreSQL/);
+        assert.match(JSON.stringify(refusal.input), /a thread cannot be deleted over PostgreSQL/);
         assert.match(await readFile(join(tree, "one.txt"), "utf8"), /first change/);
         console.log("PASS PostgreSQL journal, selected worktree and clean project checkout");
     } else {
