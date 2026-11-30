@@ -19,6 +19,9 @@
 [lib]
 src = "src"
 
+[ffi]
+c_shims = ["src/daemon/native/workspace_lock.c", "src/daemon/native/workspace_lock.h"]
+
 [dependencies]
 postgres = { git = "https://github.com/nv-lang/nova-postgres", version = "0.1" }
 polaris = { git = "https://github.com/nv-lang/nova-polaris", version = "0.2" }

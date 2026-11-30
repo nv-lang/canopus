@@ -56,6 +56,10 @@ export function createProjectsApi(fetchFn, failText = 'Нет связи с се
         recent: (Array.isArray(b.recent) ? b.recent : []).filter((p) => typeof p === 'string').map(normalizePath),
       };
     },
+    saveCheckout(projectId, daemonId, path, repository) {
+      return call('PUT', '/api/projects/' + encodeURIComponent(projectId) +
+        '/daemons/' + encodeURIComponent(daemonId) + '/checkout', { path, repository });
+    },
     async daemonGit(projectId, daemonId, existing = '') {
       const response = await call('GET', '/api/projects/' + encodeURIComponent(projectId) +
         '/daemons/' + encodeURIComponent(daemonId) + '/git' + (existing ? '?reuse=' + encodeURIComponent(existing) : ''));
@@ -65,6 +69,9 @@ export function createProjectsApi(fetchFn, failText = 'Нет связи с се
         isRepo: body.is_repo === true,
         sources: Array.isArray(body.sources) ? body.sources.filter(source => typeof source === 'string') : [],
         worktrees: Array.isArray(body.worktrees) ? body.worktrees.filter(path => typeof path === 'string') : [],
+        worktreeInventory: Array.isArray(body.worktree_inventory)
+          ? body.worktree_inventory.filter(tree => tree && typeof tree.path === 'string')
+          : null,
       };
     },
     /** Репозиторий ли папка и какая в нём ветка. */

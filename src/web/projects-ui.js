@@ -565,5 +565,50 @@ export function createProjectsUi(doc, deps) {
     return layer.promise;
   }
 
-  return { openEditor, createByFolder, confirm, removeProject, pickFolder, editEnv, pickWorkspace, openCount: () => layers.length };
+  function editCheckout(project, daemon, availableDaemons = []) {
+    const path = h(doc, 'input', { type: 'text', name: 'path', class: 'mono', required: true, spellcheck: 'false', autocomplete: 'off' });
+    const target = availableDaemons.length ? h(doc, 'select', { name: 'daemon', required: true },
+      ...availableDaemons.map(machine => h(doc, 'option', { value: machine.id, text: machine.name || machine.id }))) : null;
+    if (target) target.value = availableDaemons[0].id;
+    const loadPath = () => { path.value = project.daemonSources?.[target?.value || daemon] || ''; };
+    loadPath();
+    const repository = h(doc, 'input', { type: 'text', name: 'repository', class: 'mono', spellcheck: 'false', autocomplete: 'off' });
+    const error = h(doc, 'p', { class: 'field-error', role: 'alert', hidden: true });
+    const cancel = h(doc, 'button', { type: 'button', text: t('project.cancel') });
+    const save = h(doc, 'button', { type: 'submit', class: 'primary', text: 'Проверить и сохранить' });
+    const form = h(doc, 'form', { class: 'proj-form' },
+      target ? h(doc, 'label', { class: 'field' }, h(doc, 'span', { text: 'Экземпляр демона' }), target) : false,
+      h(doc, 'label', { class: 'field' }, h(doc, 'span', { text: 'Абсолютный путь на демоне' }), path),
+      h(doc, 'label', { class: 'field' }, h(doc, 'span', { text: 'Адрес репозитория для клонирования' }), repository,
+        h(doc, 'small', { class: 'muted', text: 'Оставьте пустым, чтобы подключить существующую папку.' })),
+      error, h(doc, 'footer', { class: 'dialog-actions' }, cancel, save));
+    const layer = pushLayer(dialogShell('checkout-title', 'proj-editor',
+      h(doc, 'h3', { id: 'checkout-title', text: ['Checkout', project.name, daemon].filter(Boolean).join(' · ') }), form));
+    cancel.addEventListener('click', () => layer.close());
+    target?.addEventListener('change', () => { loadPath(); error.hidden = true; });
+    repository.addEventListener('input', () => {
+      save.textContent = repository.value.trim() ? 'Клонировать и сохранить' : 'Проверить и сохранить';
+    });
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (save.disabled) return;
+      save.disabled = true;
+      error.hidden = true;
+      if (target) target.disabled = true;
+      const result = await api.saveCheckout(project.id, target?.value || daemon, path.value.trim(), repository.value.trim());
+      if (target) target.disabled = false;
+      save.disabled = false;
+      if (!result.ok) {
+        error.textContent = result.error;
+        error.hidden = false;
+        return;
+      }
+      onChanged();
+      layer.close(result.body?.path);
+    });
+    (target || path).focus();
+    return layer.promise;
+  }
+
+  return { openEditor, createByFolder, confirm, removeProject, pickFolder, editEnv, editCheckout, pickWorkspace, openCount: () => layers.length };
 }

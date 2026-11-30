@@ -4,7 +4,7 @@ module canopus.daemon
 
 import canopus.acp.{AgentLink, Inbound, connect_env, AuthLaunch, is_auth_descriptor, auth_trace_line, close_auth_terminal, ACP_WIRE_LINE_LIMIT, LEGACY_DAEMON_ID}
 import canopus.projects.{EnvEntry, normalize_folder_path}
-import canopus.process.{command_run_timed}
+import canopus.process.{command_run_timed, acquire_workspace_lock, release_workspace_lock}
 import canopus.storage.{valid_thread_name}
 import std.fs.{metadata, create_dir_all, canonicalize}
 import std.os.{Command, Os, real_os, temp_dir}
@@ -236,7 +236,8 @@ fn launch(body JsonObject, thread str, owner str, now int, direct_root str, inst
         None => ()
     }
     if program == "" { return Err("program is required") }
-    match connect_env(program, args, cwd, env, wire: true) {
+    ro workspace = agent_workspace_lock(cwd)?
+    match connect_env(program, args, cwd, env, wire: true, lock_file: workspace.file, lock_shared: workspace.shared) {
         Ok(link) => {
             ro agent = DaemonAgent { thread, instance: Hex.encode(Random.bytes(24)), link, owner, touched: now, stopping: false, exited: false, eof: false, stderr: "", head: 0, bytes: 0, frames: []DaemonFrame.new(), direct_root, acked: 0, storage_problem: "", launch: AuthLaunch { program, args, cwd, env }, auth_descriptor: "", descriptor_seq: 0, auth_terminal: None, auth_attempt: "", auth_deadline: 0 }
             if direct_root != "" {
@@ -333,14 +334,18 @@ fn workspace_root(raw str) Fs -> Result[str, str] {
     Ok(cwd)
 }
 
-fn project_worktrees(cwd str, internal bool = false) Proc Time -> Result[[]str, str] {
+fn project_worktrees(cwd str, internal bool = false) Fs Proc Time -> Result[[]str, str] {
     ro output = project_git_command(cwd, ["worktree", "list", "--porcelain", "-z"])?
+    ro root = workspace_canonical_path(cwd) ?? cwd
     mut paths = []str.new()
     for line in workspace_fields(output, "\0") {
         match line.strip_prefix("worktree ") {
             Some(path) => match normalize_folder_path(path) {
-                Ok(normal) => { if normal != cwd && (internal || (!normal.contains("/.canopus-restore-") && !normal.contains("/.canopus-close-"))) { paths.push(normal) } }
-                Err(e) => ()
+                Ok(normal) => {
+                    ro actual = workspace_canonical_path(normal) ?? normal
+                    if actual != root && (internal || (!actual.contains("/.canopus-restore-") && !actual.contains("/.canopus-close-"))) { paths.push(actual) }
+                }
+                Err(_) => ()
             }
             None => ()
         }
@@ -377,6 +382,7 @@ fn project_git_reply(raw str, existing str) Fs Proc Time -> str {
     ro branch = if is_repo { (project_git_command(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"]) ?? "HEAD").trim_ascii() } else { "" }
     mut refs = []JsonValue.new()
     mut trees = []JsonValue.new()
+    mut inventory = []JsonValue.new()
     if is_repo {
         ro sources = match project_git_command(cwd, ["for-each-ref", "--format=%(refname)", "refs/heads/", "refs/remotes/"]) {
             Ok(value) => value
@@ -387,6 +393,10 @@ fn project_git_reply(raw str, existing str) Fs Proc Time -> str {
         }
         ro worktrees = project_worktrees(cwd) ?? []str.new()
         for path in worktrees { trees.push(JsonValue.str(path)) }
+        inventory = match workspace_inventory(workspace_canonical_path(cwd) ?? cwd) {
+            Ok(items) => items
+            Err(reason) => return error("git_failed", reason)
+        }
     }
     mut reply = JsonObject.new()
     put(reply, "version", JsonValue.int(VERSION))
@@ -395,15 +405,19 @@ fn project_git_reply(raw str, existing str) Fs Proc Time -> str {
     put(reply, "branch", JsonValue.str(branch))
     put(reply, "sources", JsonValue.array(refs))
     put(reply, "worktrees", JsonValue.array(trees))
+    put(reply, "worktree_inventory", JsonValue.array(inventory))
     JsonValue.object(reply).to_str()
 }
 
 fn prepare_project_workspace(raw str, mode str, choice str, thread str) Fs Proc Time -> Result[PreparedWorkspace, str] {
     ro root = workspace_root(raw)?
-    if mode == "checkout" { return Ok(PreparedWorkspace { path: root, checkout: "", base: "", branch: "", commit: "" }) }
+    if mode == "checkout" {
+        ro path = workspace_canonical_path(root)?
+        return Ok(PreparedWorkspace { path, checkout: "", base: "", branch: "", commit: "" })
+    }
     if project_git_command(root, ["rev-parse", "--is-inside-work-tree"]).is_err() { return Err("В папке проекта на демоне нет Git.") }
     if mode == "reuse" {
-        ro path = workspace_root(choice)?
+        ro path = workspace_canonical_path(workspace_root(choice)?)?
         ro available = project_worktrees(root)?
         if !workspace_has(available, path) { return Err("Рабочее дерево не принадлежит копии проекта на демоне.") }
         return Ok(PreparedWorkspace { path, checkout: "", base: "", branch: "", commit: "" })
@@ -423,7 +437,7 @@ fn prepare_project_workspace(raw str, mode str, choice str, thread str) Fs Proc 
     ro place = PreparedWorkspace { path: target, checkout: root, base: commit, branch: "", commit }
     if (try_exists(Path.from_bytes(target.bytes())) ?? false) {
         ro available = project_worktrees(root)?
-        if !workspace_has(available, target) { return Err("Путь рабочего дерева уже занят.") }
+        if !workspace_has(available, workspace_canonical_path(target)?) { return Err("Путь рабочего дерева уже занят.") }
         ro head = project_git_command(target, ["rev-parse", "HEAD"])?.trim_ascii()
         if head != commit || project_git_command(target, ["rev-parse", "--abbrev-ref", "HEAD"])?.trim_ascii() != "HEAD" {
             return Err("Путь рабочего дерева уже занят другой версией проекта.")
@@ -474,14 +488,18 @@ fn worktree_remove(request JsonObject) Fs Proc Time -> Result[JsonObject, str] {
         return Err("Рабочее дерево не принадлежит сессии.")
     }
     if !(try_exists(Path.from_bytes(tree.bytes())) ?? true) { return Ok(JsonObject.new()) }
-    if !workspace_has(project_worktrees(cwd)?, tree) { return Err("Рабочее дерево не принадлежит проекту.") }
+    if !workspace_has(project_worktrees(cwd)?, workspace_canonical_path(tree)?) { return Err("Рабочее дерево не принадлежит проекту.") }
     mut args = ["worktree", "remove"]
     if (request.get("force") ?? JsonValue.bool(false)).bool() ?? false {
         args.push("--force")
     } else {
-        ro head = project_git_command(tree, ["rev-parse", "--verify", "HEAD"])?
-        ro detached = project_git_command(tree, ["rev-parse", "--abbrev-ref", "HEAD"])?.trim_ascii() == "HEAD"
-        if head.trim_ascii() != base || !detached || workspace_changes(tree)? != "" { return Ok(JsonObject.new()) }
+        if workspace_git_operation_active(tree)? { return Err("В рабочем дереве выполняется операция Git.") }
+        if workspace_changes(tree)? != "" { return Err("В рабочем дереве есть незакоммиченные изменения.") }
+        ro head = project_git_command(tree, ["rev-parse", "--verify", "HEAD"])?.trim_ascii()
+        if head != base {
+            ro published = project_git_command(tree, ["for-each-ref", "--contains", head, "--format=%(refname)", "refs/remotes/"])?
+            if published.trim_ascii() == "" { return Err("В рабочем дереве есть неопубликованные коммиты.") }
+        }
     }
     args.push("--")
     args.push(tree)
@@ -594,6 +612,30 @@ fn workspace_contains_path(tree str, raw str) Fs -> bool {
     relative == root || relative.starts_with("${root}/")
 }
 
+fn workspace_request(verb str, body JsonObject, cwd str, mode str, choice str, thread str, mutation bool) Fs Proc Time -> str {
+    if verb == "project_git" { return project_git_reply(cwd, choice) }
+    if verb == "project_checkout" { return workspace_operation_reply(project_checkout(body)) }
+    ro common = if mutation {
+        match repository_lock_path(cwd) {
+            Ok(path) => path
+            Err(reason) => return error("workspace_failed", reason)
+        }
+    } else { "" }
+    ro lock_file = if common == "" { "" } else { "${common}/canopus-worktree-operation.lock" }
+    ro lease = match acquire_workspace_lock(lock_file, "Другой экземпляр демона выполняет операцию Git в этом репозитории. Повторите запрос.") {
+        Ok(handle) => handle
+        Err(reason) => return error("workspace_busy", reason)
+    }
+    ro result = if verb == "project_workspace" { project_workspace_reply(cwd, mode, choice, thread) }
+        else if verb == "project_diff" { workspace_operation_reply(workspace_review_diff(cwd, choice, text(body, "base"), thread)) }
+        else if verb == "project_diff_review" { workspace_operation_reply(workspace_review_action(cwd, text(body, "base"), thread, body)) }
+        else if verb == "project_worktree_remove" || verb == "project_worktree_lifecycle" { workspace_operation_reply(with_worktree_inactive(verb, body)) }
+        // D454: a snapshot uses the daemon machine's actual temporary directory.
+        else { with Os = real_os() { workspace_operation_reply(workspace_snapshot(body)) } }
+    release_workspace_lock(lease)
+    result
+}
+
 fn workspace_agent_running(agents []DaemonAgent, tree str) Fs -> bool {
     for agent in agents {
         if !(agent.exited && agent.eof) && workspace_contains_path(tree, agent.launch.cwd) { return true }
@@ -644,7 +686,7 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                     ro told = request.reply.try_send("{}")
                     return
                 }
-                ro workspace_mutation = ["project_workspace", "project_worktree_remove", "project_worktree_lifecycle", "project_diff_review"].contains(verb)
+                ro workspace_mutation = ["project_checkout", "project_workspace", "project_worktree_remove", "project_worktree_lifecycle", "project_diff_review"].contains(verb)
                 ro closing = if verb == "project_worktree_lifecycle" { text(request.body, "tree") } else { "" }
                 ro durable = direct_root != "" && verb != "poll" && verb != "terminal_auth"
                 if durable {
@@ -658,7 +700,7 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                         Err(reason) => { ro told = request.reply.try_send(error("command_storage", reason)); continue }
                     }
                 }
-                if ["project_git", "project_workspace", "project_diff", "project_diff_review", "project_snapshot", "project_worktree_remove", "project_worktree_lifecycle"].contains(verb) {
+                if ["project_checkout", "project_git", "project_workspace", "project_diff", "project_diff_review", "project_snapshot", "project_worktree_remove", "project_worktree_lifecycle"].contains(verb) {
                     match daemon_request_problem(request.body, access) {
                         Some(problem) => { ro told = request.reply.try_send(problem) }
                         None => {
@@ -679,14 +721,7 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                             ro body = request.body
                             ro reply = request.reply
                             detach {
-                                ro result = if verb == "project_git" { project_git_reply(cwd, choice) }
-                                    else if verb == "project_workspace" { project_workspace_reply(cwd, mode, choice, thread) }
-                                    else if verb == "project_diff" { workspace_operation_reply(workspace_review_diff(cwd, choice, text(body, "base"), thread)) }
-                                    else if verb == "project_diff_review" { workspace_operation_reply(workspace_review_action(cwd, text(body, "base"), thread, body)) }
-                                    else if verb == "project_worktree_remove" { workspace_operation_reply(worktree_remove(body)) }
-                                    else if verb == "project_worktree_lifecycle" { with Os = real_os() { workspace_operation_reply(worktree_lifecycle(body)) } }
-                                    // D454: a snapshot uses the daemon machine's actual temporary directory.
-                                    else { with Os = real_os() { workspace_operation_reply(workspace_snapshot(body)) } }
+                                ro result = workspace_request(verb, body, cwd, mode, choice, thread, workspace_mutation)
                                 ro saved = if durable { durable_result(direct_root, body, result) } else { result }
                                 if workspace_mutation { ro released = workspace_done.try_send(true) }
                                 ro told = reply.try_send(saved)
@@ -735,7 +770,7 @@ fn read_daemon_message(mut conn TcpStream, limit int = WIRE_LIMIT) Net -> Option
 fn request_timeout(body JsonObject) -> int {
     ro op = text(body, "op")
     ro mode = text(body, "mode")
-    if op == "project_worktree_lifecycle" { return 120000 }
+    if op == "project_worktree_lifecycle" || op == "project_checkout" { return 120000 }
     if op == "project_snapshot" || op == "project_worktree_remove" || op == "project_diff" || op == "project_diff_review" ||
         (op == "project_workspace" && (mode == "worktree" || mode == "owned_worktree")) {
         return 25000

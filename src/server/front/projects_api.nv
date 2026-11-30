@@ -15,8 +15,8 @@ import canopus.projects.{Project, StoreFail, Listing, GitState, projects_load, p
 import polaris.{ServerRequest, ServerResponse}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.text
-import canopus.projects.{git_sources, project_daemon_sources}
-import canopus.daemon.{daemon_endpoint, daemon_project_git}
+import canopus.projects.{git_sources, project_daemon_sources, project_checkout_save}
+import canopus.daemon.{daemon_endpoint, daemon_project_git, daemon_project_checkout}
 import std.fs.{Fs, real_fs}
 import std.net.{Net, real_net}
 import canopus.projects.{result_repo_inspect, result_repo_register, result_repo_json, result_repos_list}
@@ -95,7 +95,7 @@ fn projects_list_route(data_dir str, instance str, port int) -> fn(ServerRequest
     fn(req ServerRequest) -> ServerResponse {
         if !origin_allowed(req, port) { return api_error(403, "forbidden_origin", "origin not allowed") }
         match projects_load(data_dir) {
-            Ok(list) => json_reply(200, projects_list_json(list, instance: instance))
+            Ok(list) => json_reply(200, projects_list_json(list, instance: instance, data_dir: data_dir))
             Err(f) => api_fail(f)
         }
     }
@@ -260,7 +260,7 @@ fn project_daemon_git_route(data_dir str, home str, state_dir str, port int) -> 
             Err(reason) => return api_fail(reason)
         }
         ro daemon = req.param("daemon") ?? ""
-        ro bindings = match project_daemon_sources(project, home) {
+        ro bindings = match project_daemon_sources(project, home, data_dir: data_dir) {
             Ok(value) => value
             Err(reason) => return api_error(400, "invalid_workspace", reason)
         }
@@ -274,6 +274,44 @@ fn project_daemon_git_route(data_dir str, home str, state_dir str, port int) -> 
         match with Net = real_net() { daemon_project_git(endpoint, cwd, existing: req.query_param("reuse") ?? "") } {
             Ok(value) => json_reply(200, JsonValue.object(value).to_str())
             Err(reason) => api_error(503, "daemon_unavailable", reason)
+        }
+    }
+}
+
+fn project_checkout_route(data_dir str, state_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
+    fn(req ServerRequest) -> ServerResponse {
+        if !origin_allowed(req, port) { return api_error(403, "forbidden_origin", "origin not allowed") }
+        ro project = match projects_get(data_dir, req.param("id") ?? "") {
+            Ok(value) => value
+            Err(reason) => return api_fail(reason)
+        }
+        ro daemon = req.param("daemon") ?? ""
+        ro body = match api_body(req) {
+            Ok(value) => value
+            Err(reason) => return api_error(400, "invalid_body", reason)
+        }
+        ro path = (body.get("path") ?? JsonValue.null()).str() ?? ""
+        ro repository = match (body.get("repository") ?? JsonValue.str("")).str() {
+            Some(value) => value
+            None => return api_error(400, "invalid_body", "Адрес репозитория должен быть строкой.")
+        }
+        ro endpoint = match with Fs = real_fs() { daemon_endpoint(state_dir, daemon) } {
+            Ok(Some(value)) => value
+            Ok(None) => return api_error(404, "unknown_daemon", "Демон ${daemon} не настроен.")
+            Err(reason) => return api_error(503, "daemon_unavailable", reason)
+        }
+        ro actual = match with Net = real_net() { daemon_project_checkout(endpoint, path, repository: repository) } {
+            Ok(value) => value
+            Err(reason) => return api_error(409, "checkout_failed", reason)
+        }
+        // D454: like the project registry, checkout bindings belong to the front's real data directory.
+        match with Fs = real_fs() { project_checkout_save(data_dir, project.id, daemon, actual) } {
+            Ok(_) => {
+                mut reply = JsonObject.new()
+                api_put(reply, "path", JsonValue.str(actual))
+                json_reply(200, JsonValue.object(reply).to_str())
+            }
+            Err(reason) => api_error(500, "internal", reason)
         }
     }
 }

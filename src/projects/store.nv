@@ -238,7 +238,7 @@ fn project_machine_config(p Project, instance str) -> Result[JsonObject, str] {
     Ok(match layer { Some(l) => l.obj, None => JsonObject.new() })
 }
 
-export fn project_daemon_sources(p Project, instance str) -> Result[JsonObject, str] {
+fn project_legacy_daemon_sources(p Project, instance str) -> Result[JsonObject, str] {
     ro config = project_machine_config(p, instance)?
     ro entry = match config.get("daemon_sources") {
         Some(value) => Some(value)
@@ -266,19 +266,25 @@ export fn project_daemon_sources(p Project, instance str) -> Result[JsonObject, 
     }
 }
 
+export fn project_daemon_sources(p Project, instance str, data_dir str = "") -> Result[JsonObject, str] {
+    mut legacy = project_legacy_daemon_sources(p, instance)?
+    // D454: the checkout registry is stored in the front and hub's real data directory.
+    with Fs = real_fs() { project_checkout_overlay(data_dir, p.id, legacy) }
+}
+
 export fn project_default_daemon(p Project, instance str) -> Result[str, str] {
     ro config = project_machine_config(p, instance)?
     (config.get("default_daemon") ?? JsonValue.str("")).str().ok_or("default_daemon must be a string")
 }
 
 /// `{"projects":[...]}` - the answer of the list.
-export fn projects_list_json(list []Project, instance str = "") -> str {
+export fn projects_list_json(list []Project, instance str = "", data_dir str = "") -> str {
     mut rows = []JsonValue.new()
     for p in list {
         mut row = project_summary_json(p).object() ?? JsonObject.new()
         ro daemon = project_default_daemon(p, instance) ?? ""
         if daemon != "" { jput(row, "default_daemon", JsonValue.str(daemon)) }
-        jput(row, "daemon_sources", JsonValue.object(project_daemon_sources(p, instance) ?? JsonObject.new()))
+        jput(row, "daemon_sources", JsonValue.object(project_daemon_sources(p, instance, data_dir: data_dir) ?? JsonObject.new()))
         rows.push(JsonValue.object(row))
     }
     mut o = JsonObject.new()

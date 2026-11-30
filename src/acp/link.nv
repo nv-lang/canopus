@@ -21,6 +21,7 @@
 module canopus.acp
 
 import canopus.projects.{EnvEntry}
+import canopus.process.{acquire_workspace_lock, release_workspace_lock}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
 import std.encoding.base64.{Base64}
 import std.fs.{Path}
@@ -239,7 +240,11 @@ fn watch_child(consume child Child, kill ChanRx[int], inb ChanTx[Inbound], out C
 
 // The body of the keeper fiber: start the process, tell the starter how it went ("" - well, else the reason), then keep the
 // fibers around it in one scope until all of them are over.
-fn keep_link(program str, args []str, dir str, env []EnvEntry, inbound ChanTx[Inbound], outbound ChanRx[str], outbound_end ChanTx[str], killing ChanRx[int], kill_wire ChanTx[int], started ChanTx[str], wire bool) Proc Time -> () {
+fn keep_link(program str, args []str, dir str, env []EnvEntry, inbound ChanTx[Inbound], outbound ChanRx[str], outbound_end ChanTx[str], killing ChanRx[int], kill_wire ChanTx[int], started ChanTx[str], wire bool, lock_file str, lock_shared bool) Proc Time -> () {
+    ro workspace_lock = match acquire_workspace_lock(lock_file, "Эту рабочую папку уже использует другой агент.", shared: lock_shared) {
+        Ok(handle) => handle
+        Err(reason) => { ro told = started.send(reason); return }
+    }
     mut command = Command.new(program)
     // ORACLE-WORKAROUND(16): the setters change the command in place and return it; the result is dropped, because assigning it back (`command = command.arg(a)`) does not compile (a pointer assigned to a value); chain the setters when item 16 is fixed
     for a in args { command.arg(a) }
@@ -275,6 +280,7 @@ fn keep_link(program str, args []str, dir str, env []EnvEntry, inbound ChanTx[In
             }
         }
     }
+    release_workspace_lock(workspace_lock)
 }
 
 /// Start the agent: `program` with `args`, in the folder `dir` ("" - the folder of this process). The process, its pipes
@@ -307,7 +313,7 @@ export fn acp_launch_env(extra []EnvEntry) -> []EnvEntry {
 
 /// The same with environment variables for the process (task 192m): the environment of this process and over it `env`, a name that
 /// comes in both is the one of `env`. The values reach the process only through its environment block: not the command line, not a file.
-export fn connect_env(program str, args []str, dir str, env []EnvEntry, wire bool = false) Proc Detach Time -> Result[AgentLink, str] {
+export fn connect_env(program str, args []str, dir str, env []EnvEntry, wire bool = false, lock_file str = "", lock_shared bool = false) Proc Detach Time -> Result[AgentLink, str] {
     // Wire messages may each be several MiB. Leave the replay buffer in the daemon as the main queue.
     ro capacity = if wire { 4 } else { 2048 }
     ro inbound = Chan[Inbound].new(capacity)
@@ -315,7 +321,7 @@ export fn connect_env(program str, args []str, dir str, env []EnvEntry, wire boo
     ro killing = Chan[int].new(4)
     ro started = Chan[str].new(1)
     ro block = acp_launch_env(env)
-    detach { keep_link(program, args, dir, block, inbound.tx, outbound.rx, outbound.tx, killing.rx, killing.tx, started.tx, wire) }
+    detach { keep_link(program, args, dir, block, inbound.tx, outbound.rx, outbound.tx, killing.rx, killing.tx, started.tx, wire, lock_file, lock_shared) }
     match started.rx.recv() {
         Some(reason) => {
             if !reason.starts_with("ok:") { return Err(if reason.byte_len() > 0 { reason } else { "the keeper of ${program} ended before the process was started" }) }

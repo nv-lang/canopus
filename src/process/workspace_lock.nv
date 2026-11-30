@@ -1,0 +1,19 @@
+module canopus.process
+
+extern "C" fn canopus_workspace_lock(path *u8, length int, shared int) -> int
+
+#cancel_safe
+extern "C" fn canopus_workspace_unlock(handle int) -> ()
+
+export fn acquire_workspace_lock(file str, busy str, shared bool = false) -> Result[int, str] {
+    if file == "" { return Ok(-1) }
+    ro bytes = file.bytes()
+    ro handle = unsafe { canopus_workspace_lock(bytes.ptr(), bytes.len(), if shared { 1 } else { 0 }) }
+    if handle == -1 { return Err(busy) }
+    if handle < 0 { return Err("Не удалось установить блокировку рабочей папки.") }
+    Ok(handle)
+}
+
+export fn release_workspace_lock(handle int) -> () {
+    if handle >= 0 { unsafe { canopus_workspace_unlock(handle) } }
+}
