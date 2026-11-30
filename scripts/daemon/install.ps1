@@ -12,6 +12,10 @@ if ($Id -cnotmatch '^[a-z0-9_-]{1,64}$' -or (!$PrepareCliRegistry -and ($Hub -cn
 }
 if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Run in Windows PowerShell 5.1.' }
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'The Windows installer requires x86-64 PowerShell.' }
+if (!$PrepareCliRegistry) {
+    $npm = Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue
+    if (!$npm) { throw 'npm is required for terminal authentication. Install Node.js with npm, then run the installation command again.' }
+}
 $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Open Windows PowerShell as Administrator and run the installation command again.'
@@ -77,7 +81,6 @@ try {
             throw 'The daemon artifact checksum does not match.'
         }
         Copy-Item -LiteralPath $download -Destination $daemon -Force
-        $npm = Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue
         $node = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue
         if ($npm -and $node) {
             $auth = Join-Path $binaryDir 'scripts/terminal-auth'
