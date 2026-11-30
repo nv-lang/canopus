@@ -247,6 +247,10 @@ export fn daemon_project_checkout(endpoint DaemonEndpoint, cwd str, repository s
     Ok(path)
 }
 
+export fn daemon_project_folders(endpoint DaemonEndpoint, path str) Net Time -> Result[JsonObject, str] {
+    workspace_exchange(endpoint, workspace_rpc(endpoint, "project_folders", path))
+}
+
 export type PreparedWorkspace { path str, checkout str, base str, branch str, commit str }
 
 export fn daemon_prepare_workspace(endpoint DaemonEndpoint, cwd str, mode str, choice str, thread str, project str = "") Net Time -> Result[PreparedWorkspace, str] {

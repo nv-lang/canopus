@@ -1,20 +1,64 @@
 module canopus.daemon
 
 import canopus.process.{command_run_timed}
-import canopus.projects.{normalize_folder_path}
+import canopus.projects.{clone_origin_config, list_folders, list_roots, normalize_folder_path}
 import std.encoding.json.{JsonObject, JsonValue}
 import std.fs.{Fs, Path, try_exists}
-import std.os.{Command}
+import std.os.{Command, Os, home_dir, real_os}
+
+fn checkout_folder_reply(path str) Fs -> Result[JsonObject, str] {
+    mut reply = JsonObject.new()
+    mut names = []str.new()
+    if path == "" {
+        names = list_roots()
+        put(reply, "path", JsonValue.str(""))
+        put(reply, "parent", JsonValue.null())
+        ro home = with Os = real_os() { home_dir().map(|folder| folder.display()) ?? "" }
+        ro last = normalize_folder_path(home) ?? ""
+        put(reply, "last", JsonValue.str(last))
+    } else {
+        ro listing = list_folders(path)?
+        names = listing.names
+        put(reply, "path", JsonValue.str(listing.path))
+        put(reply, "parent", if listing.has_parent { JsonValue.str(listing.parent) } else { JsonValue.null() })
+        put(reply, "truncated", JsonValue.bool(listing.cut))
+    }
+    mut entries = []JsonValue.new()
+    for name in names {
+        mut entry = JsonObject.new()
+        put(entry, "name", JsonValue.str(name))
+        put(entry, "dir", JsonValue.bool(true))
+        entries.push(JsonValue.object(entry))
+    }
+    put(reply, "entries", JsonValue.array(entries))
+    Ok(reply)
+}
+
+fn checked_checkout(destination str) Fs Proc Time -> Result[str, str] {
+    ro path = workspace_canonical_path(workspace_root(destination)?)?
+    ro top = project_git_command(path, ["rev-parse", "--show-toplevel"]).map_err(|_| "В папке нет checkout Git.")?
+    if workspace_canonical_path(top.trim_ascii())? != path {
+        return Err("Укажите корневую папку checkout Git.")
+    }
+    Ok(path)
+}
 
 fn project_checkout(body JsonObject) Fs Proc Time -> Result[JsonObject, str] {
     ro destination = normalize_folder_path(text(body, "cwd"))?
     ro file = Path.from_bytes(destination.bytes())
     if !file.is_absolute() { return Err("Укажите абсолютный путь на этом демоне.") }
     ro repository = text(body, "repository").trim_ascii()
-    if repository != "" {
-        if try_exists(file).map_err(|_| "Не удалось проверить папку для клонирования.")? {
-            return Err("Папка для клонирования уже существует. Для проверки существующей папки уберите адрес репозитория.")
+    if repository != "" && try_exists(file).map_err(|_| "Не удалось проверить папку для клонирования.")? {
+        ro path = checked_checkout(destination).map_err(|_| "Папка для клонирования уже существует.")?
+        ro origin = project_git_command(path, ["config", "--local", "--get", "remote.origin.url"]) ?? ""
+        // The clone may have succeeded before the hub received its response or saved the binding.
+        if origin.trim_ascii() != repository {
+            return Err("Папка уже занята checkout с другим адресом origin.")
         }
+        if project_git_command(path, ["rev-parse", "--verify", "HEAD"]).is_err() {
+            return Err("В существующем checkout нет коммита. Выберите другую папку.")
+        }
+    } else if repository != "" {
         mut git = Command.new("git")
         git.arg("clone")
         git.arg("--")
@@ -27,11 +71,7 @@ fn project_checkout(body JsonObject) Fs Proc Time -> Result[JsonObject, str] {
             return Err("Git не смог клонировать репозиторий на демоне. Проверьте адрес, доступ к репозиторию и права на папку.")
         }
     }
-    ro path = workspace_canonical_path(workspace_root(destination)?)?
-    ro top = project_git_command(path, ["rev-parse", "--show-toplevel"]).map_err(|_| "В папке нет checkout Git.")?
-    if workspace_canonical_path(top.trim_ascii())? != path {
-        return Err("Укажите корневую папку checkout Git.")
-    }
+    ro path = checked_checkout(destination)?
     mut reply = JsonObject.new()
     put(reply, "path", JsonValue.str(path))
     Ok(reply)

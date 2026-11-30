@@ -69,6 +69,8 @@ type Dialog {
     setup_blocked bool,
     setup_request bool,
     setup_waiting bool,
+    setup_plan JsonObject,
+    setup_first JsonObject,
     engine Engine[AlulaMachine, AlulaState],
     world PgWorld,
     clients []AcpClient,
@@ -535,11 +537,16 @@ fn line_of(mut s Dialog, e Incoming) -> Option[str] {
     if e.kind == EventKind.Input && e.name == "session_setup" {
         ro setup = jobject(e.input) ?? JsonObject.new()
         ro status = jtext(setup, "status")
-        if s.setup_started == 0 { s.setup_started = jint(setup, "started") }
+        ro plan = jchild(setup, "plan")
+        if plan.is_some() { s.setup_plan = plan.unwrap() }
+        if s.setup_started == 0 || (status == "pending" && plan.is_some()) { s.setup_started = jint(setup, "started") }
         s.setup_stage = if status == "pending" || status == "warning" { jtext(setup, "stage") } else { "" }
         s.setup_blocked = status == "blocked"
     }
-    if e.kind == EventKind.Input && e.name == "session_first_request" { s.setup_request = true }
+    if e.kind == EventKind.Input && e.name == "session_first_request" {
+        s.setup_request = true
+        s.setup_first = jobject(e.input) ?? JsonObject.new()
+    }
     if e.kind == EventKind.Input && e.name == "session_workspace_prepared" {
         ro place = jobject(e.input) ?? JsonObject.new()
         s.workspace_cwd = jtext(place, "path")
@@ -1786,7 +1793,7 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
         None => @say_log("the session ${id} cannot be resumed: no usable snapshot")
         Some(restored) => {
             ro engine = restored.engine
-            mut s = Dialog { id, name: id, agent: "", daemon_id: "", daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder: "", project_id: "", has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
+            mut s = Dialog { id, name: id, agent: "", daemon_id: "", daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder: "", project_id: "", has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
             mut tail_start = restored.events.len()
             mut tail_count = 0
             while tail_start > 0 && tail_count < MACHINE_JOURNAL_LINES {
@@ -2057,7 +2064,7 @@ fn Hub mut @cs_make_thread(cid str, name str, agent str, folder str, project_id 
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, cid)
     ro engine = begin_thread_engine(pg, root, world, @machine, cid)
-    mut s = Dialog { id: cid, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
+    mut s = Dialog { id: cid, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
     accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, "", project_id, parent, pkind, daemon_id)))
     @add_thread(s)
     ro at = @threads.len() - 1
@@ -2072,6 +2079,22 @@ fn Hub mut @cs_make_thread(cid str, name str, agent str, folder str, project_id 
 fn prepare_none() -> Prepared => prepared_not("")
 
 // ----- what the page says -----
+
+fn creation_workspace_problem(input JsonObject, project_id str) -> str {
+    for key in ["environment_mode", "environment_path", "source_branch"] {
+        match input.get(key) {
+            Some(value) => if value.str().is_none() { return "Поле ${key} должно быть строкой." }
+            None => ()
+        }
+    }
+    ro mode = jtext(input, "environment_mode")
+    ro path = jtext(input, "environment_path")
+    if mode != "" && project_id == "" { return "Для среды проекта выберите проект." }
+    if !["", "checkout", "worktree", "reuse"].contains(mode) { return "Неизвестный режим рабочей среды." }
+    if mode == "reuse" && normalize_folder_path(path).is_err() { return "Укажите абсолютный путь существующего рабочего дерева." }
+    if mode != "reuse" && path != "" { return "Путь существующего рабочего дерева задаётся в режиме reuse." }
+    ""
+}
 
 fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> () {
     ro name = if jtext(input, "name").byte_len() > 0 { jtext(input, "name") } else { trace }
@@ -2126,6 +2149,12 @@ fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> ()
         }
         Ok(_) => ()
     }
+    ro workspace_input_error = creation_workspace_problem(input, project_id)
+    if workspace_input_error != "" {
+        @setup_event(at, "directory", status: "blocked", reason: workspace_input_error)
+        @tell_coded_error(conn, trace, 1, "", "invalid_parameter", workspace_input_error)
+        return
+    }
     ro tree = project_id != "" && folder != "" && tk_is_repo(folder) && (match input.get("worktree") { Some(_) => jflag(input, "worktree"), None => true })
     ro environment = jtext(input, "environment_mode")
     ro route = if route_valid(jtext(input, "route")) { jtext(input, "route") } else { "interactive" }
@@ -2137,7 +2166,14 @@ fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> ()
     }
     ro stage = if environment == "worktree" { "worktree" } else { "directory" }
     if environment != "" && daemon_id != "" && project_id != "" && (daemon_id != "local" || environment == "reuse") {
-        @setup_event(at, stage)
+        mut plan = JsonObject.new()
+        for field in ["environment_mode", "environment_path", "source_branch", "route", "worktree", "workspace_explicit", "preset", "approvals", "source"] {
+            match input.get(field) {
+                Some(value) => jput(plan, field, value)
+                None => ()
+            }
+        }
+        @setup_event(at, stage, plan: Some(plan))
         match @start_workspace_setup(at, conn, input, tree, stage, environment) {
             Ok(_) => ()
             Err(reason) => @workspace_setup_failed(at, conn, stage, reason)
@@ -2181,7 +2217,40 @@ fn Hub mut @workspace_setup_failed(at int, conn int, stage str, reason str) Time
     @tell_error(conn, @threads[at].id, 1, "", secret_redact(reason))
 }
 
-fn Hub mut @poll_workspace_setup() Proc Detach Time -> () {
+fn Hub mut @resume_first_request(at int, conn int) Fs Proc Detach Time -> () {
+    ro s = @threads[at]
+    ro first = s.setup_first
+    ro client = jtext(first, "client_id")
+    if s.turn == "" && client != "" && jlist(first, "images").len() == jnumber(first, "attachments") {
+        @page_message(conn, s.id, client, first)
+    }
+}
+
+fn Hub mut @retry_workspace_setup(at int, conn int) Fs Proc Detach Time -> () {
+    ro s = @threads[at]
+    ro input = s.setup_plan
+    if !s.setup_blocked || s.setup_waiting || input.keys().len() == 0 { return }
+    ro mode = jtext(input, "environment_mode")
+    ro tree = mode == "worktree"
+    ro stage = if tree { "worktree" } else { "directory" }
+    ro route = if route_valid(jtext(input, "route")) { jtext(input, "route") } else { "interactive" }
+    if tree && !work_mode_allows(@work_mode, route, "tree") {
+        @tell_error(conn, s.id, 1, "", "Текущий режим работы не разрешает создание рабочего дерева.")
+        return
+    }
+    @setup_event(at, stage, started: now_millis(), plan: Some(input))
+    if s.workspace_cwd != "" {
+        @finish_create(at, conn, input, tree)
+        @resume_first_request(at, conn)
+        return
+    }
+    match @start_workspace_setup(at, conn, input, tree, stage, mode) {
+        Ok(_) => ()
+        Err(reason) => @workspace_setup_failed(at, conn, stage, reason)
+    }
+}
+
+fn Hub mut @poll_workspace_setup() Fs Proc Detach Time -> () {
     while true {
         ro done = @setup_rx.try_recv() ?? return
         ro plan = done.plan
@@ -2208,7 +2277,19 @@ fn Hub mut @poll_workspace_setup() Proc Detach Time -> () {
             if message.trace == plan.trace { ready.push(message) } else { rest.push(message) }
         }
         @setup_messages = rest
-        for message in ready { @handle(message.conn, message.text) }
+        ro first_id = jtext(@threads[at].setup_first, "client_id")
+        mut has_first = false
+        if done.result.is_ok() && first_id != "" {
+            for message in ready {
+                if jtext(jobject(message.text) ?? JsonObject.new(), "id") == first_id { has_first = true; break }
+            }
+            if !has_first { @resume_first_request(at, plan.conn) }
+        }
+        for message in ready {
+            ro wire = jobject(message.text) ?? JsonObject.new()
+            ro is_first = first_id != "" && jtext(wire, "id") == first_id
+            if done.result.is_ok() || !is_first { @handle(message.conn, message.text) }
+        }
     }
 }
 
@@ -2273,7 +2354,7 @@ fn Hub mut @register_thread(trace str, name str, agent str, folder str, project 
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, trace)
     ro engine = begin_thread_engine(pg, root, world, @machine, trace)
-    mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
+    mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
     accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, parent, if parent == "" { "" } else { "session" }, daemon_id)))
     @add_thread(s)
     ro at = @threads.len() - 1
@@ -2287,7 +2368,7 @@ fn Hub mut @thread_record(at int, kind str, data JsonObject) Time -> () {
     @drain(at)
 }
 
-fn Hub mut @setup_event(at int, stage str, status str = "pending", reason str = "", started int = 0, path str = "", branch str = "", commit str = "") Time -> () {
+fn Hub mut @setup_event(at int, stage str, status str = "pending", reason str = "", started int = 0, path str = "", branch str = "", commit str = "", plan Option[JsonObject] = None) Time -> () {
     ro s = @threads[at]
     if started == 0 && s.setup_stage == "" { return }
     ro began = if started > 0 { started } else { s.setup_started }
@@ -2295,6 +2376,10 @@ fn Hub mut @setup_event(at int, stage str, status str = "pending", reason str = 
     ji(data, "started", began)
     js(data, "stage", stage)
     js(data, "status", status)
+    if plan.is_some() { jput(data, "plan", JsonValue.object(plan.unwrap())) }
+    if status == "blocked" && s.setup_plan.keys().len() > 0 {
+        jput(data, "retryable", JsonValue.bool(true))
+    }
     if s.daemon_id != "" { js(data, "daemon", secret_redact(s.daemon_id)) }
     else if (stage == "daemon" && status == "pending") || (stage == "agent" && status != "blocked") {
         js(data, "daemon", "local")
@@ -2307,12 +2392,16 @@ fn Hub mut @setup_event(at int, stage str, status str = "pending", reason str = 
     @thread_record(at, "session_setup", data)
 }
 
-fn Hub mut @remember_first_request(at int, text str, items []JsonValue) Time -> () {
+fn Hub mut @remember_first_request(at int, text str, items []JsonValue, client_id str = "", as_text bool = false) Time -> () {
     ro s = @threads[at]
     if s.setup_started == 0 || s.setup_request || s.turn != "" || (text == "" && items.len() == 0) { return }
     mut saved = JsonObject.new()
     js(saved, "text", text)
     ji(saved, "attachments", items.len())
+    if client_id != "" {
+        js(saved, "client_id", client_id)
+        jput(saved, "as_text", JsonValue.bool(as_text))
+    }
     mut uploaded = []JsonValue.new()
     for item in items {
         ro image = item.object() ?? JsonObject.new()
@@ -3919,11 +4008,17 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
     }
     if active_at >= 0 && @threads[active_at].setup_waiting {
         if kind == "user_message" {
-            @remember_first_request(active_at, jtext(input, "text"), jlist(input, "images"))
+            @remember_first_request(active_at, jtext(input, "text"), jlist(input, "images"), client_id: jtext(o, "id"), as_text: jflag(input, "as_text"))
             @setup_messages.push(RestoreCommand { conn, trace, text })
         } else if kind != "session_created" {
             @tell_error(conn, trace, 1, "", "Дождитесь завершения подготовки рабочей папки.")
         }
+        return
+    }
+    if active_at >= 0 && kind == "user_message" && @threads[active_at].setup_blocked &&
+        @threads[active_at].setup_plan.keys().len() > 0 && @threads[active_at].workspace_cwd == "" {
+        @remember_first_request(active_at, jtext(input, "text"), jlist(input, "images"), client_id: jtext(o, "id"), as_text: jflag(input, "as_text"))
+        @tell_error(conn, trace, 1, "", "Рабочая папка не готова. Повторите подготовку потока.")
         return
     }
     if kind == "user_message" || kind == "session_source" || kind == "session_agent" || kind == "session_setting" || kind == "session_route" {
@@ -3946,7 +4041,9 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         touched.rt.active_at = now_millis()
         @threads[active_at] = touched
     }
-    if kind == "session_created" {
+    if kind == "session_retry_setup" {
+        if active_at >= 0 { @retry_workspace_setup(active_at, conn) }
+    } else if kind == "session_created" {
         @create(conn, trace, input)
     } else if kind == "user_message" {
         @page_message(conn, trace, jtext(o, "id"), input)

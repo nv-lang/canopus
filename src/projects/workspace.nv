@@ -3,6 +3,26 @@ module canopus.projects
 
 import std.text
 
+/// An origin suitable for suggesting a clone, without disclosing credentials from Git configuration.
+export fn clone_origin_config(value str) -> str {
+    ro url = value.trim_ascii()
+    if url.contains("\n") || url.contains("\r") || url.contains("?") || url.contains("#") { return "" }
+    if url.starts_with("https://") || url.starts_with("http://") {
+        if url.contains("@") { return "" }
+        return url
+    }
+    if url.starts_with("ssh://") || url.starts_with("git://") {
+        if url.contains("@") && !url.starts_with("ssh://git@") { return "" }
+        return url
+    }
+    if url.starts_with("git@") && !url.contains("://") && url.contains(":") { return url }
+    ""
+}
+
+export fn git_clone_origin(path str) Proc -> str {
+    clone_origin_config(rr_git(path, ["config", "--local", "--get", "remote.origin.url"]) ?? "")
+}
+
 export fn git_sources(path str) Proc -> []str {
     mut sources = []str.new()
     ro dir = match normalize_folder_path(path) { Ok(p) => p, Err(e) => return sources }

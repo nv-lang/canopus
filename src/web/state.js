@@ -299,10 +299,10 @@ function apply(session, event) {
       const setup = session.setup || { stages: [] };
       const detail = { stage, reason: str(input.reason) };
       const stages = setup.stages.some(entry => entry.stage === stage)
-        ? setup.stages.map(entry => entry.stage === stage ? { ...entry, reason: detail.reason || entry.reason } : entry)
+        ? setup.stages.map(entry => entry.stage === stage ? detail : entry)
         : [...setup.stages, detail];
       return { ...session, setup: {
-        stages, status: str(input.status), daemon: str(input.daemon, setup.daemon),
+        stages, status: str(input.status), daemon: str(input.daemon, setup.daemon), retryable: input.retryable === true,
         path: str(input.path, setup.path), branch: str(input.branch, setup.branch),
         commit: str(input.commit, setup.commit),
         duration: Number.isFinite(input.duration) ? input.duration : null,

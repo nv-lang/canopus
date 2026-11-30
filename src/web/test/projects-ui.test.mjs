@@ -396,6 +396,9 @@ test('checkout: причина отказа сохраняется в окне �
   const requests = [];
   const s = setup(api => ({
     ...api,
+    async checkoutFolders() {
+      return { ok: true, last: '/srv', repository: 'https://example.com/site.git' };
+    },
     async saveCheckout(...args) {
       requests.push(args);
       return requests.length === 1
@@ -404,8 +407,10 @@ test('checkout: причина отказа сохраняется в окне �
     },
   }));
   const done = s.ui.editCheckout({ id: 'site01', name: 'Site', daemonSources: {} }, 'daemon-2');
+  await settle();
   const path = s.q('input[name="path"]');
   const repository = s.q('input[name="repository"]');
+  assert.equal(path.value, '/srv/.canopus/checkouts/site01');
   await s.type(path, '/srv/repos/site');
   await s.type(repository, 'https://example.com/site.git');
   await s.submit(s.q('form'));
@@ -413,7 +418,9 @@ test('checkout: причина отказа сохраняется в окне �
   assert.equal(path.value, '/srv/repos/site');
   assert.equal(repository.value, 'https://example.com/site.git');
   assert.equal(s.log.changed, 0);
-  await s.type(repository, '');
+  const existing = s.q('input[value="existing"]');
+  existing.dispatchEvent(event('change'));
+  await s.type(path, '/srv/repos/site');
   await s.submit(s.q('form'));
   assert.equal(await done, '/srv/repos/site');
   assert.deepEqual(requests, [
@@ -421,4 +428,62 @@ test('checkout: причина отказа сохраняется в окне �
     ['site01', 'daemon-2', '/srv/repos/site', ''],
   ]);
   assert.equal(s.log.changed, 1);
+});
+
+test('checkout: обзор читает выбранный демон, а отмена сохраняет путь клона', async () => {
+  const requests = [];
+  const s = setup(api => ({
+    ...api,
+    async checkoutFolders(project, daemon, path, defaults) {
+      requests.push([project, daemon, path, defaults]);
+      if (defaults) return { ok: true, last: '/srv', repository: 'https://example.com/site.git' };
+      return { ok: true, path, entries: path === '/srv' ? [{ name: 'site' }] : [], recent: [] };
+    },
+    async saveCheckout(project, daemon, path, repository) {
+      assert.deepEqual([project, daemon, path, repository], ['site01', 'daemon-2', '/srv/site', '']);
+      return { ok: true, body: { path } };
+    },
+  }));
+  const project = { id: 'site01', name: 'Site' };
+  const choices = {};
+  const first = s.ui.editCheckout(project, 'daemon-2', [], choices);
+  await settle();
+  await s.type(s.q('input[name="path"]'), '/custom/clone');
+  s.doc.dispatchEvent(key('Escape'));
+  assert.equal(await first, null);
+
+  const second = s.ui.editCheckout(project, 'daemon-2', [], choices);
+  await settle();
+  assert.equal(s.q('input[name="path"]').value, '/custom/clone');
+  s.q('input[value="existing"]').dispatchEvent(event('change'));
+  const browse = [...s.top().querySelectorAll('button')].find(el => el.textContent === 'Обзор папок');
+  await s.click(browse);
+  await s.click(s.pickItem('/srv/site'));
+  await s.click(s.q('.primary'));
+  await s.submit(s.q('form'));
+  assert.equal(await second, '/srv/site');
+  assert.deepEqual(requests, [
+    ['site01', 'daemon-2', '', true],
+    ['site01', 'daemon-2', '', true],
+    ['site01', 'daemon-2', '/srv', undefined],
+    ['site01', 'daemon-2', '/srv/site', undefined],
+  ]);
+});
+
+test('checkout: поздний ответ демона сохраняет выбранную существующую папку', async () => {
+  let defaults;
+  const s = setup(api => ({
+    ...api,
+    checkoutFolders: () => new Promise(resolve => { defaults = resolve; }),
+  }));
+  const done = s.ui.editCheckout({ id: 'site01', name: 'Site' }, 'daemon-2');
+  const existing = s.q('input[value="existing"]');
+  await s.click(existing);
+  await s.type(s.q('input[name="path"]'), '/srv/existing');
+  defaults({ ok: true, last: '/srv', repository: 'https://example.com/site.git' });
+  await settle();
+  assert.equal(existing.checked, true);
+  assert.equal(s.q('input[name="path"]').value, '/srv/existing');
+  s.doc.dispatchEvent(key('Escape'));
+  assert.equal(await done, null);
 });

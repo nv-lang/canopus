@@ -1,0 +1,212 @@
+// node src/web/test/thread-creation-browser.mjs <playwright/index.mjs> <Canopus binary> [Chromium executable]
+import assert from 'node:assert/strict';
+import { execFile, execFileSync, spawn, spawnSync } from 'node:child_process';
+import { createReadStream, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
+
+const repo = fileURLToPath(new URL('../../../', import.meta.url));
+const { chromium } = await import(pathToFileURL(path.resolve(process.argv[2])).href);
+const binary = path.resolve(process.argv[3]);
+const root = mkdtempSync(path.join(os.tmpdir(), 'canopus-creation-'));
+const folder = name => path.join(root, name);
+const fixture = path.join(repo, 'src/daemon/hub_test.py');
+const machine = 'fixture-remote';
+const managed = 'fixture-hub';
+const env = { ...process.env, HOME: folder('profile'), USERPROFILE: folder('profile') };
+if (process.platform === 'win32') env.PROGRAMDATA = folder('program-data');
+delete env.CANOPUS_DAEMON_ID;
+const children = [];
+const git = (...args) => execFileSync('git', args, { stdio: 'pipe' });
+const gitRemote = promisify(execFile);
+const json = (name, data) => writeFileSync(folder(name), JSON.stringify(data));
+const server = http.createServer((request, response) => {
+  const prefix = '/fixture.git/';
+  const requestPath = new URL(request.url, 'http://localhost').pathname;
+  if (!requestPath.startsWith(prefix)) { response.writeHead(404).end(); return; }
+  const file = path.resolve(folder('git'), requestPath.slice(prefix.length));
+  if (!file.startsWith(folder('git') + path.sep)) { response.writeHead(404).end(); return; }
+  try {
+    if (!statSync(file).isFile()) { response.writeHead(404).end(); return; }
+  } catch { response.writeHead(404).end(); return; }
+  createReadStream(file).pipe(response);
+});
+const listen = socket => new Promise(resolve => socket.listen(0, '127.0.0.1', () => resolve(socket.address().port)));
+const stop = socket => new Promise(resolve => socket.close(resolve));
+
+function start(args, stream, match) {
+  const child = spawn(binary, args, { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  children.push(child);
+  let log = '';
+  for (const pipe of [child.stdout, child.stderr]) pipe.on('data', chunk => { log = (log + chunk).slice(-4000); });
+  return new Promise((resolve, reject) => {
+    const lines = createInterface({ input: child[stream] });
+    const timer = setTimeout(() => reject(new Error(log || 'Canopus startup timed out')), 10000);
+    child.once('error', reject);
+    child.once('exit', code => {
+      clearTimeout(timer);
+      reject(new Error(`Canopus exited ${code}: ${log}`));
+    });
+    lines.on('line', line => {
+      const result = match.exec(line);
+      if (!result) return;
+      clearTimeout(timer);
+      lines.close();
+      resolve(result);
+    });
+  });
+}
+
+async function waited(check, timeout = 10000) {
+  const until = Date.now() + timeout;
+  while (Date.now() < until) {
+    if (await check()) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  throw new Error('Fixture did not reach the expected state');
+}
+
+let browser;
+try {
+  mkdirSync(folder('profile'));
+  mkdirSync(folder('state/daemon-keys'), { recursive: true });
+  writeFileSync(folder('state/daemon-keys/' + machine + '.key'), 'a'.repeat(64), { mode: 0o600 });
+  git('init', '-b', 'main', folder('seed'));
+  git('-C', folder('seed'), '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '--allow-empty', '-m', 'first');
+  git('clone', '--bare', folder('seed'), folder('git'));
+  git('--git-dir=' + folder('git'), 'update-server-info');
+  const remote = `http://127.0.0.1:${await listen(server)}/fixture.git`;
+  const existing = folder('attached checkout');
+  const clone = folder('clone chosen');
+  await gitRemote('git', ['clone', remote, existing], { timeout: 10000 });
+  const [ , daemonPort ] = await start(
+    ['daemon', 'start', '--id', machine, '--port', '0', '--key-file', folder('state/daemon-keys/' + machine + '.key')],
+    'stdout', /listening on 127\.0\.0\.1:(\d+)/,
+  );
+  const portProbe = http.createServer();
+  const port = await listen(portProbe);
+  await stop(portProbe);
+  json('state/daemon.json', { daemons: [{ id: machine, host: '127.0.0.1', port: Number(daemonPort), cwd: root }] });
+  json('local-daemon.json', { id: managed });
+  json('config.json', {
+    port, store: 'files', voice: false, parent_notifications: 'off',
+    agents: [{ id: 'fixture', label: 'Fixture', program: process.env.PYTHON || 'python3', args: [fixture, '--agent'], ask: 'off' }],
+  });
+  await start(['hub', 'start', '--config', folder('config.json')], 'stderr', /listening on http/);
+  const origin = `http://127.0.0.1:${port}`;
+  await waited(async () => (await fetch(origin).catch(() => null))?.ok);
+  const projects = new Map();
+  for (const name of ['Local library', 'Clone library', 'Attach library']) {
+    await gitRemote('git', ['clone', remote, folder(name)], { timeout: 10000 });
+    if (name === 'Local library') {
+      mkdirSync(folder(name + '/.canopus'));
+      json(name + '/.canopus/config.json', { daemon_sources: { [managed]: folder(name) }, default_daemon: managed });
+    }
+    const created = await fetch(origin + '/api/projects', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, folders: [{ path: folder(name) }] }),
+    });
+    assert.equal(created.status, 201, await created.clone().text());
+    projects.set(name, (await created.json()).id);
+  }
+
+  browser = await chromium.launch({ executablePath: process.argv[4], headless: true });
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const prompt = page.locator('[data-draft=true] textarea');
+  const dialog = page.getByRole('dialog', { name: /Подключение проекта/ });
+  const send = () => page.getByRole('button', { name: 'Отправить', exact: true }).click();
+  async function draft(project, text) {
+    await page.getByRole('button', { name: 'Новый поток в проекте ' + project }).click();
+    await prompt.fill(text);
+  }
+  async function chooseRemote() {
+    await page.locator('.daemon-picker').click();
+    await page.locator(`[data-kind=daemon] [data-daemon-id=${machine}]`).filter({ hasText: 'Папка проекта' }).click();
+  }
+  async function assertPrompt(checkout, text) {
+    const log = path.join(checkout, 'agent-prompts');
+    await waited(() => {
+      try { return readFileSync(log, 'utf8').includes(text); } catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      }
+    });
+    assert.equal(readFileSync(log, 'utf8').split(text).length - 1, 1);
+  }
+
+  await page.goto(origin);
+  await page.locator('.sidebar-new').click();
+  await page.getByRole('option', { name: /Local library/ }).click();
+  await prompt.fill('361 Chromium local prompt');
+  await send();
+  await assertPrompt(folder('Local library'), '361 Chromium local prompt');
+  await prompt.waitFor({ state: 'hidden' });
+
+  await draft('Clone library', '361 Chromium clone prompt');
+  await chooseRemote();
+  await dialog.locator('input[name=repository]').waitFor({ state: 'visible' });
+  assert.equal(await dialog.locator('input[name=repository]').inputValue(), remote);
+  assert.match(await dialog.locator('input[name=path]').inputValue(), /\.canopus\/checkouts\//);
+  await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
+  assert.equal(await prompt.inputValue(), '361 Chromium clone prompt');
+
+  await page.reload();
+  assert.equal(await prompt.inputValue(), '361 Chromium clone prompt');
+  await send();
+  await dialog.locator('input[name=repository]').fill(remote.replace('fixture.git', 'missing.git'));
+  await dialog.locator('input[name=path]').fill(clone);
+  await dialog.getByRole('button', { name: 'Клонировать и сохранить' }).click();
+  await dialog.getByRole('alert').getByText(/Git не смог клонировать/).waitFor();
+  assert.equal(await dialog.locator('input[name=path]').inputValue(), clone);
+  await dialog.locator('input[name=repository]').fill(remote);
+  await dialog.getByRole('button', { name: 'Клонировать и сохранить' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  await assertPrompt(clone, '361 Chromium clone prompt');
+  await prompt.waitFor({ state: 'hidden' });
+
+  await draft('Attach library', '361 Chromium attach prompt');
+  await chooseRemote();
+  await dialog.getByText('Подключить существующую папку', { exact: true }).click();
+  await dialog.getByRole('button', { name: 'Обзор папок' }).click();
+  const pathBox = page.locator('#picker-path');
+  await pathBox.fill(root);
+  await pathBox.press('Enter');
+  await page.getByRole('button', { name: 'attached checkout', exact: true }).click();
+  await page.locator('.picker .primary').click();
+  await dialog.getByRole('button', { name: 'Проверить и сохранить' }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await prompt.inputValue(), '361 Chromium attach prompt');
+  await send();
+  await assertPrompt(existing, '361 Chromium attach prompt');
+
+  const registered = (await (await fetch(origin + '/api/projects')).json()).projects;
+  for (const [name, checkout] of [['Clone library', clone], ['Attach library', existing]]) {
+    const project = registered.find(item => item.id === projects.get(name));
+    assert.equal(path.normalize(project.daemon_sources[machine]), checkout);
+  }
+  await prompt.waitFor({ state: 'hidden' });
+  await draft('Attach library', '361 second start');
+  await chooseRemote();
+  assert.equal(await dialog.count(), 0, 'a bound project opens the composer directly');
+  assert.equal(await prompt.inputValue(), '361 second start');
+  assert.deepEqual(errors, []);
+  console.log('Chromium: local launch, clone, cancel, reload, access failure, retry, remote browse and original prompts');
+} finally {
+  await browser?.close();
+  spawnSync(binary, ['--config', folder('config.json'), 'daemon', 'stop', '--id', managed],
+    { cwd: repo, env, stdio: 'ignore', timeout: 10000 });
+  for (const child of children.reverse()) {
+    if (child.exitCode !== null || child.signalCode !== null) continue;
+    const ended = new Promise(resolve => child.once('exit', resolve));
+    child.kill();
+    await ended;
+  }
+  if (server.listening) await stop(server);
+  rmSync(root, { recursive: true, force: true });
+}

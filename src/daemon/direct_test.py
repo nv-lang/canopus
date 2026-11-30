@@ -23,6 +23,7 @@ import tempfile
 import time
 import ssl
 from urllib.error import HTTPError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from enroll_test import api, exchange, free_port, hub_test_env, stop_test_daemon
@@ -128,22 +129,35 @@ def probe_project_workspaces(root, port, instance_ids, worktree_roots, daemon_da
         )
         return json.loads(wire)["input"]
 
-    def checkout(project, daemon, path, repository=""):
+    def checkout(project, daemon, path, repository="", status=200):
         endpoint = f"http://127.0.0.1:{port}/api/projects/{project}/daemons/{daemon}/checkout"
         request = Request(endpoint, json.dumps(dict(path=str(path), repository=str(repository))).encode(),
                           {"Content-Type": "application/json"}, method="PUT")
-        with urlopen(request, timeout=30) as response:
-            assert json.load(response)["path"] == str(path.resolve())
+        try:
+            response = urlopen(request, timeout=30)
+        except HTTPError as error:
+            response = error
+        with response:
+            assert response.status == status
+            body = json.load(response)
+            if status == 200:
+                assert body["path"] == str(path.resolve())
+            return body
 
-    def prepare(trace, daemon, project, folder, mode, existing=None, branch="refs/heads/fixture"):
+    def prepare(trace, daemon, project, folder, mode, existing=None, branch="refs/heads/fixture", parent=None):
         fields = dict(trace=trace, name=trace, agent="fixture", daemon_id=daemon, project_id=project,
                       folder=str(folder), environment_mode=mode, worktree=mode == "worktree")
         if mode == "worktree":
             fields["source_branch"] = branch
         if existing is not None:
             fields["environment_path"] = str(existing)
+        if parent is not None:
+            fields["parent"] = parent
         send("session_created", **fields)
-        assert event("session_created", trace)["daemon_id"] == daemon
+        created = event("session_created", trace)
+        assert created["daemon_id"] == daemon
+        if parent is not None:
+            assert created["parent"] == parent and created["parent_kind"] == "session"
 
     def run(trace, path):
         send("user_message", trace=trace, text=f"Run in workspace {trace}")
@@ -175,8 +189,24 @@ def probe_project_workspaces(root, port, instance_ids, worktree_roots, daemon_da
         (project_dir / "config.json").write_text(json.dumps({"daemon_sources": inherited}))
         project = api(port, "/api/projects", dict(name=f"Workspace {number}", folders=[dict(path=str(source))]), status=201)["id"]
         if number == 1:
+            quiet("git", "-C", source, "remote", "add", "origin", "https://example.test/fixture.git")
+            endpoint = f"/api/projects/{project}/daemons/{instance_ids[1]}/checkout"
+            setup = api(port, endpoint + "?setup=1")
+            assert setup["repository"] == "https://example.test/fixture.git" and Path(setup["last"]).is_absolute()
+            assert setup["entries"]
+            assert api(port, endpoint, status=403, headers={"Origin": "https://example.test"})["code"] == "forbidden_origin"
+            listing = api(port, endpoint + "?" + urlencode(dict(path=str(root))))
+            assert listing["path"] == str(root) and dict(name=source.name, dir=True) in listing["entries"]
+            assert api(port, endpoint + "?" + urlencode(dict(path=str(root / "missing"))),
+                       status=409)["code"] == "checkout_browse_failed"
+            assert checkout(project, instance_ids[1], root, status=409)["code"] == "checkout_failed"
+            assert checkout(project, instance_ids[1], alternative, root / "missing.git",
+                            status=409)["code"] == "checkout_failed"
             checkout(project, instance_ids[0], source)
             checkout(project, instance_ids[1], alternative, repository=source)
+            checkout(project, instance_ids[1], alternative, repository=source)
+            assert checkout(project, instance_ids[1], alternative, root / "another.git",
+                            status=409)["code"] == "checkout_failed"
         sites.append((project, source, [source, alternative.resolve()]))
 
     old = None
@@ -192,7 +222,7 @@ def probe_project_workspaces(root, port, instance_ids, worktree_roots, daemon_da
             assert (checkouts[daemon_index] / "tracked.txt").read_text() == f"source {number}\n"
             assert not (checkouts[daemon_index] / "agent-prompts").exists()
             reuse = f"reuse-{number}-{daemon_index}"
-            prepare(reuse, daemon, project, folder, "reuse", existing=path)
+            prepare(reuse, daemon, project, folder, "reuse", existing=path, parent=key)
             assert event("session_workspace_prepared", reuse)["path"] == str(path)
             run(reuse, path)
             tree_list = api(port, f"/api/projects/{project}/daemons/{daemon}/git")["worktree_inventory"]
@@ -222,6 +252,16 @@ def probe_project_workspaces(root, port, instance_ids, worktree_roots, daemon_da
                             return False
                     return True
 
+                wait_for(released)
+                assert details["retryable"]
+                open_front()
+                lines, send = open_ws()
+                send("session_retry_setup", trace="checkout-conflict")
+                send("session_retry_setup", trace="checkout-conflict")
+                assert event("session_workspace_prepared", "checkout-conflict")["path"] == str(folder)
+                event("agent_done", "checkout-conflict")
+                assert (folder / "agent-prompts").read_text().count("Preserve the checkout request") == 1
+                delete("checkout-conflict")
                 wait_for(released)
             prepare(key, daemon, project, folder, "checkout")
             assert event("session_workspace_prepared", key)["path"] == str(checkouts[daemon_index])
@@ -298,7 +338,7 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
         auth_fixture = root / "auth-fixture"
         auth_fixture.mkdir()
         auth_provider = repo / "src/acp/testdata/fake_terminal_auth.py"
-        config.write_text(json.dumps(dict(port=port, store="files", voice=False, agents=[{
+        config.write_text(json.dumps(dict(port=port, store="files", voice=False, parent_notifications="off", agents=[{
             "id": "fixture", "label": "Fixture", "program": sys.executable,
             "args": [str(Path(__file__).with_name("hub_test.py").resolve()), "--agent"], "ask": "off",
         }, {
@@ -470,12 +510,19 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
 
         if workspace_only:
             def restart_front():
+                nonlocal front
                 front.terminate()
                 front.wait(timeout=8)
-                return start_front()
+                front = start_front()
 
-            probe_project_workspaces(root, port, instance_ids, {id: catalogs[id]["worktree_root"] for id in instance_ids},
-                                     daemon_data, machine, restart_front, lambda: open_page(stack, port))
+            try:
+                probe_project_workspaces(root, port, instance_ids, {id: catalogs[id]["worktree_root"] for id in instance_ids},
+                                         daemon_data, machine, restart_front, lambda: open_page(stack, port))
+            except Exception:
+                if front.poll() is not None:
+                    print(f"Fixture hub exited with {front.returncode}", file=sys.stderr)
+                    print(front.stderr.read().decode(errors="replace"), file=sys.stderr)
+                raise
             return
 
         def await_event(lines, kind, trace, text="", timeout=25):

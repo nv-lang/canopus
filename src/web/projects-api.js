@@ -22,6 +22,26 @@ export function createProjectsApi(fetchFn, failText = 'Нет связи с се
     }
   }
 
+  async function folders(url) {
+    const r = await call('GET', url);
+    if (!r.ok) return r;
+    const b = r.body || {};
+    return {
+      ok: true,
+      path: typeof b.path === 'string' ? normalizePath(b.path) : '',
+      parent: typeof b.parent === 'string' ? normalizePath(b.parent) : null,
+      entries: (Array.isArray(b.entries) ? b.entries : []).filter((e) => e && typeof e.name === 'string' && e.dir !== false),
+      last: typeof b.last === 'string' ? normalizePath(b.last) : '',
+      recent: (Array.isArray(b.recent) ? b.recent : []).filter((p) => typeof p === 'string').map(normalizePath),
+      repository: typeof b.repository === 'string' ? b.repository : '',
+    };
+  }
+
+  function checkoutUrl(projectId, daemonId) {
+    return '/api/projects/' + encodeURIComponent(projectId) +
+      '/daemons/' + encodeURIComponent(daemonId) + '/checkout';
+  }
+
   return {
     listResultRepos() { return call('GET', '/api/result-repositories'); },
     inspectResultRepo(path) { return call('GET', `/api/result-repositories/inspect?path=${encodeURIComponent(path)}`); },
@@ -43,22 +63,14 @@ export function createProjectsApi(fetchFn, failText = 'Нет связи с се
     update(id, payload) { return call('PUT', `/api/projects/${encodeURIComponent(id)}`, payload); },
     remove(id) { return call('DELETE', `/api/projects/${encodeURIComponent(id)}`); },
     /** Каталоги по пути; пустой путь — корни дисков и недавние. */
-    async fsList(path = '', { roots = false } = {}) {
-      const r = await call('GET', `/api/fs/list?path=${encodeURIComponent(path)}${roots ? '&roots=1' : ''}`);
-      if (!r.ok) return r;
-      const b = r.body || {};
-      return {
-        ok: true,
-        path: typeof b.path === 'string' ? normalizePath(b.path) : '',
-        parent: typeof b.parent === 'string' ? normalizePath(b.parent) : null,
-        entries: (Array.isArray(b.entries) ? b.entries : []).filter((e) => e && typeof e.name === 'string' && e.dir !== false),
-        last: typeof b.last === 'string' ? normalizePath(b.last) : '',
-        recent: (Array.isArray(b.recent) ? b.recent : []).filter((p) => typeof p === 'string').map(normalizePath),
-      };
+    fsList(path = '', { roots = false } = {}) {
+      return folders(`/api/fs/list?path=${encodeURIComponent(path)}${roots ? '&roots=1' : ''}`);
+    },
+    checkoutFolders(projectId, daemonId, path = '', setup = false) {
+      return folders(checkoutUrl(projectId, daemonId) + '?path=' + encodeURIComponent(path) + (setup ? '&setup=1' : ''));
     },
     saveCheckout(projectId, daemonId, path, repository) {
-      return call('PUT', '/api/projects/' + encodeURIComponent(projectId) +
-        '/daemons/' + encodeURIComponent(daemonId) + '/checkout', { path, repository });
+      return call('PUT', checkoutUrl(projectId, daemonId), { path, repository });
     },
     async daemonGit(projectId, daemonId, existing = '') {
       const response = await call('GET', '/api/projects/' + encodeURIComponent(projectId) +

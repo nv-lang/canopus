@@ -15,10 +15,11 @@ import canopus.projects.{Project, StoreFail, Listing, GitState, projects_load, p
 import polaris.{ServerRequest, ServerResponse}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.text
-import canopus.projects.{git_sources, project_daemon_sources, project_checkout_save}
-import canopus.daemon.{daemon_endpoint, daemon_project_git, daemon_project_checkout}
+import canopus.projects.{git_sources, git_clone_origin, project_daemon_sources, project_checkout_save}
+import canopus.daemon.{daemon_endpoint, daemon_project_git, daemon_project_checkout, daemon_project_folders}
 import std.fs.{Fs, real_fs}
 import std.net.{Net, real_net}
+import std.os.{Proc, real_proc}
 import canopus.projects.{result_repo_inspect, result_repo_register, result_repo_json, result_repos_list}
 
 fn result_repos_route(data_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
@@ -274,6 +275,54 @@ fn project_daemon_git_route(data_dir str, home str, state_dir str, port int) -> 
         match with Net = real_net() { daemon_project_git(endpoint, cwd, existing: req.query_param("reuse") ?? "") } {
             Ok(value) => json_reply(200, JsonValue.object(value).to_str())
             Err(reason) => api_error(503, "daemon_unavailable", reason)
+        }
+    }
+}
+
+fn project_clone_origin(project Project, data_dir str, home str, state_dir str, target str) -> str {
+    for folder in project.folders {
+        ro remote = with Proc = real_proc() { git_clone_origin(folder.path) }
+        if remote != "" { return remote }
+    }
+    ro bindings = project_daemon_sources(project, home, data_dir: data_dir) ?? JsonObject.new()
+    for (daemon, path) in bindings {
+        if daemon == "local" || daemon == target { continue }
+        ro endpoint = with Fs = real_fs() { daemon_endpoint(state_dir, daemon) ?? None }
+        match endpoint {
+            Some(value) => match with Net = real_net() { daemon_project_git(value, path.str() ?? "") } {
+                Ok(info) => {
+                    ro remote = (info.get("repository") ?? JsonValue.null()).str() ?? ""
+                    if remote != "" { return remote }
+                }
+                Err(_) => ()
+            }
+            None => ()
+        }
+    }
+    ""
+}
+
+fn project_checkout_info_route(data_dir str, home str, state_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
+    fn(req ServerRequest) -> ServerResponse {
+        if !origin_allowed(req, port) { return api_error(403, "forbidden_origin", "origin not allowed") }
+        ro project = match projects_get(data_dir, req.param("id") ?? "") {
+            Ok(value) => value
+            Err(reason) => return api_fail(reason)
+        }
+        ro daemon = req.param("daemon") ?? ""
+        ro endpoint = match with Fs = real_fs() { daemon_endpoint(state_dir, daemon) } {
+            Ok(Some(value)) => value
+            Ok(None) => return api_error(404, "unknown_daemon", "Демон ${daemon} не настроен.")
+            Err(reason) => return api_error(503, "daemon_unavailable", reason)
+        }
+        match with Net = real_net() { daemon_project_folders(endpoint, req.query_param("path") ?? "") } {
+            Ok(mut info) => {
+                if req.query_param("setup") == Some("1") {
+                    api_put(info, "repository", JsonValue.str(project_clone_origin(project, data_dir, home, state_dir, daemon)))
+                }
+                json_reply(200, JsonValue.object(info).to_str())
+            }
+            Err(reason) => api_error(409, "checkout_browse_failed", reason)
         }
     }
 }

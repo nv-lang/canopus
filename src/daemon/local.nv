@@ -3,7 +3,7 @@
 module canopus.daemon
 
 import canopus.acp.{AgentLink, Inbound, connect_env, AuthLaunch, AuthTerminal, is_auth_descriptor, auth_trace_line, close_auth_terminal, ACP_WIRE_LINE_LIMIT, LEGACY_DAEMON_ID}
-import canopus.projects.{EnvEntry, normalize_folder_path}
+import canopus.projects.{EnvEntry, clone_origin_config, normalize_folder_path}
 import canopus.process.{command_run_timed, acquire_workspace_lock, release_workspace_lock}
 import canopus.storage.{valid_thread_name}
 import std.fs.{metadata, create_dir_all, canonicalize}
@@ -417,6 +417,10 @@ fn project_git_reply(raw str, existing str) Fs Proc Time -> str {
     put(reply, "sources", JsonValue.array(refs))
     put(reply, "worktrees", JsonValue.array(trees))
     put(reply, "worktree_inventory", JsonValue.array(inventory))
+    if is_repo {
+        ro origin = project_git_command(cwd, ["config", "--local", "--get", "remote.origin.url"]) ?? ""
+        put(reply, "repository", JsonValue.str(clone_origin_config(origin)))
+    }
     JsonValue.object(reply).to_str()
 }
 
@@ -634,6 +638,7 @@ fn workspace_request(verb str, body JsonObject, cwd str, mode str, choice str, t
     if verb == "project_git" { return project_git_reply(cwd, choice) }
     if verb == "project_checkout" { return workspace_operation_reply(project_checkout(body)) }
     if verb == "project_plugin" { return workspace_operation_reply(external_plugin_reply(body, state, thread)) }
+    if verb == "project_folders" { return workspace_operation_reply(checkout_folder_reply(cwd)) }
     ro common = if mutation {
         match repository_lock_path(cwd) {
             Ok(path) => path
@@ -720,7 +725,7 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                         Err(reason) => { ro told = request.reply.try_send(error("command_storage", reason)); continue }
                     }
                 }
-                if ["project_checkout", "project_git", "project_workspace", "project_diff", "project_diff_review", "project_snapshot", "project_worktree_remove", "project_worktree_lifecycle", "project_plugin"].contains(verb) {
+                if ["project_checkout", "project_folders", "project_git", "project_workspace", "project_diff", "project_diff_review", "project_snapshot", "project_worktree_remove", "project_worktree_lifecycle", "project_plugin"].contains(verb) {
                     match daemon_request_problem(request.body, access) {
                         Some(problem) => { ro told = request.reply.try_send(problem) }
                         None => {

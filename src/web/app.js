@@ -90,8 +90,16 @@ const notifier = createNotifier({
 
 let model = initialModel();
 const delivery = createDelivery((() => { try { return globalThis.localStorage; } catch { return null; } })());
+const THREAD_DRAFT_KEY = 'canopus-console-new-thread';
+let storedDraft = '';
+try { storedDraft = globalThis.sessionStorage.getItem(THREAD_DRAFT_KEY) || ''; } catch { /* this tab can still keep its draft in memory */ }
+let restoredDraft = null;
+try {
+  const saved = JSON.parse(storedDraft || 'null');
+  if (typeof saved?.id === 'string' && saved.id) restoredDraft = saved;
+} catch { /* ignore damaged draft storage */ }
 // Pending first messages must remain reachable even if creation never reached the server.
-for (const saved of delivery.sessions()) {
+for (const saved of [...delivery.sessions(), ...(restoredDraft ? [restoredDraft] : [])]) {
   if (model.sessions[saved.id]) continue;
   model = addDraft(model, { ...saved, now: saved.createdAt || Date.now() });
   model = patchDraft(model, saved.id, { route: saved.route, worktree: saved.worktree, sourceBranch: saved.sourceBranch || '', environmentPath: saved.environmentPath || '', source: saved.source || null, preset: saved.preset || '', approvals: saved.approvals || {} });
@@ -149,7 +157,7 @@ const ui = {
 // an explicit session link always takes precedence. This never resends anything.
 if (!ui.awaiting) {
   const recovery = delivery.sessions().at(-1);
-  ui.awaiting = savedThreadId || recovery?.id || null;
+  ui.awaiting = restoredDraft?.id || savedThreadId || recovery?.id || null;
 }
 applyTheme(ui.theme);
 
@@ -298,6 +306,15 @@ function draw() {
   // открытая и видимая сессия, которая ждёт, считается замеченной: подсветка в списке гаснет
   const viewing = typeof document.hasFocus === 'function' ? document.hasFocus() && !document.hidden : !document.hidden;
   const opened = ui.selected ? model.sessions[ui.selected] : undefined;
+  const draftToKeep = opened?.draft ? opened : Object.values(model.sessions).find(session => session.draft);
+  const snapshot = draftToKeep ? JSON.stringify(savedThread(draftToKeep.id)) : '';
+  if (snapshot !== storedDraft) {
+    storedDraft = snapshot;
+    try {
+      if (snapshot) globalThis.sessionStorage.setItem(THREAD_DRAFT_KEY, snapshot);
+      else globalThis.sessionStorage.removeItem(THREAD_DRAFT_KEY);
+    } catch { /* the draft is still in the current tab */ }
+  }
   if (opened && ui.pane === 'chat' && ui.unviewedMail[opened.id]?.length) {
     ui.unviewedMail = { ...ui.unviewedMail, [opened.id]: [] };
     saveUnviewedMail();
@@ -458,6 +475,30 @@ async function prepareHandoff(trace, choice, text, images, asText = false) {
 
 // Очередь сообщений (Enter при работающем агенте): живёт только в странице, по сессиям, FIFO.
 const queue = createQueue();
+let checkoutInProgress = null;
+let checkoutChoice = Object.create(null);
+
+function connectDraftDaemon(trace, project, daemonId, worktree) {
+  if (checkoutInProgress) return Promise.resolve(false);
+  checkoutInProgress = (async () => {
+    const path = await view.openDraftCheckout(project, daemonId, checkoutChoice);
+    if (!path) {
+      flash('Подключение отменено. Черновик сохранён.');
+      return false;
+    }
+    if (model.sessions[trace]?.projectId !== project.id || !model.sessions[trace]?.draft) return false;
+    await loadProjects();
+    if (model.sessions[trace]?.projectId !== project.id || !model.sessions[trace]?.draft) return false;
+    const updated = ui.projects?.find(item => item.id === project.id);
+    if (!hasMachineSource(updated || project, daemonId)) {
+      flash('Checkout сохранён. Не удалось обновить список проектов. Повторите запуск.');
+      return false;
+    }
+    handlers.onDraftDaemon(trace, daemonId, worktree);
+    return true;
+  })().finally(() => { checkoutInProgress = null; });
+  return checkoutInProgress;
+}
 
 /** Ход закончился — следующее сообщение очереди уходит как обычная отправка; сессии нет в модели — очередь сброшена. */
 function restoreTarget(session) {
@@ -585,6 +626,7 @@ function needsContextHandoff(session, source) {
 const handlers = {
   onRetryProjects() { loadProjects(); },
   onRetryThreads() { transport?.retry(); },
+  onRetrySetup(trace) { send('session_retry_setup', trace, nextStep(model, trace), {}); },
   deliveryItems(trace) {
     return delivery.items(trace).map(item => ({ ...item, canRetry: delivery.canRetry(item.id) && Boolean(canRetryMessage(trace)) }));
   },
@@ -667,6 +709,7 @@ const handlers = {
     if (parent && !parent.draft) handlers.onNewToggle(true, parent.projectId, parent);
   },
   onNewToggle(open, projectId = '', parent = null) {
+    checkoutChoice = Object.create(null);
     if (open && picked.mode === 'ws') {
       refreshDaemons().catch(() => {});
       loadProjects();
@@ -691,6 +734,7 @@ const handlers = {
     render();
   },
   onDraftProject(trace, projectId) {
+    checkoutChoice = Object.create(null);
     const project = (ui.projects || []).find((p) => p.id === projectId);
     const folder = project && project.folders[0] ? project.folders[0] : null;
     model = patchDraft(model, trace, {
@@ -717,6 +761,13 @@ const handlers = {
       } : {}),
     });
     render();
+  },
+  onConnectDraftDaemon(trace, daemonId, worktree) {
+    const project = ui.projects?.find(item => item.id === model.sessions[trace]?.projectId);
+    if (project && model.sessions[trace]?.draft) {
+      handlers.onDraftDaemon(trace, daemonId, worktree);
+      connectDraftDaemon(trace, project, daemonId, worktree);
+    }
   },
   onDraftFolder(trace, path) {
     const d = model.sessions[trace];
@@ -773,7 +824,12 @@ const handlers = {
   // Без картинок — как раньше, сразу. С картинками — сначала они на сервер по очереди, потом сообщение с их номерами.
   onSend(trace, text, images = [], urgent = false, asText = false) {
     const sent = handlers.sendOwnerMessage(trace, text, images, urgent, asText);
-    if (sent && (asText || !isHubCommand(text))) queue.resume(trace);
+    const resume = ok => {
+      if (ok && (asText || !isHubCommand(text))) queue.resume(trace);
+      return ok;
+    };
+    if (typeof sent?.then === 'function') return sent.then(resume);
+    resume(sent);
     return sent;
   },
   sendOwnerMessage(trace, text, images, urgent, asText) {
@@ -799,13 +855,21 @@ const handlers = {
     let reserved = null;
     if (draft && draft.draft) {
       const project = ui.projects?.find(item => item.id === draft.projectId);
+      const daemonId = environmentDaemon(project, ui.daemonMachines, draft.daemonId);
+      const machine = ui.daemonMachines.find(entry => entry.id === daemonId);
+      if (machine?.status === 'offline' || machine?.status === 'revoked') {
+        flash(t('daemon.unavailable', { id: daemonId }));
+        return false;
+      }
+      if (project && machine && daemonId !== 'local' && !hasMachineSource(project, daemonId)) {
+        return connectDraftDaemon(trace, project, daemonId, draft.worktree).then(connected =>
+          connected && handlers.sendOwnerMessage(trace, text, images, urgent, asText));
+      }
       if (project && ui.daemonMachines.length && !ui.daemonMachines.some(machine =>
         (!draft.daemonId || machine.id === draft.daemonId) && hasMachineSource(project, machine.id))) {
         flash(missingMachineSource);
         return false;
       }
-      const daemonId = environmentDaemon(project, ui.daemonMachines, draft.daemonId);
-      const machine = ui.daemonMachines.find(entry => entry.id === daemonId);
       if (!daemonAgentAllowed(machine, draft.agent)) {
         flash(machine.reason || 'Выберите агента, доступного на этом демоне.');
         return false;

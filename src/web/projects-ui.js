@@ -59,7 +59,7 @@ export function createProjectsUi(doc, deps) {
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      layer.close();
+      if (!layer.busy) layer.close();
       return;
     }
     if (e.key === 'Tab') {
@@ -81,12 +81,12 @@ export function createProjectsUi(doc, deps) {
   // ---------------------------------------------------------------- выбор папки
 
   /** Открыть окно выбора папки. Результат: нормальный путь или null (отмена). */
-  function pickFolder(start = '') {
+  function pickFolder(start = '', { listFolders = api.fsList, machine = '' } = {}) {
     let state = { path: '', parent: null, entries: [], recent: [], error: '', loading: true, search: '', selectedPath: '' };
     let ticket = 0;
     let history = [];
     let historyAt = -1;
-    const FAVORITES_KEY = 'canopus-folder-picker-favorites-v1';
+    const FAVORITES_KEY = 'canopus-folder-picker-favorites-v1' + (machine ? ':' + machine : '');
     let favorites = [];
     try {
       const saved = JSON.parse(doc.defaultView?.localStorage?.getItem(FAVORITES_KEY) || '[]');
@@ -122,7 +122,7 @@ export function createProjectsUi(doc, deps) {
     const choose = h(doc, 'button', { type: 'button', class: 'primary', text: t('picker.choose') });
     const form = h(doc, 'form', { class: 'picker-path-row', novalidate: true }, pathInput, goButton);
     const dialog = dialogShell('picker-title', 'picker',
-      h(doc, 'h3', { id: 'picker-title', text: t('picker.title') }),
+      h(doc, 'h3', { id: 'picker-title', text: [t('picker.title'), machine].filter(Boolean).join(' · ') }),
       h(doc, 'div', { class: 'picker-body' }, form, searchInput,
         h(doc, 'div', { class: 'picker-bar' }, backButton, upButton, rootsButton, favoriteButton, h(doc, 'span', { class: 'muted picker-hint', text: t('picker.hint') })),
         breadcrumbs, listTitle, list, note, recentBox, errorBox),
@@ -199,7 +199,7 @@ export function createProjectsUi(doc, deps) {
       ticket = mine;
       state = { ...state, loading: true, error: '', selectedPath: '' };
       paint();
-      const r = await api.fsList(normalizePath(path), { roots });
+      const r = await listFolders(normalizePath(path), { roots });
       if (mine !== ticket) return false;
       if (!r.ok) {
         state = { ...state, loading: false, error: t('picker.failed', { reason: r.error }) };
@@ -565,47 +565,113 @@ export function createProjectsUi(doc, deps) {
     return layer.promise;
   }
 
-  function editCheckout(project, daemon, availableDaemons = []) {
+  function editCheckout(project, daemon, availableDaemons = [], choice = Object.create(null)) {
     const path = h(doc, 'input', { type: 'text', name: 'path', class: 'mono', required: true, spellcheck: 'false', autocomplete: 'off' });
     const target = availableDaemons.length ? h(doc, 'select', { name: 'daemon', required: true },
       ...availableDaemons.map(machine => h(doc, 'option', { value: machine.id, text: machine.name || machine.id }))) : null;
     if (target) target.value = availableDaemons[0].id;
-    const loadPath = () => { path.value = project.daemonSources?.[target?.value || daemon] || ''; };
-    loadPath();
     const repository = h(doc, 'input', { type: 'text', name: 'repository', class: 'mono', spellcheck: 'false', autocomplete: 'off' });
+    const existing = h(doc, 'input', { type: 'radio', name: 'checkout-mode', value: 'existing', checked: true });
+    const clone = h(doc, 'input', { type: 'radio', name: 'checkout-mode', value: 'clone' });
+    const browse = h(doc, 'button', { type: 'button', text: 'Обзор папок' });
     const error = h(doc, 'p', { class: 'field-error', role: 'alert', hidden: true });
+    const progress = h(doc, 'p', { class: 'muted', role: 'status', hidden: true });
     const cancel = h(doc, 'button', { type: 'button', text: t('project.cancel') });
     const save = h(doc, 'button', { type: 'submit', class: 'primary', text: 'Проверить и сохранить' });
+    const remoteField = h(doc, 'label', { class: 'field' }, h(doc, 'span', { text: 'Адрес репозитория' }), repository);
     const form = h(doc, 'form', { class: 'proj-form' },
       target ? h(doc, 'label', { class: 'field' }, h(doc, 'span', { text: 'Экземпляр демона' }), target) : false,
-      h(doc, 'label', { class: 'field' }, h(doc, 'span', { text: 'Абсолютный путь на демоне' }), path),
-      h(doc, 'label', { class: 'field' }, h(doc, 'span', { text: 'Адрес репозитория для клонирования' }), repository,
-        h(doc, 'small', { class: 'muted', text: 'Оставьте пустым, чтобы подключить существующую папку.' })),
-      error, h(doc, 'footer', { class: 'dialog-actions' }, cancel, save));
+      h(doc, 'label', { class: 'check' }, clone, 'Клонировать репозиторий'),
+      h(doc, 'label', { class: 'check' }, existing, 'Подключить существующую папку'),
+      remoteField,
+      h(doc, 'label', { class: 'field' }, h(doc, 'span', { text: 'Путь на демоне' }), path),
+      browse, progress, error, h(doc, 'footer', { class: 'dialog-actions' }, cancel, save));
     const layer = pushLayer(dialogShell('checkout-title', 'proj-editor',
-      h(doc, 'h3', { id: 'checkout-title', text: ['Checkout', project.name, daemon].filter(Boolean).join(' · ') }), form));
+      h(doc, 'h3', { id: 'checkout-title', text: ['Подключение проекта', project.name, daemon].filter(Boolean).join(' · ') }), form));
+    const machine = () => target?.value || daemon;
+    let selections = choice[machine()] ??= {};
+    let home = '';
+    let load = 0;
+    function paint() {
+      clone.checked = selections.mode === 'clone';
+      existing.checked = !clone.checked;
+      remoteField.hidden = !clone.checked;
+      repository.required = clone.checked;
+      browse.hidden = clone.checked;
+      path.value = clone.checked ? selections.clonePath || '' : selections.folder || '';
+      repository.value = selections.repository || '';
+      save.textContent = clone.checked ? 'Клонировать и сохранить' : 'Проверить и сохранить';
+    }
+    function showError(reason) {
+      error.textContent = reason;
+      error.hidden = !reason;
+    }
+    async function loadDefaults() {
+      const id = ++load;
+      const daemonId = machine();
+      selections = choice[daemonId] ??= {};
+      selections.folder ??= project.daemonSources?.[daemonId] || '';
+      home = '';
+      paint();
+      showError('');
+      progress.textContent = 'Получаем параметры демона…';
+      progress.hidden = false;
+      const result = await api.checkoutFolders(project.id, daemonId, '', true);
+      if (id !== load || !doc.contains(layer.root) || layer.busy) return;
+      progress.hidden = true;
+      if (!result.ok) { showError(result.error); return; }
+      home = result.last;
+      selections.repository ??= result.repository;
+      selections.mode ??= result.repository && !project.daemonSources?.[daemonId] ? 'clone' : 'existing';
+      selections.clonePath ??= home ? joinPath(joinPath(joinPath(home, '.canopus'), 'checkouts'), project.id) : '';
+      paint();
+    }
     cancel.addEventListener('click', () => layer.close());
-    target?.addEventListener('change', () => { loadPath(); error.hidden = true; });
-    repository.addEventListener('input', () => {
-      save.textContent = repository.value.trim() ? 'Клонировать и сохранить' : 'Проверить и сохранить';
+    target?.addEventListener('change', loadDefaults);
+    for (const radio of [clone, existing]) {
+      const select = () => {
+        selections.mode = radio.value;
+        showError('');
+        paint();
+      };
+      radio.addEventListener('click', select);
+      radio.addEventListener('change', select);
+    }
+    path.addEventListener('input', () => { selections[clone.checked ? 'clonePath' : 'folder'] = path.value; });
+    repository.addEventListener('input', () => { selections.repository = repository.value; });
+    browse.addEventListener('click', async () => {
+      const daemonId = machine();
+      const picked = await pickFolder(path.value || home, {
+        machine: daemonId,
+        listFolders: (folder) => api.checkoutFolders(project.id, daemonId, folder),
+      });
+      if (picked) {
+        selections.folder = picked;
+        paint();
+      }
     });
+    const controls = [cancel, save, path, repository, clone, existing, browse, ...(target ? [target] : [])];
     form.addEventListener('submit', async event => {
       event.preventDefault();
-      if (save.disabled) return;
-      save.disabled = true;
-      error.hidden = true;
-      if (target) target.disabled = true;
-      const result = await api.saveCheckout(project.id, target?.value || daemon, path.value.trim(), repository.value.trim());
-      if (target) target.disabled = false;
-      save.disabled = false;
+      if (layer.busy) return;
+      ++load;
+      layer.busy = true;
+      for (const control of controls) control.disabled = true;
+      showError('');
+      progress.textContent = clone.checked ? 'Демон клонирует репозиторий…' : 'Демон проверяет папку…';
+      progress.hidden = false;
+      const result = await api.saveCheckout(project.id, machine(), path.value.trim(), clone.checked ? repository.value.trim() : '');
+      layer.busy = false;
+      for (const control of controls) control.disabled = false;
+      progress.hidden = true;
       if (!result.ok) {
-        error.textContent = result.error;
-        error.hidden = false;
+        showError(result.error);
         return;
       }
       onChanged();
       layer.close(result.body?.path);
     });
+    loadDefaults();
     (target || path).focus();
     return layer.promise;
   }

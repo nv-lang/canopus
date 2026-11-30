@@ -1343,7 +1343,7 @@ export function createView(doc, refs, deps) {
       const rows = daemonMachines().flatMap(machine => {
         const missingSource = !hasMachineSource(daemonProject, machine.id);
         const offline = machine.status === 'offline' || machine.status === 'revoked';
-        const unavailable = missingSource;
+        const canConnect = missingSource && machine.id !== 'local' && Boolean(projectsApi?.checkoutFolders);
         const remoteWithoutGit = machine.id === selectedDaemon && remoteGit?.isRepo === false;
         const treeSupported = machine.id === 'local' ? daemonProject?.folders
           .some(folder => folder.path === currentThread?.folder && folder.repo !== false)
@@ -1351,7 +1351,7 @@ export function createView(doc, refs, deps) {
         const heading = h(doc, 'div', { class: 'menu-head' },
           machine.id, ' · ', daemonStatus(machine.status));
         const choices = (daemonProject ? [false, true] : [false]).map(worktree => {
-          const disabled = unavailable || (worktree && !treeSupported);
+          const disabled = (missingSource && (!canConnect || offline)) || (worktree && !treeSupported);
           const reason = missingSource ? missingMachineSource
             : disabled ? (machine.id === 'local' || remoteWithoutGit ? 'В выбранной папке нет Git'
               : currentRoute === 'planning' ? 'Рабочее дерево недоступно в режиме подготовки'
@@ -1364,13 +1364,14 @@ export function createView(doc, refs, deps) {
             description: [daemonAddress(machine), reason || daemonStatus(machine.status), daemonContact(machine.last_contact)].filter(Boolean).join(' · '),
             onPick: () => {
               closeMenu();
-              handlers.onDraftDaemon(currentTrace, machine.id, worktree);
               daemonButton.focus();
+              if (canConnect) handlers.onConnectDraftDaemon(currentTrace, machine.id, worktree);
+              else handlers.onDraftDaemon(currentTrace, machine.id, worktree);
             },
           });
         });
-        if (daemonProject && machine.id !== 'local' && projectsApi?.saveCheckout) {
-          choices.push(menuRow({ name: missingSource ? 'Подключить checkout' : 'Изменить checkout',
+        if (daemonProject && !missingSource && machine.id !== 'local' && projectsApi?.saveCheckout) {
+          choices.push(menuRow({ name: 'Изменить checkout',
             disabled: offline,
             description: daemonProject.daemonSources?.[machine.id],
             onPick: () => { closeMenu(); daemonButton.focus(); projectsUi.editCheckout(daemonProject, machine.id); } }));
@@ -2649,7 +2650,12 @@ export function createView(doc, refs, deps) {
           }))),
           ...Object.keys(detailLabels).filter(key => item[key]).map(key =>
             h(doc, 'p', {}, t(detailLabels[key]), ' ', h(doc, 'code', { text: item[key] }))));
-        details.open = Boolean(expanded);
+        if (item.retryable && handlers.onRetrySetup) {
+          const retry = h(doc, 'button', { type: 'button', text: 'Повторить подготовку' });
+          retry.addEventListener('click', () => handlers.onRetrySetup(currentTrace));
+          details.append(retry);
+        }
+        details.open = Boolean(expanded || item.retryable);
         node.replaceChildren(details);
         break;
       }
@@ -4203,6 +4209,7 @@ export function createView(doc, refs, deps) {
   let formSig = '';
   return {
     tick,
+    openDraftCheckout(project, daemon, choice) { return projectsUi.editCheckout(project, daemon, [], choice); },
     authData(trace, input) { auth.write(trace, input); },
     authClose(trace) { auth.dispose(trace); },
     authDisconnect() { auth.disconnect(); },
