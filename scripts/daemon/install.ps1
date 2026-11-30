@@ -182,7 +182,7 @@ public sealed class CanopusService : ServiceBase {
         if (!(Get-Service -Name $service -ErrorAction SilentlyContinue)) {
             New-Service -Name $service -BinaryPathName $serviceCommand -DisplayName "Canopus daemon ($Id)" -StartupType Manual | Out-Null
         }
-        Invoke-NativeChecked sc.exe @('config', $service, 'obj=', "NT SERVICE\$service", 'password=', '""')
+        Invoke-NativeChecked sc.exe @('config', $service, 'obj=', "NT SERVICE\$service")
         Invoke-NativeChecked sc.exe @('sidtype', $service, 'unrestricted')
         Invoke-NativeChecked sc.exe @('failure', $service, 'reset=', '3600', 'actions=', 'restart/3000/restart/10000/restart/30000')
         $sid = (New-Object Security.Principal.NTAccount("NT SERVICE\$service")).Translate([Security.Principal.SecurityIdentifier]).Value
