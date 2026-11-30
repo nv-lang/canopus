@@ -10,19 +10,21 @@
 
 ## Успешный результат CLI
 
-Режим `--json` пишет один JSON-результат в stdout. Списки имеют документированную схему, уведомления и диагностика идут в stderr. Каждая команда публикует собственную схему успеха без общего конверта `version/ok/result/text/data`. Код 0 означает, что команда выполнила свой контракт.
+Режим `--json` пишет один JSON-результат в stdout. Списки имеют документированную схему, уведомления и диагностика идут в stderr. Каждая команда публикует собственную схему успеха без общего конверта `version/ok/result/text/data`. Код 0 означает, что команда выполнила свой контракт. Имена и типы полей следуют [конвенции CLI](../../canon/cli.md).
 
 | Команда | Пример результата |
 | --- | --- |
-| `thread spawn --prompt` | `{"id":"thr_42","turn_id":"turn_17","status":"queued"}` |
-| `thread spawn` без запроса | `{"id":"thr_42","turn_id":null,"status":"idle"}` |
-| `thread tell` | `{"thread_id":"thr_42","turn_id":"turn_18","status":"queued"}` |
-| `thread wait --turn` | `{"thread_id":"thr_42","turn_id":"turn_18","status":"completed"}` |
-| `thread output --turn`, `thread ask` | `{"thread_id":"thr_42","turn_id":"turn_18","status":"completed","output":"Сборка прошла"}` |
-| `thread message send --expect-reply` | `{"qid":"q42","messages":[{"id":73,"thread_id":"thr_43","status":"queued"}]}` |
-| `thread message status` | `{"id":73,"thread_id":"thr_43","status":"delivered"}` |
+| `thread list` | `[{"thread_id":"thr_42","thread_status":"idle"}]` |
+| `thread spawn --prompt` | `{"thread_id":"thr_42","turn_id":"turn_17"}` |
+| `thread spawn` без запроса | `{"thread_id":"thr_42","turn_id":null}` |
+| `thread tell` | `{"thread_id":"thr_42","turn_id":"turn_18"}` |
+| `thread wait --status idle` | `{"thread_id":"thr_42","thread_status":"idle"}` |
+| `thread wait --turn` | `{"thread_id":"thr_42","turn_id":"turn_18","turn_status":"completed"}` |
+| `thread output --turn`, `thread ask` | `{"thread_id":"thr_42","turn_id":"turn_18","turn_status":"completed","output":"Сборка прошла"}` |
+| `thread message send --expect-reply` | `{"qid":"q42","messages":[{"message_id":73,"recipient_thread_id":"thr_43","delivery_status":"queued"}]}` |
+| `thread message status` | `{"message_id":73,"recipient_thread_id":"thr_43","delivery_status":"delivered"}` |
 
-`queued` у хода означает сохранённый запрос. Конечные состояния хода — `completed`, `failed`, `cancelled`. `wait` сообщает наблюдённое конечное состояние, включая отказ или отмену. `output` и `ask` при неуспешном ходе возвращают ошибку с ID и состоянием хода. Сохранённый частичный вывод можно включить в сведения об ошибке.
+Выдача `turn_id` подтверждает запись запроса. Конечные состояния хода — `completed`, `failed`, `cancelled`. `wait` сообщает наблюдённое конечное состояние, включая отказ или отмену. `output` и `ask` при неуспешном ходе возвращают ошибку с ID и состоянием хода. Сохранённый частичный вывод можно включить в сведения об ошибке.
 
 ## Ошибки CLI
 
