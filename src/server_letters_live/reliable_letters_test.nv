@@ -1,0 +1,9 @@
+module canopus.server_letters_live
+
+import canopus.server.{kit_files, scenario_reliable_letters}
+
+test "files: letters survive recipient unavailability, hub restart, and interrupted acknowledgement" {
+    ro report = scenario_reliable_letters(kit_files("reliable-letters", 60000))
+    if report != "" { panic(report) }
+    assert(report == "")
+}

@@ -36,6 +36,8 @@ fn cli_task_fields(action str) -> []str {
 fn cli_only_fields(name str, path str, action str, key str) -> bool {
     if name == "task" { return cli_task_fields(action).contains(key) }
     if name == "send_message" {
+        if path == "thread letter status" { return key == "status_id" }
+        if key == "status_id" { return false }
         return if path == "thread letter reply" { key != "to" } else { key != "reply_to" }
     }
     name != "role" || key != "force"

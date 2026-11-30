@@ -1,0 +1,160 @@
+// The existing hub mailbox uses an outbox log and receipts in each recipient journal.
+module canopus.server
+
+import std.encoding.json.{Json, JsonValue, JsonObject}
+import std.fs.{Fs, real_fs, Path, try_exists, read}
+import alula.engine.{Incoming, EventKind}
+import canopus.storage.{append_line}
+
+fn ctl_letter_key(id int) -> JsonObject {
+    mut data = JsonObject.new()
+    ji(data, "letter_id", id)
+    data
+}
+
+fn ctl_letter_data(letter CtlLetter, read_now bool = false) -> JsonObject {
+    mut data = ctl_letter_key(letter.id)
+    js(data, "qid", letter.qid)
+    js(data, "reply_to", letter.reply_to)
+    js(data, "from", letter.from)
+    js(data, "from_name", letter.from_name)
+    js(data, "to", letter.to)
+    js(data, "text", letter.text)
+    ji(data, "at", letter.at)
+    jput(data, "wake", JsonValue.bool(letter.wake))
+    if read_now { jput(data, "read", JsonValue.bool(true)) }
+    data
+}
+
+fn ctl_letter_decode(data JsonObject) -> CtlLetter {
+    CtlLetter { id: jint(data, "letter_id"), qid: jtext(data, "qid"), reply_to: jtext(data, "reply_to"),
+        from: jtext(data, "from"), from_name: jtext(data, "from_name"), to: jtext(data, "to"),
+        text: jtext(data, "text"), wake: jflag(data, "wake"), at: jint(data, "at"), taken: false }
+}
+
+fn Hub @ctl_queue_path() -> Path => Path.from_bytes("${@settings.data_dir}/letter-queue.jsonl".bytes())
+
+fn Hub mut @ctl_load_letters() Fs -> bool {
+    ro path = @ctl_queue_path()
+    match try_exists(path) {
+        Ok(false) => return true
+        Err(e) => return false
+        Ok(true) => ()
+    }
+    ro bytes = match read(path, buffer_size: 256 * 1024) {
+        Ok(data) => data
+        Err(e) => return false
+    }
+    ro raw = bytes.to_str_lossy()
+    for line in raw.split("\n") {
+        match Json.parse(line) {
+            Ok(value) => match value.array() {
+                Some(batch) => for item in batch {
+                    ro data = item.object() ?? JsonObject.new()
+                    ro letter = ctl_letter_decode(data)
+                    if letter.id <= @ctl_serial || letter.to == "" { return false }
+                    @ctl_serial = letter.id
+                    @ctl_letters.push(letter)
+                }
+                None => {
+                    ro ack = value.object() ?? JsonObject.new()
+                    ro id = jint(ack, "letter_id")
+                    if id <= 0 || id > @ctl_serial { return false }
+                    jput(@ctl_delivered, "${id}", JsonValue.str(jtext(ack, "from")))
+                }
+            }
+            // An interrupted append can leave an incomplete record.
+            Err(e) => ()
+        }
+    }
+    true
+}
+
+fn Hub mut @ctl_enqueue(letters []CtlLetter) -> bool {
+    mut batch = []JsonValue.new()
+    for letter in letters {
+        batch.push(JsonValue.object(ctl_letter_data(letter)))
+        @ctl_serial = letter.id
+    }
+    if !with Fs = real_fs() { append_line(@ctl_queue_path(), JsonValue.array(batch).to_str()) } { return false }
+    for letter in letters { @ctl_letters.push(letter) }
+    true
+}
+
+fn ctl_project_receipt(mut receipts JsonObject, event Incoming) -> () {
+    if event.kind != EventKind.Input { return }
+    if event.name == "letter_received" || event.name == "letter_read" {
+        ro data = jobject(event.input) ?? JsonObject.new()
+        ro id = jint(data, "letter_id")
+        if id > 0 {
+            jput(receipts, "${id}", JsonValue.bool(event.name == "letter_read" || jflag(data, "read")))
+        }
+    }
+    if event.name == "user_message" {
+        ro request = event.request ?? ""
+        if request.starts_with("letters:") {
+            for id in request[8..].split(",") { jput(receipts, id, JsonValue.bool(true)) }
+        }
+    }
+}
+
+fn Hub @ctl_acknowledged(letter CtlLetter) -> bool {
+    letter.id < 0 || @ctl_delivered.get("${letter.id}").is_some()
+}
+
+fn ctl_letter_read(thread Dialog, letter CtlLetter) -> bool {
+    ro flag = thread.letter_receipts.get("${letter.id}") ?? JsonValue.bool(false)
+    flag.bool() ?? false
+}
+
+fn Hub mut @ctl_ack(letter CtlLetter) -> () {
+    ro key = "${letter.id}"
+    if @ctl_delivered.get(key).is_some() { return }
+    mut data = ctl_letter_key(letter.id)
+    js(data, "from", letter.from)
+    ro ack = JsonValue.object(data).to_str()
+    if with Fs = real_fs() { append_line(@ctl_queue_path(), ack) } {
+        jput(@ctl_delivered, key, JsonValue.str(letter.from))
+    }
+}
+
+fn Hub mut @ctl_reconcile() Time -> () {
+    mut index = 0
+    while index < @ctl_letters.len() {
+        mut letter = @ctl_letters[index]
+        if letter.id > 0 && !letter.taken {
+            ro at = @find(letter.to)
+            if at >= 0 {
+                ro key = "${letter.id}"
+                mut receipt = @threads[at].letter_receipts.get(key)
+                if receipt.is_none() && !letter.wake {
+                    @thread_record(at, "letter_received", ctl_letter_data(letter))
+                    receipt = @threads[at].letter_receipts.get(key)
+                }
+                match receipt {
+                    Some(read_flag) => {
+                        @ctl_ack(letter)
+                        if @ctl_acknowledged(letter) && (read_flag.bool() ?? false) {
+                            letter.taken = true
+                            @ctl_letters[index] = letter
+                        }
+                    }
+                    None => ()
+                }
+            }
+        }
+        index += 1
+    }
+}
+
+// Pending and unread letters have no retention limit. Keep recent read letters for inbox and replies.
+fn Hub mut @ctl_compact_letters() -> () {
+    ro extra = @ctl_letters.len() - 300
+    if extra <= 0 { return }
+    mut dropped = 0
+    mut keep = []CtlLetter.new()
+    for letter in @ctl_letters {
+        if letter.taken && dropped < extra { dropped += 1 } else { keep.push(letter) }
+    }
+    if dropped > 0 { @ctl_letters = keep }
+}

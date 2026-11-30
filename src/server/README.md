@@ -305,9 +305,20 @@ Tool call records use the canonical name in the feed and in the «Машины»
 | `task_list {tasks}` | recognition of the discussed work on the hub’s request | |
 | `next_message {prompt}` | suggestion for the owner’s next message | |
 
-The ordinary letters, waits, timers and watches live in the memory of the hub (a restart forgets them); the records of the calls stay in the journal. The exception is stale MCP recovery (task 263): the late answer and its recovery marker are one journal input, unread recovery is materialized once by stable session/question identity after restart, and a journaled read marker prevents redelivery after reading. This never wakes the agent or restores the expired HTTP call. Dangerous things go the existing way: a new worker only
+Dangerous things go the existing way: a new worker only
 by the card of the owner and under the limit; nothing changes the settings. The tools come with every set of the MCP tools but the old «question only» one (`ask_user_question`); which agent family sees them is task 192.9.
 MCP advertises canonical names only. Calls and description files using the former `canopus_` names remain supported.
+
+### Delivery of letters
+
+`send_message` returns `queued` and one stable ID per recipient after the hub has synced the batch to `letter-queue.jsonl` in its data directory. The sender can check an ID with `send_message {status_id: …}` or `canopus thread letter status <ID> --from-thread <sender>`. The status becomes `delivered` after the recipient's history commits the receipt and the hub records the acknowledgement in the queue. The queue holds pending letters across hub restarts and resumes delivery when the recipient can accept them. A thread whose history is still loading can be addressed by ID.
+
+An automatic service turn commits its letter IDs with the opening message in the recipient's journal. The inbox and wait tools commit an equivalent receipt when they take a queued letter. A quiet letter can enter the inbox without starting a turn. Replaying a pending ID first checks the recipient's recorded receipt. If the recipient already accepted it, the hub writes the missing acknowledgement and skips a second history entry and service turn. Delivery confirms the history entry. The agent's work follows the ordinary turn lifecycle.
+
+The queue follows the hub's data directory for both history stores. Back it up with the thread journals and snapshots, including when history is stored in PostgreSQL. Keep the queue in one hub's data directory.
+
+Waits, timers and watches live in memory until they produce a letter. MCP recovery (task 263) continues to replay the late answer from the question's journal marker. Its journaled read marker prevents redelivery after reading.
+
 
 Tests: `src/server/canopus_tools_test.nv` (the definitions, the checks, the roles, the letters), `src/server/canopus_task_test.nv` (the sets), the scenario `scenario_canopus_tools` (`canopus_tools_kit.nv`, run by `src/server_canopus_live/canopus_tools_live_test.nv`;
 the fake agent calls any tool with the word `ctl <tool> <json>`).

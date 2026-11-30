@@ -2,7 +2,7 @@
 //
 // A call of a tool is a message of the MCP server of kind `ctl` (`{"tool":..,"arguments":..}`). The hub answers at once ("ok:" / "err:" for the agent), or, for a wait, later from the pump. What the tools stand on: the
 // sessions of the hub (`Dialog`), their journal (`route_note` is the record of a call), the children (`child_hub.nv`), the proposals of tasks (`canopus_task_hub.nv`: a new worker is shown to the owner as a card
-// and starts only after his answer; the limit `route_max_active` counts it), the letters and the waits that the hub keeps in memory (they live while the hub runs). `canopus_config` is not here (the owner, 2026-10-28:
+// and starts only after his answer; the limit `route_max_active` counts it), the durable letter queue and the in-memory waits. `canopus_config` is not here (the owner, 2026-10-28:
 // the structure of the configs is being discussed). A call is recorded under its canonical name in the session feed and in the panel "Машины" (the service hints).
 module canopus.server
 
@@ -13,7 +13,6 @@ import alula.engine.{Incoming}
 const CTL_WAIT_DEFAULT_S = 120
 const CTL_WAIT_MAX_S = 300
 const CTL_WATCH_MAX = 20
-const CTL_LETTERS_KEEP = 300
 
 // ----- who is who -----
 
@@ -125,32 +124,37 @@ fn Hub mut @ctl_report_turn(child Dialog, closing_line str) Time -> () {
         ro answer = answer_of(child.lines, child.turn)
         if answer.trim_ascii() != "" { text = "${text}\n\n${answer}" }
     }
-    @ctl_letter(child.id, child.name, parent, text, true, "", "")
+    if !@ctl_letter(child.id, child.name, parent, text, true, "", "") { @say_log("could not queue the report to ${parent}") }
 }
 
-fn Hub mut @ctl_letter(from str, from_name str, to str, text str, wake bool, qid str, reply_to str) -> () {
+fn Hub mut @ctl_letter(from str, from_name str, to str, text str, wake bool, qid str, reply_to str) Time -> bool {
+    ro letter = CtlLetter { id: @ctl_serial + 1, qid, reply_to, from, from_name, to, text, wake, at: now_millis(), taken: false }
+    @ctl_enqueue([letter])
+}
+
+fn Hub mut @ctl_recovery_letter(to str, text str, qid str) Time -> () {
+    // MCP recovery already has its own durable source and read marker.
     @ctl_serial += 1
-    @ctl_letters.push(CtlLetter { id: @ctl_serial, qid, reply_to, from, from_name, to, text, wake, at: now_millis(), taken: false })
-    // the old letters that were read go away
-    if @ctl_letters.len() > CTL_LETTERS_KEEP {
-        mut keep = []CtlLetter.new()
-        mut dropped = 0
-        for l in @ctl_letters {
-            if l.taken && dropped < @ctl_letters.len() - CTL_LETTERS_KEEP { dropped += 1 } else { keep.push(l) }
-        }
-        @ctl_letters = keep
-    }
+    @ctl_letters.push(CtlLetter { id: -@ctl_serial, qid, reply_to: "", from: "", from_name: "", to, text, wake: false, at: now_millis(), taken: false })
 }
 
-fn Hub mut @ctl_take(j int) Proc Detach Time -> () {
+fn Hub mut @ctl_take(j int) Time -> () {
     mut l = @ctl_letters[j]
-    if !l.taken && l.qid.starts_with("recovery-mcp-") {
-        ro at = @find(l.to)
-        if at >= 0 {
-            mut s = @threads[at]
-            accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("mcp_recovery_read", l.qid))
-            @drain(at)
+    if l.taken { return }
+    ro at = @find(l.to)
+    if at < 0 { return }
+    if l.id < 0 {
+        mut s = @threads[at]
+        accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("mcp_recovery_read", l.qid))
+        @drain(at)
+    } else {
+        if @threads[at].letter_receipts.get("${l.id}").is_none() {
+            @thread_record(at, "letter_received", ctl_letter_data(l, read_now: true))
+        } else {
+            @thread_record(at, "letter_read", ctl_letter_key(l.id))
         }
+        @ctl_ack(l)
+        if !@ctl_acknowledged(l) { return }
     }
     l.taken = true
     @ctl_letters[j] = l
@@ -160,6 +164,7 @@ fn Hub mut @ctl_take(j int) Proc Detach Time -> () {
 fn Hub mut @ctl_deliver(at int, selected int = 0, context str = "") Proc Detach Time -> () {
     ro s = @threads[at]
     if @migration_pending(s.id) { return }
+    if selected == 0 && jint(@ctl_retry, s.id) > now_millis() { return }
     if s.dispatch.provider_pause != "" { return }
     if s.rt.running || s.rt.awaiting || s.rt.reviewing || s.rt.job.byte_len() > 0 { return }
     if !@takes_message_at(at) { return }
@@ -168,38 +173,41 @@ fn Hub mut @ctl_deliver(at int, selected int = 0, context str = "") Proc Detach 
     mut j = 0
     while j < @ctl_letters.len() {
         ro l = @ctl_letters[j]
-        if first < 0 && l.to == s.id && l.wake && !l.taken && (if selected == 0 { !@letter_interrupting(l.id) } else { selected == l.id }) { first = j }
+        if first < 0 && l.to == s.id && l.wake && !l.taken && !ctl_letter_read(s, l) && (if selected == 0 { !@letter_interrupting(l.id) } else { selected == l.id }) { first = j }
         j += 1
     }
     if first < 0 { return }
     ro lead = @ctl_letters[first]
-    mut texts = []str.new()
-    texts.push(ctl_turn_text(lead))
+    mut extra = []str.new()
     mut take = [first]
     j = 0
     while j < @ctl_letters.len() {
         ro l = @ctl_letters[j]
-        if l.to == s.id && !l.taken && !l.wake {
-            texts.push(ctl_turn_text(l))
+        if l.to == s.id && !l.taken && !l.wake && !ctl_letter_read(s, l) && @ctl_acknowledged(l) {
+            extra.push(ctl_turn_text(l))
             take.push(j)
         }
         j += 1
     }
-    ro text = joined(texts, "\n\n")
+    ro text = ctl_turn_text(lead)
     ro prelude = @route_message_prelude(at)
     ro full = if prelude.byte_len() > 0 { "${prelude}\n\n${text}" } else { text }
-    @hint_add(at, "письмо send_message", text)
     ro who = if lead.from.byte_len() == 0 { "хаб" } else { lead.from_name }
     ro asked = if lead.qid.byte_len() > 0 { " [вопрос ${lead.qid}]" } else { "" }
-    if selected == 0 {
-        for index in take { @ctl_take(index) }
+    mut ids = []str.new()
+    for index in take {
+        ro letter = @ctl_letters[index]
+        if letter.id > 0 { ids.push("${letter.id}") }
     }
-    ro reason = @route_agent_turn(at, "[canopus] Письмо от ${who}${asked}: ${lead.text}", full, context: context)
-    if selected > 0 && reason == "" {
-        for index in take { @ctl_take(index) }
+    ro lead_label = "[canopus] Письмо от ${who}${asked}: ${lead.text}"
+    ro label = if extra.len() > 0 { "${lead_label}\n\n${joined(extra, "\n\n")}" } else { lead_label }
+    ro reason = @route_agent_turn(at, label, full, context: context, letter_receipt: "letters:${joined(ids, ",")}")
+    if reason != "" {
+        ji(@ctl_retry, s.id, now_millis() + 2000)
+        return
     }
-    if reason.byte_len() > 0 {
-        @tell_error(0, s.id, s.engine.step_number(), "", "письмо send_message не передано агенту: ${reason}")
+    for index in take {
+        if @ctl_letters[index].id < 0 { @ctl_take(index) }
     }
 }
 
@@ -220,7 +228,7 @@ fn Hub mut @ctl_wait_got(at int, w CtlWait) Proc Detach Time -> Option[str] {
         mut j = 0
         while j < @ctl_letters.len() {
             ro l = @ctl_letters[j]
-            if l.to == s.id && !l.taken && !@letter_interrupting(l.id) {
+            if l.to == s.id && !l.taken && !ctl_letter_read(s, l) && !@letter_interrupting(l.id) {
                 lines.push(ctl_letter_line(l))
                 @ctl_take(j)
             }
@@ -233,7 +241,7 @@ fn Hub mut @ctl_wait_got(at int, w CtlWait) Proc Detach Time -> Option[str] {
         mut j = 0
         while j < @ctl_letters.len() {
             ro l = @ctl_letters[j]
-            if l.reply_to == w.tgt && l.to == s.id && !l.taken && !@letter_interrupting(l.id) {
+            if l.reply_to == w.tgt && l.to == s.id && !l.taken && !ctl_letter_read(s, l) && !@letter_interrupting(l.id) {
                 @ctl_take(j)
                 return Some("Ответ на ${w.tgt} ${ctl_letter_line(l)}")
             }
@@ -286,7 +294,7 @@ fn Hub @ctl_wait_timeout_text(at int, w CtlWait) -> str {
 // The wait is over: the call gets the text, a watch or a timer wakes the session with a letter.
 fn Hub mut @ctl_finish(w CtlWait, text str) Proc Detach Time -> () {
     if w.wake {
-        @ctl_letter("", "", w.thread, "Наблюдение${if w.note.byte_len() > 0 { " «${w.note}»" } else { "" }} (${w.id}): ${text}", true, "", "")
+        if !@ctl_letter("", "", w.thread, "Наблюдение${if w.note.byte_len() > 0 { " «${w.note}»" } else { "" }} (${w.id}): ${text}", true, "", "") { @say_log("could not queue ${w.id}") }
         return
     }
     ro at = @find(w.thread)
@@ -321,16 +329,19 @@ fn Hub mut @ctl_check_waits() Proc Detach Time -> () {
 
 /// At every pump: the waits that came true are answered, the letters that wake an agent are handed over.
 fn Hub mut @ctl_pump() Proc Detach Time -> () {
+    @ctl_reconcile()
     if @ctl_waits.len() > 0 { @ctl_check_waits() }
     if @ctl_letters.len() == 0 { return }
     for letter in @ctl_letters {
-        if letter.wake && !letter.taken && @restoring.get(letter.to).is_some() { @start_restore(letter.to) }
+        if !@ctl_acknowledged(letter) && @restoring.get(letter.to).is_some() { @start_restore(letter.to) }
     }
     mut at = 0
     while at < @threads.len() {
         @ctl_deliver(at)
         at += 1
     }
+    @ctl_reconcile()
+    @ctl_compact_letters()
 }
 
 /// The turn of a session is cancelled: its calls of `wait_event` end (the agent is told).
@@ -404,6 +415,18 @@ fn Hub @ctl_role_call(at int, a JsonObject) -> CtlRes {
 
 fn Hub mut @ctl_send(at int, a JsonObject) Proc Detach Time -> CtlRes {
     ro me = @threads[at]
+    ro status_id = jint(a, "status_id")
+    if status_id > 0 {
+        if (@ctl_delivered.get("${status_id}") ?? JsonValue.null()).str() == Some(me.id) {
+            return ctl_ok("Письмо ${status_id}: доставлено (delivered).")
+        }
+        for letter in @ctl_letters {
+            if letter.id == status_id && letter.from == me.id {
+                return ctl_ok("Письмо ${status_id}: в очереди (queued).")
+            }
+        }
+        return ctl_err("Письмо ${status_id} не найдено среди отправленных.")
+    }
     ro text = jtext(a, "text").trim_ascii()
     ro reply_to = jtext(a, "reply_to").trim_ascii()
     mut to = jtext(a, "to").trim_ascii()
@@ -413,28 +436,33 @@ fn Hub mut @ctl_send(at int, a JsonObject) Proc Detach Time -> CtlRes {
         }
     }
     if to.byte_len() == 0 { return ctl_err("Не отправлено: адресат не назван и вопрос ${reply_to} не найден среди твоих писем.") }
-    ro targets = @ctl_addr(at, to)
+    mut targets = []str.new()
+    for i in @ctl_addr(at, to) { targets.push(@threads[i].id) }
+    ro address = if to == "parent" || to == "orchestrator" { me.rt.parent } else { to }
+    if targets.len() == 0 && address != me.id && @restoring.get(address).is_some() { targets.push(address) }
     if targets.len() == 0 { return ctl_err("Не отправлено: адресат «${to}» не найден (или это сам этот поток). Адреса: id потока, номер задачи, parent, children; list_sessions покажет потоки.") }
     ro wake = match a.get("wake") {
         Some(v) => v.bool() ?? true
         None => true
     }
-    ro expect = jflag(a, "expect_reply")
-    mut qid = ""
-    if expect {
-        qid = "q${@ctl_serial + 1}"
+    ro qid = if jflag(a, "expect_reply") { "q${@ctl_serial + 1}" } else { "" }
+    mut letters = []CtlLetter.new()
+    for target in targets {
+        letters.push(CtlLetter { id: @ctl_serial + letters.len() + 1, qid, reply_to, from: me.id,
+            from_name: me.name, to: target, text, wake, at: now_millis(), taken: false })
     }
+    if !@ctl_enqueue(letters) { return ctl_err("Не удалось сохранить письмо в очереди.") }
     mut named = []str.new()
-    for i in targets {
-        @ctl_letter(me.id, me.name, @threads[i].id, text, wake, qid, reply_to)
-        if wake && jflag(a, "urgent") && !@takes_message_at(i) {
+    for letter in letters {
+        ro i = @find(letter.to)
+        if i >= 0 && wake && jflag(a, "urgent") && !@takes_message_at(i) {
             ro owner Option[JsonObject] = None
-            @start_interrupt(i, owner, "", @ctl_serial)
+            @start_interrupt(i, owner, "", letter.id)
         }
-        named.push(@ctl_label(i))
+        named.push("${letter.to} (ID ${letter.id})")
     }
     ro qid_tail = if qid.byte_len() > 0 { " Вопрос ${qid}: ответ жди wait_event {target: \"${qid}\"} в этом же ходе." } else { "" }
-    ctl_ok("Отправлено: ${joined(named, "; ")}${if wake { "" } else { " (без пробуждения: письмо ждёт в inbox получателя)" }}.${qid_tail}")
+    ctl_ok("Отправлено в очередь (queued): ${joined(named, "; ")}${if wake { "" } else { " (без пробуждения)" }}.${qid_tail}")
 }
 
 fn Hub mut @ctl_inbox(at int, a JsonObject) Proc Detach Time -> CtlRes {
@@ -447,7 +475,7 @@ fn Hub mut @ctl_inbox(at int, a JsonObject) Proc Detach Time -> CtlRes {
     while j < @ctl_letters.len() {
         ro l = @ctl_letters[j]
         if l.to == s.id && !@letter_interrupting(l.id) {
-            if !l.taken {
+            if !l.taken && !ctl_letter_read(s, l) {
                 fresh.push(ctl_letter_line(l))
                 @ctl_take(j)
             } else {
@@ -589,19 +617,19 @@ fn Hub mut @ctl_task(at int, a JsonObject) Proc Detach Time -> CtlRes {
     if action == "list" { return @ctl_task_list(at, a) }
     if action == "show" { return @ctl_task_show(at, a) }
     if action == "submit" {
-        if me.rt.parent.byte_len() == 0 || @find(me.rt.parent) < 0 {
+        if me.rt.parent.byte_len() == 0 || (@find(me.rt.parent) < 0 && @restoring.get(me.rt.parent).is_none()) {
             return ctl_err("Некому сдавать: у этого потока нет оркестратора. Готовность задачи отмечает владелец кнопками потока.")
         }
         ro text = jtext(a, "text").trim_ascii()
         if text.byte_len() == 0 { return ctl_err("task submit: нужен text — отчёт (что сделано, как проверено, что осталось)") }
-        @ctl_letter(me.id, me.name, me.rt.parent, "Отчёт по задаче ${me.rt.number} «${me.rt.title}»: ${text}", true, "", "")
+        if !@ctl_letter(me.id, me.name, me.rt.parent, "Отчёт по задаче ${me.rt.number} «${me.rt.title}»: ${text}", true, "", "") { return ctl_err("Не удалось сохранить письмо в очереди.") }
         return ctl_ok("Отчёт отправлен оркестратору (поток ${me.rt.parent}). Остановись: дальше решает он и владелец.")
     }
     if action == "push" {
         ro n = jint(a, "n")
         ro i = if n > 0 { @cs_find_number(n) } else { -1 }
         if i < 0 || i == at { return ctl_err("task push: задача ${n} не найдена среди открытых (task list)") }
-        @ctl_letter(me.id, me.name, @threads[i].id, "Подтолкни: ${if jtext(a, "text").byte_len() > 0 { jtext(a, "text") } else { "проверь, не стоит ли работа" }}", true, "", "")
+        if !@ctl_letter(me.id, me.name, @threads[i].id, "Подтолкни: ${if jtext(a, "text").byte_len() > 0 { jtext(a, "text") } else { "проверь, не стоит ли работа" }}", true, "", "") { return ctl_err("Не удалось сохранить письмо в очереди.") }
         return ctl_ok("Поток ${@ctl_label(i)} разбудит письмом, когда его агент свободен.")
     }
     ctl_err("task ${action}: в продукте этого действия нет — assign, order, reassign, cancel, backlog, resume, priority, route, deliver, review, check, round, precheck, merge, unlock, rework, accept, cleanup, track, contour, migrate, plan_decide делает владелец кнопками (карточка «Агент распознал задачи», шаги режима, «Слить»/«Влить», закрытие потока). Тебе доступны: list, show, submit, push и предложение задачи без action.")

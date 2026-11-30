@@ -4,6 +4,7 @@ module canopus.server
 
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.concurrency.nvchan.{Chan}
+import std.fs.{Fs, Path, create_dir_all, remove_dir, rename}
 
 /// The settings of the scenario: a repository, the children are sessions of their own, the limit of eight tasks in work.
 export fn kit_canopus_tools(name str) Proc -> ServerSettings => kit_routes_children(name)
@@ -278,5 +279,104 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
     c.expect(r_cfg.contains("ERR") && r_cfg.contains("not available"), "canopus_config is refused: ${cut_text(r_cfg, 120)}")
     c.expect(ck_list(rig, "s-t1", "t9", [ck_item("new", "Старый путь", 0, 0, ["z.txt"])], "Старый путь"), "the canopus_task_list alias shows the card")
     rig.shut()
+    c.report()
+}
+
+// Drive the same control dispatch that serves the CLI. No mailbox writes are part of sending.
+fn ctl_test_call(mut rig Rig, caller str, tool str, args str) Fs Proc Detach Time -> str {
+    mut input = JsonObject.new()
+    js(input, "caller", caller)
+    js(input, "tool", tool)
+    jput(input, "arguments", JsonValue.object(jobject(args) ?? JsonObject.new()))
+    ro ticket = Chan[int].new(1)
+    ro reply = Chan[str].new(1)
+    rig.hub.cli_call(input, now_millis() + 5000, ticket.tx, reply.tx)
+    reply.rx.try_recv() ?? ""
+}
+
+fn ctl_test_send(mut rig Rig, message str) Fs Proc Detach Time -> int {
+    ro response = ctl_test_call(rig, "s-sender", "send_message", "{\"to\":\"s-recipient\",\"text\":\"${message}\"}")
+    if !response.starts_with("ok:") || !response.contains("(queued)") { panic("enqueue failed: ${response}") }
+    ctl_between(response, "(ID ", ")").to_int() ?? 0
+}
+
+fn ctl_test_status(mut rig Rig, id int) Fs Proc Detach Time -> str =>
+    ctl_test_call(rig, "s-sender", "send_message", "{\"status_id\":${id}}")
+
+fn ctl_test_delivery(rig Rig, id int, message str) -> bool {
+    mut turns = []str.new()
+    ro history = rig.hub.page_lines("s-recipient")
+    for line in history {
+        if line_field(line, "kind") == "user_message" {
+            ro input = jchild(jobject(line) ?? JsonObject.new(), "input") ?? JsonObject.new()
+            ro ids = (input.get("letter_ids") ?? JsonValue.null()).array() ?? []JsonValue.new()
+            if ids.len() == 1 && ids[0].int() == Some(id) && jtext(input, "text").contains(message) {
+                turns.push(jtext(input, "turn"))
+            }
+        }
+    }
+    if turns.len() != 1 { return false }
+    mut completed = 0
+    for line in history {
+        if line_field(line, "kind") == "agent_done" && line_input(line, "turn") == turns[0] { completed += 1 }
+    }
+    completed == 1
+}
+
+export fn scenario_reliable_letters(settings ServerSettings) Fs Proc Detach Time Net Os -> str {
+    mut c = kit_check()
+    mut seed = rig_open(settings)
+    seed.attach(1)
+    seed.page(1, "session_created", "s-recipient", "{\"name\":\"Recipient\",\"agent\":\"opencode\"}")
+    seed.shut()
+
+    // Production startup defers loading existing threads. The fresh sender can
+    // address the recipient by durable ID before its journal has been loaded.
+    ro background = match start_hub_for_pages(settings) {
+        Ok(hub) => hub
+        Err(e) => panic(e)
+    }
+    mut rig = Rig { hub: background, heard: []Heard.new(), mark: 0 }
+    rig.page(1, "session_created", "s-sender", "{\"name\":\"Sender\",\"agent\":\"opencode\"}")
+    c.expect(rig.hub.find("s-recipient") < 0, "recipient is unavailable at submission")
+    ro first = ctl_test_send(rig, "wait for recipient")
+    c.expect(first > 0 && ctl_test_status(rig, first).contains("(queued)"), "sender gets a stable ID and a queue receipt")
+    // The front pumps journal restores alongside ordinary hub work.
+    ro restore_deadline = now_millis() + 5000
+    while rig.hub.find("s-recipient") < 0 && now_millis() < restore_deadline {
+        rig.hub.pump_restores()
+        rig.run(20)
+    }
+    rig.run(2500)
+    c.expect(ctl_test_status(rig, first).contains("(delivered)") && ctl_test_delivery(rig, first, "wait for recipient"), "recipient returns and processes the same letter once")
+
+    ro second = ctl_test_send(rig, "survive hub restart")
+    c.expect(second > first && ctl_test_status(rig, second).contains("(queued)"), "second letter queued before shutdown")
+    rig.shut()
+    mut restarted = rig_open(settings)
+    c.expect(ctl_test_status(restarted, second).contains("(queued)"), "queue and ID survived shutdown before delivery")
+    restarted.run(2500)
+    c.expect(ctl_test_status(restarted, second).contains("(delivered)") && ctl_test_delivery(restarted, second, "survive hub restart"), "hub delivers the same ID after restart")
+
+    ro third = ctl_test_send(restarted, "acknowledgement interrupted")
+    ro queue = restarted.hub.ctl_queue_path()
+    ro saved = Path.from_bytes("${queue.display()}.saved".bytes())
+    // Cut the acknowledgement path after enqueue while still permitting the
+    // recipient to commit and execute its turn.
+    assert(rename(queue, saved).is_ok())
+    assert(create_dir_all(queue).is_ok())
+    ro refused = ctl_test_call(restarted, "s-sender", "send_message", "{\"to\":\"s-recipient\",\"text\":\"failed enqueue\"}")
+    c.expect(refused.starts_with("err:") && !refused.contains("(queued)"), "failed persistence is not acknowledged")
+    restarted.run(2500)
+    c.expect(third > second && ctl_test_delivery(restarted, third, "acknowledgement interrupted"), "recipient commits and processes the letter while acknowledgement is interrupted")
+    c.expect(ctl_test_status(restarted, third).contains("(queued)"), "missing acknowledgement leaves the letter queued")
+    restarted.shut()
+    assert(remove_dir(queue).is_ok())
+    assert(rename(saved, queue).is_ok())
+    mut retried = rig_open(settings)
+    c.expect(ctl_test_status(retried, third).contains("(queued)"), "unacknowledged delivery is replayed")
+    retried.run(2500)
+    c.expect(ctl_test_status(retried, third).contains("(delivered)") && ctl_test_delivery(retried, third, "acknowledgement interrupted"), "retry with the same ID acknowledges without a duplicate record or turn")
+    retried.shut()
     c.report()
 }

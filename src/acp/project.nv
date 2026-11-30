@@ -648,6 +648,16 @@ fn object_input(e Incoming) -> Option[JsonValue] {
 fn text_input(e Incoming, turn str) -> Option[PageInput] {
     mut o = turn_object(turn)
     put(o, "text", JsonValue.str(e.input))
+    ro receipt = e.request ?? ""
+    if receipt.starts_with("letters:") {
+        ro ids = receipt[8..].split(",").collect()
+        if ids.len() > 0 {
+            match ids[0].to_int() {
+                Ok(number) => put(o, "letter_ids", JsonValue.array([JsonValue.int(number)]))
+                Err(e) => ()
+            }
+        }
+    }
     page_input(e.name, JsonValue.object(o))
 }
 
@@ -692,7 +702,7 @@ fn refusal_input(reason str, turn str) -> Option[PageInput] {
 fn page_input_of(e Incoming, turn str) -> Option[PageInput] {
     match e.kind {
         EventKind.Input => {
-            if ["message_delivery", "file_diff", "next_suggestion", "agent_auth_result", "session_setup", "session_first_request", "session_workspace_prepared", "session_worktree_state"].contains(e.name) {
+            if ["message_delivery", "letter_received", "file_diff", "next_suggestion", "agent_auth_result", "session_setup", "session_first_request", "session_workspace_prepared", "session_worktree_state"].contains(e.name) {
                 ro value = object_input(e)?
                 return page_input(e.name, value)
             }
