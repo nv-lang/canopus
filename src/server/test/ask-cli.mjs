@@ -268,9 +268,13 @@ try {
     assert.ok(Date.now() - firstAttempt < 5000, "a closed loopback port must fail promptly");
     assert.match((await expectCommand(0, ["--help"])).stdout, /thread/);
     assert.match((await expectCommand(0, ["thread", "--help"])).stdout, /tell/);
-    assert.match((await expectCommand(0, ["thread", "letter", "--help"])).stdout, /send/);
+    assert.match((await expectCommand(0, ["thread", "message", "--help"])).stdout, /send/);
     const catalog = JSON.parse((await expectCommand(0, ["completion", "list"])).stdout);
     assert.equal(catalog.version, 1);
+    assert.deepEqual(catalog.commands.map(({ path }) => path)
+        .filter((path) => path.startsWith("thread message ")).sort(),
+    ["thread message reply", "thread message send", "thread message status"]);
+    await expectCommand(2, ["thread", "letter", "send"]);
     assert.equal(new Set(catalog.commands.map(({ path }) => path)).size, catalog.commands.length);
     assert.doesNotMatch(JSON.stringify(catalog), /--session/);
     for (const command of catalog.commands) {
@@ -405,7 +409,7 @@ try {
     const invalid = await jsonCommand(2, "thread", "wait", "--from-thread", thread, "--seconds", "zero");
     assert.equal(invalid.code, "invalid_arguments");
     assert.match((await jsonCommand(0, "thread", "tell", thread, 'ctl wait_event {"seconds":"zero"}')).text, /ERR.*expects integer/);
-    await jsonCommand(0, "thread", "letter", "send", restricted, "CLI service letter", "--wake=false", "--from-thread", thread);
+    await jsonCommand(0, "thread", "message", "send", restricted, "CLI service letter", "--wake=false", "--from-thread", thread);
     assert.match((await jsonCommand(0, "thread", "inbox", "--from-thread", restricted)).text, /CLI service letter/);
     console.log(`PASS registry parity for ${advertised.length} tools, MCP/CLI role and profile checks, type validation`);
 

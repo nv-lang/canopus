@@ -29,7 +29,7 @@ canopus --via office thread spawn --agent opencode --daemon build-host
 ```sh
 canopus --help
 canopus thread --help
-canopus thread letter --help
+canopus thread message --help
 canopus thread tell --help
 ```
 
@@ -48,7 +48,7 @@ canopus thread tell --help
 | `config list`, `config get <ключ>`, `config set <ключ> <значение>` | Читать и менять настройки |
 | `config migrate --from <каталог> --dry-run` | Показать план миграции. Вызов без `--dry-run` переносит данные |
 
-`thread ask` сохраняет новый поток и его историю. `thread tell` в текстовом режиме выводит ответ по мере поступления. Вопросы агента и подтверждения владельца доступны в веб-пульте. Служебные письма между потоками отправляет `thread letter send`.
+`thread ask` сохраняет новый поток и его историю. `thread tell` в текстовом режиме выводит ответ по мере поступления. Вопросы агента и подтверждения владельца доступны в веб-пульте. Сообщения между потоками отправляет `thread message send`.
 
 ## Скрипты и автодополнение
 
