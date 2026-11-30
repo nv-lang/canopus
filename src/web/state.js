@@ -33,7 +33,7 @@ export const KINDS = Object.freeze([
   // задача 192.12: набор «роль → семья, модель, усилие», выбранный для сессии
   'session_preset',
   // задача 192: место сессии в списке проекта (и проект, если её перенесли) и удаление сессии (его шлёт сервер, в журнале его нет)
-  'session_placed', 'session_deleted', 'session_migrated', 'session_archive_state',
+  'session_placed', 'session_deleted', 'session_migrated', 'session_archive_state', 'side_chat_forwarded',
   // задача 192t: выбранное владельцем значение больше недоступно у агента — строка в ленте
   'setting_dropped',
   'setting_chosen',
@@ -265,6 +265,8 @@ function apply(session, event) {
       const added = [...notes, ...exts];
       return { ...session, route: routeState.route, routeState, routeStep: event.step, messages: added.length ? [...session.messages, ...added] : session.messages };
     }
+    case 'side_chat_forwarded':
+      return input.turn ? { ...session, sideForwarded: [...new Set([...(session.sideForwarded || []), input.turn])] } : session;
     case 'session_archive_state': return { ...session, archived: input.archived === true };
     case 'session_renamed': {
       // владелец переименовал сессию в заголовке (задача 192): последнее имя журнала и есть имя
@@ -756,6 +758,7 @@ export function reduce(model, event) {
       originKind: str(event.input.origin_kind),
       forkSequence: Number.isSafeInteger(event.input.source_seq_end) ? event.input.source_seq_end : undefined,
       lifecycleOwner: str(event.input.lifecycle_owner),
+      sideChat: isObject(event.input.side_chat) ? { quote: str(event.input.side_chat.quote) } : null,
       archived: event.input.archived === true,
       pinned: event.input.pinned === true,
       rank: Number.isFinite(event.input.rank) ? event.input.rank : undefined,

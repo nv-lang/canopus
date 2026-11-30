@@ -315,6 +315,7 @@ export type Hub {
     restore_tx ChanTx[RestoreDone],
     restore_rx ChanRx[RestoreDone],
     orphan_swept_at int,
+    side_chat_swept_at int,
     orphan_running bool,
     orphan_tx ChanTx[ShellRaw],
     orphan_rx ChanRx[ShellRaw],
@@ -606,7 +607,7 @@ fn line_of(mut s Dialog, e Incoming) -> Option[str] {
 }
 
 // Task 192.3: the session may be a child of another session (`parent` is the id of the epic, `parent_kind` "epic"; the old journals also hold "subtask"); the page nests it under the parent.
-fn meta_text_child(name str, agent str, folder str, project str, project_id str, parent str, parent_kind str, daemon_id str, continuation str = "", lifecycle_owner str = "", fork_from str = "", source_seq_end int = 0) -> str {
+fn meta_text_child(name str, agent str, folder str, project str, project_id str, parent str, parent_kind str, daemon_id str, continuation str = "", lifecycle_owner str = "", fork_from str = "", source_seq_end int = 0, side_chat Option[JsonObject] = None) -> str {
     mut o = JsonObject.new()
     jput(o, "name", JsonValue.str(name))
     jput(o, "agent", JsonValue.str(agent))
@@ -620,6 +621,7 @@ fn meta_text_child(name str, agent str, folder str, project str, project_id str,
         jput(o, "parent_kind", JsonValue.str(parent_kind))
     }
     if lifecycle_owner != "" { js(o, "lifecycle_owner", lifecycle_owner) }
+    match side_chat { Some(meta) => jput(o, "side_chat", JsonValue.object(meta)), None => () }
     if continuation != "" || fork_from != "" {
         js(o, "source_thread", if fork_from == "" { continuation } else { fork_from })
         js(o, "origin_kind", if fork_from == "" { "handoff" } else { "fork" })
@@ -981,7 +983,7 @@ fn Dialog @creation_input() -> JsonObject {
 fn thread_index_entry(s Dialog, task_indexes JsonObject, task_states JsonObject) -> str {
     mut input = JsonObject.new()
     ro created = s.creation_input()
-    for key in ["project", "parent", "parent_kind", "source_thread", "origin_kind", "lifecycle_owner", "source_seq_end"] {
+    for key in ["project", "parent", "parent_kind", "source_thread", "origin_kind", "lifecycle_owner", "source_seq_end", "side_chat"] {
         match created.get(key) {
             Some(value) => jput(input, key, value)
             None => ()
@@ -1253,7 +1255,7 @@ fn Hub @cwd_of(folder str) -> str => if folder.byte_len() > 0 { folder } else { 
 fn Hub @thread_cwd(s Dialog) -> str => if s.folder.byte_len() > 0 { s.folder } else if s.project_id.byte_len() == 0 { "${@settings.data_dir}/${s.id}" } else { @workdir }
 
 // A stale worktree from an older projectless journal is preserved as data, but is never the cwd of its ACP client.
-fn Hub @agent_cwd(s Dialog) -> str => if s.project_id.byte_len() == 0 { @thread_cwd(s) } else { s.rt.agent_dir(@thread_cwd(s)) }
+fn Hub @agent_cwd(s Dialog) -> str => if jchild(s.creation_input(), "side_chat").is_some() && s.workspace_cwd != "" { s.workspace_cwd } else if s.project_id.byte_len() == 0 { @thread_cwd(s) } else { s.rt.agent_dir(@thread_cwd(s)) }
 
 fn Hub @open_config_for(agent str, s Dialog, cwd str) -> Option[AcpConfig] {
     match @settings.agent(agent) {
@@ -1646,7 +1648,7 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool) Proc
         plugin_commands: plugins.0, plugin_failures: plugins.1,
         cli_requests, cli_pending,
         preparation_fixtures: []PreparationFixture.new(),
-        handoffs: []ContextHandoff.new(), interrupts: []TurnInterrupt.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, threads: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, orphan_swept_at: 0, orphan_running: false, orphan_tx: orphan_jobs.tx, orphan_rx: orphan_jobs.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, ctl_delivered: JsonObject.new(), ctl_retry: JsonObject.new(), catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, check_pending: false, check_tx: checks.tx, check_rx: checks.rx, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), workspace_lifecycle_rx: workspace_lifecycle.rx, workspace_lifecycle_tx: workspace_lifecycle.tx, setup_rx: setup_chan.rx, setup_tx: setup_chan.tx, setup_messages: []RestoreCommand.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
+        handoffs: []ContextHandoff.new(), interrupts: []TurnInterrupt.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, threads: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, orphan_swept_at: 0, side_chat_swept_at: 0, orphan_running: false, orphan_tx: orphan_jobs.tx, orphan_rx: orphan_jobs.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, ctl_delivered: JsonObject.new(), ctl_retry: JsonObject.new(), catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, check_pending: false, check_tx: checks.tx, check_rx: checks.rx, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), workspace_lifecycle_rx: workspace_lifecycle.rx, workspace_lifecycle_tx: workspace_lifecycle.tx, setup_rx: setup_chan.rx, setup_tx: setup_chan.tx, setup_messages: []RestoreCommand.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
     }
     for failure in plugins.1 { hub.say_log("external plugin rejected: ${failure}") }
     if settings.agents.len() > 0 { ro started = hub.start_mcp() }
@@ -2112,7 +2114,7 @@ fn creation_workspace_problem(input JsonObject, project_id str) -> str {
     ""
 }
 
-fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> () {
+fn Hub mut @create(conn int, trace str, input JsonObject, side_chat Option[JsonObject] = None) Proc Detach Time -> () {
     ro name = if jtext(input, "name").byte_len() > 0 { jtext(input, "name") } else { trace }
     ro agent = jtext(input, "agent")
     ro project = jtext(input, "project")
@@ -2154,7 +2156,7 @@ fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> ()
             if matches { Ok(snapshot) } else { Err("Граница уже сохранена для этого потока.") }
         } else if conn == -1 && jflag(input, "fork_snapshot") {
             Err("Источник копирования недоступен.")
-        } else { @save_fork(trace, fork_from, input) }
+        } else { @save_fork(trace, fork_from, input, side_chat: side_chat.is_some()) }
         match saved {
             Ok(sequence) => { source_seq_end = sequence }
             Err(reason) => {
@@ -2172,7 +2174,7 @@ fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> ()
             }
         }
     }
-    ro at = @register_thread(trace, name, agent, folder, project, project_id, daemon_id, parent, continuation: continuation, lifecycle_owner: lifecycle_owner, fork_from: fork_from, source_seq_end: source_seq_end)
+    ro at = @register_thread(trace, name, agent, folder, project, project_id, daemon_id, parent, continuation: continuation, lifecycle_owner: lifecycle_owner, fork_from: fork_from, source_seq_end: source_seq_end, side_chat: side_chat)
     @setup_event(at, "directory", started: began)
     if @settings.agent(agent).is_none() {
         @setup_event(at, "agent", status: "blocked", reason: "Выбранный агент не настроен.")
@@ -2214,6 +2216,14 @@ fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> ()
         @setup_event(at, "worktree", status: "blocked", reason: reason)
         @tell_error(conn, trace, 1, "", reason)
         return
+    }
+    if side_chat.is_some() && environment == "" {
+        ro path = jtext(side_chat.unwrap(), "cwd")
+        if path != "" {
+            mut place = JsonObject.new()
+            js(place, "path", path)
+            @thread_record(at, "session_workspace_prepared", place)
+        }
     }
     ro stage = if environment == "worktree" { "worktree" } else { "directory" }
     if environment != "" && daemon_id != "" && project_id != "" && (daemon_id != "local" || environment == "reuse") {
@@ -2391,6 +2401,10 @@ fn Hub mut @finish_create(at int, conn int, input JsonObject, tree bool) Proc De
     jput(place, "workspace_explicit", JsonValue.bool(jflag(input, "workspace_explicit") || source.byte_len() > 0))
     @rt_journal(at, "route_set", JsonValue.object(place).to_str())
     @route_broadcast(at, true)
+    if jchild(s.creation_input(), "side_chat").is_some() && s.turn == "" && !s.setup_request {
+        @setup_finish(at)
+        return
+    }
     if @work_allowed(at, "execute") && !@workspace_agent_ready(at) { return }
     ro reason = @ensure_client(at)
     if reason.byte_len() > 0 {
@@ -2400,13 +2414,13 @@ fn Hub mut @finish_create(at int, conn int, input JsonObject, tree bool) Proc De
     }
 }
 
-fn Hub mut @register_thread(trace str, name str, agent str, folder str, project str, project_id str, daemon_id str, parent str, continuation str = "", lifecycle_owner str = "", fork_from str = "", source_seq_end int = 0) Time -> int {
+fn Hub mut @register_thread(trace str, name str, agent str, folder str, project str, project_id str, daemon_id str, parent str, continuation str = "", lifecycle_owner str = "", fork_from str = "", source_seq_end int = 0, side_chat Option[JsonObject] = None) Time -> int {
     ro pg = @settings.store == "pg"
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, trace)
     ro engine = begin_thread_engine(pg, root, world, @machine, trace)
     mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, archived: false, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
-    accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, parent, if parent == "" { "" } else { "session" }, daemon_id, continuation: continuation, lifecycle_owner: lifecycle_owner, fork_from: fork_from, source_seq_end: source_seq_end)))
+    accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, parent, if parent == "" { "" } else { "session" }, daemon_id, continuation: continuation, lifecycle_owner: lifecycle_owner, fork_from: fork_from, source_seq_end: source_seq_end, side_chat: side_chat)))
     @add_thread(s)
     ro at = @threads.len() - 1
     @drain(at)
@@ -4044,6 +4058,18 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         @start_restore(trace)
         return
     }
+    if kind == "side_chat_open" || kind == "side_chat_forward" {
+        ro source = if kind == "side_chat_open" { jtext(input, "source_thread") }
+            else if @find(trace) >= 0 { @threads[@find(trace)].lifecycle_owner() } else { "" }
+        if source != "" && @restoring.get(source).is_some() {
+            @restore_commands.push(RestoreCommand { conn, trace: source, text })
+            @start_restore(source)
+            return
+        }
+        if kind == "side_chat_open" { @open_side_chat(conn, trace, input) }
+        else { @forward_side_reply(conn, trace, input) }
+        return
+    }
     if kind == "session_created" {
         for field in ["parent", "continuation_from", "lifecycle_owner", "fork_from"] {
             ro dependency = jtext(input, field)
@@ -4437,6 +4463,7 @@ export fn Hub mut @pump(agent_budget_ms int = 0) Fs Proc Detach Time -> int {
     @route_pump()
     @machine_pump()
     @orphan_sweep()
+    @sweep_side_chats(pumped_at)
     if now_millis() - pumped_at > 5000 { @say_log("slow: the pump took ${now_millis() - pumped_at} ms") }
     made
 }

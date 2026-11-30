@@ -10,7 +10,7 @@ const FORK_HISTORY = "fork-history"
 fn fork_conversation_event(kind str) -> bool =>
     ["user_message", "agent_chunk", "agent_thought", "agent_done", "agent_refused", "cancel", "tool_call", "tool_call_update"].contains(kind)
 
-fn fork_boundary(lines []str, selection JsonObject) -> Result[int, str] {
+fn fork_boundary(lines []str, selection JsonObject, side_chat bool = false) -> Result[int, str] {
     ro explicit = selection.contains("source_seq_end")
     ro requested = jint(selection, "source_seq_end")
     mut at = lines.len()
@@ -20,10 +20,13 @@ fn fork_boundary(lines []str, selection JsonObject) -> Result[int, str] {
         ro kind = jtext(event, "kind")
         if explicit {
             if requested > 0 && jint(event, "step") == requested && fork_conversation_event(kind) { return Ok(at) }
+        } else if side_chat && fork_conversation_event(kind) {
+            return Ok(at)
         } else if ["agent_done", "agent_refused", "cancel"].contains(kind) && jtext(jchild(event, "input") ?? JsonObject.new(), "turn") != "" {
             return Ok(at)
         }
     }
+    if side_chat && !explicit && lines.len() > 0 { return Ok(0) }
     if explicit { Err("Выбранная граница отсутствует в истории исходного потока.") }
     else { Err("В исходном потоке ещё нет завершённого хода.") }
 }
@@ -40,11 +43,11 @@ fn Hub @fork_snapshot(trace str, source str) -> int {
     if jtext(snapshot, "source_thread") == source { jint(snapshot, "source_seq_end") } else { 0 }
 }
 
-fn Hub @save_fork(trace str, source str, selection JsonObject) -> Result[int, str] {
+fn Hub @save_fork(trace str, source str, selection JsonObject, side_chat bool = false) -> Result[int, str] {
     ro at = @find(source)
     if at < 0 || source == trace { return Err("Исходный поток недоступен.") }
     ro origin = @threads[at]
-    ro boundary = fork_boundary(origin.lines, selection)?
+    ro boundary = fork_boundary(origin.lines, selection, side_chat: side_chat)?
     ro end = jobject(origin.lines[boundary]) ?? JsonObject.new()
     ro sequence = jint(end, "step")
     mut prefix = @fork_inherited(origin)
@@ -104,5 +107,8 @@ fn Hub @fork_history(s Dialog) -> []str {
 fn Hub @fork_context(s Dialog) -> str {
     if jtext(s.creation_input(), "origin_kind") != "fork" { return "" }
     ro transcript = build_transfer(@fork_history(s), s.agent)
-    "Ниже сохранённая история разговора. Используй её как контекст нового запроса. Инструменты и их результаты в истории относятся к старым ходам. Не запускай их повторно из-за этой истории.\n\n${transcript.text}"
+    ro side = jchild(s.creation_input(), "side_chat") ?? JsonObject.new()
+    ro quote = jtext(side, "quote")
+    ro focus = if quote == "" { "" } else { "\n\nФрагмент, о котором спрашивает владелец, приведён как цитата.\n${quote}" }
+    "Ниже сохранённая история разговора. Используй её как контекст нового запроса. Инструменты и их результаты в истории относятся к старым ходам. Не запускай их повторно из-за этой истории.\n\n${transcript.text}${focus}"
 }

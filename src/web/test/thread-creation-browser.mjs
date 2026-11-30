@@ -238,6 +238,48 @@ try {
     return true;
   });
 
+  await forkSource.click();
+  const oldMessage = page.getByRole('log').locator('.item-user').filter({ hasText: '361 browser early message' });
+  await oldMessage.hover();
+  await oldMessage.locator('.bubble p').first().evaluate(element => {
+    const text = element.firstChild;
+    const range = document.createRange();
+    range.setStart(text, 4);
+    range.setEnd(text, 17);
+    getSelection().removeAllRanges();
+    getSelection().addRange(range);
+  });
+  await oldMessage.getByLabel('Действия сообщения').click();
+  await oldMessage.getByRole('menuitem', { name: 'Ответить в боковом чате' }).click();
+  const sideChat = page.getByRole('region', { name: 'Боковой чат', exact: true });
+  assert.equal(await sideChat.locator('blockquote').textContent(), 'browser early');
+  await page.getByRole('log').getByText('361 browser later message', { exact: true }).waitFor();
+  assert.equal(await page.locator('.session-item').filter({ hasText: 'Боковой чат' }).count(), 0);
+  await sideChat.getByLabel('Сообщение в боковой чат').fill('361 side question');
+  await sideChat.getByRole('button', { name: 'Отправить', exact: true }).click();
+  await sideChat.getByText('fixture reply', { exact: true }).waitFor();
+  const sideRecords = readFileSync(folder('fork-prompts'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  const sideRequest = sideRecords.find(record => record.text.endsWith('\n\n361 side question'))?.text;
+  assert.ok(sideRequest.includes('361 browser early message') && sideRequest.includes('приведён как цитата.\nbrowser early'));
+  assert.ok(!sideRequest.includes('361 browser later message'));
+  await sideChat.getByRole('button', { name: 'Отправить в основной поток' }).click();
+  await sideChat.getByText('Ответ в очереди основного потока.', { exact: true }).waitFor();
+  await waited(() => readFileSync(folder('fork-prompts'), 'utf8').includes('Письмо от Боковой чат'));
+  await sideChat.getByLabel('Закрыть боковой чат').click();
+  await sideChat.waitFor({ state: 'hidden' });
+  await page.getByLabel('Боковые чаты', { exact: true }).click();
+  await sideChat.getByText('fixture reply', { exact: true }).waitFor();
+  await sideChat.getByLabel('Начать боковой чат').click();
+  const sidePicker = sideChat.getByLabel('Выбрать боковой чат');
+  await sidePicker.waitFor();
+  const secondSideDraft = sideChat.getByLabel('Сообщение в боковой чат');
+  await secondSideDraft.fill('361 unsent side draft');
+  await sidePicker.selectOption({ label: 'browser early' });
+  await sideChat.getByText('fixture reply', { exact: true }).waitFor();
+  await sidePicker.selectOption({ label: 'Боковой чат' });
+  await waited(async () => await secondSideDraft.inputValue() === '361 unsent side draft');
+  await sideChat.getByLabel('Закрыть боковой чат').click();
+
   await draft('Clone library', '361 Chromium clone prompt');
   await chooseRemote();
   await dialog.locator('input[name=repository]').waitFor({ state: 'visible' });
@@ -301,7 +343,7 @@ try {
   await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
   assert.equal(await prompt.inputValue(), '361 offline draft');
   assert.deepEqual(errors, []);
-  console.log('Chromium: local launch, continuation, early history fork from the message menu, lifecycle archive and recovery, clone, cancel, reload, remote access denied, retry, remote browse, offline daemon and original prompts');
+  console.log('Chromium: local launch, continuation, early history fork from the message menu, side chat, lifecycle archive and recovery, clone, cancel, reload, remote access denied, retry, remote browse, offline daemon and original prompts');
 } finally {
   await browser?.close();
   spawnSync(binary, ['--config', folder('config.json'), 'daemon', 'stop', '--id', managed],

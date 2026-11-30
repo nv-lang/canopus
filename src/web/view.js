@@ -614,7 +614,7 @@ export function createView(doc, refs, deps) {
     projectGroups.hidden = !query.trim() && collapsedGroups.has('projects');
     projectsToggle.setAttribute('aria-expanded', String(!projectGroups.hidden));
     projectsList = ui.projects ?? null;
-    const visible = threadList(model).filter((x) => !x.draft);
+    const visible = threadList(model).filter((x) => !x.draft && !x.sideChat);
     const archived = filterThreads(visible.filter(s => s.archived), query).map(session => ({ session, depth: 0, kids: 0 }));
     const all = visible.filter(s => !s.archived);
     const working = new Set(all.filter(s => s.state === 'answering').map(s => s.id));
@@ -789,7 +789,9 @@ export function createView(doc, refs, deps) {
   }
   const titleBlock = h(doc, 'div', { class: 'title-block', hidden: true }, title, headMenu);
   const railButton = h(doc, 'button', { type: 'button', class: 'icon-btn', 'aria-label': t('rail.toggle'), title: t('rail.toggle'), 'aria-pressed': 'true' }, icon(doc, 'i-panel'));
-  const topbar = h(doc, 'header', { class: 'topbar' }, backButton, titleBlock, railButton);
+  const sideToggle = h(doc, 'button', { type: 'button', class: 'icon-btn', 'aria-label': 'Боковые чаты', title: 'Боковые чаты', 'aria-pressed': 'false', hidden: true }, icon(doc, 'i-panel'));
+  sideToggle.addEventListener('click', () => handlers.onToggleSideChat(currentTrace));
+  const topbar = h(doc, 'header', { class: 'topbar' }, backButton, titleBlock, sideToggle, railButton);
 
   const pick = h(doc, 'p', { class: 'pick', text: t('chat.pick') });
   const thread = h(doc, 'div', { class: 'thread' });
@@ -1985,7 +1987,111 @@ export function createView(doc, refs, deps) {
     watchFeedSize.observe(log);
     watchFeedSize.observe(thread);
   }
-  refs.main.replaceChildren(topbar, pick, chat);
+  const closeSide = h(doc, 'button', { type: 'button', class: 'icon-btn small', 'aria-label': 'Закрыть боковой чат' }, icon(doc, 'i-x'));
+  closeSide.addEventListener('click', () => handlers.onCloseSideChat());
+  const newSide = h(doc, 'button', { type: 'button', class: 'icon-btn small', 'aria-label': 'Начать боковой чат' }, icon(doc, 'i-plus'));
+  newSide.addEventListener('click', () => handlers.onOpenSideChat(currentTrace));
+  const sidePicker = h(doc, 'select', { 'aria-label': 'Выбрать боковой чат', hidden: true });
+  sidePicker.addEventListener('change', () => handlers.onSelectSideChat(currentTrace, sidePicker.value));
+  const sideQuote = h(doc, 'blockquote', { class: 'side-chat-quote', hidden: true });
+  const sideNotice = h(doc, 'p', { class: 'side-chat-notice', role: 'status', hidden: true });
+  const sideRetry = h(doc, 'button', { class: 'link-btn', type: 'button', hidden: true, text: 'Повторить открытие' });
+  sideRetry.addEventListener('click', () => handlers.onRetrySideChat());
+  const sideFeed = h(doc, 'div', { class: 'side-chat-feed', role: 'log', 'aria-label': 'Сообщения бокового чата' });
+  const sideInput = h(doc, 'textarea', { rows: 2, 'aria-label': 'Сообщение в боковой чат' });
+  const sideSend = h(doc, 'button', { type: 'submit', class: 'primary', text: 'Отправить' });
+  const sideForm = h(doc, 'form', { class: 'side-chat-form' }, sideInput, sideSend);
+  const side = h(doc, 'section', { class: 'side-chat-panel', 'aria-label': 'Боковой чат', hidden: true },
+    h(doc, 'header', { class: 'side-chat-head' }, h(doc, 'h3', { text: 'Боковой чат' }), sidePicker, newSide, closeSide),
+    sideQuote, sideNotice, sideRetry, sideFeed, sideForm);
+  let sideTrace = '';
+  let sideSignature = '';
+  let sideSubmitting = false;
+  sideInput.addEventListener('input', () => { if (sideTrace) drafts.set(sideTrace, sideInput.value); });
+  sideForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const id = sideTrace;
+    const target = current.model?.sessions[id];
+    const text = sideInput.value.trim();
+    if (!text || sideSubmitting || sideSend.disabled || !target) return;
+    sideSubmitting = true;
+    try {
+      const queued = isBusy(target.state) || Boolean(target.pendingQuestion);
+      const accepted = await (queued ? handlers.onQueue(id, text, [], true) : handlers.onSend(id, text, [], false, true));
+      if (accepted && drafts.get(id)?.trim() === text) {
+        drafts.set(id, '');
+        if (sideTrace === id) sideInput.value = '';
+      }
+    } finally { sideSubmitting = false; }
+  });
+  const workspace = h(doc, 'div', { class: 'chat-workspace' }, pick, chat, side);
+  refs.main.replaceChildren(topbar, workspace);
+
+  function renderSideChat(model, ui, source) {
+    sideToggle.hidden = !handlers.onToggleSideChat || !source || source.draft || source.archived || Boolean(source.sideChat);
+    const panel = ui.sidePanel;
+    const open = Boolean(source && panel?.source === source.id);
+    sideToggle.setAttribute('aria-pressed', String(open));
+    side.hidden = !open;
+    if (!open) return;
+    const target = model.sessions[panel.id];
+    const idChanged = sideTrace !== panel.id;
+    if (idChanged) {
+      sideTrace = panel.id;
+      sideInput.value = drafts.get(panel.id) || '';
+      sideSignature = '';
+    }
+    const chats = Object.values(model.sessions).filter(s => s.sideChat && s.sourceThread === source.id && !s.archived);
+    const choices = chats.map(s => [s.id, s.sideChat.quote.split(/\r?\n/, 1)[0].slice(0, 60) || s.name]);
+    if (JSON.stringify(choices) !== sidePicker.dataset.choices) {
+      sidePicker.dataset.choices = JSON.stringify(choices);
+      sidePicker.replaceChildren(...choices.map(([id, name]) => h(doc, 'option', { value: id, text: name })));
+    }
+    sidePicker.value = panel.id;
+    sidePicker.hidden = chats.length < 2;
+    sideQuote.textContent = panel.quote;
+    sideQuote.hidden = !panel.quote;
+    const loading = panel.pending || ui.historyPending?.has(panel.id) || target?.setup?.status === 'pending';
+    const blocked = target?.setup?.status === 'blocked';
+    const messages = target?.messages.filter(m => !m.inherited && ['user', 'agent'].includes(m.role) && m.text) || [];
+    const queued = handlers.queuedItems?.(panel.id) || [];
+    const delivery = handlers.deliveryItems?.(panel.id) || [];
+    const notice = panel.error || panel.notice || target?.setup?.stages?.at(-1)?.reason
+      || (loading ? 'Открываем боковой чат…' : target?.archived ? 'Боковой чат в архиве.' : '');
+    sideNotice.textContent = notice;
+    sideNotice.hidden = !notice;
+    sideRetry.hidden = !panel.error || Boolean(target);
+    sideSend.disabled = !target || loading || blocked || Boolean(target.archived);
+    sideInput.disabled = !target || Boolean(target?.archived);
+    sideForm.hidden = Boolean(target?.archived);
+    const signature = JSON.stringify([messages, queued, delivery, target?.pending, target?.pendingQuestion, target?.sideForwarded, blocked]);
+    if (signature === sideSignature) return;
+    sideSignature = signature;
+    const follow = idChanged || sideFeed.scrollHeight - sideFeed.scrollTop - sideFeed.clientHeight < 24;
+    const rows = messages.map(message => {
+      const forward = message.role === 'agent' && message.status === 'done'
+        ? h(doc, 'button', { type: 'button', class: 'link-btn', text: 'Отправить в основной поток', disabled: target.sideForwarded?.includes(message.turn) }) : null;
+      if (forward) forward.addEventListener('click', () => handlers.onForwardSideReply(panel.id, message.turn));
+      return h(doc, 'div', { class: message.role === 'user' ? 'side-chat-user' : 'side-chat-agent' },
+        h(doc, 'div', { class: 'prose' }, ...proseNodes(message.text)), forward);
+    });
+    if (target?.pending || target?.pendingQuestion || blocked) {
+      const openChat = h(doc, 'button', { type: 'button', class: 'link-btn', text: 'Открыть боковой поток для ответа' });
+      openChat.addEventListener('click', () => handlers.onSelect(panel.id));
+      rows.push(openChat);
+    }
+    for (const queuedItem of queued) rows.push(h(doc, 'p', { class: 'muted', text: 'В очереди: ' + queuedItem.text }));
+    for (const item of delivery) {
+      if (!item.reason && !['not_sent', 'unknown'].includes(item.state)) continue;
+      rows.push(deliveryCard(doc, { ...item, collapsed: false }, {
+        canRetry: item.canRetry, retry: id => handlers.onRetry(panel.id, id),
+        restore: text => { sideInput.value = text; drafts.set(panel.id, text); sideInput.focus(); },
+        copy: text => handlers.onCopy(text), forget: id => handlers.onForgetDelivery(id),
+      }));
+    }
+    sideFeed.replaceChildren(...rows);
+    if (follow) sideFeed.scrollTop = sideFeed.scrollHeight;
+  }
 
   backButton.addEventListener('click', () => handlers.onBack());
   railButton.addEventListener('click', () => {
@@ -2955,6 +3061,22 @@ export function createView(doc, refs, deps) {
     const details = h(doc, 'details', { class: 'message-more' },
       h(doc, 'summary', { class: 'icon-btn small', 'aria-label': label, title: label }, icon(doc, 'i-more')),
       h(doc, 'div', { class: 'menu', role: 'menu' }, action));
+    if (handlers.onOpenSideChat && !current.session?.sideChat) {
+      const reply = h(doc, 'button', { type: 'button', role: 'menuitem', class: 'menu-item', text: 'Ответить в боковом чате' });
+      let selectedText = '';
+      details.querySelector('summary').addEventListener('pointerdown', () => {
+        const selection = doc.getSelection?.();
+        const container = selection?.anchorNode?.parentElement?.closest('[data-turn]');
+        const end = selection?.focusNode?.parentElement?.closest('[data-turn]');
+        selectedText = container?.dataset.turn === item.turn && end?.dataset.turn === item.turn
+          ? selection.toString().trim() : '';
+      });
+      details.querySelector('[role=menu]').append(reply);
+      reply.addEventListener('click', () => {
+        details.open = false;
+        handlers.onOpenSideChat(currentTrace, item.forkSequence, selectedText || item.text);
+      });
+    }
     action.addEventListener('click', () => {
       details.open = false;
       handlers.onForkThread(currentTrace, item.forkSequence);
@@ -4280,6 +4402,7 @@ export function createView(doc, refs, deps) {
       renderToggles(ui);
       renderList(model, ui);
       renderChat(model, ui);
+      renderSideChat(model, ui, session);
       auth.update(session?.id, ui.terminalAuth?.get(session?.id), session?.authResult);
       renderRail(session);
       renderDialog(model, ui);

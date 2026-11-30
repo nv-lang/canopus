@@ -1777,3 +1777,20 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .auth-title { font-weight: 600; }
 .auth-actions { display: flex; gap: 8px; align-items: center; margin-inline-start: auto; }
 .auth-terminal { height: 240px; padding: 8px; background: var(--tip-bg); }
+
+.chat-workspace { display: flex; flex: 1; min-height: 0; min-width: 0; position: relative; }
+.chat-workspace > .chat { flex: 1; min-width: 0; }
+.side-chat-panel { display: flex; flex-direction: column; width: clamp(16rem, 42%, 32rem); flex: 0 0 auto; min-height: 0; border-left: 1px solid var(--border); background: var(--center); }
+.side-chat-head { display: flex; align-items: center; gap: .4rem; padding: .6rem .8rem; border-bottom: 1px solid var(--border); }
+.side-chat-head h3 { margin: 0 auto 0 0; font-size: 1rem; }
+.side-chat-head select { min-width: 0; max-width: 8rem; }
+.side-chat-quote, .side-chat-notice { margin: .55rem .8rem; overflow-wrap: anywhere; }
+.side-chat-quote { border-inline-start: .2rem solid var(--border); padding-inline-start: .55rem; white-space: pre-wrap; max-height: 8rem; overflow: auto; }
+.side-chat-feed { flex: 1; min-height: 0; overflow: auto; padding: .6rem .8rem; }
+.side-chat-user, .side-chat-agent { margin: 0 0 .75rem; overflow-wrap: anywhere; }
+.side-chat-user { background: var(--side); border: 1px solid var(--border); border-radius: .6rem; padding: .45rem .6rem; }
+.side-chat-form { display: flex; align-items: end; gap: .45rem; border-top: 1px solid var(--border); padding: .65rem .8rem; }
+.side-chat-form textarea { width: 100%; min-width: 0; resize: vertical; font: inherit; color: inherit; background: var(--side); border: 1px solid var(--border); border-radius: .5rem; padding: .4rem; }
+@media (max-width: 760px) {
+  .side-chat-panel { position: absolute; inset: 0 0 0 auto; width: min(100%, 32rem); z-index: 4; }
+}

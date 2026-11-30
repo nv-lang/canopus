@@ -89,6 +89,7 @@ test('виды событий ленты и состояния сессии', ()
     'session_worktree_state',
     'setting_chosen',
     'setting_dropped',
+    'side_chat_forwarded',
     'task_details',
     'tool_call',
     'tool_call_update',

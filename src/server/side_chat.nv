@@ -1,0 +1,120 @@
+module canopus.server
+
+import std.encoding.json.{JsonValue, JsonObject}
+
+const SIDE_CHAT_IDLE_MS = 86400000
+const SIDE_CHAT_SWEEP_MS = 3600000
+const SIDE_CHAT_QUOTE_LIMIT = 16384
+
+fn Hub mut @open_side_chat(conn int, trace str, input JsonObject) Proc Detach Time -> () {
+    ro source = jtext(input, "source_thread")
+    ro existing = @find(trace)
+    if existing >= 0 {
+        ro saved = @threads[existing]
+        if saved.lifecycle_owner() == source && jchild(saved.creation_input(), "side_chat").is_some() {
+            @send(conn, thread_index_entry(saved, @index_tasks, @index_states))
+        } else {
+            @tell_coded_error(conn, trace, 0, "", "side_chat_unavailable", "Идентификатор уже занят другим потоком.")
+        }
+        return
+    }
+    ro at = @find(source)
+    if at < 0 || !@active_lifecycle_owner(source) || source == trace ||
+        @threads[at].workspace_state != "" || @threads[at].setup_stage != "" || @migration_pending(source) {
+        @tell_coded_error(conn, trace, 0, "", "side_chat_unavailable", "Рабочая среда исходного потока недоступна.")
+        return
+    }
+    ro origin = @threads[at]
+    if jchild(origin.creation_input(), "side_chat").is_some() {
+        @tell_coded_error(conn, trace, 0, "", "side_chat_unavailable", "Откройте боковой чат из основного потока.")
+        return
+    }
+    if origin.setup_waiting || !@workspace_agent_ready(at) ||
+        (origin.daemon_id != "" && origin.workspace_checkout != "" && origin.workspace_base == "") {
+        @tell_coded_error(conn, trace, 0, "", "side_chat_unavailable", "Эта рабочая папка не допускает второй сеанс. Откройте боковой чат из рабочего дерева.")
+        return
+    }
+    ro quote = jtext(input, "quote")
+    if quote.byte_len() > SIDE_CHAT_QUOTE_LIMIT {
+        @tell_coded_error(conn, trace, 0, "", "side_chat_unavailable", "Выберите более короткую цитату.")
+        return
+    }
+    mut side = JsonObject.new()
+    js(side, "quote", quote)
+    ji(side, "opened_at", now_millis())
+    mut creation = JsonObject.new()
+    js(creation, "fork_from", source)
+    js(creation, "lifecycle_owner", source)
+    js(creation, "name", "Боковой чат")
+    js(creation, "agent", origin.agent)
+    js(creation, "route", origin.rt.route)
+    js(creation, "daemon_id", origin.daemon_id)
+    js(creation, "project_id", origin.project_id)
+    js(creation, "folder", origin.folder)
+    js(creation, "preset", origin.preset)
+    jput(creation, "workspace_explicit", JsonValue.bool(true))
+    jput(creation, "worktree", JsonValue.bool(false))
+    match input.get("source_seq_end") { Some(step) => jput(creation, "source_seq_end", step), None => () }
+    if origin.workspace_base != "" {
+        js(creation, "environment_mode", "reuse")
+        js(creation, "environment_path", origin.workspace_cwd)
+    } else if origin.daemon_id == "" {
+        js(side, "cwd", @agent_cwd(origin))
+    }
+    mut approvals = JsonObject.new()
+    for choice in origin.chosen {
+        if choice.agent == origin.agent && choice.setting == "mode" { js(approvals, origin.agent, choice.value) }
+    }
+    jput(creation, "approvals", JsonValue.object(approvals))
+    @create(conn, trace, creation, side_chat: Some(side))
+}
+
+fn Hub mut @forward_side_reply(conn int, trace str, input JsonObject) Time -> () {
+    ro at = @find(trace)
+    if at < 0 { return }
+    ro chat = @threads[at]
+    ro source = chat.lifecycle_owner()
+    ro turn = jtext(input, "turn")
+    if jchild(chat.creation_input(), "side_chat").is_none() || chat.archived || !@active_lifecycle_owner(source) || turn == "" {
+        @tell_coded_error(conn, trace, 0, "", "side_chat_unavailable", "Основной или боковой поток недоступен.")
+        return
+    }
+    mut completed = false
+    for line in chat.lines {
+        if line_field(line, "kind") == "agent_done" && line_input(line, "turn") == turn { completed = true }
+    }
+    ro text = if completed { answer_of(chat.lines, turn).trim_ascii() } else { "" }
+    if text == "" {
+        @tell_coded_error(conn, trace, 0, "", "side_chat_unavailable", "Дождитесь завершения ответа агента.")
+        return
+    }
+    for line in chat.lines {
+        if line_field(line, "kind") == "side_chat_forwarded" && line_input(line, "turn") == turn {
+            @send(conn, event_line("side-forward-${trace}-${turn}", trace, 0, "side_chat_forwarded", JsonObject.new(), now_millis()))
+            return
+        }
+    }
+    ro key = "side-chat:${turn}"
+    mut queued = false
+    for letter in @ctl_letters {
+        if letter.from == trace && letter.to == source && letter.reply_to == key { queued = true; break }
+    }
+    if !queued && !@ctl_letter(trace, chat.name, source, text, true, "", key) {
+        @tell_coded_error(conn, trace, 0, "", "side_chat_unavailable", "Не удалось поставить ответ в очередь основного потока.")
+        return
+    }
+    mut data = JsonObject.new()
+    js(data, "turn", turn)
+    @thread_record(at, "side_chat_forwarded", data)
+}
+
+fn Hub mut @sweep_side_chats(now int) Proc Detach Time -> () {
+    if now - @side_chat_swept_at < SIDE_CHAT_SWEEP_MS { return }
+    @side_chat_swept_at = now
+    for s in @threads {
+        if s.archived || s.turn != "" || s.setup_request || s.setup_waiting { continue }
+        ro meta = jchild(s.creation_input(), "side_chat") ?? JsonObject.new()
+        ro opened = jint(meta, "opened_at")
+        if opened > 0 && now - opened >= SIDE_CHAT_IDLE_MS { @archive_thread(0, s.id, true) }
+    }
+}

@@ -229,6 +229,37 @@ def probe_project_workspaces(root, port, instance_ids, worktree_roots, daemon_da
             assert any(row["path"] == str(path) and row["dirty"] for row in tree_list), tree_list
             if old is None:
                 old = key, path, project, folder
+                side = "side-chat-shared-tree"
+                send("user_message", trace=key, text="interrupt-probe")
+                event("agent_chunk", key)
+                send("side_chat_open", trace=side, source_thread=key, quote="workspace quote")
+                created = event("session_created", side)
+                assert created["source_thread"] == key and created["lifecycle_owner"] == key
+                assert event("session_workspace_prepared", side)["path"] == str(path)
+                event("session_setup", side, "ready")
+                send("user_message", trace=side, text="side workspace question")
+                answer = event("agent_done", side)
+                assert "workspace quote" in (path / "agent-prompts").read_text()
+                send("side_chat_forward", trace=side, turn=answer["turn"])
+                event("side_chat_forwarded", side)
+                send("side_chat_forward", trace=side, turn=answer["turn"])
+                event("side_chat_forwarded", side)
+                transcript = path / "agent-prompts"
+
+                def forwarded_count():
+                    return sum("Письмо от Боковой чат" in json.loads(line)["prompt"]
+                               for line in transcript.read_text().splitlines())
+
+                assert forwarded_count() == 0
+                send("cancel", trace=key)
+                event("cancel", key)
+                mail = event("user_message", key)
+                assert "Письмо от Боковой чат" in mail["text"]
+                wait_for(lambda: forwarded_count() > 0)
+                event("agent_done", key)
+                assert forwarded_count() == 1
+                assert not (Path(worktree_roots[daemon]) / project / side).exists()
+                delete(side)
 
     for number, (project, folder, checkouts) in enumerate(sites):
         for daemon_index, daemon in enumerate(instance_ids):
@@ -241,6 +272,8 @@ def probe_project_workspaces(root, port, instance_ids, worktree_roots, daemon_da
                 # The request is journalled separately from provider dispatch.
                 journal = root / "data/threads/checkout-conflict/journal"
                 wait_for(lambda: journal.exists() and "Preserve the checkout request" in journal.read_text())
+                send("side_chat_open", trace="side-exclusive-checkout", source_thread="checkout-0-0")
+                assert event("error", "side-exclusive-checkout")["code"] == "side_chat_unavailable"
                 delete("checkout-0-0")
 
                 def released():

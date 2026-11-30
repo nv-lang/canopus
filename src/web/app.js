@@ -150,6 +150,7 @@ const ui = {
   terminalAuth: new Map(),
   historyPending: new Set(),
   historyPreview: new Set(),
+  sidePanel: null,
   restoreQueued: new Map(),
   selected: null, projects: null, daemonMachines: [], pane: 'list', flash: '', flashTone: 'error', awaiting: linked ? decodeURIComponent(linked[1]) : null, theme: readTheme(), pins: readPins(), unread: readUnread(), unviewedMail: readUnviewedMail(), acked: {}, silentMin: SILENT_DEFAULT_MIN, notify: { bell: notifier.bellOn(), sound: notifier.soundOn(), denied: false },
 };
@@ -277,7 +278,7 @@ function requestHistoryPreview(trace) {
     }).catch(() => { /* The authoritative history request remains available. */ })
     .finally(() => {
       requestedPreview.delete(trace);
-      if (ui.selected === trace || ui.restoreQueued.has(trace)) requestHistory(trace);
+      if (ui.selected === trace || ui.sidePanel?.id === trace || ui.restoreQueued.has(trace)) requestHistory(trace);
       render();
     });
 }
@@ -335,6 +336,7 @@ function draw() {
   notifier.update(waitingKeys(all, ui.acked), names, ui.selected || '');
   ui.notify = { bell: notifier.bellOn(), sound: notifier.soundOn(), denied: ui.notify.denied };
   requestHistory(ui.selected);
+  if (ui.sidePanel && ui.sidePanel.source === ui.selected) requestHistory(ui.sidePanel.id);
   for (const trace of ui.restoreQueued.keys()) if (trace !== ui.selected) requestHistory(trace);
   view.render(model, ui, status);
 }
@@ -624,6 +626,11 @@ function needsContextHandoff(session, source) {
   return Boolean(hasHistory && (changedFamily || (session.state === 'cancelled' && changedModel)));
 }
 
+function threadSideChats(source) {
+  return Object.values(model.sessions).filter(s => s.sideChat && s.sourceThread === source && !s.archived)
+    .sort((a, b) => b.createdAt - a.createdAt);
+}
+
 const handlers = {
   onRetryProjects() { loadProjects(); },
   onRetryThreads() { transport?.retry(); },
@@ -720,6 +727,56 @@ const handlers = {
   onContinueThread(trace) {
     const source = model.sessions[trace];
     if (source && !source.draft) handlers.onNewToggle(true, source.projectId, null, source);
+  },
+  onOpenSideChat(source, sequence, quote = '') {
+    if (!model.sessions[source] || model.sessions[source].archived || model.sessions[source].sideChat) return;
+    const previous = ui.sidePanel;
+    const id = previous?.source === source && previous.error && !model.sessions[previous.id]
+      && previous.sequence === sequence && previous.quote === quote ? previous.id : newId();
+    ui.sidePanel = { source, id, sequence, quote, pending: true, error: '', notice: '' };
+    handlers.onRetrySideChat();
+  },
+  onRetrySideChat() {
+    const panel = ui.sidePanel;
+    if (!panel) return;
+    panel.pending = true;
+    panel.error = '';
+    if (!send('side_chat_open', panel.id, 0, {
+      source_thread: panel.source, quote: panel.quote, ...(panel.sequence ? { source_seq_end: panel.sequence } : {}),
+    })) {
+      panel.pending = false;
+      panel.error = t('conn.send_failed');
+    } else {
+      timers.set(() => {
+        if (ui.sidePanel !== panel || model.sessions[panel.id] || !panel.pending) return;
+        panel.pending = false;
+        panel.error = t('chat.create_timeout', { n: 10 });
+        render();
+      }, 10000);
+    }
+    render();
+  },
+  onToggleSideChat(source) {
+    if (ui.sidePanel?.source === source) { handlers.onCloseSideChat(); return; }
+    const previous = threadSideChats(source)[0];
+    if (previous) handlers.onSelectSideChat(source, previous.id);
+    else handlers.onOpenSideChat(source);
+  },
+  onSelectSideChat(source, id) {
+    const side = model.sessions[id];
+    if (!side?.sideChat || side.sourceThread !== source || side.archived) return;
+    ui.sidePanel = { source, id, quote: side.sideChat.quote, pending: false, error: '', notice: '' };
+    requestHistory(id);
+    render();
+  },
+  onCloseSideChat() { ui.sidePanel = null; render(); },
+  onForwardSideReply(trace, turn) {
+    const panel = ui.sidePanel;
+    if (panel?.id !== trace) return;
+    if (send('side_chat_forward', trace, 0, { turn })) {
+      panel.notice = 'Ответ передаётся в основной поток…';
+      render();
+    }
   },
   onForkThread(trace, sequence) {
     const source = model.sessions[trace];
@@ -1261,6 +1318,21 @@ async function start() {
         if (event.kind === 'session_created' && event.input?.origin_kind === 'fork') {
           ui.historyPending.add(event.trace);
           if (ui.selected === event.trace) requestHistory(event.trace);
+        }
+        if (ui.sidePanel?.id === event.trace) {
+          if (event.kind === 'session_created' && event.input?.side_chat) {
+            ui.sidePanel.pending = false;
+            ui.sidePanel.error = '';
+            requestHistory(event.trace);
+          }
+          if (event.kind === 'side_chat_forwarded') {
+            ui.sidePanel.notice = 'Ответ в очереди основного потока.';
+          }
+          if (event.kind === 'error' && !event.input?.client_id && !event.input?.turn) {
+            ui.sidePanel.pending = false;
+            ui.sidePanel.notice = '';
+            ui.sidePanel.error = safeError(event.input?.message);
+          }
         }
         if (event.kind === 'message_delivery') delivery.receipt(event.input);
         if (event.kind === 'error' && event.input) delivery.error(event);
