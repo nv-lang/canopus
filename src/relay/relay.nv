@@ -1,0 +1,566 @@
+// The public relay. Hubs and daemons open outbound connections only; the
+// relay pairs them and forwards the encrypted daemon protocol without
+// terminating it. It cannot read or alter the traffic it carries.
+module canopus.relay
+
+import std.concurrency.nvchan.{Chan, ChanRx, ChanTx}
+import std.crypto.hmac.{HmacSha256}
+import std.encoding.hex.{Hex}
+import std.encoding.json.{Json, JsonObject, JsonValue}
+import std.fs.{Fs, Path, read_text}
+import std.io.{stdout, write_all}
+import std.net.{Net, TcpListener, TcpStream}
+import std.time.{Time}
+
+const RELAY_LINE_LIMIT = 16384
+const RELAY_RECORD_LIMIT = 65536
+const RELAY_CLAIM_MS = 15000
+const RELAY_CONTROL_MS = 10000
+const RELAY_PENDING = 64
+
+export type RelayHub { id str, name str, key str }
+export type RelayConfig { bind str, port int, hubs []RelayHub }
+
+type RelayEnds { rx ChanRx[[]u8], tx ChanTx[[]u8] }
+type RelayTicket { token str, claimed ChanRx[bool], ends RelayEnds }
+type RelayControl { id str, token str, nonce str, sequence int, key str, out ChanTx[str] }
+type RelayPending { token str, auth str, control str, claimed ChanTx[bool], a2b_rx ChanRx[[]u8], b2a_tx ChanTx[[]u8], expires int }
+type RelayHello { prefix []u8, name str }
+
+type RelayEvent enum
+    | RelayAskName { id str, reply ChanTx[str] }
+    | RelayAttach { id str, auth str, challenge str, nonce str, out ChanTx[str], reply ChanTx[str] }
+    | RelayDetach { id str, token str }
+    | RelayAsk { name str, reply ChanTx[Option[RelayTicket]] }
+    | RelayClaim { token str, auth str, reply ChanTx[Option[RelayEnds]] }
+    | RelayAbort { token str }
+    | RelayStop
+
+type RelayRegistry { hubs []RelayHub, controls []RelayControl, pending []RelayPending }
+
+fn put(mut o JsonObject, key str, value JsonValue) -> () { ro replaced = o.insert(key, value) }
+fn text(o JsonObject, key str) -> str => (o.get(key) ?? JsonValue.null()).str() ?? ""
+
+fn relay_log(message str) Io -> () {
+    mut stream = stdout()
+    ro sent = write_all(stream, "${message}\n".bytes())
+}
+
+export fn relay_mac_matches(left str, right str) -> bool {
+    if left.byte_len() != right.byte_len() { return false }
+    ro a = left.bytes()
+    ro b = right.bytes()
+    mut changed = 0
+    for i in 0..a.len() { changed += if a[i] == b[i] { 0 } else { 1 } }
+    changed == 0
+}
+
+fn valid_hub_id(id str) -> bool {
+    if id.byte_len() == 0 || id.byte_len() > 64 { return false }
+    for byte in id.bytes() {
+        ro code = byte as int
+        ro letter = code >= 97 && code <= 122
+        ro digit = code >= 48 && code <= 57
+        if !letter && !digit && code != 45 && code != 95 { return false }
+    }
+    true
+}
+
+fn valid_hub_name(name str) -> bool {
+    if name.byte_len() == 0 || name.byte_len() > 253 { return false }
+    for byte in name.bytes() {
+        ro code = byte as int
+        ro letter = code >= 97 && code <= 122
+        ro digit = code >= 48 && code <= 57
+        if !letter && !digit && code != 45 && code != 46 { return false }
+    }
+    true
+}
+
+fn valid_relay_key(key str) -> bool {
+    if key.byte_len() != 64 { return false }
+    for byte in key.bytes() {
+        ro code = byte as int
+        if !(code >= 48 && code <= 57) && !(code >= 97 && code <= 102) { return false }
+    }
+    true
+}
+
+export fn relay_config(path str) Fs -> Result[RelayConfig, str] {
+    ro source = match read_text(Path.from_bytes(path.bytes())) {
+        Ok(content) => content
+        Err(e) => return Err("cannot read the relay configuration")
+    }
+    ro row = match Json.parse(source) {
+        Ok(value) => value.object().ok_or("invalid relay configuration")?
+        Err(e) => return Err("invalid relay configuration")
+    }
+    ro bind = text(row, "bind")
+    mut port = 0
+    match row.get("port") {
+        Some(value) => { port = value.int() ?? 0 }
+        None => ()
+    }
+    if port < 1 || port > 65535 { return Err("the relay configuration requires a port") }
+    ro entries = (row.get("hubs") ?? JsonValue.null()).array().ok_or("the relay configuration requires a list of hubs")?
+    if entries.len() == 0 { return Err("the relay configuration requires at least one hub") }
+    mut hubs = []RelayHub.new()
+    mut ids = []str.new()
+    mut names = []str.new()
+    for entry in entries {
+        ro hub = entry.object().ok_or("invalid relay hub entry")?
+        ro id = text(hub, "id")
+        ro name = text(hub, "name")
+        ro key = text(hub, "key")
+        if !valid_hub_id(id) { return Err("invalid relay hub ID") }
+        if !valid_hub_name(name) { return Err("invalid relay hub name") }
+        if !valid_relay_key(key) { return Err("invalid relay hub key") }
+        if ids.contains(id) || names.contains(name) { return Err("duplicate relay hub ID or name") }
+        ids.push(id)
+        names.push(name)
+        hubs.push(RelayHub { id, name, key })
+    }
+    Ok(RelayConfig { bind: if bind == "" { "0.0.0.0" } else { bind }, port, hubs })
+}
+
+export fn relay_line(conn TcpStream, prefix []u8) Net -> Option[JsonObject] {
+    mut line = []u8.new()
+    line.append(prefix)
+    mut byte = []u8.new()
+    byte.resize(1, 0 as u8)
+    while line.len() < RELAY_LINE_LIMIT {
+        match Net.read(conn, byte) {
+            Ok(1) => { line.push(byte[0]); if byte[0] == (10 as u8) { break } }
+            _ => return None
+        }
+    }
+    if line[line.len() - 1] != (10 as u8) { return None }
+    mut text_bytes = []u8.new()
+    text_bytes.append(line[..line.len() - 1])
+    ro source = match text_bytes.to_str() { Ok(value) => value, Err(e) => return None }
+    match Json.parse(source) {
+        Ok(value) => value.object()
+        Err(e) => None
+    }
+}
+
+/// Read a TLS ClientHello and extract the server name. The bytes read are
+/// returned unchanged so they can be forwarded to the hub; an empty name
+/// means the client offered no server name (a single-hub relay routes it).
+fn client_hello(mut conn TcpStream, first u8) Net -> Option[RelayHello] {
+    mut prefix = []u8.new()
+    prefix.push(first)
+    mut buffer = []u8.new()
+    buffer.resize(16384, 0 as u8)
+    while prefix.len() < 5 {
+        match Net.read(conn, buffer) {
+            Ok(n) => { if n == 0 { return None }; prefix.append(buffer[..n]) }
+            Err(e) => return None
+        }
+    }
+    ro length = (prefix[3] as int) * 256 + (prefix[4] as int)
+    if length < 40 || length > RELAY_RECORD_LIMIT { return None }
+    while prefix.len() < 5 + length {
+        match Net.read(conn, buffer) {
+            Ok(n) => { if n == 0 { return None }; prefix.append(buffer[..n]) }
+            Err(e) => return None
+        }
+    }
+    mut name = ""
+    ro body_at = 5
+    if prefix[body_at] == (1 as u8) {
+        mut at = body_at + 4 + 2 + 32
+        if at + 1 <= prefix.len() {
+            at += 1 + (prefix[at] as int)
+            if at + 2 <= prefix.len() {
+                at += 2 + (prefix[at] as int) * 256 + (prefix[at + 1] as int)
+                if at + 1 <= prefix.len() {
+                    at += 1 + (prefix[at] as int)
+                    if at + 2 <= prefix.len() {
+                        ro extensions_end = at + 2 + (prefix[at] as int) * 256 + (prefix[at + 1] as int)
+                        at += 2
+                        mut scanning = true
+                        while scanning && at + 4 <= extensions_end && at + 4 <= prefix.len() {
+                            ro kind = (prefix[at] as int) * 256 + (prefix[at + 1] as int)
+                            ro size = (prefix[at + 2] as int) * 256 + (prefix[at + 3] as int)
+                            at += 4
+                            if at + size > prefix.len() { scanning = false }
+                            else if kind == 0 {
+                                scanning = false
+                                if size >= 5 && prefix[at + 2] == (0 as u8) {
+                                    ro name_len = (prefix[at + 3] as int) * 256 + (prefix[at + 4] as int)
+                                    if at + 5 + name_len <= prefix.len() {
+                                        match prefix[at + 5..at + 5 + name_len].to_str() {
+                                            Ok(value) => { name = if valid_hub_name(value) { value } else { "" } }
+                                            Err(e) => ()
+                                        }
+                                    }
+                                }
+                            }
+                            else { at += size }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Some(RelayHello { prefix, name })
+}
+
+export fn relay_auth(key str, parts str) -> str => HmacSha256.compute_str(key.bytes(), parts.bytes())
+
+fn now_ms() Time -> int => Time.now().unix_millis()
+
+fn registry_detach(mut registry RelayRegistry, id str, token str) -> () {
+    mut i = registry.controls.len()
+    while i > 0 {
+        i -= 1
+        if registry.controls[i].id == id && (token == "" || registry.controls[i].token == token) {
+            ro gone = registry.controls.remove(i)
+            gone.out.close()
+        }
+    }
+}
+
+// The empty token is a heartbeat. Both kinds of frame share the sequence.
+fn relay_control_send(mut control RelayControl, token str) -> bool {
+    ro sequence = control.sequence + 1
+    ro proof = relay_auth(control.key, "open:${control.nonce}:${sequence}:${token}")
+    if !control.out.try_send("{\"open\":\"${token}\",\"sequence\":${sequence},\"proof\":\"${proof}\"}") {
+        return false
+    }
+    control.sequence = sequence
+    true
+}
+
+fn registry_event(mut registry RelayRegistry, event RelayEvent, now int) Random -> () {
+    match event {
+        RelayAskName { id, reply } => {
+            mut challenge = ""
+            for hub in registry.hubs {
+                if hub.id == id { challenge = Hex.encode(Random.bytes(32)) }
+            }
+            ro sent = reply.send(challenge)
+        }
+        RelayAttach { id, auth, challenge, nonce, out, reply } => {
+            mut index = -1
+            mut i = 0
+            for hub in registry.hubs {
+                if hub.id == id { index = i }
+                i += 1
+            }
+            mut answer = "{\"error\":\"unknown relay hub\"}"
+            if index >= 0 {
+                ro hub = registry.hubs[index]
+                if challenge != "" && relay_mac_matches(auth, relay_auth(hub.key, "attach:${hub.id}:${nonce}:${challenge}")) {
+                    answer = ""
+                } else { answer = "{\"error\":\"invalid relay hub credentials\"}" }
+            }
+            if answer == "" {
+                registry_detach(registry, id, "")
+                ro token = Hex.encode(Random.bytes(16))
+                registry.controls.push(RelayControl { id, token, nonce, sequence: 0, key: registry.hubs[index].key, out })
+                ro sent = reply.send("${token}")
+                ro proof = relay_auth(registry.hubs[index].key, "ready:${id}:${nonce}:${challenge}")
+                ro told = out.send("{\"proof\":\"${proof}\"}")
+            } else {
+                out.close()
+                ro sent = reply.send("")
+            }
+        }
+        RelayDetach { id, token } => registry_detach(registry, id, token)
+        RelayAsk { name, reply } => {
+            mut index = -1
+            if registry.hubs.len() == 1 && name == "" { index = 0 }
+            mut i = 0
+            for hub in registry.hubs {
+                if hub.name == name { index = i }
+                i += 1
+            }
+            mut control_at = -1
+            mut pending_for_hub = 0
+            if index >= 0 {
+                mut i = 0
+                for entry in registry.controls {
+                    if entry.id == registry.hubs[index].id && control_at < 0 { control_at = i }
+                    i += 1
+                }
+                for entry in registry.pending { if entry.control == registry.hubs[index].id { pending_for_hub += 1 } }
+            }
+            mut ticket Option[RelayTicket] = None
+            if control_at >= 0 && pending_for_hub < RELAY_PENDING {
+                ro token = Hex.encode(Random.bytes(24))
+                ro a2b = Chan[[]u8].new(256)
+                ro b2a = Chan[[]u8].new(256)
+                ro claimed = Chan[bool].new(1)
+                if relay_control_send(registry.controls[control_at], token) {
+                    registry.pending.push(RelayPending {
+                        token, auth: relay_auth(registry.hubs[index].key, "channel:${token}"), control: registry.hubs[index].id,
+                        claimed: claimed.tx, a2b_rx: a2b.rx, b2a_tx: b2a.tx, expires: now + RELAY_CLAIM_MS
+                    })
+                    ticket = Some(RelayTicket { token, claimed: claimed.rx, ends: RelayEnds { rx: b2a.rx, tx: a2b.tx } })
+                }
+            }
+            ro sent = reply.send(ticket)
+        }
+        RelayClaim { token, auth, reply } => {
+            mut ends Option[RelayEnds] = None
+            mut i = registry.pending.len()
+            while i > 0 {
+                i -= 1
+                if registry.pending[i].token == token && relay_mac_matches(auth, registry.pending[i].auth) {
+                    ro entry = registry.pending.remove(i)
+                    if entry.expires > now {
+                        ro confirmed = entry.claimed.send(true)
+                        ends = Some(RelayEnds { rx: entry.a2b_rx, tx: entry.b2a_tx })
+                    } else { entry.claimed.close() }
+                }
+            }
+            ro sent = reply.send(ends)
+        }
+        RelayStop => ()
+        RelayAbort { token } => {
+            mut i = registry.pending.len()
+            while i > 0 {
+                i -= 1
+                if registry.pending[i].token == token {
+                    ro gone = registry.pending.remove(i)
+                    gone.claimed.close()
+                }
+            }
+        }
+    }
+}
+
+fn registry_sweep(mut registry RelayRegistry, now int) -> () {
+    mut i = registry.pending.len()
+    while i > 0 {
+        i -= 1
+        if registry.pending[i].expires <= now {
+            ro gone = registry.pending.remove(i)
+            gone.claimed.close()
+        }
+    }
+}
+
+fn run_registry(hubs []RelayHub, events ChanRx[RelayEvent]) Time Random -> () {
+    mut registry = RelayRegistry { hubs, controls: []RelayControl.new(), pending: []RelayPending.new() }
+    mut next_ping = 0
+    while true {
+        ro now = Time.now().unix_millis()
+        match events.try_recv() {
+            Some(RelayStop) => return
+            Some(event) => registry_event(registry, event, now)
+            None => ()
+        }
+        if now >= next_ping {
+            next_ping = now + 10000
+            for i in 0..registry.controls.len() {
+                ro sent = relay_control_send(registry.controls[i], "")
+            }
+        }
+        registry_sweep(registry, now)
+        5.to_millis().sleep()
+    }
+}
+
+fn relay_reader(consume sock TcpStream, tx ChanTx[[]u8], prefix []u8) Net -> () {
+    mut open = true
+    if prefix.len() > 0 { open = tx.send(prefix) }
+    while open {
+        mut chunk = []u8.new()
+        chunk.resize(16384, 0 as u8)
+        match sock.read(chunk) {
+            Ok(n) => {
+                if n == 0 { open = false }
+                else {
+                    chunk.resize(n, 0 as u8)
+                    open = tx.send(chunk)
+                }
+            }
+            Err(e) => { open = false }
+        }
+    }
+    tx.close()
+    sock.close()
+}
+
+fn relay_writer(consume wr TcpStream, rx ChanRx[[]u8]) Net -> () {
+    mut open = true
+    while open {
+        match rx.recv() {
+            Some(chunk) => {
+                match wr.write_all(chunk) {
+                    Ok(done) => ()
+                    Err(e) => { open = false }
+                }
+            }
+            None => { open = false }
+        }
+    }
+    ro shutdown = wr.shutdown()
+    wr.close()
+}
+
+fn relay_splice(consume sock TcpStream, ends RelayEnds, prefix []u8) Net Detach -> () {
+    consume wr = sock.share()
+    detach consume sock { relay_reader(sock, ends.tx, prefix) }
+    relay_writer(wr, ends.rx)
+}
+
+export fn bridge_relay_channel(consume upstream TcpStream, consume local TcpStream) Net Detach -> () {
+    ro a2b = Chan[[]u8].new(256)
+    ro b2a = Chan[[]u8].new(256)
+    detach consume upstream {
+        relay_splice(upstream, RelayEnds { rx: b2a.rx, tx: a2b.tx }, []u8.new())
+    }
+    relay_splice(local, RelayEnds { rx: a2b.rx, tx: b2a.tx }, []u8.new())
+}
+
+fn control_reader(consume conn TcpStream, id str, token str, events ChanTx[RelayEvent]) Net Time -> () {
+    mut open = true
+    while open {
+        match supervised(timeout: 40.to_seconds()) { relay_line(conn, []u8.new()) } {
+            Some(row) => ()
+            None => { open = false }
+        }
+    }
+    conn.close()
+    ro sent = events.try_send(RelayEvent.RelayDetach { id, token })
+}
+
+fn control_writer(consume wr TcpStream, rx ChanRx[str]) Net -> () {
+    mut open = true
+    while open {
+        match rx.recv() {
+            Some(line) => {
+                match wr.write_all("${line}\n".bytes()) {
+                    Ok(done) => ()
+                    Err(e) => { open = false }
+                }
+            }
+            None => { open = false }
+        }
+    }
+    ro shutdown = wr.shutdown()
+    wr.close()
+}
+
+fn control_connection(consume conn TcpStream, prefix []u8, events ChanTx[RelayEvent]) Net Time Detach Io -> () {
+    ro hello = match supervised(timeout: 5.to_seconds()) { relay_line(conn, prefix) } { Some(row) => row, None => { conn.close(); return } }
+    if text(hello, "op") != "control" {
+        ro token = text(hello, "token")
+        ro auth = text(hello, "auth")
+        if text(hello, "op") != "channel" || token == "" { conn.close(); return }
+        ro reply = Chan[Option[RelayEnds]].new(1)
+        if !events.try_send(RelayEvent.RelayClaim { token, auth, reply: reply.tx }) { conn.close(); return }
+        ro ends = supervised(timeout: RELAY_CONTROL_MS.to_millis()) { reply.rx.recv() }
+        match ends {
+            Some(Some(value)) => relay_splice(conn, value, []u8.new())
+            _ => {
+                ro sent = conn.write_all("{\"error\":\"unknown relay channel\"}\n".bytes())
+                conn.close()
+            }
+        }
+        return
+    }
+    ro id = text(hello, "id")
+    ro nonce = text(hello, "nonce")
+    if !valid_hub_id(id) || !valid_relay_key(nonce) { conn.close(); return }
+    ro ask = Chan[str].new(1)
+    if !events.try_send(RelayEvent.RelayAskName { id, reply: ask.tx }) { conn.close(); return }
+    ro challenge = supervised(timeout: RELAY_CONTROL_MS.to_millis(), on_timeout: |_e| "") { ask.rx.recv() ?? "" }
+    if challenge == "" {
+        ro sent = conn.write_all("{\"error\":\"unknown relay hub\"}\n".bytes())
+        conn.close()
+        return
+    }
+    ro told = conn.write_all("{\"challenge\":\"${challenge}\"}\n".bytes())
+    ro answer = match supervised(timeout: RELAY_CONTROL_MS.to_millis()) { relay_line(conn, []u8.new()) } {
+        Some(row) => text(row, "auth")
+        None => ""
+    }
+    ro out = Chan[str].new(64)
+    ro reply = Chan[str].new(1)
+    if !events.try_send(RelayEvent.RelayAttach { id, auth: answer, challenge, nonce, out: out.tx, reply: reply.tx }) { conn.close(); return }
+    ro token = supervised(timeout: RELAY_CONTROL_MS.to_millis(), on_timeout: |_e| "") { reply.rx.recv() ?? "" }
+    if token == "" {
+        ro sent = conn.write_all("{\"error\":\"invalid relay hub credentials\"}\n".bytes())
+        conn.close()
+        relay_log("canopus relay: hub ${id} refused: invalid credentials")
+        return
+    }
+    consume wr = conn.share()
+    detach consume wr { control_writer(wr, out.rx) }
+    relay_log("canopus relay: hub ${id} connected")
+    control_reader(conn, id, token, events)
+    relay_log("canopus relay: hub ${id} disconnected")
+}
+
+fn daemon_connection(consume conn TcpStream, first u8, events ChanTx[RelayEvent]) Net Time Detach -> () {
+    ro hello = match supervised(timeout: 5.to_seconds()) { client_hello(conn, first) } { Some(value) => value, None => { conn.close(); return } }
+    ro ask = Chan[Option[RelayTicket]].new(1)
+    if !events.try_send(RelayEvent.RelayAsk { name: hello.name, reply: ask.tx }) { conn.close(); return }
+    ro ticket = supervised(timeout: RELAY_CONTROL_MS.to_millis()) { ask.rx.recv() }
+    match ticket {
+        Some(Some(value)) => {
+            ro claimed = supervised(timeout: (RELAY_CLAIM_MS + 1000).to_millis()) { value.claimed.recv() }
+            match claimed {
+                Some(true) => relay_splice(conn, value.ends, hello.prefix)
+                _ => {
+                    ro sent = events.try_send(RelayEvent.RelayAbort { token: value.token })
+                    conn.close()
+                }
+            }
+        }
+        _ => conn.close()
+    }
+}
+
+fn route_connection(consume conn TcpStream, events ChanTx[RelayEvent]) Net Time Detach Io -> () {
+    mut one = []u8.new()
+    one.resize(1, 0 as u8)
+    ro ready = supervised(timeout: 5.to_seconds(), on_timeout: |_e| false) {
+        match Net.read(conn, one) { Ok(1) => true, _ => false }
+    }
+    if !ready { conn.close(); return }
+    if one[0] == (123 as u8) { control_connection(conn, one, events) }
+    else if one[0] == (22 as u8) { daemon_connection(conn, one[0], events) }
+    else { conn.close() }
+}
+
+fn accept_loop(consume listener TcpListener, events ChanTx[RelayEvent]) Net Time Detach Io -> () {
+    ro slots = Chan[int].new(512)
+    for i in 0..512 { ro seeded = slots.tx.try_send(1) }
+    mut running = true
+    while running {
+        match listener.accept() {
+            Ok(consume conn) => match slots.rx.try_recv() {
+                Some(slot) => { detach consume conn {
+                    route_connection(conn, events)
+                    ro released = slots.tx.try_send(1)
+                } }
+                None => conn.close()
+            }
+            Err(e) => { running = false }
+        }
+    }
+    listener.close()
+}
+
+export fn run_relay(config_path str) Fs Net Time Random Io Detach -> Result[(), str] {
+    ro config = relay_config(config_path)?
+    ro address = "${config.bind}:${config.port}"
+    consume listener = match TcpListener.bind(address) {
+        Ok(consume bound) => bound
+        Err(e) => return Err("cannot bind the relay listener: ${e}")
+    }
+    ro events = Chan[RelayEvent].new(512)
+    relay_log("canopus relay: listening on ${address} for ${config.hubs.len()} hub(s)")
+    detach consume listener {
+        accept_loop(listener, events.tx)
+        ro sent = events.tx.send(RelayEvent.RelayStop)
+    }
+    run_registry(config.hubs, events.rx)
+    Err("the relay listener stopped")
+}

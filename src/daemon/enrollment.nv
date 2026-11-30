@@ -330,7 +330,7 @@ fn machine_row(target DaemonTarget, status str, last Option[int]) -> JsonObject 
     row
 }
 
-fn inventory(state_dir str, health JsonObject) Fs Time -> Result[JsonObject, str] {
+fn inventory(state_dir str, health JsonObject, relay Option[JsonObject]) Fs Time -> Result[JsonObject, str] {
     mut ids = []JsonValue.new()
     mut machines = []JsonValue.new()
     for target in daemon_targets(state_dir)? {
@@ -364,12 +364,16 @@ fn inventory(state_dir str, health JsonObject) Fs Time -> Result[JsonObject, str
     mut result = JsonObject.new()
     put(result, "daemons", JsonValue.array(ids))
     put(result, "machines", JsonValue.array(machines))
+    match relay {
+        Some(relay) => put(result, "relay", JsonValue.object(relay))
+        None => ()
+    }
     Ok(result)
 }
 
-fn admin_request(state_dir str, enroll_port int, op str, input JsonObject, health JsonObject, direct_enabled bool) Fs Time Random -> DaemonAdminReply {
+fn admin_request(state_dir str, enroll_port int, op str, input JsonObject, health JsonObject, direct_enabled bool, relay Option[JsonObject] = None) Fs Time Random -> DaemonAdminReply {
     if op == "list" {
-        return match inventory(state_dir, health) {
+        return match inventory(state_dir, health, relay) {
             Ok(body) => admin_ok(body)
             Err(reason) => storage_error(reason)
         }
@@ -393,6 +397,7 @@ fn admin_request(state_dir str, enroll_port int, op str, input JsonObject, healt
 export fn run_daemon_admin(state_dir str, enroll_port int, requests ChanRx[DaemonAdminRequest], dispatch_key str = "") Fs Net Time Random Detach -> () {
     ro probes = Chan[DaemonProbe].new(256)
     mut health = JsonObject.new()
+    mut relay Option[JsonObject] = None
     mut broker = DirectBroker { pending: []DirectWork.new(), waits: []DirectWait.new(), local_key: dispatch_key, enabled: dispatch_key != "" }
     mut next_probe = 0
     while true {
@@ -405,8 +410,14 @@ export fn run_daemon_admin(state_dir str, enroll_port int, requests ChanRx[Daemo
                 } else if request.op == "direct" {
                     ro answer = direct_ingress(state_dir, request.input, health, broker)
                     direct_wait(request, answer, broker)
+                } else if request.op == "relay" {
+                    mut row = JsonObject.new()
+                    for field in ["address", "origin", "id", "status", "reason"] { put(row, field, JsonValue.str(text(request.input, field))) }
+                    put(row, "at", JsonValue.int(now_ms()))
+                    relay = Some(row)
+                    ro sent = request.reply.try_send(admin_ok(JsonObject.new()))
                 } else {
-                    ro answer = admin_request(state_dir, enroll_port, request.op, request.input, health, broker.enabled)
+                    ro answer = admin_request(state_dir, enroll_port, request.op, request.input, health, broker.enabled, relay: relay)
                     if answer.status == 200 && request.op != "list" { next_probe = 0 }
                     if answer.status == 200 && request.op == "issue" { put(health, text(request.input, "id"), JsonValue.null()) }
                     if answer.status == 200 && request.op == "revoke" { revoke_direct_work(text(request.input, "id"), broker) }

@@ -45,3 +45,30 @@ test('the panel issues and copies one install command, then hides it after regis
   assert.equal(q('.daemon-credential').hidden, true);
   assert.match(q('.daemon-list').textContent, /На связи.*Версия 0\.1\.0/);
 });
+
+test('the panel shows a relay refusal and pre-fills the installation origin', async () => {
+  const doc = createFakeDocument();
+  doc.defaultView = { setInterval: () => 1, clearInterval() {} };
+  const relay = {
+    address: 'relay.example.test:443',
+    origin: 'https://worker.example.test',
+    status: 'error',
+    reason: 'invalid relay hub credentials',
+  };
+  const ui = createDaemonSettings(doc, {
+    async refresh() { return { machines: [], relay }; },
+  });
+  const q = selector => doc.body.querySelector(selector);
+  q('dialog').showModal = () => { q('dialog').open = true; };
+  ui.open();
+  await settle();
+  const line = q('.daemon-relay-status');
+  const address = q('input[type="url"]');
+  assert.equal(line.hidden, false);
+  assert.match(line.textContent, /relay\.example\.test:443.*invalid relay hub credentials/);
+  assert.equal(address.value, relay.origin);
+  address.value = 'https://manual.example.test';
+  ui.render([], { ...relay, status: 'online', reason: '' });
+  assert.match(line.textContent, /на связи/);
+  assert.equal(address.value, 'https://manual.example.test');
+});

@@ -36,6 +36,7 @@ export async function daemonRequest(fetcher, action = '', input) {
 export function createDaemonSettings(doc, { refresh, mutate }) {
   const win = doc.defaultView;
   const dialog = h(doc, 'dialog', { class: 'dialog modal daemon-settings', 'aria-labelledby': 'daemon-settings-title' });
+  const relayLine = h(doc, 'p', { class: 'muted daemon-relay-status', hidden: true });
   const list = h(doc, 'ul', { class: 'daemon-list' });
   const notice = h(doc, 'p', { role: 'status' });
   const issue = h(doc, 'button', { type: 'submit', class: 'primary', text: t('daemon.issue') });
@@ -73,7 +74,7 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
   const close = h(doc, 'button', { type: 'button', text: t('daemon.close') });
   close.addEventListener('click', () => dialog.close());
   dialog.append(h(doc, 'h3', { id: 'daemon-settings-title', text: t('daemon.title') }),
-    list, form, credential, notice, h(doc, 'div', { class: 'actions' }, close));
+    relayLine, list, form, credential, notice, h(doc, 'div', { class: 'actions' }, close));
   doc.body.append(dialog);
 
   let timer;
@@ -104,13 +105,23 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
     }
   }
 
-  function render(machines) {
+  function render(machines, relay) {
     if (issuedId && (expiresAt <= Date.now() || machines.some(machine => machine.id === issuedId && machine.status !== 'pending'))) {
       clearCredential();
     }
-    const next = JSON.stringify(machines);
+    if (relay?.origin && !address.value) address.value = relay.origin;
+    const next = JSON.stringify([machines, relay?.address, relay?.status, relay?.reason]);
     if (next === signature) return;
     signature = next;
+    if (relay && relay.address) {
+      relayLine.hidden = false;
+      const relayStatus = t({ online: 'daemon.relay_online', connecting: 'daemon.relay_connecting' }[relay.status] || 'daemon.relay_error');
+      relayLine.textContent = t('daemon.relay', { address: relay.address, status: relayStatus })
+        + (relay.reason ? ` — ${relay.reason}` : '');
+    } else {
+      relayLine.hidden = true;
+      relayLine.textContent = '';
+    }
     list.replaceChildren(...machines.map((machine) => {
       const { id, host, port, hub, cwd, status, build, reason, last_contact: lastContact } = machine;
       const statusText = daemonStatus(status);
@@ -185,7 +196,7 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
     const current = generation;
     try {
       const data = await refresh();
-      if (current === generation && dialog.open) render(data.machines || []);
+      if (current === generation && dialog.open) render(data.machines || [], data.relay);
     } catch {
       if (current === generation && dialog.open) notice.textContent = t('daemon.failed');
     }

@@ -10,7 +10,7 @@ module canopus.server.front
 
 import canopus.server.{HubCommand, Outgoing, ServerSettings, run_hub_loop}
 import canopus.config.{ConfigLayout, presets_reply, work_dir_now}
-import canopus.daemon.{DaemonAdminRequest, DaemonAdminReply, run_daemon_admin, serve_enrollment, daemon_ingress, daemon_dispatch_key}
+import canopus.daemon.{DaemonAdminRequest, DaemonAdminReply, run_daemon_admin, serve_enrollment, daemon_ingress, daemon_dispatch_key, daemon_relay, run_relay_client}
 import canopus.model_metadata.{MetadataHook, model_metadata_reply, read_metadata_snapshot}
 import http.{HeaderMap}
 import polaris.{Router, MethodRouter, ServerRequest, ServerResponse, StreamBody, WebSocketUpgrade, StatusCode, HttpError}
@@ -885,6 +885,15 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
         Ok(config) => config
         Err(reason) => { log_line(reason); exit_process(2); return }
     }
+    ro relay = match daemon_relay(settings.layout.home) {
+        Ok(config) => config
+        Err(reason) => { log_line(reason); exit_process(2); return }
+    }
+    if relay.is_some() && direct.port == 0 {
+        log_line("daemon-relay.json requires daemon-ingress.json")
+        exit_process(2)
+        return
+    }
     if direct.port == settings.port {
         log_line("daemon ingress must use a different port from the panel")
         exit_process(2)
@@ -934,6 +943,13 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
         }
         detach consume ingress { run_daemon_ingress(ingress, router) }
         log_line("daemon ingress listening on 127.0.0.1:${direct.port} for the HTTPS proxy")
+    }
+    match relay {
+        Some(link) => {
+            log_line("daemon relay: outbound connection to ${link.address}")
+            detach { run_relay_client(link, daemon_admin.tx) }
+        }
+        None => ()
     }
     ro diff_source = ReviewSource { data: settings.data_dir, state: settings.layout.state, store: hub_settings.store, pg: hub_settings.pg }
     match build_router(settings.web_dir, settings.port, daemon_admin.tx, commands.tx, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, settings.stt_model, stt_asks.tx, stt_mgr.tx, settings.data_dir, settings.max_image_bytes, settings.layout, settings.preset, settings.reviewer_order, meta_source, work_dir_now(), diff_source, cli_timeout_ms: if hub_settings.ask_timeout_ms > 310000 { hub_settings.ask_timeout_ms } else { 310000 }) {

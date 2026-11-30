@@ -1,0 +1,197 @@
+// The hub side of the relay: one outbound control connection and on-demand
+// channels spliced to the local HTTPS endpoint of the daemon ingress.
+module canopus.daemon
+
+import std.concurrency.nvchan.{Chan, ChanTx}
+import canopus.relay.{bridge_relay_channel, relay_auth, relay_line, relay_mac_matches}
+import std.encoding.hex.{Hex}
+import std.prelude.effects.{real_random}
+import std.encoding.json.{JsonObject, JsonValue}
+import std.fs.{Fs, Path, read_text, try_exists}
+import std.net.{Net, SocketAddr, TcpStream, resolve}
+
+export type RelayLink { address str, origin str, id str, key str, local int }
+
+
+type RelayAddr { host str, port int }
+
+fn relay_address(address str) -> Result[RelayAddr, str] {
+    if address.byte_len() == 0 || address.byte_len() > 300 { return Err("the relay address must be host:port") }
+    mut colon = -1
+    mut i = 0
+    for byte in address.bytes() {
+        if byte == (58 as u8) { colon = i }
+        i += 1
+    }
+    if colon <= 0 || colon + 1 >= address.byte_len() { return Err("the relay address must be host:port") }
+    ro host = address[..colon]
+    ro port_text = address[colon + 1..]
+    for byte in host.bytes() {
+        ro code = byte as int
+        ro letter = (code >= 97 && code <= 122) || (code >= 65 && code <= 90)
+        ro digit = code >= 48 && code <= 57
+        if !letter && !digit && code != 45 && code != 46 { return Err("invalid relay host") }
+    }
+    match port_text.to_int() {
+        Ok(port) => if port >= 1 && port <= 65535 { Ok(RelayAddr { host, port }) } else { Err("invalid relay port") }
+        Err(e) => Err("invalid relay port")
+    }
+}
+
+export fn daemon_relay(home str) Fs -> Result[Option[RelayLink], str] {
+    ro path = Path.from_bytes("${home}/daemon-relay.json".bytes())
+    ro found = match try_exists(path) {
+        Ok(value) => value
+        Err(e) => return Err("cannot inspect daemon-relay.json")
+    }
+    if !found { return Ok(None) }
+    ro row = json_file(path)?
+    ro address = text(row, "address")
+    ro origin = text(row, "origin")
+    ro parsed_origin = direct_origin(origin)?
+    ro id = text(row, "id")
+    ro key_file = text(row, "key_file")
+    ro local = number(row, "local") ?? 0
+    ro parsed = relay_address(address)?
+    if !valid_daemon_id(id) { return Err("invalid relay hub ID") }
+    if local < 1 || local > 65535 { return Err("daemon-relay.json requires the local HTTPS port of the daemon ingress") }
+    if !Path.from_bytes(key_file.bytes()).is_absolute() { return Err("daemon-relay.json requires an absolute key_file") }
+    ro key = match read_text(Path.from_bytes(key_file.bytes())) {
+        Ok(content) => content.trim()
+        Err(e) => return Err("cannot read the relay hub key")
+    }
+    if !fixed_hex(key, 64) { return Err("invalid relay hub key") }
+    Ok(Some(RelayLink { address, origin, id, key, local }))
+}
+
+fn relay_status(admin ChanTx[DaemonAdminRequest], link RelayLink, status str, reason str) -> () {
+    mut row = JsonObject.new()
+    put(row, "address", JsonValue.str(link.address))
+    put(row, "origin", JsonValue.str(link.origin))
+    put(row, "id", JsonValue.str(link.id))
+    put(row, "status", JsonValue.str(status))
+    put(row, "reason", JsonValue.str(reason))
+    ro reply = Chan[DaemonAdminReply].new(1)
+    ro sent = admin.send(DaemonAdminRequest { op: "relay", input: row, reply: reply.tx })
+}
+
+fn connect_relay_socket(address SocketAddr) Net Time -> Result[TcpStream, str] {
+    supervised(timeout: 5.to_seconds(), on_timeout: |_e| Err("relay connection timed out")) {
+        match TcpStream.connect(address) {
+            Ok(consume socket) => Ok(socket)
+            Err(e) => Err("cannot connect to the relay")
+        }
+    }
+}
+
+fn relay_connect(host str, port int) Net Time -> Result[TcpStream, str] {
+    ro addresses = match resolve(host, port) {
+        Ok(values) => values
+        Err(e) => return Err("cannot resolve the relay address")
+    }
+    for address in addresses {
+        match connect_relay_socket(address) {
+            Ok(consume socket) => return Ok(socket)
+            Err(e) => ()
+        }
+    }
+    Err("cannot connect to the relay")
+}
+
+fn relay_channel(link RelayLink, host str, port int, token str) Net Time Detach Io -> () {
+    consume upstream = match relay_connect(host, port) {
+        Ok(consume connected) => connected
+        Err(e) => { direct_log("canopus relay: cannot open a channel: ${e}"); return }
+    }
+    ro auth = relay_auth(link.key, "channel:${token}")
+    mut claim = JsonObject.new()
+    put(claim, "op", JsonValue.str("channel"))
+    put(claim, "token", JsonValue.str(token))
+    put(claim, "auth", JsonValue.str(auth))
+    ro told = upstream.write_all("${JsonValue.object(claim).to_str()}\n".bytes())
+    consume local = match connect_relay_socket(SocketAddr.loopback(link.local)) {
+        Ok(consume connected) => connected
+        Err(e) => { upstream.close(); direct_log("canopus relay: the local HTTPS endpoint is unavailable"); return }
+    }
+    bridge_relay_channel(upstream, local)
+}
+
+fn ping_writer(consume wr TcpStream) Net Time -> () {
+    mut open = true
+    while open {
+        match wr.write_all("{\"ping\":0}\n".bytes()) {
+            Ok(done) => 15.to_seconds().sleep()
+            Err(e) => { open = false }
+        }
+    }
+    ro shutdown = wr.shutdown()
+    wr.close()
+}
+
+fn relay_control(link RelayLink, host str, port int, admin ChanTx[DaemonAdminRequest]) Net Time Detach Io -> Result[(), str] {
+    consume conn = relay_connect(host, port)?
+    ro nonce = with Random = real_random() { Hex.encode(Random.bytes(32)) }
+    mut hello = JsonObject.new()
+    put(hello, "op", JsonValue.str("control"))
+    put(hello, "id", JsonValue.str(link.id))
+    put(hello, "nonce", JsonValue.str(nonce))
+    ro told = conn.write_all("${JsonValue.object(hello).to_str()}\n".bytes())
+    ro challenge_row = match supervised(timeout: 10.to_seconds()) { relay_line(conn, []u8.new()) } {
+        Some(row) => row
+        None => { conn.close(); return Err("the relay did not answer") }
+    }
+    ro challenge = text(challenge_row, "challenge")
+    ro refusal = text(challenge_row, "error")
+    if refusal != "" { conn.close(); return Err("relay registration refused: ${refusal}") }
+    if !fixed_hex(challenge, 64) { conn.close(); return Err("the relay did not offer a challenge") }
+    mut answer = JsonObject.new()
+    put(answer, "auth", JsonValue.str(relay_auth(link.key, "attach:${link.id}:${nonce}:${challenge}")))
+    ro sent = conn.write_all("${JsonValue.object(answer).to_str()}\n".bytes())
+    ro reply = match supervised(timeout: 10.to_seconds()) { relay_line(conn, []u8.new()) } {
+        Some(row) => row
+        None => { conn.close(); return Err("the relay did not confirm the registration") }
+    }
+    ro failure = text(reply, "error")
+    if failure != "" { conn.close(); return Err("relay registration refused: ${failure}") }
+    if !relay_mac_matches(text(reply, "proof"), relay_auth(link.key, "ready:${link.id}:${nonce}:${challenge}")) {
+        conn.close()
+        return Err("the relay failed authentication")
+    }
+    relay_status(admin, link, "online", "")
+    consume wr = conn.share()
+    detach consume wr { ping_writer(wr) }
+    mut sequence = 0
+    mut failure_reason = "the relay connection was lost"
+    while true {
+        ro row = match supervised(timeout: 30.to_seconds()) { relay_line(conn, []u8.new()) } {
+            Some(value) => value
+            None => { break }
+        }
+        ro token = text(row, "open")
+        ro next = number(row, "sequence") ?? 0
+        if (token != "" && !fixed_hex(token, 48)) || next != sequence + 1 ||
+            !relay_mac_matches(text(row, "proof"), relay_auth(link.key, "open:${nonce}:${next}:${token}")) {
+            failure_reason = "the relay control frame failed authentication"
+            break
+        }
+        sequence = next
+        if token != "" { detach { relay_channel(link, host, port, token) } }
+    }
+    conn.close()
+    Err(failure_reason)
+}
+
+export fn run_relay_client(link RelayLink, admin ChanTx[DaemonAdminRequest]) Net Time Detach Io -> () {
+    ro parsed = match relay_address(link.address) {
+        Ok(value) => value
+        Err(reason) => { relay_status(admin, link, "error", reason); return }
+    }
+    relay_status(admin, link, "connecting", "")
+    while true {
+        match relay_control(link, parsed.host, parsed.port, admin) {
+            Ok(done) => ()
+            Err(reason) => relay_status(admin, link, "error", reason)
+        }
+        5.to_seconds().sleep()
+    }
+}

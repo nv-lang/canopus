@@ -10,6 +10,7 @@ import std.io.{stderr, stdout, real_io}
 import std.time.{Time}
 import canopus.ask.{AskSink, AskArgs, ask_run}
 import canopus.daemon.{DaemonHttps, run_local_daemon, run_direct_daemon, enroll_direct_daemon}
+import canopus.relay.{run_relay}
 import canopus.daemon_https.{real_daemon_https}
 import canopus.acp.{LEGACY_DAEMON_ID}
 import std.fs.{Path}
@@ -184,6 +185,13 @@ fn cmd_thread(settings FrontSettings, call Invocation, json bool) Io Net Time De
 fn execute(cli CliArgs, call Invocation, json bool) Os Fs Proc Net Time Detach Io Random -> CliOutput {
     ro path = call.command.path
     if path == "daemon start" || path == "daemon enroll" { return cmd_daemon(cli, call) }
+    if path == "relay start" {
+        if cli.config == "" { return cli_output(2, "relay start requires --config <file>") }
+        return match run_relay(cli.config) {
+            Ok(done) => cli_output(0, "")
+            Err(reason) => cli_output(1, reason)
+        }
+    }
     ro selected = match config_selection(cli) {
         Ok(value) => value
         Err(reason) => return cli_output(2, reason)

@@ -81,6 +81,7 @@ export fn cli_commands() -> []CliCommand {
             cli_param("id", "string", required: true), cli_param("enroll_key_file", "string", required: true)
         ]),
         local_cli("daemon list", "List registered daemons", []),
+        local_cli("relay start", "Start the daemon relay in the foreground with --config <file>", []),
         local_cli("thread spawn", "Create a durable thread and return its ID", [
             cli_param("agent", "string", required: true), cli_param("model", "string"), cli_param("name", "string")
         ]),
