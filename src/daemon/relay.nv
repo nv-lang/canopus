@@ -249,11 +249,12 @@ export fn daemon_project_checkout(endpoint DaemonEndpoint, cwd str, repository s
 
 export type PreparedWorkspace { path str, checkout str, base str, branch str, commit str }
 
-export fn daemon_prepare_workspace(endpoint DaemonEndpoint, cwd str, mode str, choice str, thread str) Net Time -> Result[PreparedWorkspace, str] {
+export fn daemon_prepare_workspace(endpoint DaemonEndpoint, cwd str, mode str, choice str, thread str, project str = "") Net Time -> Result[PreparedWorkspace, str] {
     mut body = workspace_rpc(endpoint, "project_workspace", cwd, thread: thread)
     // Older daemons reject this mode before creating a tree they cannot manage.
     put(body, "mode", JsonValue.str(if mode == "worktree" { "owned_worktree" } else { mode }))
     put(body, "choice", JsonValue.str(choice))
+    if project != "" { put(body, "project_id", JsonValue.str(project)) }
     ro reply = workspace_exchange(endpoint, body)?
     ro path = text(reply, "path")
     ro checkout = text(reply, "checkout")

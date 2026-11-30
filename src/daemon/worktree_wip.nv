@@ -272,19 +272,19 @@ fn wip_fill(cwd str, tree str, stage str, archive WipArchive, scratch Path) Fs P
     Ok(())
 }
 
-fn worktree_lifecycle(request JsonObject) Fs Proc Os Time -> Result[JsonObject, str] {
+fn worktree_lifecycle(request JsonObject, state str) Fs Proc Os Time -> Result[JsonObject, str] {
     ro cwd = workspace_root(text(request, "cwd"))?
     ro thread = text(request, "session")
     ro tree = text(request, "tree")
     ro token = text(request, "token")
     ro mode = text(request, "mode")
-    if !valid_thread_name(thread) || tree != "${cwd}.canopus-worktrees/${thread}" ||
-        !workspace_oid(text(request, "base")) || token.byte_len() != 32 || !workspace_hex(token) ||
+    if token.byte_len() != 32 || !workspace_hex(token) ||
         (mode != "close" && mode != "open") {
         return Err("Рабочее дерево не принадлежит сессии.")
     }
+    ro parent = owned_worktree_parent(state, cwd, tree, thread, text(request, "base"))?
     ro archive_ref = "refs/canopus/worktree-wip/${thread}-wip"
-    ro closing_tree = "${cwd}.canopus-worktrees/.canopus-close-${thread}"
+    ro closing_tree = "${parent}/.canopus-close-${thread}"
     if mode == "close" {
         if !wip_exists(Path.from_bytes(tree.bytes()))? {
             ro saved = wip_read(cwd, archive_ref, token)?
@@ -303,16 +303,16 @@ fn worktree_lifecycle(request JsonObject) Fs Proc Os Time -> Result[JsonObject, 
     } else if mode == "close" {
         wip_save(cwd, tree, closing_tree, archive_ref, token, scratch)
     } else {
-        wip_reopen(cwd, tree, archive_ref, token, scratch)
+        wip_reopen(cwd, tree, parent, archive_ref, token, scratch)
     }
     ro removed = remove_dir_all(scratch)
     ro commit str = result?
     wip_reply(commit)
 }
 
-fn wip_reopen(cwd str, tree str, archive_ref str, token str, scratch Path) Fs Proc Time -> Result[str, str] {
+fn wip_reopen(cwd str, tree str, parent str, archive_ref str, token str, scratch Path) Fs Proc Time -> Result[str, str] {
     ro saved = wip_read(cwd, archive_ref, token)?
-    ro stage = "${cwd}.canopus-worktrees/.canopus-restore-${saved.commit}"
+    ro stage = "${parent}/.canopus-restore-${saved.commit}"
     wip_restore(cwd, tree, stage, saved, scratch)?
     Ok(saved.commit)
 }

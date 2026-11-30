@@ -2140,16 +2140,17 @@ fn Hub mut @start_workspace_setup(at int, conn int, input JsonObject, tree bool,
         }
     }
     ro plan = WorkspaceSetupPlan { trace: s.id, conn, input, tree, stage }
+    ro project = s.project_id
     ro tx = @setup_tx
     s.setup_waiting = true
     @threads[at] = s
-    detach { workspace_setup_job(tx, plan, endpoint, cwd, mode, choice) }
+    detach { workspace_setup_job(tx, plan, endpoint, cwd, mode, choice, project) }
     Ok(())
 }
 
-fn workspace_setup_job(tx ChanTx[WorkspaceSetupDone], plan WorkspaceSetupPlan, endpoint DaemonEndpoint, cwd str, mode str, choice str) Time -> () {
+fn workspace_setup_job(tx ChanTx[WorkspaceSetupDone], plan WorkspaceSetupPlan, endpoint DaemonEndpoint, cwd str, mode str, choice str, project str) Time -> () {
     // D454: talk to the instance's real daemon from the background job.
-    ro result = with Net = real_net() { daemon_prepare_workspace(endpoint, cwd, mode, choice, plan.trace) }
+    ro result = with Net = real_net() { daemon_prepare_workspace(endpoint, cwd, mode, choice, plan.trace, project: project) }
     ro sent = tx.send(WorkspaceSetupDone { plan, result })
 }
 

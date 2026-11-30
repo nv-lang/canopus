@@ -409,10 +409,15 @@ fn project_git_reply(raw str, existing str) Fs Proc Time -> str {
     JsonValue.object(reply).to_str()
 }
 
-fn prepare_project_workspace(raw str, mode str, choice str, thread str) Fs Proc Time -> Result[PreparedWorkspace, str] {
+fn prepare_project_workspace(raw str, mode str, choice str, thread str, state str = "", instance_root str = "", project str = "") Fs Proc Time -> Result[PreparedWorkspace, str] {
     ro root = workspace_root(raw)?
     if mode == "checkout" {
         ro path = workspace_canonical_path(root)?
+        ro lock = agent_workspace_lock(path)?
+        if !lock.shared {
+            ro lease = acquire_workspace_lock(lock.file, "Эту рабочую папку уже использует другой агент.")?
+            release_workspace_lock(lease)
+        }
         return Ok(PreparedWorkspace { path, checkout: "", base: "", branch: "", commit: "" })
     }
     if project_git_command(root, ["rev-parse", "--is-inside-work-tree"]).is_err() { return Err("В папке проекта на демоне нет Git.") }
@@ -430,12 +435,20 @@ fn prepare_project_workspace(raw str, mode str, choice str, thread str) Fs Proc 
             return Err("Выберите исходную ветку на этом демоне.")
         }
     }
-    ro commit = project_git_command(root, ["rev-parse", "--verify", "--end-of-options", "${source}^{commit}"])?.trim_ascii()
-    ro parent = "${root}.canopus-worktrees"
-    if create_dir_all(Path.from_bytes(parent.bytes())).is_err() { return Err("Не удалось создать каталог рабочих деревьев на демоне.") }
-    ro target = "${parent}/${thread}"
+    ro selected = project_git_command(root, ["rev-parse", "--verify", "--end-of-options", "${source}^{commit}"])?.trim_ascii()
+    mut commit = selected
+    mut target = ""
+    if instance_root != "" && project != "" {
+        ro allocation = instance_project_tree(state, instance_root, root, project, thread, selected)?
+        target = allocation.path
+        commit = allocation.base
+    } else {
+        ro parent = "${root}.canopus-worktrees"
+        if create_dir_all(Path.from_bytes(parent.bytes())).is_err() { return Err("Не удалось создать каталог рабочих деревьев на демоне.") }
+        target = "${parent}/${thread}"
+    }
     ro place = PreparedWorkspace { path: target, checkout: root, base: commit, branch: "", commit }
-    if (try_exists(Path.from_bytes(target.bytes())) ?? false) {
+    if try_exists(Path.from_bytes(target.bytes())).map_err(|_| "Не удалось проверить путь рабочего дерева.")? {
         ro available = project_worktrees(root)?
         if !workspace_has(available, workspace_canonical_path(target)?) { return Err("Путь рабочего дерева уже занят.") }
         ro head = project_git_command(target, ["rev-parse", "HEAD"])?.trim_ascii()
@@ -456,8 +469,8 @@ fn workspace_git_value(path str, args []str) Proc Time -> str {
     }
 }
 
-fn project_workspace_reply(cwd str, mode str, choice str, thread str) Fs Proc Time -> str {
-    match prepare_project_workspace(cwd, mode, choice, thread) {
+fn project_workspace_reply(cwd str, mode str, choice str, thread str, state str, instance_root str, project str) Fs Proc Time -> str {
+    match prepare_project_workspace(cwd, mode, choice, thread, state: state, instance_root: instance_root, project: project) {
         Err(reason) => error("workspace_failed", reason)
         Ok(place) => {
             mut reply = JsonObject.new()
@@ -479,14 +492,12 @@ fn project_workspace_reply(cwd str, mode str, choice str, thread str) Fs Proc Ti
 fn workspace_changes(tree str) Proc Time -> Result[str, str] =>
     project_git_command(tree, ["status", "--porcelain", "--untracked-files=normal", "--ignored=matching"])
 
-fn worktree_remove(request JsonObject) Fs Proc Time -> Result[JsonObject, str] {
+fn worktree_remove(request JsonObject, state str) Fs Proc Time -> Result[JsonObject, str] {
     ro cwd = workspace_root(text(request, "cwd"))?
     ro thread = text(request, "session")
     ro tree = text(request, "tree")
     ro base = text(request, "base")
-    if !valid_thread_name(thread) || tree != "${cwd}.canopus-worktrees/${thread}" || !workspace_oid(base) {
-        return Err("Рабочее дерево не принадлежит сессии.")
-    }
+    ro owned_parent = owned_worktree_parent(state, cwd, tree, thread, base)?
     if !(try_exists(Path.from_bytes(tree.bytes())) ?? true) { return Ok(JsonObject.new()) }
     if !workspace_has(project_worktrees(cwd)?, workspace_canonical_path(tree)?) { return Err("Рабочее дерево не принадлежит проекту.") }
     mut args = ["worktree", "remove"]
@@ -612,7 +623,7 @@ fn workspace_contains_path(tree str, raw str) Fs -> bool {
     relative == root || relative.starts_with("${root}/")
 }
 
-fn workspace_request(verb str, body JsonObject, cwd str, mode str, choice str, thread str, mutation bool) Fs Proc Time -> str {
+fn workspace_request(verb str, body JsonObject, cwd str, mode str, choice str, thread str, mutation bool, state str, instance_root str) Fs Proc Time -> str {
     if verb == "project_git" { return project_git_reply(cwd, choice) }
     if verb == "project_checkout" { return workspace_operation_reply(project_checkout(body)) }
     ro common = if mutation {
@@ -626,10 +637,10 @@ fn workspace_request(verb str, body JsonObject, cwd str, mode str, choice str, t
         Ok(handle) => handle
         Err(reason) => return error("workspace_busy", reason)
     }
-    ro result = if verb == "project_workspace" { project_workspace_reply(cwd, mode, choice, thread) }
+    ro result = if verb == "project_workspace" { project_workspace_reply(cwd, mode, choice, thread, state, instance_root, text(body, "project_id")) }
         else if verb == "project_diff" { workspace_operation_reply(workspace_review_diff(cwd, choice, text(body, "base"), thread)) }
         else if verb == "project_diff_review" { workspace_operation_reply(workspace_review_action(cwd, text(body, "base"), thread, body)) }
-        else if verb == "project_worktree_remove" || verb == "project_worktree_lifecycle" { workspace_operation_reply(with_worktree_inactive(verb, body)) }
+        else if verb == "project_worktree_remove" || verb == "project_worktree_lifecycle" { workspace_operation_reply(with_worktree_inactive(verb, body, state)) }
         // D454: a snapshot uses the daemon machine's actual temporary directory.
         else { with Os = real_os() { workspace_operation_reply(workspace_snapshot(body)) } }
     release_workspace_lock(lease)
@@ -645,6 +656,7 @@ fn workspace_agent_running(agents []DaemonAgent, tree str) Fs -> bool {
 
 fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file Path, direct_root str = "", instance Option[DaemonInstance] = None) Fs Proc Detach Random Time -> () {
     mut access = DaemonAccess { token: initial_key, daemon_id, key_file }
+    ro instance_root = match instance { Some(settings) => settings.worktree_root, None => "" }
     mut agents = []DaemonAgent.new()
     ro workspace_jobs = Chan[bool].new(1)
     mut workspace_busy = false
@@ -721,7 +733,7 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                             ro body = request.body
                             ro reply = request.reply
                             detach {
-                                ro result = workspace_request(verb, body, cwd, mode, choice, thread, workspace_mutation)
+                                ro result = workspace_request(verb, body, cwd, mode, choice, thread, workspace_mutation, direct_root, instance_root)
                                 ro saved = if durable { durable_result(direct_root, body, result) } else { result }
                                 if workspace_mutation { ro released = workspace_done.try_send(true) }
                                 ro told = reply.try_send(saved)
