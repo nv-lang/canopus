@@ -1,0 +1,292 @@
+"""Direct enrollment through the released installers, ingress and session front.
+
+Run on a Linux x86-64 test host with a running systemd user manager.
+Pass the Canopus and Caddy binaries. The test uses unique user services
+and an isolated hub, HTTPS proxy, CA, state directories and ACP fixture.
+"""
+import argparse
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import ssl
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from enroll_test import api, exchange, free_port, open_page
+from hub_test import Lines, daemon_records, wait_for
+
+
+def quiet(*words, **kwargs):
+    return subprocess.run(words, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kwargs)
+
+
+def certificates(root, names="DNS:localhost,IP:127.0.0.1"):
+    ca, ca_key = root / "root.pem", root / "root.key"
+    cert, key = root / "server.pem", root / "server.key"
+    csr, extensions = root / "server.csr", root / "server.ext"
+    extensions.write_text(f"subjectAltName={names}\nextendedKeyUsage=serverAuth\n")
+    quiet("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+          "-subj", "/CN=Canopus daemon test CA", "-keyout", ca_key, "-out", ca)
+    quiet("openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes",
+          "-subj", "/CN=localhost", "-keyout", key, "-out", csr)
+    quiet("openssl", "x509", "-req", "-days", "1", "-in", csr, "-CA", ca, "-CAkey", ca_key,
+          "-CAcreateserial", "-extfile", extensions, "-out", cert)
+    return ca, cert, key
+
+
+def install(command, env, expected_error=None):
+    result = subprocess.run(["bash", "-c", command], env=env, timeout=90, capture_output=True, text=True)
+    if expected_error:
+        assert result.returncode != 0 and expected_error in result.stderr, result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+
+
+def post(origin, ca, fields=None, path="/daemon/v1/exchange", status=200):
+    body = None if fields is None else json.dumps(fields).encode()
+    request = Request(origin + path, body, {"Content-Type": "application/json"})
+    try:
+        response = urlopen(request, context=ssl.create_default_context(cafile=str(ca)), timeout=8)
+    except HTTPError as error:
+        response = error
+    with response:
+        assert response.status == status, (response.status, status)
+        payload = response.read()
+        return json.loads(payload) if response.headers.get_content_type() == "application/json" else payload
+
+
+def main(binary, caddy, expiry_only=False):
+    repo = Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory(prefix="canopus-direct-") as temp, ExitStack() as stack:
+        root = Path(temp)
+        port, ingress, https = (free_port() for _ in range(3))
+        origin = f"https://localhost:{https}"
+        state, config, artifacts = root / "state", root / "config.json", root / "artifacts"
+        config.write_text(json.dumps(dict(port=port, store="files", voice=False, agents=[{
+            "id": "fixture", "label": "Fixture", "program": sys.executable,
+            "args": [str(Path(__file__).with_name("hub_test.py").resolve()), "--agent"], "ask": "off",
+        }])))
+        artifacts.mkdir()
+        shutil.copyfile(repo / "scripts/daemon/install.sh", artifacts / "install.sh")
+        shutil.copyfile(binary, artifacts / "canopus-linux-x86_64")
+        (artifacts / "canopus-linux-x86_64.sha256").write_text(hashlib.sha256(Path(binary).read_bytes()).hexdigest() + "\n")
+        (root / "daemon-ingress.json").write_text(json.dumps(dict(port=ingress, artifacts=str(artifacts))))
+        ca, cert, key = certificates(root)
+        caddyfile = root / "Caddyfile"
+        caddyfile.write_text(f"""{{
+    admin off
+    auto_https disable_redirects
+}}
+{origin} {{
+    bind 127.0.0.1
+    tls {cert} {key}
+    @daemon path /daemon/v1/exchange /daemon/v1/artifacts/*
+    handle @daemon {{
+        reverse_proxy 127.0.0.1:{ingress}
+    }}
+    handle {{
+        respond 404
+    }}
+}}
+""")
+        env = dict(os.environ, CURL_CA_BUNDLE=str(ca), XDG_DATA_HOME=str(root / "daemon-data"))
+
+        def spawn(command, **kwargs):
+            proc = subprocess.Popen(command, cwd=repo, **kwargs)
+            stack.callback(proc.wait, 10)
+            stack.callback(proc.terminate)
+            return proc
+
+        def start_front():
+            proc = spawn([binary, "serve", "--config", str(config)], stderr=subprocess.PIPE)
+            Lines(proc.stderr).until(lambda line: "listening on http" in line)
+            return proc
+
+        front = start_front()
+        legacy_key = state / "daemon.key"
+        legacy_key.write_text(secrets.token_hex(32))
+        legacy_key.chmod(0o600)
+        legacy = spawn([binary, "daemon", "--port", "0", "--key-file", str(legacy_key)], stdout=subprocess.PIPE)
+        message, _ = Lines(legacy.stdout).until(lambda line: "listening on" in line)
+        (state / "daemon.json").write_text(json.dumps(dict(port=int(message.rsplit(":", 1)[1]))))
+        assert api(port, "/api/daemons")["daemons"] == ["local"]
+
+        def start_proxy():
+            caddy_env = dict(os.environ, XDG_DATA_HOME=str(root / "proxy-data"), XDG_CONFIG_HOME=str(root / "proxy-config"))
+            proc = spawn([caddy, "run", "--config", str(caddyfile)], stderr=subprocess.PIPE, env=caddy_env)
+            Lines(proc.stderr).until(lambda line: "serving initial configuration" in line)
+            return proc
+
+        proxy = start_proxy()
+        for path in ("/", "/api/daemons", "/api/projects", "/ws"):
+            assert post(origin, ca, path=path, status=404) == b""
+        assert api(port, "/api/daemons")["daemons"] == ["local"]
+        assert api(ingress, "/api/daemons", status=404)["code"] == "not_found"
+        assert post(origin, ca, {"id": "local"}, "/api/daemons/revoke", status=404) == b""
+
+        def issue(id, cwd="", platform="linux"):
+            return api(port, "/api/daemons/issue", dict(id=id, hub=origin, platform=platform, cwd=str(cwd)))
+
+        def payload(id, command, **fields):
+            token = re.search(r"'([0-9a-f]{64})'", command).group(1)
+            return dict(id=id, op="register", protocol=1, build="acceptance", key=secrets.token_hex(32),
+                        enroll_key=token, **fields)
+
+        assert "Invoke-WebRequest" in issue("win-probe", platform="windows")["install_command"]
+        if expiry_only:
+            expiring = issue("expired")
+            print("Waiting for the issued key to reach its real expiry", flush=True)
+            time.sleep(max(0, expiring["expires_at"] / 1000 - time.time()) + 0.1)
+            expired = payload("expired", expiring["install_command"])
+            assert post(origin, ca, expired, status=403)["code"] == "expired_enroll_key"
+            print("15-minute enrollment expiry: OK")
+            return
+
+        revoked = issue("revoked")["install_command"]
+        api(port, "/api/daemons/revoke", dict(id="revoked"))
+        assert post(origin, ca, payload("revoked", revoked), status=403)["code"] == "daemon_revoked"
+
+        id = "version-probe"
+        wrong_version = payload(id, issue(id)["install_command"])
+        wrong_version["protocol"] = 99
+        assert post(origin, ca, wrong_version, status=409)["code"] == "wrong_version"
+        row = next(row for row in api(port, "/api/daemons")["machines"] if row["id"] == id)
+        assert row["status"] == "refused" and row["build"] == "acceptance" and "protocol" in row["reason"]
+
+        instance_ids = ["test351-a-" + secrets.token_hex(4), "test351-b-" + secrets.token_hex(4)]
+        work_dirs = {}
+        identities = {}
+
+        def cleanup_service(unit):
+            subprocess.run(["systemctl", "--user", "disable", "--now", unit], capture_output=True)
+            config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+            (config_home / "systemd/user" / unit).unlink(missing_ok=True)
+            subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True)
+
+        def machine(id):
+            return next(row for row in api(port, "/api/daemons")["machines"] if row["id"] == id)
+
+        for id in instance_ids:
+            unit = f"canopus-daemon-{id}.service"
+            stack.callback(cleanup_service, unit)
+            work = root / id
+            work.mkdir()
+            work_dirs[id] = work
+            command = issue(id, work)["install_command"]
+            install(command, env)
+            wait_for(lambda: machine(id)["status"] == "online", timeout=20)
+            identity = root / "daemon-data/canopus-daemon" / id / "identity.json"
+            assert identity.stat().st_mode & 0o777 == 0o600
+            identities[id] = json.loads(identity.read_text())
+            assert identities[id]["id"] == id and machine(id)["build"]
+            quiet("systemctl", "--user", "restart", unit)
+            assert json.loads(identity.read_text()) == identities[id]
+            assert post(origin, ca, payload(id, command), status=403)["code"] == "invalid_enroll_key"
+        assert set(api(port, "/api/daemons")["daemons"]) == {"local", *instance_ids}
+
+        def await_event(lines, kind, trace, text="", timeout=25):
+            wire, seen = lines.until(
+                lambda line: json.loads(line).get("kind") == kind and
+                json.loads(line).get("trace") == trace and text in line, timeout=timeout,
+            )
+            return json.loads(wire), [json.loads(line) for line in seen]
+
+        def track(lines, send, id, trace):
+            send("session_created", trace=trace, name=trace, agent="fixture", daemon_id=id)
+            event, _ = await_event(lines, "session_created", trace)
+            assert event["input"]["daemon_id"] == id
+
+        first, second = instance_ids
+        lines, send = open_page(spawn, port)
+        track(lines, send, "local", "legacy-session")
+        send("user_message", trace="legacy-session", turn="legacy-turn", text="legacy transport")
+        await_event(lines, "agent_done", "legacy-session")
+        track(lines, send, first, "restart-session")
+        send("user_message", trace="restart-session", turn="restart-turn", text="restart-probe")
+        await_event(lines, "agent_chunk", "restart-session", "daemon-echo")
+        journal = root / "data/sessions/restart-session"
+        before = daemon_records(journal)[-1]["state"]
+        transcript = (work_dirs[first] / "agent-prompts").read_text()
+        front.kill()
+        front.wait(timeout=8)
+        (work_dirs[first] / "continue-turn").touch()
+        wait_for(lambda: (work_dirs[first] / "turn-complete").exists())
+        event_dir = root / "daemon-data/canopus-daemon" / first / "events" / before["daemon_session"] / before["instance"]
+        wait_for(lambda: (event_dir / f"{before['wire'] + 2}.json").exists())
+        front = start_front()
+        lines, send = open_page(spawn, port)
+        _, events = await_event(lines, "agent_done", "restart-session")
+        chunks = [e["input"]["text"] for e in events if e["kind"] == "agent_chunk" and e["trace"] == "restart-session"]
+        assert chunks == ["daemon-echo", "after-restart"], chunks
+        after = daemon_records(journal)[-1]["state"]
+        assert after["instance"] == before["instance"] and after["wire"] == before["wire"] + 2
+        assert (work_dirs[first] / "agent-prompts").read_text() == transcript
+
+        track(lines, send, second, "cancel-session")
+        send("user_message", trace="cancel-session", turn="cancel-turn", text="interrupt-probe")
+        await_event(lines, "agent_chunk", "cancel-session", "daemon-echo")
+        proxy.terminate()
+        proxy.wait(timeout=8)
+        assert not (work_dirs[second] / "turn-complete").exists()
+        proxy = start_proxy()
+        send("cancel", trace="cancel-session")
+        await_event(lines, "cancel", "cancel-session")
+        wait_for(lambda: (work_dirs[second] / "cancelled-rpc").is_file())
+
+        dispatch = json.loads((state / "daemon-local-dispatch.json").read_text())
+        command = dict(op="start", version=1, daemon_id=first, key=identities[first]["key"],
+                       command_id=secrets.token_hex(24), session=secrets.token_hex(24), owner=secrets.token_hex(24),
+                       cwd=str(work_dirs[first]), program=sys.executable,
+                       args=[str(Path(__file__).with_name("hub_test.py").resolve()), "--agent"], env=[])
+        envelope = dict(op="dispatch", dispatch_key=dispatch["key"], command=command)
+        with socket.create_connection(("127.0.0.1", dispatch["port"]), timeout=5) as pending:
+            pending.sendall(json.dumps(envelope).encode() + b"\n")
+        receipt = root / "daemon-data/canopus-daemon" / first / "commands" / command["command_id"] / "receipt.json"
+
+        def launch_result():
+            try:
+                return json.loads(receipt.read_text()).get("result")
+            except (FileNotFoundError, json.JSONDecodeError):
+                return None
+
+        wait_for(launch_result)
+        started = exchange("127.0.0.1", dispatch["port"], envelope)
+        assert started == json.loads(launch_result())
+        assert started["pid"] > 0 and started["instance"]
+        assert exchange("127.0.0.1", dispatch["port"], envelope) == started
+        command["program"] = "does-not-exist"
+        assert exchange("127.0.0.1", dispatch["port"], envelope)["error"] == "command_conflict"
+
+        api(port, "/api/daemons/revoke", dict(id=first))
+        wait_for(lambda: not Path(f"/proc/{started['pid']}").exists(), timeout=10)
+        assert machine(first)["status"] == "revoked"
+        reconnect = dict(identities[first], op="exchange")
+        assert post(origin, ca, reconnect, status=403)["code"] == "daemon_revoked"
+        assert machine(second)["status"] == "online"
+        send("user_message", trace="cancel-session", turn="after-revoke", text="second daemon still online")
+        await_event(lines, "agent_done", "cancel-session")
+        send("user_message", trace="legacy-session", text=f"/move {second}")
+        moved, _ = await_event(lines, "session_migrated", "legacy-session")
+        assert (moved["input"]["from_daemon"], moved["input"]["to_daemon"]) == ("local", second)
+        send("user_message", trace="legacy-session", turn="migrated-turn", text="continue after migration")
+        await_event(lines, "agent_done", "legacy-session")
+    print("direct Linux service, HTTPS boundary, enrollment, durable restart, cancellation, deduplication, revocation and legacy coexistence: OK")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("canopus", type=Path)
+    parser.add_argument("caddy", type=Path)
+    parser.add_argument("--expiry-only", action="store_true", help="wait for the actual 15-minute key lifetime")
+    args = parser.parse_args()
+    main(str(args.canopus.resolve()), str(args.caddy.resolve()), args.expiry_only)

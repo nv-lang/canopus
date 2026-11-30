@@ -1,0 +1,189 @@
+// Durable receipts distinguish a retransmission from a new command. An
+// intent without a result stays uncertain after a process failure.
+module canopus.daemon
+
+import std.encoding.json.{JsonObject, JsonValue}
+import std.fs.{Fs, Path, create_dir_all, read_dir, remove_file, try_exists, OpenOptions}
+
+fn direct_store_path(root str, category str, id str) -> Path =>
+    Path.from_bytes("${root}/${category}/${id}".bytes())
+
+fn durable_directory(path Path) Fs -> Result[(), str] {
+    if create_dir_all(path).is_err() { return Err("cannot create daemon journal directory") }
+    Ok(())
+}
+
+fn durable_command(root str, body JsonObject) Fs Random -> Result[Option[str], str] {
+    ro id = text(body, "command_id")
+    if !fixed_hex(id, 48) { return Err("invalid daemon command ID") }
+    ro dir = direct_store_path(root, "commands", id)
+    ro file = dir.join("receipt.json")
+    // A restored hub acquires a new session lease. The lease owner is not
+    // part of the identity of a previously issued ACP message.
+    ro semantics = if text(body, "op") == "send" {
+        "${text(body, "session")}:${text(body, "instance")}:${text(body, "data")}"
+    } else { JsonValue.object(body).to_str() }
+    ro digest = key_digest("canopus-daemon-${text(body, "op")}", semantics)
+    ro found = match try_exists(file) {
+        Ok(value) => value
+        Err(e) => return Err("cannot inspect daemon command receipt")
+    }
+    if found {
+        ro saved = json_file(file)?
+        if text(saved, "digest") != digest { return Ok(Some(error("command_conflict", "command ID has a different payload"))) }
+        ro result = text(saved, "result")
+        if result != "" { return Ok(Some(result)) }
+        if text(body, "op") == "start" {
+            match saved_launch(root, text(body, "session"), id) {
+                Some(recovered) => return Ok(Some(durable_result(root, body, recovered)))
+                None => ()
+            }
+        }
+        return Ok(Some(error("command_unknown", "command intent exists without a confirmed outcome")))
+    }
+    durable_directory(dir)?
+    // The exclusive claim also protects a command if two processes open
+    // the same instance directory. An incomplete claim is never re-executed.
+    consume intent = match OpenOptions.new().write(true).create_new(true).mode(384).open(file) {
+        Ok(consume opened) => opened
+        Err(e) => return Err("cannot claim daemon command")
+    }
+    mut row = JsonObject.new()
+    put(row, "digest", JsonValue.str(digest))
+    ro data = JsonValue.object(row).to_str().bytes()
+    ro written = intent.write(data) == Ok(data.len()) && intent.sync_all().is_ok()
+    ro closed = intent.close().is_ok()
+    if !written || !closed { return Err("cannot sync daemon command intent") }
+    // Sync the directory entry before executing the effect.
+    write_private(file, JsonValue.object(row).to_str())?
+    Ok(None)
+}
+
+fn durable_result(root str, body JsonObject, result str) Fs Random -> str {
+    ro dir = direct_store_path(root, "commands", text(body, "command_id"))
+    ro file = dir.join("receipt.json")
+    mut row = match json_file(file) {
+        Ok(value) => value
+        Err(reason) => return error("command_storage", reason)
+    }
+    put(row, "result", JsonValue.str(result))
+    match write_private(file, JsonValue.object(row).to_str()) {
+        Ok(done) => result
+        Err(reason) => error("command_storage", reason)
+    }
+}
+
+fn direct_agent_dir(root str, session str, instance str) -> Path =>
+    direct_store_path(root, "events", "${session}/${instance}")
+
+fn durable_frame(root str, agent DaemonAgent, frame JsonObject) Fs Random -> Result[(), str] {
+    ro path = direct_agent_dir(root, agent.session, agent.instance)
+    ro seq = number(frame, "seq") ?? 0
+    write_private(path.join("${seq}.json"), JsonValue.object(frame).to_str())
+}
+
+fn durable_agent(root str, agent DaemonAgent, command_id str) Fs Random -> Result[(), str] {
+    ro path = direct_agent_dir(root, agent.session, agent.instance)
+    durable_directory(path)?
+    mut row = JsonObject.new()
+    put(row, "pid", JsonValue.int(agent.link.pid))
+    put(row, "command_id", JsonValue.str(command_id))
+    write_private(path.join("agent.json"), JsonValue.object(row).to_str())
+}
+
+fn saved_launch(root str, session str, command_id str) Fs -> Option[str] {
+    if !fixed_hex(session, 48) { return None }
+    ro path = direct_store_path(root, "events", session)
+    ro instances = match read_dir(path) { Ok(values) => values, Err(e) => return None }
+    for item in instances {
+        ro instance = item.name.to_str() ?? ""
+        if !fixed_hex(instance, 48) { continue }
+        match json_file(path.join(instance).join("agent.json")) {
+            Ok(row) => {
+                ro pid = number(row, "pid") ?? -1
+                if text(row, "command_id") == command_id && pid > 0 {
+                    return Some(replay_result(instance, pid, 0, []JsonValue.new(), ""))
+                }
+            }
+            Err(reason) => ()
+        }
+    }
+    None
+}
+
+fn replay_result(instance str, pid int, head int, frames []JsonValue, stderr str) -> str {
+    mut o = JsonObject.new()
+    put(o, "version", JsonValue.int(VERSION))
+    put(o, "instance", JsonValue.str(instance))
+    put(o, "pid", JsonValue.int(pid))
+    put(o, "head", JsonValue.int(head))
+    put(o, "frames", JsonValue.array(frames))
+    put(o, "stderr", JsonValue.str(stderr))
+    JsonValue.object(o).to_str()
+}
+
+fn durable_replay(dir Path, instance str, pid int, after int, head int, stderr str) Fs -> str {
+    if after > head { return error("cursor_ahead", "replay ends at ${head}") }
+    mut frames = []JsonValue.new()
+    mut bytes = 0
+    for seq in (after + 1)..(head + 1) {
+        ro frame = match json_file(dir.join("${seq}.json")) {
+            Ok(row) => row
+            Err(reason) => return error("event_storage", "cannot read daemon event ${seq}")
+        }
+        ro value = JsonValue.object(frame)
+        bytes += value.to_str().byte_len()
+        if frames.len() > 0 && bytes > POLL_BYTES { break }
+        frames.push(value)
+    }
+    replay_result(instance, pid, head, frames, stderr)
+}
+
+fn durable_ack(dir Path, after int, old int) Fs Random -> Result[(), str] {
+    if after <= old { return Ok(()) }
+    mut row = JsonObject.new()
+    put(row, "after", JsonValue.int(after))
+    write_private(dir.join("ack.json"), JsonValue.object(row).to_str())?
+    for seq in (old + 1)..(after + 1) { ro removed = remove_file(dir.join("${seq}.json")) }
+    Ok(())
+}
+
+fn durable_orphan(root str, body JsonObject) Fs Random -> str {
+    ro session = text(body, "session")
+    ro instance = text(body, "instance")
+    if !fixed_hex(session, 48) || !fixed_hex(instance, 48) {
+        return error("no_agent", "daemon has no such agent")
+    }
+    ro dir = direct_agent_dir(root, session, instance)
+    ro agent = match json_file(dir.join("agent.json")) {
+        Ok(value) => value
+        Err(reason) => return error("no_agent", "daemon has no such agent")
+    }
+    ro pid = number(agent, "pid") ?? -1
+    ro after = number(body, "after") ?? -1
+    if after < 0 { return error("invalid_cursor", "after must be nonnegative") }
+    ro saved = json_file(dir.join("ack.json")) ?? JsonObject.new()
+    ro ack = number(saved, "after") ?? 0
+    if after < ack { return error("cursor_expired", "replay starts after ${ack}") }
+    ro files = match read_dir(dir) {
+        Ok(value) => value
+        Err(e) => return error("event_storage", "cannot inspect daemon events")
+    }
+    mut head = ack
+    for file in files {
+        ro name = file.name.to_str() ?? ""
+        if !name.ends_with(".json") { continue }
+        ro seq = name[..name.byte_len() - 5].to_int() ?? 0
+        if seq > head { head = seq }
+    }
+    if after > head { return error("cursor_ahead", "replay ends at ${head}") }
+    if after == head { return error("agent_closed", "the daemon restarted and the agent process is no longer attached") }
+    ro committed = number(body, "ack") ?? 0
+    if committed <= after {
+        match durable_ack(dir, committed, ack) {
+            Err(reason) => return error("event_storage", reason)
+            Ok(done) => ()
+        }
+    }
+    durable_replay(dir, instance, pid, after, head, "")
+}

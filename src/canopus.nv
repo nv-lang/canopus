@@ -18,11 +18,14 @@ import std.os.{args, exit_process, env}
 import std.io.{stderr, stdout, real_io}
 import std.time.{Time}
 import canopus.ask.{AskSink, parse_ask_args, ask_run}
-import canopus.daemon.{run_local_daemon}
+import canopus.daemon.{DaemonHttps, run_local_daemon, run_direct_daemon, enroll_direct_daemon}
+import canopus.daemon_https.{real_daemon_https}
 import canopus.acp.{LEGACY_DAEMON_ID}
 import std.fs.{Path}
+import http.{Http}
+import http.transport.{real_http}
 
-const USAGE = "canopus 0.1.0 - usage:\n  canopus [serve] [--config <file>]\n  canopus daemon [--id <id>] [--bind <IPv4>] --port <port> --key-file <file> [--enroll-hub-port <port> --enroll-key-file <file>]\n  canopus ask --agent <id> [--model <m>] [--session <id>] \"text\"\n  canopus config list [--show-origin]\n  canopus config get <key> [--show-origin]\n  canopus config set <key> <value> [--project]\n  canopus doctor\n  canopus migrate [--from <data_dir>] [--dry-run]\n(default config: ~/.canopus/config.json; its parent owns secrets.json and instance data)"
+const USAGE = "canopus 0.1.0 - usage:\n  canopus [serve] [--config <file>]\n  canopus daemon [--id <id>] [--bind <IPv4>] --port <port> --key-file <file> [--enroll-hub-port <port> --enroll-key-file <file>]\n  canopus daemon --instance <absolute-directory> [--hub <https-origin> --id <id> --enroll-key-file <file>]\n  canopus ask --agent <id> [--model <m>] [--session <id>] \"text\"\n  canopus config list [--show-origin]\n  canopus config get <key> [--show-origin]\n  canopus config set <key> <value> [--project]\n  canopus doctor\n  canopus migrate [--from <data_dir>] [--dry-run]\n(default config: ~/.canopus/config.json; its parent owns secrets.json and instance data)"
 
 
 fn fail(text str) Os Io -> () {
@@ -246,6 +249,22 @@ fn cmd_migrate(cli CliArgs) Os Fs Time Io -> () {
 }
 
 fn cmd_daemon(cli CliArgs) Os Fs Proc Net Time Detach Io Random -> () {
+    ro instance = take_option(cli.rest[2..cli.rest.len()], "--instance")
+    if instance.value != "" {
+        if !Path.from_bytes(instance.value.bytes()).is_absolute() { return fail("daemon instance path must be absolute") }
+        ro hub = take_option(instance.rest, "--hub")
+        ro id = take_option(hub.rest, "--id")
+        ro token = take_option(id.rest, "--enroll-key-file")
+        if token.rest.len() != 0 { return fail("unexpected direct daemon arguments") }
+        ro result = with Http = real_http(), DaemonHttps = real_daemon_https() {
+            if hub.value != "" && id.value != "" && token.value != "" {
+                enroll_direct_daemon(instance.value, hub.value, id.value, token.value)
+            } else if instance.rest.len() == 0 { run_direct_daemon(instance.value) }
+            else { Err("enrollment requires --hub, --id and --enroll-key-file") }
+        }
+        match result { Ok(done) => (), Err(reason) => fail(reason) }
+        return
+    }
     ro port_option = take_option(cli.rest[2..cli.rest.len()], "--port")
     ro key_option = take_option(port_option.rest, "--key-file")
     ro bind_option = take_option(key_option.rest, "--bind")

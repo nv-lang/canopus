@@ -1,0 +1,162 @@
+param(
+    [Parameter(Mandatory=$true)][string]$Hub,
+    [Parameter(Mandatory=$true)][string]$Id,
+    [Parameter(Mandatory=$true)][string]$Token
+)
+$ErrorActionPreference = 'Stop'
+if ($Hub -cnotmatch '^https://[A-Za-z0-9.:\[\]-]+$' -or $Id -cnotmatch '^[a-z0-9_-]{1,64}$' -or $Token -cnotmatch '^[0-9a-f]{64}$') {
+    throw 'Invalid enrollment command.'
+}
+if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Run in Windows PowerShell 5.1.' }
+if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'The Windows installer requires x86-64 PowerShell.' }
+$principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
+if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw 'Open Windows PowerShell as Administrator and run the installation command again.'
+}
+
+function Invoke-NativeChecked([string]$Program, [string[]]$Arguments) {
+    & $Program @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Program failed with exit code $LASTEXITCODE." }
+}
+
+$service = "CanopusDaemon_$Id"
+$parent = Join-Path $env:ProgramData 'CanopusDaemon'
+$root = Join-Path $parent $Id
+$binaryDir = Join-Path $root 'bin'
+$dataDir = Join-Path $root 'data'
+$launcher = Join-Path $binaryDir 'service.exe'
+$artifact = 'canopus-windows-x86_64.exe'
+$daemon = Join-Path $binaryDir $artifact
+
+New-Item -ItemType Directory -Path $parent -Force | Out-Null
+if ((Get-Item -LiteralPath $parent).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected reparse point at the service root.' }
+Invoke-NativeChecked icacls.exe @($parent, '/inheritance:r', '/grant:r', '*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F')
+New-Item -ItemType Directory -Path $root -Force | Out-Null
+if ((Get-Item -LiteralPath $root).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected reparse point at the instance root.' }
+$lock = [IO.File]::Open((Join-Path $root 'install.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+try {
+    if (Test-Path -LiteralPath (Join-Path $dataDir 'registered')) { throw 'This daemon instance is already registered.' }
+    New-Item -ItemType Directory -Path $binaryDir,$dataDir -Force | Out-Null
+    foreach ($dir in @($binaryDir, $dataDir)) {
+        if ((Get-Item -LiteralPath $dir).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected reparse point at the instance directory.' }
+    }
+    $tmp = Join-Path $root ('.install-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmp | Out-Null
+    try {
+        $download = Join-Path $tmp $artifact
+        $checksum = "$download.sha256"
+        Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 180 -Uri "$Hub/daemon/v1/artifacts/$artifact" -OutFile $download
+        Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 30 -Uri "$Hub/daemon/v1/artifacts/$artifact.sha256" -OutFile $checksum
+        $digest = (Get-Content -LiteralPath $checksum -Raw).Trim()
+        if ($digest -cnotmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash.ToLowerInvariant() -cne $digest) {
+            throw 'The daemon artifact checksum does not match.'
+        }
+        Copy-Item -LiteralPath $download -Destination $daemon -Force
+        $source = @'
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Reflection;
+using System.ServiceProcess;
+using System.Threading.Tasks;
+
+public sealed class CanopusService : ServiceBase {
+    private readonly string bin = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+    private Process child;
+    private bool stopping;
+    private readonly object gate = new object();
+
+    public static void Main(string[] args) {
+        ServiceBase.Run(new CanopusService { ServiceName = args[0], CanStop = true, CanShutdown = true });
+    }
+
+    protected override void OnStart(string[] args) {
+        var data = Path.Combine(Path.GetDirectoryName(bin), "data");
+        var info = new ProcessStartInfo {
+            FileName = Path.Combine(bin, "canopus-windows-x86_64.exe"),
+            Arguments = "daemon --instance \"" + data + "\"",
+            WorkingDirectory = data, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        lock (gate) {
+            stopping = false;
+            child = new Process { StartInfo = info, EnableRaisingEvents = true };
+            child.OutputDataReceived += (sender, e) => Log(data, e.Data);
+            child.ErrorDataReceived += (sender, e) => Log(data, e.Data);
+            child.Exited += (sender, e) => Task.Run(() => {
+                int code;
+                lock (gate) {
+                    if (stopping) return;
+                    code = child.ExitCode;
+                }
+                if (code != 0) Environment.Exit(code);
+                Stop();
+            });
+            child.Start();
+            child.BeginOutputReadLine();
+            child.BeginErrorReadLine();
+        }
+    }
+
+    private void Log(string data, string line) {
+        if (line == null) return;
+        lock (gate) {
+            string path = Path.Combine(data, "service.log");
+            try {
+                if (File.Exists(path) && new FileInfo(path).Length > 1048576) {
+                    File.Delete(path + ".1");
+                    File.Move(path, path + ".1");
+                }
+                File.AppendAllText(path, DateTime.UtcNow.ToString("o") + " " + line + Environment.NewLine);
+            } catch (IOException) {}
+        }
+    }
+
+    protected override void OnShutdown() { OnStop(); }
+
+    protected override void OnStop() {
+        Process process;
+        lock (gate) { stopping = true; process = child; }
+        if (process == null) return;
+        if (!process.HasExited) {
+            var kill = new ProcessStartInfo {
+                FileName = Path.Combine(Environment.SystemDirectory, "taskkill.exe"),
+                Arguments = "/PID " + process.Id + " /T /F",
+                UseShellExecute = false, CreateNoWindow = true
+            };
+            using (var killer = Process.Start(kill)) killer.WaitForExit(5000);
+            if (!process.WaitForExit(3000) && !process.HasExited) process.Kill();
+        }
+        process.Dispose();
+    }
+}
+'@
+        $compiled = Join-Path $tmp 'service.exe'
+        Add-Type -TypeDefinition $source -ReferencedAssemblies @('System.dll', 'System.Core.dll', 'System.ServiceProcess.dll') -OutputAssembly $compiled -OutputType ConsoleApplication
+        Copy-Item -LiteralPath $compiled -Destination $launcher -Force
+        $serviceCommand = '"' + $launcher + '" ' + $service
+        if (!(Get-Service -Name $service -ErrorAction SilentlyContinue)) {
+            New-Service -Name $service -BinaryPathName $serviceCommand -DisplayName "Canopus daemon ($Id)" -StartupType Manual | Out-Null
+        }
+        Invoke-NativeChecked sc.exe @('config', $service, 'obj=', "NT SERVICE\$service", 'password=', '""')
+        Invoke-NativeChecked sc.exe @('sidtype', $service, 'unrestricted')
+        Invoke-NativeChecked sc.exe @('failure', $service, 'reset=', '3600', 'actions=', 'restart/3000/restart/10000/restart/30000')
+        $sid = (New-Object Security.Principal.NTAccount("NT SERVICE\$service")).Translate([Security.Principal.SecurityIdentifier]).Value
+        Invoke-NativeChecked icacls.exe @($root, '/grant:r', "*${sid}:(RX)")
+        Invoke-NativeChecked icacls.exe @($binaryDir, '/grant:r', "*${sid}:(OI)(CI)RX")
+        Invoke-NativeChecked icacls.exe @($dataDir, '/grant:r', "*${sid}:(OI)(CI)M")
+
+        $keyFile = Join-Path $tmp 'enroll.key'
+        [IO.File]::WriteAllText($keyFile, $Token)
+        Remove-Variable Token
+        Invoke-NativeChecked $daemon @('daemon', '--instance', $dataDir, '--hub', $Hub, '--id', $Id, '--enroll-key-file', $keyFile)
+        Remove-Item -LiteralPath $keyFile -Force
+        Set-Service -Name $service -StartupType Automatic
+        Start-Service -Name $service
+        Write-Output "Canopus daemon $Id installed. Service: $service"
+    } finally {
+        Remove-Item -LiteralPath $tmp -Recurse -Force
+    }
+} finally {
+    $lock.Dispose()
+}

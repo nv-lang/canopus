@@ -1,0 +1,463 @@
+// The public ingress and the panel use separate listeners. The ingress can
+// only register an identity and exchange commands with that identity.
+module canopus.daemon
+
+import http.{Url}
+import std.concurrency.nvchan.{Chan, ChanRx, ChanTx}
+import std.encoding.hex.{Hex}
+import std.encoding.json.{Json, JsonObject, JsonValue}
+import std.fs.{Fs, Path, create_dir_all, read_text, read, try_exists}
+import std.net.{Net}
+import std.io.{stdout, write_all}
+
+const DIRECT_VERSION = 1
+const DIRECT_LIMIT = 32 * 1024 * 1024
+const DIRECT_ROUTE = "/daemon/v1/exchange"
+const DIRECT_ARTIFACTS = "/daemon/v1/artifacts/"
+const DIRECT_BUILD = "0.1.0"
+
+export type DaemonIngress { port int, artifacts str }
+
+export fn daemon_ingress(home str) Fs -> Result[DaemonIngress, str] {
+    ro path = Path.from_bytes("${home}/daemon-ingress.json".bytes())
+    ro found = match try_exists(path) {
+        Ok(found) => found
+        Err(e) => return Err("cannot inspect daemon-ingress.json")
+    }
+    if !found { return Ok(DaemonIngress { port: 0, artifacts: "" }) }
+    ro row = json_file(path)?
+    ro port = number(row, "port") ?? 0
+    ro artifacts = text(row, "artifacts")
+    if port < 1 || port > 65535 || !Path.from_bytes(artifacts.bytes()).is_absolute() {
+        return Err("daemon-ingress.json requires a port and an absolute artifacts path")
+    }
+    Ok(DaemonIngress { port, artifacts })
+}
+
+fn json_file(path Path) Fs -> Result[JsonObject, str] {
+    match read_text(path) {
+        Ok(s) => parse_object(s).ok_or("invalid daemon state")
+        Err(e) => Err("cannot read daemon state")
+    }
+}
+
+fn parse_object(s str) -> Option[JsonObject] {
+    match Json.parse(s) {
+        Ok(value) => value.object()
+        Err(e) => None
+    }
+}
+
+fn direct_origin(raw str) -> Result[Url, str] {
+    if !raw.starts_with("https://") || raw.byte_len() > 255 { return Err("use an HTTPS hub origin") }
+    for b in raw[8..raw.byte_len()].bytes() {
+        ro c = b as int
+        if !((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 46 || c == 58 || c == 91 || c == 93) {
+            return Err("use an HTTPS hub origin without a path, credentials or query")
+        }
+    }
+    match raw.to_url() {
+        Ok(url) => if url.host.is_some() && (url.port ?? 443) > 0 {
+            Ok(url)
+        } else { Err("invalid daemon hub origin") }
+        Err(e) => Err("invalid daemon hub origin")
+    }
+}
+
+fn fixed_hex(s str, length int) -> bool {
+    if s.byte_len() != length { return false }
+    for b in s.bytes() {
+        ro c = b as int
+        if !(c >= 48 && c <= 57) && !(c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+fn install_command(origin str, id str, key str, platform str) -> str {
+    if platform == "linux" {
+        return "( canopus_install=$(mktemp) && trap 'rm -f -- \"$canopus_install\"' EXIT && curl --fail --silent --show-error --proto '=https' --connect-timeout 10 --max-time 30 '${origin}${DIRECT_ARTIFACTS}install.sh' -o \"$canopus_install\" && CANOPUS_DAEMON_ENROLL_KEY='${key}' bash \"$canopus_install\" '${origin}' '${id}' )"
+    }
+    "$CanopusSetup = (Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 30 -Uri '${origin}${DIRECT_ARTIFACTS}install.ps1').Content; & ([scriptblock]::Create($CanopusSetup)) '${origin}' '${id}' '${key}'"
+}
+
+fn direct_body(id str, key str, op str) -> JsonObject {
+    mut body = JsonObject.new()
+    put(body, "protocol", JsonValue.int(DIRECT_VERSION))
+    put(body, "build", JsonValue.str(DIRECT_BUILD))
+    put(body, "id", JsonValue.str(id))
+    put(body, "key", JsonValue.str(key))
+    put(body, "op", JsonValue.str(op))
+    body
+}
+
+// The CLI supplies the HTTPS client. The hub and the daemon journals depend
+// only on the exchange contract.
+export type DaemonHttps effect {
+    post(url str, json str, ca []u8) -> Result[str, str]
+}
+
+fn direct_post(origin str, body JsonObject, ca []u8) DaemonHttps -> Result[JsonObject, str] {
+    ro source = DaemonHttps.post("${origin}${DIRECT_ROUTE}", JsonValue.object(body).to_str(), ca)?
+    parse_object(source).ok_or("invalid response from daemon ingress")
+}
+
+fn daemon_ca(root str) Fs -> Result[[]u8, str] {
+    ro path = Path.from_bytes("${root}/hub-ca.pem".bytes())
+    ro found = match try_exists(path) {
+        Ok(found) => found
+        Err(e) => return Err("cannot inspect the daemon CA file")
+    }
+    if !found { return Ok([]u8.new()) }
+    match read(path) {
+        Ok(bytes) => if bytes.len() > 0 { Ok(bytes) } else { Err("empty daemon CA file") }
+        Err(e) => Err("cannot read the daemon CA file")
+    }
+}
+
+fn direct_log(message str) Io -> () {
+    mut stream = stdout()
+    ro sent = write_all(stream, "${message}\n".bytes())
+}
+
+fn direct_file(root str) -> Path => Path.from_bytes("${root}/identity.json".bytes())
+
+fn direct_identity(root str, origin str, id str) Fs Random -> Result[JsonObject, str] {
+    ro file = direct_file(root)
+    if try_exists(file) ?? true {
+        ro row = json_file(file)?
+        if text(row, "id") != id || text(row, "hub") != origin || !fixed_hex(text(row, "key"), 64) {
+            return Err("daemon instance belongs to a different ID or hub")
+        }
+        return Ok(row)
+    }
+    ro identity = direct_body(id, Hex.encode(Random.bytes(32)), "")
+    put(identity, "hub", JsonValue.str(origin))
+    write_private(file, JsonValue.object(identity).to_str())?
+    Ok(identity)
+}
+
+fn enrollment_error(reply JsonObject) -> Result[(), str] {
+    ro failure = text(reply, "error")
+    if failure == "" { return Ok(()) }
+    Err(failure)
+}
+
+export fn enroll_direct_daemon(root str, origin str, id str, token_file str) Fs Random DaemonHttps -> Result[(), str] {
+    ro parsed = direct_origin(origin)?
+    ro ca = daemon_ca(root)?
+    if !valid_daemon_id(id) { return Err("invalid daemon ID") }
+    ro bootstrap = match read_text(Path.from_bytes(token_file.bytes())) {
+        Ok(value) => value.trim()
+        Err(e) => return Err("cannot read daemon enrollment key")
+    }
+    if !fixed_hex(bootstrap, 64) { return Err("invalid daemon enrollment key") }
+    ro marker = Path.from_bytes("${root}/registered".bytes())
+    if try_exists(marker) ?? true { return Err("this daemon identity is already registered") }
+    ro prior = try_exists(direct_file(root)) ?? true
+    ro identity = direct_identity(root, origin, id)?
+    ro key = text(identity, "key")
+    if prior {
+        ro verified = direct_post(origin, direct_body(id, key, "verify"), ca)?
+        if enrollment_error(verified).is_ok() { return write_private(marker, "${id}\n") }
+        if text(verified, "code") != "unauthorized" { return enrollment_error(verified) }
+    }
+    mut body = direct_body(id, key, "register")
+    put(body, "enroll_key", JsonValue.str(bootstrap))
+    match direct_post(origin, body, ca) {
+        Ok(result) => enrollment_error(result)?
+        Err(reason) => {
+            ro verified = direct_post(origin, direct_body(id, key, "verify"), ca)?
+            if enrollment_error(verified).is_err() { return Err(reason) }
+        }
+    }
+    write_private(marker, "${id}\n")
+}
+
+fn daemon_direct_link(root str, row JsonObject, inbox ChanTx[DaemonRequest]) Fs Net Time Io DaemonHttps -> Result[(), str] {
+    ro id = text(row, "id")
+    ro origin = text(row, "hub")
+    ro key = text(row, "key")
+    ro parsed = direct_origin(origin)?
+    ro ca = daemon_ca(root)?
+    if !valid_daemon_id(id) || !fixed_hex(key, 64) { return Err("invalid daemon instance identity") }
+    mut outgoing = direct_body(id, key, "exchange")
+    mut delay = 100
+    mut last_error = "connecting"
+    while true {
+        match direct_post(origin, outgoing, ca) {
+            Ok(response) => {
+                ro code = text(response, "code")
+                if code == "daemon_revoked" || code == "wrong_version" || code == "unauthorized" {
+                    mut stop = JsonObject.new()
+                    put(stop, "op", JsonValue.str("direct_halt"))
+                    ro stopped = supervised(timeout: 5.to_seconds()) { accept_request(stop, inbox) }
+                    direct_log("canopus daemon ${id}: ${text(response, "error")}")
+                    return Ok(())
+                }
+                if code != "" {
+                    if last_error != code { direct_log("canopus daemon: ${text(response, "error")}") }
+                    last_error = code
+                    1.to_seconds().sleep()
+                    continue
+                }
+                if last_error != "" || delay != 100 { direct_log("canopus daemon ${id}: connected") }
+                last_error = ""
+                delay = 100
+                outgoing = direct_body(id, key, "exchange")
+                match (response.get("command") ?? JsonValue.null()).object() {
+                    Some(command) => {
+                        ro command_id = text(response, "command_id")
+                        if !fixed_hex(command_id, 48) { return Err("invalid daemon command ID") }
+                        put(command, "command_id", JsonValue.str(command_id))
+                        ro result = accept_request(command, inbox)
+                        put(outgoing, "result_id", JsonValue.str(command_id))
+                        put(outgoing, "result", JsonValue.str(result))
+                    }
+                    None => ()
+                }
+            }
+            Err(reason) => {
+                if last_error != reason { direct_log("canopus daemon: ${reason}") }
+                last_error = reason
+                delay.to_millis().sleep()
+                delay = if delay < 2500 { delay * 2 } else { 5000 }
+            }
+        }
+    }
+    Ok(())
+}
+
+export fn run_direct_daemon(root str) Fs Net Time Random Proc Io Detach DaemonHttps -> Result[(), str] {
+    ro row = json_file(direct_file(root))?
+    ro id = text(row, "id")
+    ro key = text(row, "key")
+    ro inbox = Chan[DaemonRequest].new(32)
+    ro rx = inbox.rx
+    ro tx = inbox.tx
+    direct_log("canopus daemon ${id}: connecting")
+    detach { drive(rx, key, id, direct_file(root), direct_root: root) }
+    daemon_direct_link(root, row, tx)
+}
+
+type DirectWork { id str, command_id str, body JsonObject, reply ChanTx[DaemonAdminReply], expires int }
+type DirectWait { id str, reply ChanTx[DaemonAdminReply], expires int }
+type DirectBroker { pending []DirectWork, waits []DirectWait, local_key str, enabled bool }
+
+fn direct_finish_wait(id str, answer DaemonAdminReply, mut broker DirectBroker) -> () {
+    mut i = broker.waits.len()
+    while i > 0 {
+        i -= 1
+        if broker.waits[i].id == id {
+            ro waiting = broker.waits.remove(i)
+            ro sent = waiting.reply.try_send(answer)
+        }
+    }
+}
+
+fn direct_wait(req DaemonAdminRequest, answer DaemonAdminReply, mut broker DirectBroker) Time -> () {
+    if answer.status != 200 || answer.body != "{}" || text(req.input, "op") != "exchange" || broker.waits.len() >= 64 {
+        ro sent = req.reply.try_send(answer)
+        return
+    }
+    ro id = text(req.input, "id")
+    direct_finish_wait(id, answer, broker)
+    broker.waits.push(DirectWait { id, reply: req.reply, expires: now_ms() + 1000 })
+}
+
+fn direct_dispatch(id str, command JsonObject, reply ChanTx[DaemonAdminReply], expires int, mut broker DirectBroker) -> bool {
+    if broker.pending.len() >= 512 { return false }
+    ro command_id = text(command, "command_id")
+    if !fixed_hex(command_id, 48) { return false }
+    broker.pending.push(DirectWork { id, command_id, body: command, reply, expires })
+    if broker.waits.len() > 0 {
+        ro answer = direct_reply(id, JsonObject.new(), broker)
+        direct_finish_wait(id, answer, broker)
+    }
+    true
+}
+
+fn direct_reply(id str, input JsonObject, mut broker DirectBroker) -> DaemonAdminReply {
+    ro result_id = text(input, "result_id")
+    if result_id != "" {
+        ro result = text(input, "result")
+        if !fixed_hex(result_id, 48) || parse_object(result).is_none() {
+            return admin_error(400, "invalid_result", "expected a command ID and JSON result")
+        }
+        mut i = broker.pending.len()
+        while i > 0 {
+            i -= 1
+            ro work = broker.pending[i]
+            if work.id == id && work.command_id == result_id {
+                ro removed = broker.pending.remove(i)
+                ro sent = work.reply.try_send(DaemonAdminReply { status: 200, body: result })
+            }
+        }
+    }
+    mut response = JsonObject.new()
+    for work in broker.pending {
+        if work.id != id { continue }
+        put(response, "command_id", JsonValue.str(work.command_id))
+        put(response, "command", JsonValue.object(work.body))
+        break
+    }
+    admin_ok(response)
+}
+
+fn record_direct_status(mut health JsonObject, id str, status str, build str, reason str) Time -> () {
+    mut row = (health.get(id) ?? JsonValue.null()).object() ?? JsonObject.new()
+    put(row, "checked_at", JsonValue.int(now_ms()))
+    put(row, "status", JsonValue.str(status))
+    put(row, "build", JsonValue.str(build))
+    put(row, "reason", JsonValue.str(reason))
+    if status == "online" { put(row, "last_contact", JsonValue.int(now_ms())) }
+    put(health, id, JsonValue.object(row))
+}
+
+fn secure_equal(left str, right str) -> bool {
+    if left.byte_len() != right.byte_len() { return false }
+    ro a = left.bytes()
+    ro b = right.bytes()
+    mut changed = 0
+    for i in 0..a.len() { changed += if a[i] == b[i] { 0 } else { 1 } }
+    changed == 0
+}
+
+fn direct_ingress(state_dir str, input JsonObject, mut health JsonObject, mut broker DirectBroker) Fs Time Random -> DaemonAdminReply {
+    ro id = text(input, "id")
+    ro key = text(input, "key")
+    if !valid_daemon_id(id) || !fixed_hex(key, 64) { return admin_error(403, "unauthorized", "invalid daemon identity") }
+    mut row = match enrollment_read(state_dir, id) {
+        Ok(Some(value)) => value
+        Ok(None) => return admin_error(403, "unauthorized", "invalid daemon identity")
+        Err(reason) => return storage_error(reason)
+    }
+    if text(row, "transport") != "direct" { return admin_error(403, "unauthorized", "invalid daemon identity") }
+    ro phase = text(row, "phase")
+    if phase == "revoked" { return admin_error(403, "daemon_revoked", "daemon ${id} was revoked") }
+    ro op = text(input, "op")
+    ro build = text(input, "build")
+    if build.byte_len() > 80 { return admin_error(400, "invalid_build", "invalid daemon build") }
+    if op == "register" {
+        ro bootstrap = text(input, "enroll_key")
+        if phase != "pending" || !fixed_hex(bootstrap, 64) ||
+            !secure_equal(text(row, "enroll_digest"), key_digest("canopus-daemon-enroll", bootstrap)) {
+            return admin_error(403, "invalid_enroll_key", "enrollment key is invalid, replaced or already used")
+        }
+        if now_ms() >= (number(row, "expires_at") ?? 0) {
+            return admin_error(403, "expired_enroll_key", "enrollment key expired")
+        }
+    } else {
+        if phase != "active" || !secure_equal(text(row, "key"), key) {
+            return admin_error(403, "unauthorized", "invalid daemon identity")
+        }
+    }
+    if number(input, "protocol") != Some(DIRECT_VERSION) {
+        ro reason = "unsupported daemon protocol version (expected ${DIRECT_VERSION})"
+        record_direct_status(health, id, "refused", build, reason)
+        return admin_error(409, "wrong_version", reason)
+    }
+    if op == "register" {
+        put(row, "enroll_digest", JsonValue.null())
+        put(row, "phase", JsonValue.str("active"))
+        put(row, "key", JsonValue.str(key))
+        match enrollment_save(state_dir, id, row) {
+            Err(reason) => return storage_error(reason)
+            Ok(done) => return admin_ok(JsonObject.new())
+        }
+    }
+    if op == "verify" { return admin_ok(JsonObject.new()) }
+    if op != "exchange" { return admin_error(400, "invalid_request", "unknown daemon operation") }
+    record_direct_status(health, id, "online", build, "")
+    direct_reply(id, input, broker)
+}
+
+fn direct_bridge(state_dir str, command JsonObject) Fs Net -> Result[JsonObject, str] {
+    ro settings = json_file(Path.from_bytes("${state_dir}/daemon-local-dispatch.json".bytes()))?
+    ro port = number(settings, "port") ?? 0
+    ro token = text(settings, "key")
+    if port < 1 || port > 65535 || !fixed_hex(token, 64) { return Err("local daemon dispatch is unavailable") }
+    mut request = JsonObject.new()
+    put(request, "op", JsonValue.str("dispatch"))
+    put(request, "dispatch_key", JsonValue.str(token))
+    put(request, "command", JsonValue.object(command))
+    exchange_once(daemon_address("127.0.0.1", port)?, request, limit: DIRECT_LIMIT)
+}
+
+export fn daemon_dispatch_key(state_dir str, port int, enabled bool) Fs Random -> Result[str, str] {
+    if !enabled { return Ok("") }
+    ro key = Hex.encode(Random.bytes(32))
+    ro path = Path.from_bytes("${state_dir}/daemon-local-dispatch.json".bytes())
+    ro parent = path.parent().ok_or("missing state directory")?
+    if create_dir_all(parent).is_err() { return Err("cannot create daemon state directory") }
+    mut row = JsonObject.new()
+    put(row, "port", JsonValue.int(port))
+    put(row, "key", JsonValue.str(key))
+    write_private(path, JsonValue.object(row).to_str())?
+    Ok(key)
+}
+
+fn direct_local_request(request DaemonAdminRequest, state_dir str, mut broker DirectBroker) Fs Time -> bool {
+    if !broker.enabled || !secure_equal(text(request.input, "dispatch_key"), broker.local_key) { return false }
+    ro command = (request.input.get("command") ?? JsonValue.null()).object() ?? return false
+    ro id = text(command, "daemon_id")
+    ro row = match enrollment_read(state_dir, id) { Ok(Some(value)) => value, _ => return false }
+    if text(row, "phase") != "active" || text(row, "transport") != "direct" { return false }
+    direct_dispatch(id, command, request.reply, now_ms() + request_timeout(command), broker)
+}
+
+fn expire_direct_work(mut broker DirectBroker, now int) -> () {
+    mut wait_at = broker.waits.len()
+    while wait_at > 0 {
+        wait_at -= 1
+        if broker.waits[wait_at].expires <= now {
+            ro waiting = broker.waits.remove(wait_at)
+            ro sent = waiting.reply.try_send(admin_ok(JsonObject.new()))
+        }
+    }
+    mut i = broker.pending.len()
+    while i > 0 {
+        i -= 1
+        ro work = broker.pending[i]
+        if work.expires <= now {
+            ro removed = broker.pending.remove(i)
+            ro sent = work.reply.try_send(admin_error(503, "dispatch_timeout", "daemon did not answer"))
+        }
+    }
+}
+
+fn revoke_direct_work(id str, mut broker DirectBroker) -> () {
+    ro revoked = admin_error(403, "daemon_revoked", "daemon ${id} was revoked")
+    direct_finish_wait(id, revoked, broker)
+    mut i = broker.pending.len()
+    while i > 0 {
+        i -= 1
+        if broker.pending[i].id == id {
+            ro work = broker.pending.remove(i)
+            ro sent = work.reply.try_send(revoked)
+        }
+    }
+}
+
+fn direct_machine_row(id str, row JsonObject, probe JsonObject) Time -> JsonObject {
+    ro phase = text(row, "phase")
+    ro contact = number(probe, "last_contact") ?? 0
+    ro observed = text(probe, "status")
+    ro status = if phase == "revoked" { "revoked" }
+        else if observed == "refused" { "refused" }
+        else if phase == "pending" {
+            if now_ms() >= (number(row, "expires_at") ?? 0) { "expired" } else { "pending" }
+        }
+        else if now_ms() - contact <= 15000 { "online" } else { "offline" }
+    mut info = JsonObject.new()
+    put(info, "id", JsonValue.str(id))
+    put(info, "hub", JsonValue.str(text(row, "hub")))
+    put(info, "cwd", JsonValue.str(text(row, "cwd")))
+    put(info, "platform", JsonValue.str(text(row, "platform")))
+    put(info, "transport", JsonValue.str("direct"))
+    put(info, "phase", JsonValue.str(phase))
+    put(info, "status", JsonValue.str(status))
+    put(info, "build", JsonValue.str(text(probe, "build")))
+    put(info, "reason", JsonValue.str(if status == "revoked" { "daemon key revoked" } else { text(probe, "reason") }))
+    put(info, "last_contact", if contact > 0 { JsonValue.int(contact) } else { JsonValue.null() })
+    info
+}

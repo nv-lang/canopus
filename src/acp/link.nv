@@ -39,7 +39,7 @@ export type Inbound { kind str, text str, code int, seq int }
 /// `pid` is the process id of the child (-1 - the keeper did not name it), so that the hub can write down what it started (task 317).
 export const LEGACY_DAEMON_ID = "local"
 export type DaemonTicket { daemon_id str, session str, instance str, pid int }
-export type AgentLink { out ChanTx[str], inb ChanRx[Inbound], kill ChanTx[int], pid int, managed bool, ticket Option[DaemonTicket] }
+export type AgentLink { out ChanTx[str], inb ChanRx[Inbound], kill ChanTx[int], pid int, managed bool, ticket Option[DaemonTicket], direct bool, daemon_ack ChanTx[int], command_ack ChanRx[str] }
 
 fn inbound_of(kind str, text str, code int) -> Inbound => { kind, text, code, seq: 0 }
 
@@ -320,7 +320,7 @@ export fn connect_env(program str, args []str, dir str, env []EnvEntry, wire boo
         Some(reason) => {
             if !reason.starts_with("ok:") { return Err(if reason.byte_len() > 0 { reason } else { "the keeper of ${program} ended before the process was started" }) }
             ro pid = match reason[3..reason.byte_len()].to_int() { Ok(n) => n, Err(e) => -1 }
-            Ok(AgentLink { out: outbound.tx, inb: inbound.rx, kill: killing.tx, pid, managed: false, ticket: None })
+            Ok(AgentLink { out: outbound.tx, inb: inbound.rx, kill: killing.tx, pid, managed: false, ticket: None, direct: false, daemon_ack: Chan[int].new(1).tx, command_ack: Chan[str].new(1).rx })
         }
         None => Err("the keeper of ${program} ended before the process was started")
     }

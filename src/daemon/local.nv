@@ -43,7 +43,10 @@ type DaemonAgent {
     stderr str,
     head int,
     bytes int,
-    frames []DaemonFrame
+    frames []DaemonFrame,
+    direct_root str,
+    acked int,
+    storage_problem str
 }
 
 fn put(mut o JsonObject, key str, value JsonValue) -> () { ro replaced = o.insert(key, value) }
@@ -69,7 +72,7 @@ fn ok(agent DaemonAgent, frames []JsonValue) -> str {
     JsonValue.object(o).to_str()
 }
 
-fn DaemonAgent mut @record(item Inbound) -> () {
+fn DaemonAgent mut @record(item Inbound) Fs Random -> () {
     if item.kind == "exit" { @exited = true }
     if item.kind == "eof" { @eof = true }
     // Keep diagnostics off the replay budget: stderr can be noisy enough to evict active ACP work.
@@ -79,12 +82,20 @@ fn DaemonAgent mut @record(item Inbound) -> () {
         if @stderr.byte_len() > 4000 { @stderr = "[long stderr line omitted]" }
         return
     }
-    @head += 1
     mut o = JsonObject.new()
-    put(o, "seq", JsonValue.int(@head))
+    put(o, "seq", JsonValue.int(@head + 1))
     put(o, "kind", JsonValue.str(item.kind))
     put(o, "data", JsonValue.str(item.text))
     put(o, "code", JsonValue.int(item.code))
+    if @direct_root != "" {
+        if @storage_problem != "" { return }
+        match durable_frame(@direct_root, @, o) {
+            Err(reason) => { @storage_problem = reason; @link.stop() }
+            Ok(done) => { @head += 1 }
+        }
+        return
+    }
+    @head += 1
     ro size = item.text.byte_len() + 96
     @frames.push(DaemonFrame { value: JsonValue.object(o), size })
     @bytes += size
@@ -108,12 +119,27 @@ fn DaemonAgent @replay(after int) -> str {
     ok(@, frames)
 }
 
-fn DaemonAgent mut @command(body JsonObject, owner str, verb str, now int) -> str {
+fn DaemonAgent mut @command(body JsonObject, owner str, verb str, now int) Fs Random -> str {
     if text(body, "instance") != @instance { return error("wrong_instance", "agent instance changed") }
     if @owner != owner && now - @touched < LEASE_MS { return error("busy", "another hub is attached") }
     if verb == "poll" {
         ro after = number(body, "after") ?? -1
         if after < 0 { return error("invalid_cursor", "after must be a nonnegative integer") }
+        if @direct_root != "" {
+            if after < @acked { return error("cursor_expired", "replay starts after ${@acked}") }
+            if after > @head { return error("cursor_ahead", "replay ends at ${@head}") }
+            if after == @head && @storage_problem != "" { return error("event_storage", @storage_problem) }
+            ro committed = number(body, "ack") ?? 0
+            if committed > after { return error("invalid_cursor", "acknowledgement is ahead of cursor") }
+            ro folder = direct_agent_dir(@direct_root, @session, @instance)
+            match durable_ack(folder, committed, @acked) {
+                Err(reason) => return error("event_storage", reason)
+                Ok(done) => if committed > @acked { @acked = committed }
+            }
+            @owner = owner
+            @touched = now
+            return durable_replay(folder, @instance, @link.pid, after, @head, @stderr)
+        }
         if after < @head - @frames.len() || after > @head { return @replay(after) }
         @owner = owner
         @touched = now
@@ -143,7 +169,7 @@ fn DaemonAgent mut @command(body JsonObject, owner str, verb str, now int) -> st
     ok(@, []JsonValue.new())
 }
 
-fn launch(body JsonObject, session str, owner str, now int) Proc Detach Random Time -> Result[DaemonAgent, str] {
+fn launch(body JsonObject, session str, owner str, now int, direct_root str) Fs Proc Detach Random Time -> Result[DaemonAgent, str] {
     ro program = text(body, "program")
     if program.byte_len() == 0 { return Err("program is required") }
     mut args = []str.new()
@@ -161,12 +187,21 @@ fn launch(body JsonObject, session str, owner str, now int) Proc Detach Random T
         env.push(EnvEntry { key, value: text(pair, "value") })
     }
     match connect_env(program, args, text(body, "cwd"), env, wire: true) {
-        Ok(link) => Ok(DaemonAgent { session, instance: Hex.encode(Random.bytes(24)), link, owner, touched: now, stopping: false, exited: false, eof: false, stderr: "", head: 0, bytes: 0, frames: []DaemonFrame.new() })
+        Ok(link) => {
+            ro agent = DaemonAgent { session, instance: Hex.encode(Random.bytes(24)), link, owner, touched: now, stopping: false, exited: false, eof: false, stderr: "", head: 0, bytes: 0, frames: []DaemonFrame.new(), direct_root, acked: 0, storage_problem: "" }
+            if direct_root != "" {
+                match durable_agent(direct_root, agent, text(body, "command_id")) {
+                    Err(reason) => { link.stop(); return Err(reason) }
+                    Ok(done) => ()
+                }
+            }
+            Ok(agent)
+        }
         Err(reason) => Err(reason)
     }
 }
 
-fn dispatch(mut agents []DaemonAgent, body JsonObject, now int) Proc Detach Random Time -> str {
+fn dispatch(mut agents []DaemonAgent, body JsonObject, now int, direct_root str) Fs Proc Detach Random Time -> str {
     ro verb = text(body, "op")
     ro session = text(body, "session")
     ro owner = text(body, "owner")
@@ -187,9 +222,11 @@ fn dispatch(mut agents []DaemonAgent, body JsonObject, now int) Proc Detach Rand
         }
         at += 1
     }
+    if direct_root != "" && verb == "poll" { return durable_orphan(direct_root, body) }
     if verb != "start" { return error("no_agent", "daemon has no such agent") }
+    if direct_root != "" && !fixed_hex(session, 48) { return error("invalid_identity", "invalid direct agent session") }
     if agents.len() >= MAX_AGENTS { return error("agent_limit", "daemon agent limit reached") }
-    match launch(body, session, owner, now) {
+    match launch(body, session, owner, now, direct_root) {
         Ok(agent) => {
             agents.push(agent)
             ok(agent, []JsonValue.new())
@@ -511,7 +548,7 @@ fn daemon_request_problem(body JsonObject, access DaemonAccess) -> Option[str] {
     None
 }
 
-fn authenticate(mut agents []DaemonAgent, body JsonObject, now int, mut access DaemonAccess) Fs Proc Detach Random Time -> str {
+fn authenticate(mut agents []DaemonAgent, body JsonObject, now int, mut access DaemonAccess, direct_root str) Fs Proc Detach Random Time -> str {
     match daemon_request_problem(body, access) {
         Some(problem) => return problem
         None => ()
@@ -528,10 +565,10 @@ fn authenticate(mut agents []DaemonAgent, body JsonObject, now int, mut access D
         for agent in agents { agent.link.stop() }
         return error("revoked", "daemon ${daemon_id} was revoked")
     }
-    dispatch(agents, body, now)
+    dispatch(agents, body, now, direct_root)
 }
 
-fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file Path) Fs Proc Detach Random Time -> () {
+fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file Path, direct_root str = "") Fs Proc Detach Random Time -> () {
     mut access = DaemonAccess { token: initial_key, daemon_id, key_file }
     mut agents = []DaemonAgent.new()
     while true {
@@ -550,15 +587,37 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                 }
             }
             ro retain = if agent.stopping { STOPPED_RETAIN_MS } else { RETAIN_MS }
-            if now - agent.touched > retain {
+            if direct_root == "" && now - agent.touched > retain {
                 if !agent.stopping { agent.link.stop(); agent.stopping = true }
                 if agent.exited && agent.eof { ro removed = agents.remove(at); continue }
+            }
+            if direct_root != "" && agent.exited && agent.eof && now - agent.touched > retain {
+                ro removed = agents.remove(at)
+                continue
             }
             agents[at] = agent
         }
         match inbox.try_recv() {
             Some(request) => {
                 ro verb = text(request.body, "op")
+                if direct_root != "" && verb == "direct_halt" {
+                    for agent in agents { agent.link.stop() }
+                    1500.to_millis().sleep()
+                    ro told = request.reply.try_send("{}")
+                    return
+                }
+                ro durable = direct_root != "" && verb != "poll"
+                if durable {
+                    match daemon_request_problem(request.body, access) {
+                        Some(problem) => { ro told = request.reply.try_send(problem); continue }
+                        None => ()
+                    }
+                    match durable_command(direct_root, request.body) {
+                        Ok(Some(result)) => { ro told = request.reply.try_send(result); continue }
+                        Ok(None) => ()
+                        Err(reason) => { ro told = request.reply.try_send(error("command_storage", reason)); continue }
+                    }
+                }
                 if ["project_git", "project_workspace", "project_diff", "project_snapshot", "project_worktree_remove"].contains(verb) {
                     match daemon_request_problem(request.body, access) {
                         Some(problem) => { ro told = request.reply.try_send(problem) }
@@ -576,13 +635,15 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                                     else if verb == "project_worktree_remove" { workspace_operation_reply(worktree_remove(body)) }
                                     // D454: a snapshot uses the daemon machine's actual temporary directory.
                                     else { with Os = real_os() { workspace_operation_reply(workspace_snapshot(body)) } }
-                                ro told = reply.try_send(result)
+                                ro saved = if durable { durable_result(direct_root, body, result) } else { result }
+                                ro told = reply.try_send(saved)
                             }
                         }
                     }
                 } else {
-                    ro result = authenticate(agents, request.body, now, access)
-                    ro told = request.reply.try_send(result)
+                    ro result = authenticate(agents, request.body, now, access, direct_root)
+                    ro saved = if durable { durable_result(direct_root, request.body, result) } else { result }
+                    ro told = request.reply.try_send(saved)
                 }
             }
             None => { (if drained { 1 } else { 5 }).to_millis().sleep() }

@@ -108,6 +108,8 @@ export type AcpClient {
     processed_wire int,
     frame_wire int,
     frame_output []str,
+    daemon_outgoing []JsonValue,
+    daemon_command_seq int,
     checkpoint_writes int,
     stderr str,
     exit_code int,
@@ -392,11 +394,13 @@ export fn open_client_full(config AcpConfig, trace_path str, trace_limit int, as
                 config, session_cwd: if session_cwd == "" { config.cwd } else { session_cwd },
                 link, phase: "initializing", next_rpc: 0, init_rpc: -1, new_rpc: -1, prompt_rpc: -1,
                 session: "", agent: "", model_name: "", modes: JsonValue.null(), models: JsonValue.null(), choices_cfg: JsonValue.null(), mode_now: "", model_now: "", sets: []AcpSet.new(), queue: []AcpQueued.new(), active: "", cancelling: false, interrupt_rpc: -1, interrupted_rpcs: []str.new(), interrupt_result: None, updates: 0, auth_methods: "", permissions: []AcpPending.new(), handoff_only: false, handoff_context: "", hold_prompt: false, ask, asks: []AcpAsk.new(), mcp_http: false, hint_due: false,
-                ready, taken: []AcpInboxItem.new(), next_seq: next, processed_wire: 0, frame_wire: 0, frame_output: []str.new(), checkpoint_writes: 0, stderr: "", exit_code: -2, last_error: "", trace,
+                ready, taken: []AcpInboxItem.new(), next_seq: next, processed_wire: 0, frame_wire: 0, frame_output: []str.new(), daemon_outgoing: []JsonValue.new(), daemon_command_seq: 0, checkpoint_writes: 0, stderr: "", exit_code: -2, last_error: "", trace,
                 images_ok: false, attached: []AcpImage.new(), prelude: "", prelude_native: false, presets: []AcpPreset.new(), strict_source: false, dispatch_role: "dev", dispatch_family: "", required_mode: "", settled: []AcpPreset.new(), dropped: []AcpDrop.new(), marker: marker_start(), commands: []str.new()
             }
-            if resumed { client.restore_checkpoint(checkpoint) }
-            else {
+            if resumed {
+                client.restore_checkpoint(checkpoint)
+                for command in client.daemon_outgoing { client.send_line(command.to_str()) }
+            } else {
                 client.init_rpc = client.next_id()
                 client.say(rpc_request_line(client.init_rpc, "initialize", initialize_params(ask.form)))
             }
@@ -417,12 +421,16 @@ fn AcpClient mut @say(line str) -> () {
         @frame_output.push(line)
         return
     }
+    ro wire = @prepare_daemon_command(line)
     @save_checkpoint(@ready.len())
-    @send_line(line)
+    @send_line(wire)
 }
 
 fn AcpClient mut @send_line(line str) -> () {
-    @trace.record("out", line)
+    ro diagnostic = if @link.direct {
+        field_text(parse_value(line), "line") ?? ""
+    } else { line }
+    @trace.record("out", diagnostic)
     ro queued = @link.out.try_send(line)
     if !queued && @link.managed && @phase != "closed" && @phase != "dead" {
         @transport_failed("daemon input queue is full or closed")
@@ -1040,10 +1048,11 @@ fn AcpClient mut @take(item Inbound) -> () {
     @frame_wire = item.seq
     @apply_inbound(item)
     @processed_wire = item.seq
+    mut output = []str.new()
+    for line in @frame_output { output.push(@prepare_daemon_command(line)) }
+    @frame_output = []str.new()
     @save_checkpoint(before)
     @frame_wire = 0
-    ro output = @frame_output
-    @frame_output = []str.new()
     for line in output { @send_line(line) }
 }
 
@@ -1158,6 +1167,7 @@ export fn AcpClient @accepts_images() -> bool => @images_ok
 /// waiting prompt goes out. Never waits.
 export fn AcpClient mut @poll(max_items int = 0) -> () {
     if @phase == "closed" { return }
+    @drain_daemon_receipts()
     mut more = true
     mut read = 0
     while more && @phase != "closed" && (max_items <= 0 || read < max_items) {
@@ -1272,6 +1282,7 @@ fn AcpClient mut @acknowledge(source str) -> () {
         ro written = append_line(Path.from_bytes(@config.inbox_path.bytes()), ack_line(found))
         if !written { panic("the inbox cannot be written: ${@config.inbox_path}") }
     }
+    @ack_daemon_cursor()
 }
 
 /// The handler of `Link` over a client. `send` queues the request (one turn at a time, in the order of sending),

@@ -1,0 +1,61 @@
+// Production HTTPS binding for the daemon CLI.
+module canopus.daemon_https
+
+import canopus.daemon.{DaemonHttps}
+import http.{Http, HttpConfig, Url}
+import http.client.{HttpClient, RedirectPolicy}
+import std.os.{Proc}
+import tls.{ClientConfig, TrustBundle}
+
+const DAEMON_HTTP_LIMIT = 32 * 1024 * 1024
+
+export fn real_daemon_https() -> Effect[DaemonHttps] => effect DaemonHttps {
+    post(url, json, ca) -> Result[str, str] {
+        post_daemon_json(url, json, ca)
+    }
+}
+
+fn daemon_http_config(destination str, pem []u8) -> Result[HttpConfig, str] {
+    mut cfg = HttpConfig.new()
+    cfg.connect_timeout = 5.to_seconds()
+    cfg.total_timeout = 12.to_seconds()
+    cfg.encoded_body_bytes = DAEMON_HTTP_LIMIT
+    cfg.decoded_body_bytes = DAEMON_HTTP_LIMIT
+    if pem.len() > 0 {
+        ro url = match destination.to_url() {
+            Ok(value) => value
+            Err(e) => return Err("invalid daemon hub origin")
+        }
+        ro bundle = match TrustBundle.custom(pem) {
+            Ok(value) => value
+            Err(e) => return Err("invalid daemon CA bundle")
+        }
+        mut tls_config = ClientConfig.new(url.host ?? "")
+        tls_config.trust_bundle(bundle)
+        cfg.tls = Some(tls_config)
+    }
+    Ok(cfg)
+}
+
+fn post_daemon_json(url str, json str, ca []u8) Http Proc Time Child ChildStdin ChildStdout DecodeGuard -> Result[str, str] {
+    ro cfg = daemon_http_config(url, ca)?
+    mut builder = HttpClient.builder()
+    builder.redirect(RedirectPolicy.NoFollow)
+    builder.no_decompress()
+    builder.config(cfg)
+    ro client = match builder.into_client() {
+        Ok(value) => value
+        Err(e) => return Err("invalid daemon HTTPS configuration")
+    }
+    mut request = client.post(url)
+    request.header("Content-Type", "application/json")
+    request.body(json.bytes())
+    consume response = match request.send() {
+        Ok(consume value) => value
+        Err(e) => return Err("daemon HTTPS exchange failed: ${e}")
+    }
+    match response.into_text() {
+        Ok(body) => Ok(body)
+        Err(e) => Err("invalid response from daemon ingress")
+    }
+}

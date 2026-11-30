@@ -7,11 +7,12 @@ import std.concurrency.nvchan.{Chan, ChanRx, ChanTx}
 import std.encoding.base64.{Base64}
 import std.encoding.hex.{Hex}
 import std.encoding.json.{Json, JsonObject, JsonValue}
-import std.fs.{Fs, Path, read_text, try_exists, real_fs}
+import std.fs.{Fs, Path, read_text, try_exists, remove_file, real_fs}
 import std.net.{Net, SocketAddr, TcpStream}
+import std.prelude.effects.{real_random}
 
-type DaemonTarget { id str, address SocketAddr, cwd str, key_path str }
-export type DaemonEndpoint { id str, address SocketAddr, key str, cwd str, state_dir str }
+type DaemonTarget { id str, address SocketAddr, cwd str, key_path str, direct bool }
+export type DaemonEndpoint { id str, address SocketAddr, key str, cwd str, state_dir str, direct bool }
 
 const RECONNECT_MS = 60000
 
@@ -19,13 +20,16 @@ type RelayAgent { endpoint DaemonEndpoint, session str, owner str, instance str 
 type RelayCursor { after int, stderr str, eof bool, exited bool }
 
 fn daemon_target(id str, config JsonObject, key_path str) -> Result[DaemonTarget, str] {
+    if text(config, "transport") == "direct" {
+        return Ok(DaemonTarget { id, address: daemon_address("127.0.0.1", 0)?, cwd: text(config, "cwd"), key_path, direct: true })
+    }
     ro port = number(config, "port") ?? 0
     if port < 1 || port > 65535 { return Err("invalid daemon port") }
     ro host = (config.get("host") ?? JsonValue.str("127.0.0.1")).str().ok_or("invalid daemon host")?
     ro address = daemon_address(host, port)?
     ro cwd = (config.get("cwd") ?? JsonValue.str("")).str().ok_or("invalid daemon working directory")?
     if cwd != "" && !cwd.starts_with("/") { return Err("daemon working directory must be an absolute Linux path") }
-    Ok(DaemonTarget { id, address, cwd, key_path })
+    Ok(DaemonTarget { id, address, cwd, key_path, direct: false })
 }
 
 export fn valid_daemon_id(id str) -> bool {
@@ -125,7 +129,7 @@ fn read_daemon_key(target DaemonTarget, state_dir str) Fs -> Result[DaemonEndpoi
         }
     }
     if !valid_key(key) { return Err("invalid daemon key") }
-    Ok(DaemonEndpoint { id: target.id, address: target.address, key, cwd: target.cwd, state_dir })
+    Ok(DaemonEndpoint { id: target.id, address: target.address, key, cwd: target.cwd, state_dir, direct: target.direct })
 }
 
 fn request_for(agent RelayAgent, op str) -> JsonObject {
@@ -159,12 +163,48 @@ fn exchange_once(address SocketAddr, body JsonObject, limit int = WIRE_LIMIT) Ne
 
 fn exchange(endpoint DaemonEndpoint, body JsonObject) Net Time -> Result[JsonObject, str] {
     with Fs = real_fs() { daemon_revocation(endpoint.state_dir, endpoint.id) }?
+    if endpoint.direct { return exchange_direct(endpoint, body) }
     // A revocation written while this socket waits takes effect before its reply is delivered.
     ro reply = supervised(timeout: request_timeout(body).to_millis(), on_timeout: |_e| Err("daemon request timed out")) {
         exchange_once(endpoint.address, body)
     }
     with Fs = real_fs() { daemon_revocation(endpoint.state_dir, endpoint.id) }?
     reply
+}
+
+fn exchange_direct(endpoint DaemonEndpoint, input JsonObject) Net Time -> Result[JsonObject, str] {
+    ro existing = text(input, "command_id")
+    ro id = if existing == "" { with Random = real_random() { Hex.encode(Random.bytes(24)) } } else { existing }
+    mut body = JsonObject.new()
+    mut fields = input.iter()
+    while true {
+        match fields.next() {
+            Some((key, value)) => put(body, key, value)
+            None => { break }
+        }
+    }
+    put(body, "command_id", JsonValue.str(id))
+    ro verb = text(body, "op")
+    // Keep the ID for every attempt. A poll resumes from its cursor. For a
+    // mutating command, the daemon checks its durable receipt before dispatch.
+    ro attempts = if verb == "poll" { 1 } else if verb == "send" || verb == "stop" { 60 } else { 2 }
+    mut reason = "daemon dispatch is unavailable"
+    for attempt in 0..attempts {
+        with Fs = real_fs() { daemon_revocation(endpoint.state_dir, endpoint.id) }?
+        ro reply = supervised(timeout: (request_timeout(body) + 1500).to_millis(), on_timeout: |_e| Err("daemon dispatch timed out")) {
+            with Fs = real_fs() { direct_bridge(endpoint.state_dir, body) }
+        }
+        with Fs = real_fs() { daemon_revocation(endpoint.state_dir, endpoint.id) }?
+        match reply {
+            Ok(result) => {
+                if text(result, "code") == "" { return Ok(result) }
+                reason = text(result, "error")
+            }
+            Err(e) => { reason = e }
+        }
+        if attempt + 1 < attempts { 250.to_millis().sleep() }
+    }
+    Err(reason)
 }
 
 export fn daemon_project_git(endpoint DaemonEndpoint, cwd str, existing str = "") Net Time -> Result[JsonObject, str] {
@@ -253,10 +293,20 @@ fn checked_reply(agent RelayAgent, reply JsonObject) -> Result[JsonObject, str] 
     Ok(reply)
 }
 
-fn send_agent_line(agent RelayAgent, line str) Net Time -> Result[(), str] {
+fn send_agent_line(agent RelayAgent, wire str, receipts ChanTx[str]) Net Time -> Result[(), str] {
     mut body = request_for(agent, "send")
+    mut line = wire
+    mut id = ""
+    if agent.endpoint.direct {
+        ro command = parse_object(wire).ok_or("invalid ACP command envelope")?
+        id = text(command, "id")
+        if !fixed_hex(id, 48) { return Err("invalid ACP command ID") }
+        line = text(command, "line")
+        put(body, "command_id", JsonValue.str(id))
+    }
     put(body, "data", JsonValue.str(Base64.encode("${line}\n".bytes())))
     ro reply = daemon_reply(agent, body)?
+    if id != "" { ro accepted = receipts.try_send(id) }
     Ok(())
 }
 
@@ -299,10 +349,11 @@ fn deliver(reply JsonObject, mut cursor RelayCursor, inbox ChanTx[Inbound]) -> R
     Ok(())
 }
 
-fn poll_agent(agent RelayAgent, after int, lease_until int) Net Time -> Result[JsonObject, str] {
+fn poll_agent(agent RelayAgent, after int, lease_until int, committed int = 0) Net Time -> Result[JsonObject, str] {
     mut body = request_for(agent, "poll")
     put(body, "after", JsonValue.int(after))
-    ro network_until = if agent.endpoint.address.ip() == "127.0.0.1" { 0 } else { now_ms() + RECONNECT_MS }
+    if agent.endpoint.direct { put(body, "ack", JsonValue.int(committed)) }
+    ro network_until = if agent.endpoint.address.ip() == "127.0.0.1" && !agent.endpoint.direct { 0 } else { now_ms() + RECONNECT_MS }
     while true {
         match exchange(agent.endpoint, body) {
             Ok(reply) => {
@@ -311,7 +362,7 @@ fn poll_agent(agent RelayAgent, after int, lease_until int) Net Time -> Result[J
             Err(reason) => {
                 with Fs = real_fs() { daemon_revocation(agent.endpoint.state_dir, agent.endpoint.id) }?
                 // Poll is read-only with respect to ACP and can safely use the same cursor again.
-                if now_ms() >= network_until { return Err(reason) }
+                if !agent.endpoint.direct && now_ms() >= network_until { return Err(reason) }
             }
         }
         100.to_millis().sleep()
@@ -319,9 +370,10 @@ fn poll_agent(agent RelayAgent, after int, lease_until int) Net Time -> Result[J
     Err("daemon did not answer")
 }
 
-fn relay(agent RelayAgent, after int, incoming ChanTx[Inbound], outgoing ChanRx[str], killing ChanRx[int]) Net Time -> Result[(), str] {
+fn relay(agent RelayAgent, after int, incoming ChanTx[Inbound], outgoing ChanRx[str], killing ChanRx[int], acks ChanRx[int], receipts ChanTx[str]) Net Time -> Result[(), str] {
     mut cursor = RelayCursor { after, stderr: "", eof: false, exited: false }
-    ro attached = poll_agent(agent, after, now_ms() + LEASE_MS + 1000)?
+    mut committed = after
+    ro attached = poll_agent(agent, after, now_ms() + LEASE_MS + 1000, committed: committed)?
     deliver(attached, cursor, incoming)?
     mut stop_at = 0
     while !(cursor.eof && cursor.exited) {
@@ -339,13 +391,19 @@ fn relay(agent RelayAgent, after int, incoming ChanTx[Inbound], outgoing ChanRx[
         if stop_at == 0 && !cursor.eof {
             match outgoing.try_recv() {
                 Some(line) => {
-                    // A timed-out send may already have reached the agent. A retry could run the turn twice.
-                    send_agent_line(agent, line)?
+                    // The direct transport retries with its durable command ID. Legacy sends are single-shot.
+                    send_agent_line(agent, line, receipts)?
                 }
                 None => ()
             }
         }
-        ro reply = poll_agent(agent, cursor.after, 0)?
+        while true {
+            match acks.try_recv() {
+                Some(value) => if value > committed { committed = value }
+                None => { break }
+            }
+        }
+        ro reply = poll_agent(agent, cursor.after, 0, committed: committed)?
         ro before = cursor.after
         deliver(reply, cursor, incoming)?
         if before == cursor.after { 100.to_millis().sleep() }
@@ -353,8 +411,8 @@ fn relay(agent RelayAgent, after int, incoming ChanTx[Inbound], outgoing ChanRx[
     Ok(())
 }
 
-fn keep_relay(agent RelayAgent, after int, incoming ChanTx[Inbound], outgoing ChanRx[str], killing ChanRx[int]) Net Time -> () {
-    match relay(agent, after, incoming, outgoing, killing) {
+fn keep_relay(agent RelayAgent, after int, incoming ChanTx[Inbound], outgoing ChanRx[str], killing ChanRx[int], acks ChanRx[int], receipts ChanTx[str]) Net Time -> () {
+    match relay(agent, after, incoming, outgoing, killing, acks, receipts) {
         Ok(done) => ()
         Err(reason) => {
             ro stopped = daemon_reply(agent, request_for(agent, "stop"))
@@ -366,9 +424,47 @@ fn keep_relay(agent RelayAgent, after int, incoming ChanTx[Inbound], outgoing Ch
     }
 }
 
-export fn connect_daemon(endpoint DaemonEndpoint, program str, args []str, dir str, env []EnvEntry) Net Time Detach Random -> Result[AgentLink, str] {
-    mut agent = RelayAgent { endpoint, session: Hex.encode(Random.bytes(24)), owner: Hex.encode(Random.bytes(24)), instance: "" }
+type DaemonLaunch { session str, owner str, command_id str }
+
+fn launch_path(inbox str) -> Path => Path.from_bytes("${inbox}.daemon-launch".bytes())
+
+export fn daemon_launch_pending(endpoint DaemonEndpoint, inbox str) Fs -> bool {
+    endpoint.direct && inbox != "" && (try_exists(launch_path(inbox)) ?? false)
+}
+
+export fn clear_daemon_launch(endpoint DaemonEndpoint, inbox str) Fs -> () {
+    if endpoint.direct && inbox != "" { ro removed = remove_file(launch_path(inbox)) }
+}
+
+fn daemon_launch(endpoint DaemonEndpoint, inbox str) Fs Random -> Result[DaemonLaunch, str] {
+    if daemon_launch_pending(endpoint, inbox) {
+        ro row = json_file(launch_path(inbox))?
+        ro session = text(row, "session")
+        ro owner = text(row, "owner")
+        ro command_id = text(row, "command_id")
+        if text(row, "id") != endpoint.id || !fixed_hex(session, 48) || !fixed_hex(owner, 48) || !fixed_hex(command_id, 48) {
+            return Err("invalid saved daemon launch")
+        }
+        return Ok(DaemonLaunch { session, owner, command_id })
+    }
+    ro intent = DaemonLaunch { session: Hex.encode(Random.bytes(24)), owner: Hex.encode(Random.bytes(24)), command_id: Hex.encode(Random.bytes(24)) }
+    if endpoint.direct && inbox != "" {
+        mut row = JsonObject.new()
+        put(row, "id", JsonValue.str(endpoint.id))
+        put(row, "session", JsonValue.str(intent.session))
+        put(row, "owner", JsonValue.str(intent.owner))
+        put(row, "command_id", JsonValue.str(intent.command_id))
+        write_private(launch_path(inbox), JsonValue.object(row).to_str())?
+    }
+    Ok(intent)
+}
+
+export fn connect_daemon(endpoint DaemonEndpoint, program str, args []str, dir str, env []EnvEntry, inbox str = "") Net Time Detach Random -> Result[AgentLink, str] {
+    // D454: the launch intent and the daemon registry are real instance data.
+    ro intent = with Fs = real_fs() { daemon_launch(endpoint, inbox) }?
+    mut agent = RelayAgent { endpoint, session: intent.session, owner: intent.owner, instance: "" }
     mut body = request_for(agent, "start")
+    if endpoint.direct { put(body, "command_id", JsonValue.str(intent.command_id)) }
     put(body, "program", JsonValue.str(program))
     put(body, "cwd", JsonValue.str(dir))
     mut argv = []JsonValue.new()
@@ -382,7 +478,11 @@ export fn connect_daemon(endpoint DaemonEndpoint, program str, args []str, dir s
         variables.push(JsonValue.object(item))
     }
     put(body, "env", JsonValue.array(variables))
-    ro started = daemon_reply(agent, body)?
+    ro result = exchange(endpoint, body)?
+    if text(result, "error") != "" && !["command_unknown", "command_storage", "command_conflict"].contains(text(result, "error")) {
+        with Fs = real_fs() { clear_daemon_launch(endpoint, inbox) }
+    }
+    ro started = checked_reply(agent, result)?
     agent.instance = text(started, "instance")
     Ok(relay_link(agent, number(started, "pid") ?? -1, 0))
 }
@@ -396,9 +496,13 @@ fn relay_link(agent RelayAgent, pid int, after int) Net Time Detach -> AgentLink
     ro incoming = Chan[Inbound].new(64)
     ro outgoing = Chan[str].new(64)
     ro killing = Chan[int].new(1)
+    ro acks = Chan[int].new(256)
+    ro ack_rx = acks.rx
+    ro receipts = Chan[str].new(64)
+    ro receipt_tx = receipts.tx
     ro incoming_tx = incoming.tx
     ro outgoing_rx = outgoing.rx
     ro killing_rx = killing.rx
-    detach { keep_relay(agent, after, incoming_tx, outgoing_rx, killing_rx) }
-    AgentLink { out: outgoing.tx, inb: incoming.rx, kill: killing.tx, pid, managed: true, ticket: Some(DaemonTicket { daemon_id: agent.endpoint.id, session: agent.session, instance: agent.instance, pid }) }
+    detach { keep_relay(agent, after, incoming_tx, outgoing_rx, killing_rx, ack_rx, receipt_tx) }
+    AgentLink { out: outgoing.tx, inb: incoming.rx, kill: killing.tx, pid, managed: true, ticket: Some(DaemonTicket { daemon_id: agent.endpoint.id, session: agent.session, instance: agent.instance, pid }), direct: agent.endpoint.direct, daemon_ack: acks.tx, command_ack: receipts.rx }
 }

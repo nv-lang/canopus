@@ -8,6 +8,7 @@ const STATUS_LABEL = {
   pending: 'daemon.status_pending',
   expired: 'daemon.status_expired',
   revoked: 'daemon.status_revoked',
+  refused: 'daemon.status_refused',
 };
 
 export function daemonStatus(status) {
@@ -15,7 +16,7 @@ export function daemonStatus(status) {
 }
 
 export function daemonAddress(machine) {
-  return machine.host && machine.port ? `${machine.host}:${machine.port}` : '';
+  return machine.hub || (machine.host && machine.port ? `${machine.host}:${machine.port}` : '');
 }
 
 export function daemonContact(lastContact) {
@@ -39,17 +40,33 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
   const notice = h(doc, 'p', { role: 'status' });
   const issue = h(doc, 'button', { type: 'submit', class: 'primary', text: t('daemon.issue') });
   const idInput = h(doc, 'input', { required: true, pattern: '[a-z0-9_\\-]{1,64}', autocomplete: 'off' });
-  const address = h(doc, 'input', { required: true, placeholder: '10.77.0.1:39329', autocomplete: 'off' });
-  const cwdInput = h(doc, 'input', { placeholder: '/srv/canopus/work', autocomplete: 'off' });
-  const key = h(doc, 'input', { readonly: true, autocomplete: 'off', spellcheck: 'false' });
+  const address = h(doc, 'input', { type: 'url', required: true, autocomplete: 'off' });
+  const platform = h(doc, 'select', {},
+    h(doc, 'option', { value: 'windows', text: 'Windows' }),
+    h(doc, 'option', { value: 'linux', text: 'Linux' }),
+  );
+  const cwdInput = h(doc, 'input', { autocomplete: 'off' });
+  const commandLabel = h(doc, 'span');
+  const key = h(doc, 'textarea', { readonly: true, rows: 4, autocomplete: 'off', spellcheck: 'false' });
   const expiry = h(doc, 'p', { class: 'muted' });
+  const copy = h(doc, 'button', { type: 'button', text: t('daemon.copy') });
+  copy.addEventListener('click', async () => {
+    try {
+      await win.navigator.clipboard.writeText(key.value);
+      notice.textContent = t('daemon.copied');
+    } catch {
+      key.select();
+      notice.textContent = t('daemon.copy_manually');
+    }
+  });
   const credential = h(doc, 'div', { hidden: true, class: 'daemon-credential' },
-    h(doc, 'label', { class: 'field' }, t('daemon.key'), key), expiry,
+    h(doc, 'label', { class: 'field' }, commandLabel, key), copy, expiry,
   );
   const form = h(doc, 'form', { class: 'proj-form' },
     h(doc, 'h4', { text: t('daemon.add') }),
     h(doc, 'label', { class: 'field' }, t('daemon.id'), idInput),
-    h(doc, 'label', { class: 'field' }, t('daemon.address'), address),
+    h(doc, 'label', { class: 'field' }, t('daemon.hub_address'), address),
+    h(doc, 'label', { class: 'field' }, t('daemon.platform'), platform),
     h(doc, 'label', { class: 'field' }, t('daemon.cwd'), cwdInput),
     h(doc, 'div', { class: 'actions' }, issue),
   );
@@ -95,25 +112,32 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
     if (next === signature) return;
     signature = next;
     list.replaceChildren(...machines.map((machine) => {
-      const { id, host, port, cwd, status, last_contact: lastContact } = machine;
+      const { id, host, port, hub, cwd, status, build, reason, last_contact: lastContact } = machine;
       const statusText = daemonStatus(status);
       const row = h(doc, 'li', { class: 'daemon-machine' },
         h(doc, 'div', {},
           h(doc, 'strong', { text: id }),
-          h(doc, 'span', { class: 'muted', text: ` · ${host}:${port}` }),
-          h(doc, 'div', { text: statusText }),
+          h(doc, 'span', { class: 'muted', text: ` · ${daemonAddress(machine)}` }),
+          h(doc, 'div', { text: [statusText, build && t('daemon.version', { version: build })].filter(Boolean).join(' · ') }),
+          reason ? h(doc, 'div', { text: reason }) : null,
           h(doc, 'div', { class: 'muted', text: daemonContact(lastContact) }),
           machine.revocation === 'pending' ? h(doc, 'div', { class: 'muted', text: t('daemon.revoke_pending') })
             : machine.revocation === 'unconfirmed' ? h(doc, 'div', { class: 'muted', text: t('daemon.revoke_unconfirmed') }) : null,
         ),
       );
-      if (status === 'pending' || status === 'expired') {
+      if (status === 'pending' || status === 'expired' || (status === 'refused' && machine.phase === 'pending')) {
         const reissue = h(doc, 'button', { type: 'button', text: t('daemon.reissue') });
         reissue.addEventListener('click', () => {
-          idInput.value = id;
-          address.value = `${host}:${port}`;
-          cwdInput.value = cwd || '';
-          form.requestSubmit();
+          if (pending) return;
+          if (hub) {
+            idInput.value = id;
+            address.value = hub;
+            platform.value = machine.platform || 'windows';
+            cwdInput.value = cwd || '';
+            form.requestSubmit();
+          } else {
+            issueCredential({ id, host, port, cwd });
+          }
         });
         row.append(reissue);
       }
@@ -131,25 +155,30 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
     if (!machines.length) list.append(h(doc, 'li', { class: 'muted', text: t('daemon.empty') }));
   }
 
-  form.addEventListener('submit', async (event) => {
-    event.preventDefault();
-    if (pending) return;
-    const match = /^([0-9.]+):(\d+)$/.exec(address.value.trim());
-    const port = Number(match?.[2]);
-    if (!match || port < 1 || port > 65535) {
-      notice.textContent = t('daemon.bad_address');
-      return;
-    }
+  async function issueCredential(input) {
     const current = generation;
-    const result = await run('issue', { id: idInput.value, host: match[1], port, cwd: cwdInput.value.trim() });
+    const result = await run('issue', input);
     if (!result || current !== generation || !dialog.open) return;
     issuedId = result.id;
     expiresAt = result.expires_at;
-    key.value = result.enroll_key;
-    expiry.textContent = t('daemon.expires', { port: result.enroll_port, time: new Date(expiresAt).toLocaleTimeString('ru-RU') });
+    const time = new Date(expiresAt).toLocaleTimeString('ru-RU');
+    commandLabel.textContent = t(result.install_command ? 'daemon.install_command' : 'daemon.key');
+    key.value = result.install_command || result.enroll_key;
+    expiry.textContent = result.install_command
+      ? t(input.platform === 'windows' ? 'daemon.install_windows' : 'daemon.install_linux', { time })
+      : t('daemon.expires', { port: result.enroll_port, time });
     credential.hidden = false;
     key.select();
-    form.reset();
+  }
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (pending) return;
+    if (!/^https:\/\/[A-Za-z0-9.:[\]-]+$/.test(address.value.trim())) {
+      notice.textContent = t('daemon.bad_hub');
+      return;
+    }
+    await issueCredential({ id: idInput.value, hub: address.value.trim(), platform: platform.value, cwd: cwdInput.value.trim() });
   });
 
   async function update() {

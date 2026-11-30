@@ -23,6 +23,8 @@ src = "src"
 postgres = { git = "https://github.com/nv-lang/nova-postgres", version = "0.1" }
 polaris = { git = "https://github.com/nv-lang/nova-polaris", version = "0.2" }
 http = { git = "https://github.com/nv-lang/nova-http", version = "0.3" }
+# The HTTP client's linked native compression shims are resolved from direct dependencies.
+compress = { git = "https://github.com/nv-lang/nova-compress", version = "0.2" }
 tls = { git = "https://github.com/nv-lang/nova-tls", version = "0.3" }
 # The core of the machines as data (task 144, published as nv-lang/nova-alula): the package `alula`. Version 0.2 (task 148) is the language under the name Alula, the format 2.14, the modules
 # `alula.alula_cli`, `alula.alula_scenarios`, `alula.alula_eq` and the program `alula`; version 0.3 (tasks 149, 151 and 152, published once) is Alula 2.22: the rules of 2.13, the semantics of the formats

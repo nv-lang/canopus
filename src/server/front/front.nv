@@ -10,7 +10,7 @@ module canopus.server.front
 
 import canopus.server.{HubCommand, Outgoing, ServerSettings, run_hub_loop}
 import canopus.config.{ConfigLayout, presets_reply, work_dir_now}
-import canopus.daemon.{DaemonAdminRequest, DaemonAdminReply, run_daemon_admin, serve_enrollment}
+import canopus.daemon.{DaemonAdminRequest, DaemonAdminReply, run_daemon_admin, serve_enrollment, daemon_ingress, daemon_dispatch_key}
 import canopus.model_metadata.{MetadataHook, model_metadata_reply, read_metadata_snapshot}
 import http.{HeaderMap}
 import polaris.{Router, MethodRouter, ServerRequest, ServerResponse, StreamBody, WebSocketUpgrade, StatusCode, HttpError}
@@ -808,6 +808,15 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
 
 /// Serve the panel and run its session engine in the same process.
 export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSettings, meta_source Option[MetadataHook]) Proc Net Time Detach Io Os Fs -> () {
+    ro direct = match daemon_ingress(settings.layout.home) {
+        Ok(config) => config
+        Err(reason) => { log_line(reason); exit_process(2); return }
+    }
+    if direct.port == settings.port {
+        log_line("daemon ingress must use a different port from the panel")
+        exit_process(2)
+        return
+    }
     ro commands = Chan[HubCommand].new(4096)
     ro events = Chan[Outgoing].new(4096)
     detach {
@@ -823,17 +832,35 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
     ro stt_cfg = SttConfig { managed: settings.stt_managed, dir: settings.stt_dir, model: settings.stt_model, language: settings.stt_language, url: settings.stt_url, pid_file: "${settings.layout.state}/stt.pid" }
     detach { stt_manage(stt_cfg, stt_mgr.rx) }
     ro daemon_admin = Chan[DaemonAdminRequest].new(32)
-    // SSH forwards only this ephemeral loopback listener, which cannot administer the hub.
+    // Legacy enrollment and authenticated internal dispatch remain on loopback.
     consume enrollment = match TcpListener.bind("127.0.0.1:0") {
         Ok(consume listener) => listener
         Err(e) => { log_line("cannot bind the enrollment listener: ${e}"); exit_process(2); return }
     }
     ro enroll_port = enrollment.local_port()
+    ro dispatch_key = match with Random = real_random() {
+        daemon_dispatch_key(settings.layout.state, enroll_port, direct.port > 0)
+    } {
+        Ok(key) => key
+        Err(reason) => { enrollment.close(); log_line(reason); exit_process(2); return }
+    }
     detach consume enrollment {
-        serve_enrollment(enrollment, daemon_admin.tx)
+        serve_enrollment(enrollment, daemon_admin.tx, dispatch_key: dispatch_key)
     }
     detach {
-        with Random = real_random() { run_daemon_admin(settings.layout.state, enroll_port, daemon_admin.rx) }
+        with Random = real_random() { run_daemon_admin(settings.layout.state, enroll_port, daemon_admin.rx, dispatch_key: dispatch_key) }
+    }
+    if direct.port > 0 {
+        ro router = match daemon_ingress_router(direct, daemon_admin.tx) {
+            Ok(value) => value
+            Err(e) => { log_line("cannot configure daemon ingress: ${e}"); exit_process(2); return }
+        }
+        consume ingress = match TcpListener.bind("127.0.0.1:${direct.port}") {
+            Ok(consume listener) => listener
+            Err(e) => { log_line("cannot bind daemon ingress: ${e}"); exit_process(2); return }
+        }
+        detach consume ingress { run_daemon_ingress(ingress, router) }
+        log_line("daemon ingress listening on 127.0.0.1:${direct.port} for the HTTPS proxy")
     }
     match build_router(settings.web_dir, settings.port, daemon_admin.tx, commands.tx, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, settings.stt_model, stt_asks.tx, stt_mgr.tx, settings.data_dir, settings.max_image_bytes, settings.layout, settings.preset, settings.reviewer_order, meta_source, work_dir_now()) {
         Err(e) => {

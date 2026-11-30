@@ -1,0 +1,69 @@
+// This router is the only upstream of the HTTPS proxy for enrolled daemons.
+module canopus.server.front
+
+import canopus.daemon.{DaemonAdminRequest, DaemonAdminReply, DaemonIngress}
+import http.{HttpError}
+import polaris.{Router, ServerRequest, ServerResponse}
+import polaris.net.{ServerPolicy}
+import polaris.serve.{serve_router}
+import polaris.static.{Static, serve_path}
+import std.concurrency.nvchan.{Chan, ChanTx}
+import std.encoding.json.{Json, JsonObject}
+import std.fs.{DirFs, Path}
+import std.net.{Net, TcpListener}
+
+fn daemon_exchange_route(admin ChanTx[DaemonAdminRequest]) -> fn(ServerRequest) -> ServerResponse {
+    fn(req ServerRequest) -> ServerResponse {
+        if req.target() != "/daemon/v1/exchange" || (req.header("Content-Type") ?? "") != "application/json" {
+            return json_reply(400, api_error_json("invalid_request", "expected a daemon JSON exchange"))
+        }
+        ro source = req.body_bytes().to_str() ?? ""
+        ro value = match Json.parse(source) {
+            Ok(value) => value
+            Err(e) => return json_reply(400, api_error_json("invalid_body", "expected a JSON object"))
+        }
+        ro input = value.object() ?? return json_reply(400, api_error_json("invalid_body", "expected a JSON object"))
+        ro reply = Chan[DaemonAdminReply].new(1)
+        if !admin.try_send(DaemonAdminRequest { op: "direct", input, reply: reply.tx }) {
+            return json_reply(503, api_error_json("daemon_admin_busy", "daemon ingress is busy"))
+        }
+        ro answer = supervised(timeout: 3000.to_millis()) { reply.rx.recv() }
+        match answer {
+            Some(result) => json_reply(result.status, result.body)
+            None => json_reply(503, api_error_json("daemon_admin_unavailable", "daemon ingress did not reply"))
+        }
+    }
+}
+
+fn daemon_artifact_route(root str) -> fn(ServerRequest) -> ServerResponse {
+    ro files = DirFs.new(Path.from_bytes(root.bytes()))
+    fn(req ServerRequest) -> ServerResponse {
+        ro name = req.param("name") ?? ""
+        if !["install.sh", "install.ps1", "canopus-linux-x86_64", "canopus-windows-x86_64.exe",
+             "canopus-linux-x86_64.sha256", "canopus-windows-x86_64.exe.sha256"].contains(name) {
+            return json_reply(404, api_error_json("not_found", "unknown daemon artifact"))
+        }
+        mut config = Static.new()
+        config.cache_control("no-store")
+        mut response = serve_path(files, config, name, req)
+        with_headers(response)
+    }
+}
+
+fn daemon_ingress_router(config DaemonIngress, admin ChanTx[DaemonAdminRequest]) -> Result[Router, HttpError] {
+    mut router = Router.new()
+    ro exchange = router.post("/daemon/v1/exchange", daemon_exchange_route(admin))?
+    ro artifacts = router.get("/daemon/v1/artifacts/{name}", daemon_artifact_route(config.artifacts))?
+    ro fallback = router.get("/{*path}", fn(_req ServerRequest) -> ServerResponse =>
+        json_reply(404, api_error_json("not_found", "unknown daemon ingress path")))?
+    Ok(router)
+}
+
+fn run_daemon_ingress(consume listener TcpListener, router Router) Net Time Detach -> () {
+    mut policy = ServerPolicy.new()
+    policy.max_body_bytes(32 * 1024 * 1024)
+    policy.read_deadline(10.to_seconds())
+    policy.max_inflight(32)
+    policy.max_requests_per_conn(1)
+    serve_router(listener, router, policy)
+}

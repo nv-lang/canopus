@@ -21,7 +21,7 @@ import alula.engine.{Engine, Incoming, EventKind, Journal, Store, Link, PartyReq
 import canopus.product_machines.{find_machines_dir, load_product_machines}
 import alula.machine_run.{AlulaMachine, AlulaState}
 import canopus.acp.{AcpConfig, AcpClient, AcpImage, AcpPreset, AcpQueued, AskSetup, no_ask, open_client_full, daemon_resume, acp_link, page_event, refused_event, daemon_revoked_event, acp_context_overflow, TRACE_LIMIT}
-import canopus.daemon.{daemon_endpoint, daemon_ids, daemon_configured, daemon_revocation, connect_daemon, resume_daemon, daemon_prepare_workspace, PreparedWorkspace, DaemonEndpoint, begin_turn_diff}
+import canopus.daemon.{daemon_endpoint, daemon_ids, daemon_configured, daemon_revocation, connect_daemon, resume_daemon, daemon_launch_pending, clear_daemon_launch, daemon_prepare_workspace, PreparedWorkspace, DaemonEndpoint, begin_turn_diff}
 import canopus.agent_config.{opencode_env}
 import canopus.process.{ShellRaw}
 import canopus.config.{pick_prompt, ConfigLayout, load_presets, preset_named, preset_family, DEFAULT_PRESET, presets_reply}
@@ -1323,22 +1323,33 @@ fn Hub @open_agent(config AcpConfig, trace str, trace_limit int, ask AskSetup, e
         Some(resume) => {
             ro endpoint = selected.ok_or("daemon ${resume.ticket.daemon_id} is no longer configured")?
             if recovering {
+                with Fs = real_fs() { clear_daemon_launch(endpoint, config.inbox_path) }
                 ro link = with Net = real_net(), Random = real_random() {
                     resume_daemon(endpoint, resume.ticket, resume.after)
                 }
                 return open_client_full(config, trace, trace_limit, ask, env, transport: Some(link), resumed: true, session_cwd: if workspace_cwd != "" { workspace_cwd } else if machine_cwd != "" && pinned != "local" { machine_cwd } else { endpoint.cwd })
             }
         }
-        None => if recovering && selected.is_some() { return Err("the open turn has no daemon checkpoint") }
+        None => if recovering {
+            match selected {
+                Some(endpoint) => {
+                    ro pending = with Fs = real_fs() { daemon_launch_pending(endpoint, config.inbox_path) }
+                    if !pending { return Err("the open turn has no daemon checkpoint") }
+                }
+                None => ()
+            }
+        }
     }
     match selected {
         None => open_client_full(config, trace, trace_limit, ask, env)
         Some(endpoint) => {
             ro cwd = if workspace_cwd != "" { workspace_cwd } else if machine_cwd != "" && pinned != "local" { machine_cwd } else if (pinned == "local" && project_id != "") || endpoint.cwd == "" { config.cwd } else { endpoint.cwd }
             ro link = with Net = real_net(), Random = real_random() {
-                connect_daemon(endpoint, config.program, config.args, cwd, env)
+                connect_daemon(endpoint, config.program, config.args, cwd, env, inbox: config.inbox_path)
             }?
-            open_client_full(config, trace, trace_limit, ask, env, transport: Some(link), session_cwd: cwd)
+            ro client = open_client_full(config, trace, trace_limit, ask, env, transport: Some(link), session_cwd: cwd)?
+            with Fs = real_fs() { clear_daemon_launch(endpoint, config.inbox_path) }
+            Ok(client)
         }
     }
 }

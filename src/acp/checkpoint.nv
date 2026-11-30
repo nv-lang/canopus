@@ -3,6 +3,7 @@ module canopus.acp
 
 import canopus.storage.{append_line, replace_file}
 import std.collections.index_map.{IndexMap}
+import std.crypto.sha256.{Sha256}
 import std.encoding.json.{JsonObject, JsonValue}
 import std.fs.{Fs, Path, real_fs}
 
@@ -25,7 +26,7 @@ fn cursor_before_pending(processed int, pending []AcpInboxItem, taken []AcpInbox
     after
 }
 
-/// The checkpoint contains no daemon key or captured outbound RPC frames.
+/// The checkpoint contains the unconfirmed direct commands and the durable event cursor.
 export fn daemon_resume(inbox str) Fs -> Result[Option[DaemonResume], str] {
     if inbox.byte_len() == 0 { return Ok(None) }
     ro recovered = recover_inbox(inbox)
@@ -62,6 +63,47 @@ fn AcpClient mut @save_checkpoint(start int) -> () {
         if !written { panic("the daemon checkpoint cannot be written") }
     }
     if compact { @checkpoint_writes = 0 }
+    @ack_daemon_cursor()
+}
+
+fn AcpClient mut @prepare_daemon_command(line str) -> str {
+    if !@link.direct { return line }
+    ro ticket = @link.ticket ?? return line
+    @daemon_command_seq += 1
+    ro digest = Sha256.hash_str("${ticket.session}:acp:${@daemon_command_seq}".bytes())
+    ro command IndexMap[str, JsonValue] = { id: JsonValue.str(digest[..48]), line: JsonValue.str(line) }
+    ro wire = JsonValue.object(command)
+    @daemon_outgoing.push(wire)
+    wire.to_str()
+}
+
+fn AcpClient mut @drain_daemon_receipts() -> () {
+    if !@link.direct { return }
+    ro receipts = @link.command_ack
+    mut confirmed = false
+    while true {
+        ro id = match receipts.try_recv() {
+            Some(value) => value
+            None => { break }
+        }
+        mut index = 0
+        while index < @daemon_outgoing.len() {
+            if field_text(@daemon_outgoing[index], "id") == Some(id) {
+                ro removed = @daemon_outgoing.remove(index)
+                confirmed = true
+                break
+            }
+            index += 1
+        }
+    }
+    if confirmed { @save_checkpoint(@ready.len()) }
+}
+
+fn AcpClient @ack_daemon_cursor() -> () {
+    if !@link.direct || @config.inbox_path == "" { return }
+    ro channel = @link.daemon_ack
+    ro cursor = cursor_before_pending(@processed_wire, @ready, @taken)
+    ro sent = channel.try_send(cursor)
 }
 
 fn AcpClient @checkpoint(ticket DaemonTicket) -> JsonValue {
@@ -71,6 +113,10 @@ fn AcpClient @checkpoint(ticket DaemonTicket) -> JsonValue {
     put(o, "instance", JsonValue.str(ticket.instance))
     put(o, "pid", JsonValue.int(ticket.pid))
     put(o, "wire", JsonValue.int(@processed_wire))
+    if @link.direct {
+        put(o, "daemon_command_seq", JsonValue.int(@daemon_command_seq))
+        put(o, "daemon_outgoing", JsonValue.array(@daemon_outgoing))
+    }
     put(o, "phase", JsonValue.str(@phase))
     put(o, "session", JsonValue.str(@session))
     put(o, "agent", JsonValue.str(@agent))
@@ -160,6 +206,10 @@ fn checkpoint_flag(state JsonValue, key str) -> bool =>
 
 fn AcpClient mut @restore_checkpoint(state JsonValue) -> () {
     @processed_wire = field_int(state, "wire") ?? 0
+    if @link.direct {
+        @daemon_command_seq = field_int(state, "daemon_command_seq") ?? 0
+        @daemon_outgoing = checkpoint_array(state, "daemon_outgoing")
+    }
     @phase = field_text(state, "phase") ?? ""
     @session = field_text(state, "session") ?? ""
     @agent = field_text(state, "agent") ?? ""

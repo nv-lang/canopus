@@ -62,6 +62,7 @@ def fake_agent():
                 chunk("original finished")
                 send(id=rpc, result=dict(stopReason="end_turn"))
             else:
+                Path("cancelled-rpc").write_text(str(rpc))
                 send(id=rpc, result=dict(stopReason="cancelled"))
                 chunk("discarded after cancel")
                 send(id=rpc, result=dict(stopReason="end_turn"))
