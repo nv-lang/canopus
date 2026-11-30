@@ -111,31 +111,23 @@ def main():
         assert result.returncode == 1 and stlib.has_line(result, "kit-program"), result.out
 
     def terminal_kit():
-        pty = "scripts/terminal-auth/node_modules/node-pty/"
-        runtime = json.dumps({
-            "pty": ["package.json"],
-            "native": {"linux": ["build/Release/pty.node"], "win32": ["prebuilds/win32-x64/pty.node"]},
-            "web": ["@xterm/xterm/lib/xterm.js"],
-        })
+        asset = "web/node_modules/@xterm/xterm/lib/xterm.js"
         repo = fresh({
             **machines(),
-            "scripts/terminal-auth/runtime-files.json": runtime,
+            "src/web/terminal-runtime.json": json.dumps(["@xterm/xterm/lib/xterm.js"]),
             "src/web/index.html": "<html></html>",
             "src/web/fonts/font.woff2": b"font",
         })
         assets = {
             "web/index.html": "<html></html>",
             "web/fonts/font.woff2": b"font",
-            "web/node_modules/@xterm/xterm/lib/xterm.js": "// terminal",
-            "scripts/terminal-auth/pty.mjs": "// adapter",
-            pty + "package.json": "{}",
-            pty + "build/Release/pty.node": b"native addon",
+            asset: "// terminal",
         }
         stlib.expect(check(repo, "--kit", kit(kit_files(assets))), 0, "ок: осмотрено")
-        missing = kit_files(assets, drop=[pty + "build/Release/pty.node"])
+        missing = kit_files(assets, drop=[asset])
         rejected = check(repo, "--kit", kit(missing))
         assert rejected.returncode == 1 and stlib.has_line(rejected, "kit-program"), rejected.out
-        extra = kit_files({**assets, pty + "src/pty.cc": "// development"})
+        extra = kit_files({**assets, "scripts/terminal-auth/pty.mjs": "// obsolete PTY adapter"})
         rejected = check(repo, "--kit", kit(extra))
         assert rejected.returncode == 1 and stlib.has_line(rejected, "kit-extra"), rejected.out
 
@@ -144,7 +136,7 @@ def main():
     pr.probe("законное", "комплект: программы и машины диалога",
              lambda: stlib.expect(check(fresh(machines()), "--kit", kit(kit_files())), 0, "ок: осмотрено"))
     pr.probe("красная", "комплект проверки требует файлы из реестра", criterion_kit)
-    pr.probe("красная", "комплект терминала требует runtime без исходников npm", terminal_kit)
+    pr.probe("красная", "комплект терминала требует браузерные файлы и отклоняет старый адаптер PTY", terminal_kit)
     pr.probe("красная", "в комплекте отсутствует ограниченный адаптер Подготовки",
              red_kit(kit_files(drop=["preparation-agent.mjs"]), "kit-program"))
     pr.probe("красная", "дерево чужой версии языка", red_tree(machines(tree_version="0.26"), "alula-version"))

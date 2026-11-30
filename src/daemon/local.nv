@@ -2,7 +2,7 @@
 // the daemon drains and numbers agent frames even when there is no socket connected.
 module canopus.daemon
 
-import canopus.acp.{AgentLink, Inbound, connect_env, AuthLaunch, is_auth_descriptor, auth_trace_line, close_auth_terminal, ACP_WIRE_LINE_LIMIT, LEGACY_DAEMON_ID}
+import canopus.acp.{AgentLink, Inbound, connect_env, AuthLaunch, AuthTerminal, is_auth_descriptor, auth_trace_line, close_auth_terminal, ACP_WIRE_LINE_LIMIT, LEGACY_DAEMON_ID}
 import canopus.projects.{EnvEntry, normalize_folder_path}
 import canopus.process.{command_run_timed, acquire_workspace_lock, release_workspace_lock}
 import canopus.storage.{valid_thread_name}
@@ -50,7 +50,7 @@ type DaemonAgent {
     launch AuthLaunch,
     auth_descriptor str,
     descriptor_seq int,
-    auth_terminal Option[AgentLink],
+    auth_terminal Option[AuthTerminal],
     auth_attempt str,
     auth_deadline int
 }

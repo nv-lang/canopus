@@ -1,0 +1,7 @@
+[
+  "@xterm/xterm/LICENSE",
+  "@xterm/xterm/css/xterm.css",
+  "@xterm/xterm/lib/xterm.js",
+  "@xterm/addon-fit/LICENSE",
+  "@xterm/addon-fit/lib/addon-fit.js"
+]

@@ -20,7 +20,7 @@
 src = "src"
 
 [ffi]
-c_shims = ["src/daemon/native/workspace_lock.c", "src/daemon/native/workspace_lock.h"]
+c_shims = ["src/daemon/native/workspace_lock.c", "src/daemon/native/workspace_lock.h", "src/daemon/native/auth_pty.c", "src/daemon/native/auth_pty.h"]
 
 [dependencies]
 postgres = { git = "https://github.com/nv-lang/nova-postgres", version = "0.1" }

@@ -98,11 +98,6 @@ def hub_setup(root, binary, relay_port, key_file, ingress, https, artifacts):
     shutil.copyfile(repo / "scripts/daemon/install.sh", artifacts / "install.sh")
     shutil.copyfile(binary, artifacts / "canopus-linux-x86_64")
     (artifacts / "canopus-linux-x86_64.sha256").write_text(hashlib.sha256(Path(binary).read_bytes()).hexdigest() + "\n")
-    for asset in ("pty.mjs", "package.json", "package-lock.json"):
-        data = (repo / "scripts" / "terminal-auth" / asset).read_bytes()
-        name = f"terminal-auth-{asset}"
-        (artifacts / name).write_bytes(data)
-        (artifacts / f"{name}.sha256").write_text(hashlib.sha256(data).hexdigest() + "\n")
     (root / "daemon-ingress.json").write_text(json.dumps(dict(port=ingress, artifacts=str(artifacts))))
     (root / "daemon-relay.json").write_text(json.dumps(
         dict(address=f"127.0.0.1:{relay_port}", origin=f"https://localhost:{relay_port}", id="main", key_file=str(key_file), local=https)))

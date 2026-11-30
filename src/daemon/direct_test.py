@@ -6,6 +6,7 @@ and an isolated hub, HTTPS proxy, CA, state directories and ACP fixture.
 """
 import argparse
 import base64
+from collections import deque
 from contextlib import ExitStack
 import fcntl
 import hashlib
@@ -24,7 +25,7 @@ import ssl
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from enroll_test import api, exchange, free_port, open_page
+from enroll_test import api, exchange, free_port
 from hub_test import Lines, daemon_records, wait_for
 
 
@@ -52,6 +53,41 @@ def install(command, env, expected_error=None):
         assert result.returncode != 0 and expected_error in result.stderr, result.stderr
     else:
         assert result.returncode == 0, result.stderr
+
+
+def open_page(stack, port):
+    # The simulated browser also runs on the host without Node or npm.
+    import websocket
+
+    page = websocket.create_connection(f"ws://127.0.0.1:{port}/ws", timeout=5)
+    stack.callback(page.close)
+    pending = deque()
+
+    class Events:
+        def until(self, predicate, timeout=10):
+            deadline = time.monotonic() + timeout
+            seen = []
+            while (remaining := deadline - time.monotonic()) > 0:
+                if not pending:
+                    page.settimeout(remaining)
+                    try:
+                        message = json.loads(page.recv())
+                    except websocket.WebSocketTimeoutException:
+                        break
+                    pending.extend(message if isinstance(message, list) else [message])
+                    continue
+                wire = json.dumps(pending.popleft(), ensure_ascii=False, separators=(",", ":"))
+                seen.append(wire)
+                if predicate(wire):
+                    return wire, seen
+            raise AssertionError(f"missing response from the hub: {seen[-8:]}")
+
+    def send(kind, **fields):
+        trace = fields.pop("trace", "enroll-session")
+        page.send(json.dumps(dict(id=secrets.token_hex(8), trace=trace, step=0, kind=kind,
+                                  input=fields, time=int(time.time() * 1000))))
+
+    return Events(), send
 
 
 def configure_instance(instance, worktree_root, agents=None, project_env=()):
@@ -261,25 +297,19 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
         state, config, artifacts = root / "state", root / "config.json", root / "artifacts"
         auth_fixture = root / "auth-fixture"
         auth_fixture.mkdir()
-        node = shutil.which("node")
-        assert node, "the terminal fixture needs Node"
+        auth_provider = repo / "src/acp/testdata/fake_terminal_auth.py"
         config.write_text(json.dumps(dict(port=port, store="files", voice=False, agents=[{
             "id": "fixture", "label": "Fixture", "program": sys.executable,
             "args": [str(Path(__file__).with_name("hub_test.py").resolve()), "--agent"], "ask": "off",
         }, {
-            "id": "auth-fixture", "label": "Auth Fixture", "program": node,
-            "args": [str(repo / "src/acp/testdata/fake-terminal-auth.mjs"), str(auth_fixture), "success"],
+            "id": "auth-fixture", "label": "Auth Fixture", "program": sys.executable,
+            "args": [str(auth_provider), str(auth_fixture), "resize"],
             "ask": "off",
         }])))
         artifacts.mkdir()
         shutil.copyfile(repo / "scripts/daemon/install.sh", artifacts / "install.sh")
         shutil.copyfile(binary, artifacts / "canopus-linux-x86_64")
         (artifacts / "canopus-linux-x86_64.sha256").write_text(hashlib.sha256(Path(binary).read_bytes()).hexdigest() + "\n")
-        for asset in ("pty.mjs", "package.json", "package-lock.json"):
-            data = (repo / "scripts" / "terminal-auth" / asset).read_bytes()
-            name = f"terminal-auth-{asset}"
-            (artifacts / name).write_bytes(data)
-            (artifacts / f"{name}.sha256").write_text(hashlib.sha256(data).hexdigest() + "\n")
         (root / "daemon-ingress.json").write_text(json.dumps(dict(port=ingress, artifacts=str(artifacts))))
         ca, cert, key = certificates(root)
         caddyfile = root / "Caddyfile"
@@ -410,8 +440,8 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
             agents = [{"id": "fixture", "label": "Fixture", "program": sys.executable,
                        "args": [str(probe), str(credentials), str(work / "agent-env.json"), fixture]}]
             if id == instance_ids[1]:
-                agents.append({"id": "auth-fixture", "label": "Auth Fixture", "program": node,
-                               "args": [str(repo / "src/acp/testdata/fake-terminal-auth.mjs"), str(auth_fixture), "success"]})
+                agents.append({"id": "auth-fixture", "label": "Auth Fixture", "program": sys.executable,
+                               "args": [str(auth_provider), str(auth_fixture), "resize"]})
             agents.append({"id": "absent", "label": "Absent", "program": str(root / "no-such-executable")})
             configure_instance(instance, worktree_root, agents, project_env=["PROJECT_MARKER"])
             (instance / "instance.env").write_text(f"INSTANCE_MARKER={id}\nPROJECT_MARKER=instance\n")
@@ -439,7 +469,7 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
                 return start_front()
 
             probe_project_workspaces(root, port, instance_ids, {id: catalogs[id]["worktree_root"] for id in instance_ids},
-                                     daemon_data, machine, restart_front, lambda: open_page(spawn, port))
+                                     daemon_data, machine, restart_front, lambda: open_page(stack, port))
             return
 
         def await_event(lines, kind, trace, text="", timeout=25):
@@ -470,7 +500,7 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
         assert subprocess.check_output(
             ["systemctl", "--user", "show", f"canopus-daemon-{second}.service", "-p", "MainPID", "--value"]
         ) == second_pid
-        lines, send = open_page(spawn, port)
+        lines, send = open_page(stack, port)
         track(lines, send, "local", "legacy-session")
         send("user_message", trace="legacy-session", turn="legacy-turn", text="legacy transport")
         await_event(lines, "agent_done", "legacy-session")
@@ -501,7 +531,7 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
         event_dir = root / "daemon-data/canopus-daemon" / first / "events" / before["daemon_session"] / before["instance"]
         wait_for(lambda: (event_dir / f"{before['wire'] + 2}.json").exists())
         front = start_front()
-        lines, send = open_page(spawn, port)
+        lines, send = open_page(stack, port)
         _, events = await_event(lines, "agent_done", "restart-session")
         chunks = [e["input"]["text"] for e in events if e["kind"] == "agent_chunk" and e["trace"] == "restart-session"]
         assert chunks == ["daemon-echo", "after-restart"], chunks
@@ -520,12 +550,31 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
         await_event(lines, "cancel", "cancel-session")
         wait_for(lambda: (work_dirs[second] / "cancelled-rpc").is_file())
 
+        track(lines, send, second, "auth-cancel", agent="auth-fixture")
+        send("user_message", trace="auth-cancel", text="request kept after terminal cancellation")
+        required, _ = await_event(lines, "agent_auth", "auth-cancel", '"status":"required"')
+        attempt = required["input"]["attempt"]
+        send("agent_auth_start", trace="auth-cancel", attempt=attempt, method=1)
+        await_event(lines, "agent_auth_data", "auth-cancel", "LOGIN-INPUT")
+        cancelled_pid = int((auth_fixture / "terminal-pid").read_text())
+        send("agent_auth_cancel", trace="auth-cancel", attempt=attempt)
+        await_event(lines, "agent_auth_result", "auth-cancel", '"status":"cancelled"')
+        wait_for(lambda: not Path(f"/proc/{cancelled_pid}").exists())
+        assert not (auth_fixture / "accepted").exists()
+        assert any(b"request kept after terminal cancellation" in path.read_bytes()
+                   for path in (root / "data/threads/auth-cancel").rglob("*") if path.is_file())
+
         track(lines, send, second, "auth-session", agent="auth-fixture")
         send("user_message", trace="auth-session", text="original auth fixture request")
         required, _ = await_event(lines, "agent_auth", "auth-session", '"status":"required"')
         attempt = required["input"]["attempt"]
         send("agent_auth_start", trace="auth-session", attempt=attempt, method=1)
         await_event(lines, "agent_auth_data", "auth-session", "LOGIN-INPUT")
+        await_event(lines, "agent_auth_data", "auth-session", "Ж")
+        send("agent_auth_resize", trace="auth-session", attempt=attempt, cols=137, rows=38)
+        # The managed command queue preserves the ordering of resize and input.
+        send("agent_auth_input", trace="auth-session", attempt=attempt, data="\x14")
+        await_event(lines, "agent_auth_data", "auth-session", "SIZE-137x38")
         sentinel = "terminal-fixture-" + "one-time-data"
         send("agent_auth_input", trace="auth-session", attempt=attempt, data=sentinel + "\r")
         await_event(lines, "agent_auth_result", "auth-session", '"status":"ready"')

@@ -1,5 +1,0 @@
-{
-  "name": "canopus-terminal-auth",
-  "private": true,
-  "dependencies": { "node-pty": "1.1.0" }
-}

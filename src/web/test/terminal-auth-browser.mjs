@@ -1,6 +1,6 @@
 // Run against the real app, hub and a provider using a real terminal. No provider accounts are used.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
@@ -13,7 +13,10 @@ assert.ok(binaryArg && playwrightArg && browserPath, 'pass canopus, Playwright m
 const binary = resolve(binaryArg);
 const { chromium } = await import(pathToFileURL(resolve(playwrightArg)));
 const browser = await chromium.launch({ executablePath: browserPath, headless: true });
-const fixture = resolve('src/acp/testdata/fake-terminal-auth.mjs');
+const fixture = resolve('src/acp/testdata/fake_terminal_auth.py');
+const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
+const provider = spawnSync(python, ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' });
+assert.equal(provider.status, 0, 'Python is required for the ACP fixture');
 const sentinel = 'terminal-fixture-' + 'one-time-data';
 const original = 'Один исходный запрос';
 
@@ -60,7 +63,7 @@ async function scenario(name) {
   const cfg = join(root, 'config.json');
   await writeFile(cfg, JSON.stringify({
     port, store: 'files', voice: false,
-    agents: [{ id: 'fixture', label: 'Terminal Fixture', ask: 'off', program: process.execPath, args: [fixture, workspace, mode] }],
+    agents: [{ id: 'fixture', label: 'Terminal Fixture', ask: 'off', program: provider.stdout.trim(), args: [fixture, workspace, mode] }],
   }));
   let daemon;
   let daemonExited;
@@ -143,5 +146,5 @@ async function scenario(name) {
 }
 
 try {
-  for (const name of cases.length ? cases : ['success', 'cancel', 'error', 'prompt', 'unconfirmed', 'daemon-success']) await scenario(name);
+  for (const name of cases.length ? cases : ['success', 'cancel', 'error', 'prompt', 'unconfirmed', 'daemon-success', 'daemon-cancel']) await scenario(name);
 } finally { await browser.close(); }

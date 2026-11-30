@@ -1,7 +1,7 @@
 module canopus.daemon
 
 import canopus.acp.{start_auth_terminal, close_auth_terminal}
-import std.encoding.json.{Json, JsonObject, JsonValue}
+import std.encoding.json.{JsonObject, JsonValue}
 import std.concurrency.nvchan.{ChanTx, ChanRx}
 import std.net.{Net}
 
@@ -52,16 +52,15 @@ fn DaemonAgent mut @terminal_command(body JsonObject, now int) Proc Detach Time 
     mut frames = []JsonValue.new()
     mut ended = false
     for read in 0..24 {
-        match terminal.inb.try_recv() {
-            Some(item) => {
-                if item.kind == "line" {
-                    match Json.parse(item.text) { Ok(value) => frames.push(value), Err(e) => () }
-                } else if item.kind == "eof" { ended = true; break }
+        match terminal.take_frame() {
+            Some(frame) => {
+                frames.push(JsonValue.object(frame))
+                if frame.contains("eof") { ended = true; break }
             }
             None => { break }
         }
     }
-    if ended { @stop_terminal(); frames.push(Json.parse("{\"eof\":true}").unwrap()) }
+    if ended { @stop_terminal() }
     mut response = parse_object(ok(@, []JsonValue.new())).unwrap()
     put(response, "auth_frames", JsonValue.array(frames))
     JsonValue.object(response).to_str()

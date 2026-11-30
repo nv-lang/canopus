@@ -149,25 +149,20 @@ def criterion_files(root):
     return (*KIT_CHECKS, *("scripts/" + asset for asset in assets))
 
 
-def terminal_runtime(root, listed):
-    manifest = os.path.join(root, "scripts", "terminal-auth", "runtime-files.json")
+def terminal_runtime(root):
+    web = os.path.join(root, "src", "web")
+    manifest = os.path.join(web, "terminal-runtime.json")
     if not os.path.isfile(manifest):
         return ()
     with open(manifest, encoding="utf-8") as stream:
         runtime = json.load(stream)
-    pty = "scripts/terminal-auth/node_modules/node-pty/"
-    native_sets = [tuple(pty + name for name in names) for names in runtime["native"].values()]
-    native = next((paths for paths in native_sets if any(path in listed for path in paths)), native_sets[0])
-    web = os.path.join(root, "src", "web")
     sources = tuple("web/" + name for name in sorted(os.listdir(web))
                     if name.endswith((".js", ".css", ".html", ".svg", ".png"))
                     and os.path.isfile(os.path.join(web, name)))
     fonts_dir = os.path.join(web, "fonts")
     fonts = tuple("web/fonts/" + name for name in sorted(os.listdir(fonts_dir))
                   if os.path.isfile(os.path.join(fonts_dir, name)))
-    return ("scripts/terminal-auth/pty.mjs", *sources, *fonts, *native,
-            *(pty + name for name in runtime["pty"]),
-            *("web/node_modules/" + name for name in runtime["web"]))
+    return (*sources, *fonts, *("web/node_modules/" + name for name in runtime))
 
 
 def judge_kit(kit, root, rep):
@@ -197,7 +192,7 @@ def judge_kit(kit, root, rep):
             with open(os.path.join(kit, path), encoding="utf-8", errors="replace", newline="") as f:
                 files[path[len(PREFIX):]] = f.read()
     try:
-        programs = KIT_PROGRAMS + criterion_files(root) + terminal_runtime(root, listed)
+        programs = KIT_PROGRAMS + criterion_files(root) + terminal_runtime(root)
     except (KeyError, OSError, TypeError, ValueError) as exc:
         rep.add(KIT_CHECKS[0], None, "kit-policy", "не удалось прочитать список файлов политики (%s)" % type(exc).__name__)
         return len(listed)

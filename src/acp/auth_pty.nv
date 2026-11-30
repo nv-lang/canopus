@@ -1,0 +1,201 @@
+module canopus.acp
+
+import canopus.projects.{EnvEntry}
+import std.concurrency.nvchan.{Chan, ChanRx, ChanTx}
+import std.encoding.json.{Json, JsonObject, JsonValue}
+
+#cancel_safe
+extern "C" fn canopus_pty_supported() -> int
+extern "C" fn canopus_pty_open(argv *u8, argc int, env *u8, envc int, cwd *u8) -> int
+#cancel_safe
+extern "C" fn canopus_pty_read(handle int, buffer *u8, length int) -> int
+#cancel_safe
+extern "C" fn canopus_pty_write(handle int, buffer *u8, length int) -> int
+#cancel_safe
+extern "C" fn canopus_pty_resize(handle int, cols int, rows int) -> int
+#cancel_safe
+extern "C" fn canopus_pty_poll(handle int) -> int
+extern "C" fn canopus_pty_close(handle int) -> ()
+
+type PtyEvent enum
+    | PtyBytes { bytes []u8 }
+    | PtyExit { code int }
+
+export type AuthTerminal { out ChanTx[str], frames ChanRx[PtyEvent] }
+
+export fn AuthTerminal @take_frame() -> Option[JsonObject] {
+    mut frame = JsonObject.new()
+    match @frames.try_recv() {
+        Some(event) => match event {
+            PtyBytes { bytes } => put(frame, "data", JsonValue.str(bytes.to_str_lossy()))
+            PtyExit { code } => put(frame, "result", JsonValue.int(code))
+        }
+        None => {
+            if !@frames.is_closed() { return None }
+            put(frame, "eof", JsonValue.bool(true))
+        }
+    }
+    Some(frame)
+}
+
+fn pty_supported() -> bool => unsafe { canopus_pty_supported() != 0 }
+
+#cfg(target_os = "windows")
+fn pty_env_key(key str) -> str => key.to_ascii_lower()
+
+#cfg(!target_os = "windows")
+fn pty_env_key(key str) -> str => key
+
+fn pty_env(project []EnvEntry, method []EnvEntry) -> []EnvEntry {
+    mut overrides = [EnvEntry { key: "TERM", value: "xterm-256color" }]
+    for pair in project { overrides.push(pair) }
+    for pair in method { overrides.push(pair) }
+    // The provider method overrides project settings. Each key appears once in
+    // the OS environment block. Windows treats names case-insensitively.
+    ro entries = acp_launch_env(overrides)
+    mut block = []EnvEntry.new()
+    for i in 0..entries.len() {
+        ro pair = entries[i]
+        ro key = pty_env_key(pair.key)
+        mut replaced = false
+        for later in entries[i + 1..entries.len()] {
+            if pty_env_key(later.key) == key { replaced = true; break }
+        }
+        if !replaced { block.push(pair) }
+    }
+    block
+}
+
+fn pack_pty_strings(strings []str) -> Result[[]u8, str] {
+    mut bytes = []u8.new()
+    for text in strings {
+        if text.contains("\0") { return Err("Недопустимые параметры запуска терминала.") }
+        for byte in text.bytes() { bytes.push(byte) }
+        bytes.push(0 as u8)
+    }
+    bytes.push(0 as u8)
+    Ok(bytes)
+}
+
+// Keep an incomplete UTF-8 character for the next read. The terminal may
+// split a character at any byte boundary, including across groups of reads.
+fn pty_utf8_prefix(bytes []u8) -> int {
+    ro n = bytes.len()
+    mut last = n - 1
+    while last >= 0 && n - last <= 3 && (bytes[last] as int & 0xc0) == 0x80 { last -= 1 }
+    if last < 0 || n - last >= 4 { return n }
+    ro lead = bytes[last] as int
+    ro width = if lead >= 0xc2 && lead <= 0xdf { 2 }
+        else if lead >= 0xe0 && lead <= 0xef { 3 }
+        else if lead >= 0xf0 && lead <= 0xf4 { 4 }
+        else { 1 }
+    if width > n - last { last } else { n }
+}
+
+fn pty_number(command JsonObject, key str) -> Option[int] => (command.get(key) ?? JsonValue.null()).int()
+
+fn pty_resize(handle int, command JsonObject) -> () {
+    ro cols = pty_number(command, "cols")
+    ro rows = pty_number(command, "rows")
+    if cols.is_some() && rows.is_some() {
+        ro width = cols.unwrap().max(20).min(400)
+        ro height = rows.unwrap().max(4).min(120)
+        ro resized = unsafe { canopus_pty_resize(handle, width, height) }
+    }
+}
+
+fn run_pty(handle int, commands ChanRx[str], output ChanTx[PtyEvent]) Time -> () {
+    ro deadline = Time.now().unix_millis() + 600000
+    mut buf = []u8.new()
+    buf.resize(8192, 0 as u8)
+    mut suffix = []u8.new()
+    mut writing = []u8.new()
+    mut offset = 0
+    mut pending Option[PtyEvent] = None
+    mut drained = false
+    mut result = -2
+    while !commands.is_closed() && Time.now().unix_millis() < deadline {
+        result = unsafe { canopus_pty_poll(handle) }
+        if result == -2 {
+            if offset == writing.len() {
+                match commands.try_recv() {
+                    Some(input) => {
+                        ro command = terminal_frame(input) ?? JsonObject.new()
+                        match (command.get("data") ?? JsonValue.null()).str() {
+                            Some(data) => { writing = data.bytes(); offset = 0 }
+                            None => pty_resize(handle, command)
+                        }
+                    }
+                    None => ()
+                }
+            }
+            if offset < writing.len() {
+                ro chunk = writing[offset..writing.len()]
+                ro count = unsafe { canopus_pty_write(handle, chunk.ptr(), chunk.len()) }
+                // A process can exit between poll and write. Drain its output
+                // and use the exit status, even if its input is already closed.
+                if count < 0 { offset = writing.len() }
+                else { offset += count }
+            }
+        }
+        for read in 0..8 {
+            if pending.is_some() {
+                if !output.try_send(pending.unwrap()) { break }
+                pending = None
+            }
+            if drained { break }
+            ro count = unsafe { canopus_pty_read(handle, buf.ptr(), buf.len()) }
+            if count == 0 { break }
+            if count < 0 {
+                drained = true
+                if suffix.len() > 0 { pending = Some(PtyBytes { bytes: suffix }) }
+            } else {
+                for byte in buf[..count] { suffix.push(byte) }
+                ro end = pty_utf8_prefix(suffix)
+                if end > 0 { pending = Some(PtyBytes { bytes: suffix[..end] }) }
+                suffix = suffix[end..suffix.len()]
+            }
+        }
+        if drained && pending.is_none() && result != -2 { break }
+        10.to_millis().sleep()
+    }
+    unsafe { canopus_pty_close(handle) }
+    if !commands.is_closed() {
+        // A successful result follows all terminal output. A time limit while
+        // draining is a failed attempt, even if the child exited with code 0.
+        ro code = if drained && pending.is_none() && result >= -1 { result } else { -1 }
+        ro frame = PtyExit { code }
+        ro deliver_by = Time.now().unix_millis() + 20000
+        while !commands.is_closed() && Time.now().unix_millis() < deliver_by {
+            if output.try_send(frame) { break }
+            10.to_millis().sleep()
+        }
+    }
+    output.close()
+}
+
+fn open_auth_pty(program str, args []str, cwd str, env []EnvEntry) Detach Time -> Result[AuthTerminal, str] {
+    mut argv = [program]
+    for arg in args { argv.push(arg) }
+    mut variables = []str.new()
+    for pair in env {
+        if pair.key == "" || pair.key.contains("=") { return Err("Недопустимые параметры запуска терминала.") }
+        variables.push("${pair.key}=${pair.value}")
+    }
+    ro argv_bytes = pack_pty_strings(argv)?
+    ro env_bytes = pack_pty_strings(variables)?
+    ro cwd_bytes = pack_pty_strings([cwd])?
+    ro commands = Chan[str].new(64)
+    ro output = Chan[PtyEvent].new(64)
+    ro started = Chan[bool].new(1)
+    ro argc = argv.len()
+    ro envc = variables.len()
+    detach {
+        ro handle = unsafe { canopus_pty_open(argv_bytes.ptr(), argc, env_bytes.ptr(), envc, cwd_bytes.ptr()) }
+        ro sent = started.tx.try_send(handle != 0)
+        started.tx.close()
+        if handle != 0 { run_pty(handle, commands.rx, output.tx) }
+    }
+    if started.rx.recv() == Some(true) { return Ok(AuthTerminal { out: commands.tx, frames: output.rx }) }
+    Err("Не удалось открыть терминал агента.")
+}

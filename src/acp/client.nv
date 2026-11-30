@@ -97,7 +97,7 @@ export type AcpClient {
     auth_launch AuthLaunch,
     auth_descriptor str,
     auth_retried bool,
-    auth_terminals []AgentLink,
+    auth_terminals []AuthTerminal,
     auth_attempt str,
     prompt_before AcpQueued,
     prompt_updates int,
@@ -402,7 +402,7 @@ export fn open_client_full(config AcpConfig, trace_path str, trace_limit int, as
             mut client = AcpClient {
                 config, session_cwd: if session_cwd == "" { config.cwd } else { session_cwd },
                 link, phase: "initializing", next_rpc: 0, init_rpc: -1, new_rpc: -1, prompt_rpc: -1,
-                session: "", agent: "", model_name: "", modes: JsonValue.null(), models: JsonValue.null(), choices_cfg: JsonValue.null(), mode_now: "", model_now: "", sets: []AcpSet.new(), queue: []AcpQueued.new(), active: "", cancelling: false, interrupt_rpc: -1, interrupted_rpcs: []str.new(), interrupt_result: None, updates: 0, auth_methods: "", auth_launch: AuthLaunch { program: config.program, args: config.args, cwd: config.cwd, env }, auth_descriptor: "", auth_retried: false, auth_terminals: []AgentLink.new(), auth_attempt: "", prompt_before: no_prompt(), prompt_updates: 0, prompt_handoff: "", permissions: []AcpPending.new(), handoff_only: false, handoff_context: "", hold_prompt: false, ask, asks: []AcpAsk.new(), mcp_http: false, hint_due: false,
+                session: "", agent: "", model_name: "", modes: JsonValue.null(), models: JsonValue.null(), choices_cfg: JsonValue.null(), mode_now: "", model_now: "", sets: []AcpSet.new(), queue: []AcpQueued.new(), active: "", cancelling: false, interrupt_rpc: -1, interrupted_rpcs: []str.new(), interrupt_result: None, updates: 0, auth_methods: "", auth_launch: AuthLaunch { program: config.program, args: config.args, cwd: config.cwd, env }, auth_descriptor: "", auth_retried: false, auth_terminals: []AuthTerminal.new(), auth_attempt: "", prompt_before: no_prompt(), prompt_updates: 0, prompt_handoff: "", permissions: []AcpPending.new(), handoff_only: false, handoff_context: "", hold_prompt: false, ask, asks: []AcpAsk.new(), mcp_http: false, hint_due: false,
                 ready, taken: []AcpInboxItem.new(), next_seq: next, processed_wire: 0, frame_wire: 0, frame_output: []str.new(), daemon_outgoing: []JsonValue.new(), daemon_command_seq: 0, checkpoint_writes: 0, stderr: "", exit_code: -2, last_error: "", trace,
                 images_ok: false, attached: []AcpImage.new(), prelude: "", prelude_native: false, presets: []AcpPreset.new(), strict_source: false, dispatch_role: "dev", dispatch_family: "", required_mode: "", settled: []AcpPreset.new(), dropped: []AcpDrop.new(), marker: marker_start(), commands: []str.new()
             }

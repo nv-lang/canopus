@@ -12,10 +12,6 @@ if ($Id -cnotmatch '^[a-z0-9_-]{1,64}$' -or (!$PrepareCliRegistry -and ($Hub -cn
 }
 if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Run in Windows PowerShell 5.1.' }
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'The Windows installer requires x86-64 PowerShell.' }
-if (!$PrepareCliRegistry) {
-    $npm = Get-Command npm.cmd -CommandType Application -ErrorAction SilentlyContinue
-    if (!$npm) { throw 'npm is required for terminal authentication. Install Node.js with npm, then run the installation command again.' }
-}
 $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (!$principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Open Windows PowerShell as Administrator and run the installation command again.'
@@ -81,24 +77,6 @@ try {
             throw 'The daemon artifact checksum does not match.'
         }
         Copy-Item -LiteralPath $download -Destination $daemon -Force
-        $node = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue
-        if ($npm -and $node) {
-            $auth = Join-Path $binaryDir 'scripts/terminal-auth'
-            New-Item -ItemType Directory -Path $auth -Force | Out-Null
-            foreach ($file in @('pty.mjs', 'package.json', 'package-lock.json')) {
-                $name = "terminal-auth-$file"
-                $assetPath = Join-Path $tmp $name
-                Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 180 -Uri "$Hub/daemon/v1/artifacts/$name" -OutFile $assetPath
-                Invoke-WebRequest -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 30 -Uri "$Hub/daemon/v1/artifacts/$name.sha256" -OutFile "$assetPath.sha256"
-                $digest = (Get-Content -LiteralPath "$assetPath.sha256" -Raw).Trim()
-                if ($digest -cnotmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath $assetPath -Algorithm SHA256).Hash.ToLowerInvariant() -cne $digest) {
-                    throw 'The terminal authentication artifact checksum does not match.'
-                }
-                Copy-Item -LiteralPath $assetPath -Destination (Join-Path $auth $file) -Force
-            }
-            Invoke-NativeChecked $npm.Source @('ci', '--prefix', $auth, '--omit=dev', '--no-audit', '--no-fund')
-            [IO.File]::WriteAllText((Join-Path $auth 'node-path'), $node.Source)
-        }
         $source = @'
 using System;
 using System.Diagnostics;
