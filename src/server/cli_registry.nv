@@ -13,7 +13,7 @@ export type CliParameter { name str, key str, kind str, positional bool, require
 export type CliCommand { path str, summary str, tool str, action str, parameters []CliParameter }
 
 fn cli_parameter(key str, kind str, positional bool, required bool, choices []JsonValue, description str) -> CliParameter {
-    ro name = if key == "file" { "journal-file" } else if key == "multiSelect" { "multi-select" } else { key.replace("_", "-") }
+    ro name = if key == "file" { "journal-file" } else if key == "status_id" { "message-id" } else if key == "reply_to" { "qid" } else if key == "multiSelect" { "multi-select" } else { key.replace("_", "-") }
     { name, key, kind, positional, required, choices, description }
 }
 
@@ -35,6 +35,7 @@ fn cli_task_fields(action str) -> []str {
 
 fn cli_only_fields(name str, path str, action str, key str) -> bool {
     if name == "task" { return cli_task_fields(action).contains(key) }
+    if name == "wait_event" { return key == "seconds" }
     if name == "send_message" {
         if path == "thread message status" { return key == "status_id" }
         if key == "status_id" { return false }

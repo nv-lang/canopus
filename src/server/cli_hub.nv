@@ -160,7 +160,7 @@ fn Hub mut @cli_call(input JsonObject, deadline int, ticket ChanTx[int], reply C
     }
     if @find(caller) < 0 && @restoring.get(caller).is_some() {
         @start_restore(caller)
-        ro sent = reply.send("unavailable:the caller thread is being restored; retry when it is ready")
+        cli_problem(reply, 503, "thread_restoring", "the caller thread is being restored; retry when it is ready")
         return
     }
     ro profile = @tool_profile_for(caller)
@@ -177,6 +177,10 @@ fn Hub mut @cli_call(input JsonObject, deadline int, ticket ChanTx[int], reply C
     ro call = prepare_tool_call(tool, JsonValue.object(args), profile)
     if call.kind == "denied" || call.kind == "invalid" {
         ro sent = reply.send("${call.kind}:${call.text}")
+        return
+    }
+    if tool == "wait_event" && args.contains("qid") {
+        @cli_message_wait(caller, jtext(args, "qid"), reply)
         return
     }
     @mcp_message(McpMsg { kind: call.kind, call: call_id, thread: caller, text: call.questions, reply })

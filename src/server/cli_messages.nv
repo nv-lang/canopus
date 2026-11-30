@@ -1,0 +1,82 @@
+// CLI projections share the mailbox used by the native control tools.
+module canopus.server
+
+import std.concurrency.nvchan.{ChanTx}
+import std.encoding.json.{Json, JsonObject, JsonValue}
+import std.fs.{Fs, read, real_fs}
+
+fn cli_message_json(letter CtlLetter, delivered bool) -> JsonObject {
+    mut body = JsonObject.new()
+    ji(body, "message_id", letter.id)
+    js(body, "recipient_thread_id", letter.to)
+    js(body, "delivery_status", if delivered { "delivered" } else { "queued" })
+    body
+}
+
+fn cli_queued_messages(qid str, letters []CtlLetter) -> JsonValue {
+    mut messages = []JsonValue.new()
+    for letter in letters { messages.push(JsonValue.object(cli_message_json(letter, false))) }
+    mut payload = JsonObject.new()
+    jput(payload, "qid", if qid == "" { JsonValue.null() } else { JsonValue.str(qid) })
+    jput(payload, "messages", JsonValue.array(messages))
+    JsonValue.object(payload)
+}
+
+fn Hub @cli_message_history() -> []CtlLetter {
+    if @ctl_serial <= 300 { return @ctl_letters }
+    // D454: the mailbox uses the same effects for append, replay and archival reads.
+    ro bytes = with Fs = real_fs() { read(@ctl_queue_path(), buffer_size: 256 * 1024) }
+    mut history = []CtlLetter.new()
+    if bytes.is_err() { return history }
+    for line in bytes.unwrap().to_str_lossy().split("\n") {
+        match Json.parse(line) {
+            Ok(v) => for row in v.array() ?? []JsonValue.new() {
+                history.push(ctl_letter_decode(row.object() ?? JsonObject.new()))
+            }
+            Err(_) => ()
+        }
+    }
+    history
+}
+
+fn Hub @cli_message_at(sender str, id int) -> Option[CtlLetter] {
+    for letter in @ctl_letters {
+        if letter.id == id && letter.from == sender { return Some(letter) }
+    }
+    if (@ctl_delivered.get("${id}") ?? JsonValue.null()).str() == Some(sender) {
+        for letter in @cli_message_history() {
+            if letter.id == id && letter.from == sender { return Some(letter) }
+        }
+    }
+    None
+}
+
+fn Hub @cli_reply_destination(recipient str, qid str) -> str {
+    for letter in @ctl_letters {
+        if letter.qid == qid && letter.to == recipient && letter.id > 0 { return letter.from }
+    }
+    for letter in @cli_message_history() {
+        if letter.qid == qid && letter.to == recipient { return letter.from }
+    }
+    ""
+}
+
+fn Hub @cli_message_wait(caller str, qid str, reply ChanTx[str]) -> () {
+    ro history = @cli_message_history()
+    for question in history {
+        if question.qid != qid || question.from != caller { continue }
+        for received in history {
+            if received.reply_to == qid && received.to == caller && received.from == question.to && @ctl_acknowledged(received) {
+                mut body = cli_message_json(received, true)
+                js(body, "qid", qid)
+                js(body, "sender_thread_id", received.from)
+                js(body, "text", received.text)
+                cli_answer(reply, 200, received.text, JsonValue.object(body))
+                return
+            }
+        }
+        cli_problem(reply, 425, "message_pending", "the reply has not been delivered")
+        return
+    }
+    cli_problem(reply, 404, "question_not_found", "this thread did not ask the specified question")
+}

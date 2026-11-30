@@ -295,6 +295,23 @@ fn execute(cli CliArgs, call Invocation, daemon str) Os Fs Proc Net Time Detach 
         ro root = git_run(work_dir_now(), ["rev-parse", "--show-toplevel"])
         project = if root.ok { root.text.trim_ascii() } else { work_dir_now() }
     }
+    if path == "thread message wait" {
+        ro seconds = cli_int(call.arguments, "seconds", 120)
+        if seconds < 1 || seconds > 300 { return cli_output(2, "--seconds must be between 1 and 300") }
+        ro deadline = Time.now().unix_millis() + seconds * 1000
+        while true {
+            ro response = remote_tool(daemon, call, project)
+            if !["message_pending", "thread_restoring"].contains(response.error_code) { return response }
+            ro remaining = deadline - Time.now().unix_millis()
+            if remaining <= 0 {
+                mut details = JsonObject.new()
+                ro field = details.insert("qid", JsonValue.str(cli_text(call.arguments, "qid")))
+                return cli_output(3, "the reply did not arrive before the timeout",
+                    error_code: "message_wait_timeout", data: JsonValue.object(details))
+            }
+            (if remaining < 250 { remaining } else { 250 }).to_millis().sleep()
+        }
+    }
     remote_tool(daemon, call, project)
 }
 

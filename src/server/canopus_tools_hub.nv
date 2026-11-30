@@ -251,7 +251,7 @@ fn Hub mut @ctl_wait_got(at int, w CtlWait) Proc Detach Time -> Option[str] {
     }
     if w.kind == "child" {
         ro i = @ctl_find(at, w.tgt)
-        if i >= 0 && @ctl_done(i) { return Some("Готово. ${@ctl_thread_text(i)}") }
+        if i >= 0 && (w.call >= 0 || @cs_kids(s.id).contains(i)) && @ctl_done(i) { return Some("Готово. ${@ctl_thread_text(i)}") }
         return None
     }
     if w.kind == "children" {
@@ -417,24 +417,20 @@ fn Hub mut @ctl_send(at int, a JsonObject) Proc Detach Time -> CtlRes {
     ro me = @threads[at]
     ro status_id = jint(a, "status_id")
     if status_id > 0 {
-        if (@ctl_delivered.get("${status_id}") ?? JsonValue.null()).str() == Some(me.id) {
-            return ctl_ok("Письмо ${status_id}: доставлено (delivered).")
-        }
-        for letter in @ctl_letters {
-            if letter.id == status_id && letter.from == me.id {
-                return ctl_ok("Письмо ${status_id}: в очереди (queued).")
+        match @cli_message_at(me.id, status_id) {
+            Some(letter) => {
+                ro delivered = @ctl_acknowledged(letter)
+                return ctl_ok(if delivered { "Письмо ${status_id}: доставлено (delivered)." } else { "Письмо ${status_id}: в очереди (queued)." },
+                    data: JsonValue.object(cli_message_json(letter, delivered)))
             }
+            None => ()
         }
         return ctl_err("Письмо ${status_id} не найдено среди отправленных.")
     }
     ro text = jtext(a, "text").trim_ascii()
     ro reply_to = jtext(a, "reply_to").trim_ascii()
     mut to = jtext(a, "to").trim_ascii()
-    if to.byte_len() == 0 {
-        for l in @ctl_letters {
-            if l.qid == reply_to && l.from.byte_len() > 0 && l.to == me.id { to = l.from }
-        }
-    }
+    if to == "" && reply_to != "" { to = @cli_reply_destination(me.id, reply_to) }
     if to.byte_len() == 0 { return ctl_err("Не отправлено: адресат не назван и вопрос ${reply_to} не найден среди твоих писем.") }
     mut targets = []str.new()
     for i in @ctl_addr(at, to) { targets.push(@threads[i].id) }
@@ -462,7 +458,7 @@ fn Hub mut @ctl_send(at int, a JsonObject) Proc Detach Time -> CtlRes {
         named.push("${letter.to} (ID ${letter.id})")
     }
     ro qid_tail = if qid.byte_len() > 0 { " Вопрос ${qid}: ответ жди wait_event {target: \"${qid}\"} в этом же ходе." } else { "" }
-    ctl_ok("Отправлено в очередь (queued): ${joined(named, "; ")}${if wake { "" } else { " (без пробуждения)" }}.${qid_tail}")
+    ctl_ok("Отправлено в очередь (queued): ${joined(named, "; ")}${if wake { "" } else { " (без пробуждения)" }}.${qid_tail}", data: cli_queued_messages(qid, letters))
 }
 
 fn Hub mut @ctl_inbox(at int, a JsonObject) Proc Detach Time -> CtlRes {
@@ -513,6 +509,15 @@ fn Hub mut @ctl_wait(at int, a JsonObject, msg McpMsg) Proc Detach Time -> CtlRe
     mut target = jtext(a, "target").trim_ascii()
     if target.byte_len() == 0 { target = jtext(a, "qid").trim_ascii() }
     ro kind = @ctl_kind_of(at, target)
+    if msg.call < 0 {
+        if kind != "child" && kind != "children" { return ctl_err("Используйте thread message wait для ожидания ответа.") }
+        if kind == "child" {
+            ro child = @ctl_find(at, target)
+            if child >= 0 && !@cs_kids(@threads[at].id).contains(child) {
+                return ctl_err("Ожидать можно дочерний поток.")
+            }
+        }
+    }
     if kind == "children" && @cs_kids(@threads[at].id).len() == 0 && @threads[at].rt.props.len() == 0 {
         return ctl_ok("Дочерних потоков нет, ждать нечего.")
     }
@@ -811,5 +816,7 @@ fn Hub mut @ctl_call(msg McpMsg) Proc Detach Time -> () {
     @hint_add(at, tool, "${ctl_args_brief(a)}\n→ ${cut_text(res.text, 600)}")
     @say_log("${tool} of ${@threads[at].id}: ${res.kind}")
     if res.kind == "later" { return }
-    ro told = msg.reply.send("${res.kind}:${res.text}")
+    if msg.call < 0 && !res.data.is_null() {
+        send_cli_result(msg.reply, res, data: res.data)
+    } else { ro told = msg.reply.send("${res.kind}:${res.text}") }
 }
