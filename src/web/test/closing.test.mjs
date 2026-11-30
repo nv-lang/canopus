@@ -148,7 +148,7 @@ test('новая сессия: проект выбирается списком 
   assert.match(view, /worktreeButton\.setAttribute\('aria-pressed', String\(treeOn \|\| hasTree\)\)/);
   assert.match(view, /worktreeButton\.disabled = hasTree/);
   assert.match(view, /icon\(doc, 'i-branch'\), h\(doc, 'span', \{ text: t\('route\.worktree'\) \}\)/);
-  assert.match(css, /\.project-picker \{/);
+  assert.match(css, /\.project-card \{/);
   assert.match(css, /\.project-row\[aria-selected="true"\]/);
   assert.match(css, /\.worktree-chip\[aria-pressed="true"\]/);
 });

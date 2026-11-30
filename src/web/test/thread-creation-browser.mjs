@@ -120,10 +120,20 @@ try {
     projects.set(name, (await created.json()).id);
   }
 
+  for (let i = 1; i <= 30; i++) {
+    const name = `Layout project ${String(i).padStart(2, '0')}`;
+    mkdirSync(folder(name));
+    const created = await fetch(origin + '/api/projects', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, folders: [{ path: folder(name) }] }),
+    });
+    assert.equal(created.status, 201, await created.clone().text());
+  }
+
   browser = await chromium.launch({ executablePath: process.argv[4], headless: true });
   const page = await browser.newPage();
   const errors = [];
-  page.on('pageerror', error => errors.push(error.message));
+  page.on('pageerror', error => { errors.push(error.message); console.error(error.stack); });
   const prompt = page.locator('[data-draft=true] textarea');
   const dialog = page.getByRole('dialog', { name: /Подключение проекта/ });
   const send = () => page.getByRole('button', { name: 'Отправить', exact: true }).click();
@@ -153,11 +163,78 @@ try {
 
   await page.goto(origin);
   await page.locator('.sidebar-new').click();
-  await page.getByRole('option', { name: /Local library/ }).click();
+  assert.equal(await prompt.evaluate(el => el === document.activeElement), true);
+  const projectList = page.getByRole('listbox', { name: 'Проект нового потока' });
+  const projectSearch = page.locator('.project-search');
+  const geometry = () => page.locator('.chat').evaluate(chat => {
+    const log = chat.querySelector('.log');
+    const editor = chat.querySelector('.composer');
+    const search = chat.querySelector('.project-search');
+    return {
+      bottomGap: chat.getBoundingClientRect().bottom - editor.getBoundingClientRect().bottom,
+      composerLeft: editor.getBoundingClientRect().left,
+      composerWidth: editor.getBoundingClientRect().width,
+      searchTop: search?.getBoundingClientRect().top,
+      feedTop: log.getBoundingClientRect().top,
+      feedScroll: log.scrollTop,
+    };
+  });
+  for (const [width, height] of [[1440, 900], [1280, 450]]) {
+    await page.setViewportSize({ width, height });
+    const rail = page.getByRole('button', { name: 'Сведения о потоке', exact: true });
+    if (await rail.getAttribute('aria-pressed') !== 'true') await rail.click();
+    assert.equal(await rail.getAttribute('aria-pressed'), 'true');
+    await page.locator('#rail').waitFor();
+    await projectList.getByRole('option', { name: 'Layout project 30' }).waitFor();
+    const layout = await geometry();
+    assert.ok(Math.abs(layout.bottomGap) < 2, JSON.stringify(layout));
+    assert.equal(layout.feedScroll, 0, JSON.stringify(layout));
+    await projectSearch.click();
+    await projectSearch.press('ArrowDown');
+    await page.keyboard.press('End');
+    const last = projectList.getByRole('option').last();
+    assert.equal(await last.evaluate(el => el === document.activeElement), true);
+    await page.keyboard.press('Home');
+    await page.keyboard.press('ArrowUp');
+    assert.equal(await projectSearch.evaluate(el => el === document.activeElement), true);
+    await projectSearch.press('Tab');
+    const first = projectList.getByRole('option').first();
+    assert.equal(await first.evaluate(el => el === document.activeElement), true);
+    for (const option of [first, last]) {
+      await option.scrollIntoViewIfNeeded();
+      assert.equal(await option.evaluate(el => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+      }), true);
+    }
+    assert.equal(await page.locator('.project-scroll').evaluate(el => el.scrollTop > 0), true);
+    assert.equal(await projectSearch.evaluate(el => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      return document.elementFromPoint(x + width / 2, y + height / 2) === el;
+    }), true);
+  }
+  await projectSearch.fill('Local library');
+  assert.equal(await projectSearch.evaluate(el => el === document.activeElement), true);
+  await projectSearch.press('ArrowDown');
+  await page.keyboard.press('End');
+  const localProject = projectList.getByRole('option', { name: 'Local library', exact: true });
+  assert.equal(await localProject.evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press('Enter');
+  await localProject.and(page.locator('[aria-selected=true]')).waitFor({ timeout: 3000 });
+  assert.equal(await prompt.evaluate(el => el === document.activeElement), true);
+  await projectSearch.fill('');
+  const draftLayout = await geometry();
   await prompt.fill('361 Chromium local prompt');
   await send();
   await assertPrompt(folder('Local library'), '361 Chromium local prompt');
   await prompt.waitFor({ state: 'hidden' });
+  assert.equal(await projectList.count(), 0);
+  const chatLayout = await geometry();
+  assert.ok(Math.abs(chatLayout.bottomGap) < 2, JSON.stringify(chatLayout));
+  assert.equal(chatLayout.composerLeft, draftLayout.composerLeft);
+  assert.equal(chatLayout.composerWidth, draftLayout.composerWidth);
+  await page.getByRole('log').getByText('361 Chromium local prompt', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 1280, height: 900 });
   const sourceRow = page.locator('.session-item').filter({ hasText: '361 Chromium local prompt' });
   await sourceRow.locator('.session-glyph[data-state=idle]').waitFor();
   await sourceRow.click({ button: 'right' });
@@ -285,7 +362,9 @@ try {
   await dialog.locator('input[name=repository]').waitFor({ state: 'visible' });
   assert.equal(await dialog.locator('input[name=repository]').inputValue(), remote);
   assert.match(await dialog.locator('input[name=path]').inputValue(), /\.canopus\/checkouts\//);
-  await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
+  await dialog.locator('input[name=path]').press('Escape');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('.daemon-picker').evaluate(el => el === document.activeElement), true);
   assert.equal(await prompt.inputValue(), '361 Chromium clone prompt');
 
   await page.reload();
@@ -315,6 +394,7 @@ try {
   await page.locator('.picker .primary').click();
   await dialog.getByRole('button', { name: 'Проверить и сохранить' }).click();
   await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('.daemon-picker').evaluate(el => el === document.activeElement), true);
   assert.equal(await prompt.inputValue(), '361 Chromium attach prompt');
   await send();
   await assertPrompt(existing, '361 Chromium attach prompt');
@@ -343,7 +423,7 @@ try {
   await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
   assert.equal(await prompt.inputValue(), '361 offline draft');
   assert.deepEqual(errors, []);
-  console.log('Chromium: local launch, continuation, early history fork from the message menu, side chat, lifecycle archive and recovery, clone, cancel, reload, remote access denied, retry, remote browse, offline daemon and original prompts');
+  console.log('Chromium: draft layout at 1440×900 and 1280×450 with right panel, full project list, keyboard and focus, chat transition, local launch, continuation, early history fork from the message menu, side chat, lifecycle archive and recovery, clone, cancel, reload, remote access denied, retry, remote browse, offline daemon and original prompts');
 } finally {
   await browser?.close();
   spawnSync(binary, ['--config', folder('config.json'), 'daemon', 'stop', '--id', managed],

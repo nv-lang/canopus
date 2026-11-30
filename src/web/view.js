@@ -786,8 +786,7 @@ export function createView(doc, refs, deps) {
     if (e.key === 'Enter') { e.preventDefault(); finishRename(true); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finishRename(false); }
   });
   titleInput.addEventListener('blur', () => finishRename(true));
-  // черновик новой сессии: вместо названия — выбор проекта (и папки, если их несколько)
-  // Выбор проекта новой сессии — списком посреди пустого чата (значок папки, галочка у выбранного) и кнопкой в строке под полем.
+  // Настройка нового потока перед первой отправкой.
   let browseTicket = 0;
   const invalidateBrowse = () => { browseTicket += 1; };
   const draftFolder = h(doc, 'select', { class: 'draft-folder', 'aria-label': t('chat.draft_folder'), hidden: true });
@@ -795,7 +794,38 @@ export function createView(doc, refs, deps) {
   const projectPicker = h(doc, 'div', { class: 'project-picker', role: 'listbox', 'aria-label': t('chat.draft_project') });
   const draftBrowse = h(doc, 'button', { type: 'button', class: 'draft-browse', text: t('chat.project_browse') });
   const draftSearch = h(doc, 'input', { type: 'search', class: 'project-search', autocomplete: 'off', placeholder: t('chat.project_search'), 'aria-label': t('chat.project_search') });
-  let draftSearchText = '';
+  const projectFolder = h(doc, 'div', { class: 'project-folder', hidden: true }, draftFolder);
+  const projectScroll = h(doc, 'div', { class: 'project-scroll' }, projectPicker, draftBrowse, projectFolder);
+  const draftSetup = h(doc, 'div', { class: 'draft-setup', hidden: true },
+    h(doc, 'div', { class: 'project-card' }, draftSearch, projectScroll));
+
+  function focusProject(row) {
+    if (!row) return;
+    const previous = projectPicker.querySelector('[tabindex="0"]');
+    if (previous) previous.tabIndex = -1;
+    row.tabIndex = 0;
+    row.focus();
+  }
+  draftSearch.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    focusProject(projectPicker.firstElementChild);
+  });
+  projectPicker.addEventListener('keydown', event => {
+    const rows = Array.from(projectPicker.children);
+    const index = rows.indexOf(event.target);
+    if (index < 0) return;
+    const target = {
+      ArrowDown: rows[Math.min(index + 1, rows.length - 1)],
+      ArrowUp: rows[index - 1] ?? draftSearch,
+      Home: rows[0],
+      End: rows.at(-1),
+    }[event.key];
+    if (!target) return;
+    event.preventDefault();
+    if (target === draftSearch) draftSearch.focus();
+    else focusProject(target);
+  });
   draftBrowse.addEventListener('click', async () => {
     const trace = currentTrace;
     if (!trace) return;
@@ -804,14 +834,20 @@ export function createView(doc, refs, deps) {
     if (path === null || ticket !== browseTicket || currentTrace !== trace || current.session?.draft !== true) return;
     handlers.onDraftBrowseFolder?.(trace, path);
   });
-  draftSearch.addEventListener('input', () => { draftSearchText = draftSearch.value; draftSig = ''; if (current.session?.draft) syncProjectPicker(current.session); });
+  draftSearch.addEventListener('input', () => { projectScroll.scrollTop = 0; if (current.session?.draft) syncProjectPicker(current.session); });
   let draftSig = '';
   function projectRow({ id, name, checked }) {
-    const row = h(doc, 'button', { type: 'button', class: 'project-row', role: 'option', 'aria-selected': checked ? 'true' : 'false', 'data-project': id },
+    const row = h(doc, 'button', { type: 'button', class: 'project-row', role: 'option', 'aria-selected': checked ? 'true' : 'false', 'data-project': id, tabindex: '-1' },
       icon(doc, 'i-folder', 'project-icon'),
       h(doc, 'span', { class: 'project-name', text: name }),
       h(doc, 'span', { class: 'project-check' }, checked ? icon(doc, 'i-check') : false));
-    row.addEventListener('click', () => { invalidateBrowse(); if (currentTrace) handlers.onDraftProject(currentTrace, id); });
+    row.addEventListener('click', () => {
+      invalidateBrowse();
+      const trace = currentTrace;
+      if (!trace) return;
+      input.focus({ preventScroll: true });
+      handlers.onDraftProject(trace, id);
+    });
     return row;
   }
   // папка черновика из списка проектов страницы (с признаком repo) или null
@@ -823,18 +859,27 @@ export function createView(doc, refs, deps) {
     const list = projectsList ?? [];
     const project = list.find((p) => p.id === session.projectId);
     const many = Boolean(project) && project.folders.length > 1;
-    const sig = JSON.stringify([list.map((p) => [p.id, p.name]), session.projectId, many ? project.folders.map((f) => f.path) : [], session.folder]);
-    if (sig === draftSig && projectPicker.parentNode) return;
+    const query = draftSearch.value.trim().toLocaleLowerCase();
+    const sig = JSON.stringify([list.map((p) => [p.id, p.name]), session.projectId, many ? project.folders.map((f) => f.path) : [], session.folder, query]);
+    if (sig === draftSig) return;
     draftSig = sig;
+    projectFolder.hidden = !many;
     draftFolder.hidden = !many;
     draftFolder.replaceChildren(...(many ? project.folders.map((f) => h(doc, 'option', { value: f.path, text: f.path })) : []));
     if (many) draftFolder.value = session.folder;
-    projectPicker.replaceChildren(
-      draftSearch,
+    const active = doc.activeElement;
+    const focusedProject = projectPicker.contains(active) ? active.dataset.project : undefined;
+    const rows = [
       projectRow({ id: '', name: t('chat.project_none'), checked: !project }),
-      ...list.filter((p) => p.name.toLocaleLowerCase().includes(draftSearchText.trim().toLocaleLowerCase())).map((p) => projectRow({ id: p.id, name: p.name, checked: Boolean(project) && p.id === project.id })),
-      draftBrowse,
-      ...(many ? [h(doc, 'div', { class: 'project-folder' }, draftFolder)] : []));
+      ...list.filter(p => p.name.toLocaleLowerCase().includes(query))
+        .map(p => projectRow({ id: p.id, name: p.name, checked: p.id === project?.id })),
+    ];
+    const focused = rows.find(row => row.dataset.project === focusedProject);
+    const tabbable = focused ?? rows.find(row => row.dataset.project === session.projectId) ?? rows[0];
+    tabbable.tabIndex = 0;
+    projectPicker.replaceChildren(...rows);
+    if (focused) focused.focus({ preventScroll: true });
+    else if (focusedProject !== undefined || (active === draftFolder && !many)) draftSearch.focus();
   }
   // Шапка чата (задача 192.6): только название (с «родитель ›» и номером задачи) и шеврон ⌄ с меню действий сессии
   const headMenu = h(doc, 'span', { class: 'head-menu' });
@@ -2017,6 +2062,7 @@ export function createView(doc, refs, deps) {
     jumpButton.title = unseen ? t('chat.to_bottom_new') : t('chat.to_bottom');
   }
   function followLatest() {
+    if (!draftSetup.hidden) return;
     if (followTail && currentTrace) {
       log.scrollTop = log.scrollHeight;
       lastScrollTop = log.scrollTop;
@@ -2024,6 +2070,7 @@ export function createView(doc, refs, deps) {
     syncJump();
   }
   log.addEventListener('scroll', () => {
+    if (!draftSetup.hidden) return;
     if (distanceFromBottom() <= 1) followTail = true;
     else if (log.scrollTop < lastScrollTop) followTail = false;
     lastScrollTop = log.scrollTop;
@@ -2034,14 +2081,16 @@ export function createView(doc, refs, deps) {
     if (typeof log.scrollTo === 'function') log.scrollTo({ top: log.scrollHeight, behavior: 'smooth' });
     else followLatest();
   });
-  const chat = h(doc, 'section', { class: 'chat', hidden: true }, log, jumpWrap, composer);
+  const chat = h(doc, 'section', { class: 'chat', hidden: true }, log, draftSetup, jumpWrap, composer);
   if (win?.ResizeObserver) {
     const watchFeedSize = new win.ResizeObserver(() => {
-      const gutters = String(log.offsetWidth - log.clientWidth) + 'px';
+      const scrollport = draftSetup.hidden ? log : draftSetup;
+      const gutters = String(scrollport.offsetWidth - scrollport.clientWidth) + 'px';
       if (chat.style.getPropertyValue('--log-gutters') !== gutters) chat.style.setProperty('--log-gutters', gutters);
       followLatest();
     });
     watchFeedSize.observe(log);
+    watchFeedSize.observe(draftSetup);
     watchFeedSize.observe(thread);
   }
   const closeSide = h(doc, 'button', { type: 'button', class: 'icon-btn small', 'aria-label': 'Закрыть боковой чат' }, icon(doc, 'i-x'));
@@ -3197,7 +3246,10 @@ export function createView(doc, refs, deps) {
     historyLoading.textContent = preview ? t('loading.history_connect') : t('loading.history');
     historyLoading.hidden = !awaitingHistory;
 
-    if (currentTrace !== session.id) {
+    const changedTrace = currentTrace !== session.id;
+    if (changedTrace) {
+      draftSearch.value = '';
+      projectScroll.scrollTop = 0;
       browseTicket += 1;
       if (currentTrace) {
         drafts.set(currentTrace, input.value);
@@ -3509,15 +3561,15 @@ export function createView(doc, refs, deps) {
           : row.step <= pending.step && ['pending', 'in_progress'].includes(row.status))));
       if (anchor >= 0) items.splice(anchor + 1, 0, { type: 'permission', key: 'permission-slot' });
     }
-    if (items.length === 0) {
-      if (session.draft) {
-        syncProjectPicker(session);
-        if (!projectPicker.parentNode) thread.replaceChildren(projectPicker);
-      } else if (!emptyChat.parentNode) thread.replaceChildren(emptyChat);
-    } else {
-      if (emptyChat.parentNode) emptyChat.remove();
-      if (projectPicker.parentNode) projectPicker.remove();
-    }
+    const choosingProject = Boolean(session.draft && items.length === 0);
+    draftSetup.hidden = !choosingProject;
+    log.hidden = choosingProject;
+    jumpWrap.hidden = choosingProject;
+    if (choosingProject) syncProjectPicker(session);
+    if (!session.draft && items.length === 0) {
+      if (!emptyChat.parentNode) thread.replaceChildren(emptyChat);
+    } else if (emptyChat.parentNode) emptyChat.remove();
+    if (changedTrace && session.draft) input.focus({ preventScroll: true });
     let changed = false;
     const alive = new Set();
     items.forEach((item, i) => {
