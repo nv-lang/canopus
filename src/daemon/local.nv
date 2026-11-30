@@ -6,7 +6,7 @@ import canopus.acp.{AgentLink, Inbound, connect_env, AuthLaunch, is_auth_descrip
 import canopus.projects.{EnvEntry, normalize_folder_path}
 import canopus.process.{command_run_timed}
 import canopus.storage.{valid_session_name}
-import std.fs.{metadata, create_dir_all}
+import std.fs.{metadata, create_dir_all, canonicalize}
 import std.os.{Command, Os, real_os, temp_dir}
 import std.text
 import std.concurrency.nvchan.{Chan, ChanRx, ChanTx}
@@ -295,13 +295,13 @@ fn workspace_root(raw str) Fs -> Result[str, str] {
     Ok(cwd)
 }
 
-fn project_worktrees(cwd str) Proc Time -> Result[[]str, str] {
-    ro output = project_git_command(cwd, ["worktree", "list", "--porcelain"])?
+fn project_worktrees(cwd str, internal bool = false) Proc Time -> Result[[]str, str] {
+    ro output = project_git_command(cwd, ["worktree", "list", "--porcelain", "-z"])?
     mut paths = []str.new()
-    for line in workspace_fields(output, "\n") {
+    for line in workspace_fields(output, "\0") {
         match line.strip_prefix("worktree ") {
             Some(path) => match normalize_folder_path(path) {
-                Ok(normal) => { if normal != cwd { paths.push(normal) } }
+                Ok(normal) => { if normal != cwd && (internal || (!normal.contains("/.canopus-restore-") && !normal.contains("/.canopus-close-"))) { paths.push(normal) } }
                 Err(e) => ()
             }
             None => ()
@@ -545,10 +545,32 @@ fn authenticate(mut agents []DaemonAgent, body JsonObject, now int, mut access D
     dispatch(agents, body, now, direct_root)
 }
 
+fn workspace_contains_path(tree str, raw str) Fs -> bool {
+    if raw == "" { return false }
+    ro path = normalize_folder_path(raw) ?? raw
+    if path == tree || path.starts_with("${tree}/") { return true }
+    ro canonical_tree = match canonicalize(Path.from_bytes(tree.bytes())) { Ok(value) => value, Err(_) => return false }
+    ro canonical_path = match canonicalize(Path.from_bytes(path.bytes())) { Ok(value) => value, Err(_) => return false }
+    ro relative = normalize_folder_path(canonical_path.display()) ?? canonical_path.display()
+    ro root = normalize_folder_path(canonical_tree.display()) ?? canonical_tree.display()
+    relative == root || relative.starts_with("${root}/")
+}
+
+fn workspace_agent_running(agents []DaemonAgent, tree str) Fs -> bool {
+    for agent in agents {
+        if !(agent.exited && agent.eof) && workspace_contains_path(tree, agent.launch.cwd) { return true }
+    }
+    false
+}
+
 fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file Path, direct_root str = "") Fs Proc Detach Random Time -> () {
     mut access = DaemonAccess { token: initial_key, daemon_id, key_file }
     mut agents = []DaemonAgent.new()
+    ro workspace_jobs = Chan[bool].new(1)
+    mut workspace_busy = false
+    mut closing_tree = ""
     while true {
+        if workspace_jobs.rx.try_recv().is_some() { workspace_busy = false; closing_tree = "" }
         ro now = now_ms()
         mut drained = false
         mut at = agents.len()
@@ -584,6 +606,8 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                     ro told = request.reply.try_send("{}")
                     return
                 }
+                ro workspace_mutation = ["project_workspace", "project_worktree_remove", "project_worktree_lifecycle", "project_diff_review"].contains(verb)
+                ro closing = if verb == "project_worktree_lifecycle" { text(request.body, "tree") } else { "" }
                 ro durable = direct_root != "" && verb != "poll" && verb != "terminal_auth"
                 if durable {
                     match daemon_request_problem(request.body, access) {
@@ -596,7 +620,7 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                         Err(reason) => { ro told = request.reply.try_send(error("command_storage", reason)); continue }
                     }
                 }
-                if ["project_git", "project_workspace", "project_diff", "project_diff_review", "project_snapshot", "project_worktree_remove"].contains(verb) {
+                if ["project_git", "project_workspace", "project_diff", "project_diff_review", "project_snapshot", "project_worktree_remove", "project_worktree_lifecycle"].contains(verb) {
                     match daemon_request_problem(request.body, access) {
                         Some(problem) => { ro told = request.reply.try_send(problem) }
                         None => {
@@ -604,6 +628,16 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                             ro mode = text(request.body, "mode")
                             ro choice = text(request.body, "choice")
                             ro session = text(request.body, "session")
+                            if workspace_mutation && workspace_busy {
+                                ro told = request.reply.try_send(error("workspace_busy", "Демон выполняет другую операцию с рабочим деревом. Повторите запрос."))
+                                continue
+                            }
+                            if closing != "" && workspace_agent_running(agents, closing) {
+                                ro told = request.reply.try_send(error("workspace_busy", "Процесс агента в рабочем дереве ещё не завершён. Повторите запрос."))
+                                continue
+                            }
+                            if workspace_mutation { workspace_busy = true; closing_tree = closing }
+                            ro workspace_done = workspace_jobs.tx
                             ro body = request.body
                             ro reply = request.reply
                             detach {
@@ -612,15 +646,19 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                                     else if verb == "project_diff" { workspace_operation_reply(workspace_review_diff(cwd, choice, text(body, "base"), session)) }
                                     else if verb == "project_diff_review" { workspace_operation_reply(workspace_review_action(cwd, text(body, "base"), session, body)) }
                                     else if verb == "project_worktree_remove" { workspace_operation_reply(worktree_remove(body)) }
+                                    else if verb == "project_worktree_lifecycle" { with Os = real_os() { workspace_operation_reply(worktree_lifecycle(body)) } }
                                     // D454: a snapshot uses the daemon machine's actual temporary directory.
                                     else { with Os = real_os() { workspace_operation_reply(workspace_snapshot(body)) } }
                                 ro saved = if durable { durable_result(direct_root, body, result) } else { result }
+                                if workspace_mutation { ro released = workspace_done.try_send(true) }
                                 ro told = reply.try_send(saved)
                             }
                         }
                     }
                 } else {
-                    ro result = authenticate(agents, request.body, now, access, direct_root)
+                    ro result = if verb == "start" && closing_tree != "" && workspace_contains_path(closing_tree, text(request.body, "cwd")) {
+                        daemon_request_problem(request.body, access) ?? error("workspace_busy", "Демон меняет состояние рабочего дерева.")
+                    } else { authenticate(agents, request.body, now, access, direct_root) }
                     ro saved = if durable { durable_result(direct_root, request.body, result) } else { result }
                     ro told = request.reply.try_send(saved)
                 }
@@ -659,6 +697,7 @@ fn read_daemon_message(mut conn TcpStream, limit int = WIRE_LIMIT) Net -> Option
 fn request_timeout(body JsonObject) -> int {
     ro op = text(body, "op")
     ro mode = text(body, "mode")
+    if op == "project_worktree_lifecycle" { return 120000 }
     if op == "project_snapshot" || op == "project_worktree_remove" || op == "project_diff" || op == "project_diff_review" ||
         (op == "project_workspace" && (mode == "worktree" || mode == "owned_worktree")) {
         return 25000

@@ -61,6 +61,9 @@ type Dialog {
     workspace_cwd str,
     workspace_checkout str,
     workspace_base str,
+    workspace_state str,
+    workspace_token str,
+    workspace_busy bool,
     setup_started int,
     setup_stage str,
     setup_blocked bool,
@@ -331,6 +334,8 @@ export type Hub {
     route_git_tx ChanTx[RouteGitResult],
     route_git_rx ChanRx[RouteGitResult],
     marks []MachMark,
+    workspace_lifecycle_rx ChanRx[WorkspaceLifecycleDone],
+    workspace_lifecycle_tx ChanTx[WorkspaceLifecycleDone],
     setup_rx ChanRx[WorkspaceSetupDone],
     setup_tx ChanTx[WorkspaceSetupDone],
     setup_messages []RestoreCommand,
@@ -525,6 +530,12 @@ fn line_of(mut s Dialog, e Incoming) -> Option[str] {
         s.workspace_cwd = jtext(place, "path")
         s.workspace_checkout = jtext(place, "checkout")
         s.workspace_base = jtext(place, "base")
+    }
+
+    if e.kind == EventKind.Input && e.name == "session_worktree_state" {
+        ro change = jobject(e.input) ?? JsonObject.new()
+        s.workspace_state = jtext(change, "status")
+        s.workspace_token = jtext(change, "token")
     }
 
     if e.kind == EventKind.Input && e.name == "user_message" { s.turn = e.id }
@@ -948,6 +959,7 @@ fn session_index_entry(s Dialog, task_indexes JsonObject, task_states JsonObject
     if s.daemon_id != "" { js(input, "daemon_id", s.daemon_id) }
     if s.workspace_cwd != "" { js(input, "workspace_cwd", s.workspace_cwd) }
     if s.workspace_base != "" { js(input, "workspace_base", s.workspace_base) }
+    if s.workspace_state != "" { js(input, "workspace_state", s.workspace_state) }
     jput(input, "folder", JsonValue.str(s.folder))
     jput(input, "project_id", JsonValue.str(s.project_id))
     if s.has_rank { jput(input, "rank", JsonValue.int(s.rank)) }
@@ -1566,6 +1578,7 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool) Proc
     ro machine = hub_machine_with(machine_text, registry, settings.idle_term_ms)?
     ro work_mode = work_mode_machine(machines.text("work-mode.alula.json"), registry)?
     ro approval_policy = work_mode_machine(machines.text("family-approval.alula.json"), registry)?
+    ro workspace_lifecycle = Chan[WorkspaceLifecycleDone].new(64)
     ro setup_chan = Chan[WorkspaceSetupDone].new(64)
     ro trees_chan = Chan[TreeDone].new(64)
     ro notes_chan = Chan[str].new(64)
@@ -1576,7 +1589,7 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool) Proc
     ro index_metadata = Chan[SessionIndexMetadata].new(1)
     mut hub = Hub {
         preparation_fixtures: []PreparationFixture.new(),
-        handoffs: []ContextHandoff.new(), interrupts: []TurnInterrupt.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, sessions: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, orphan_swept_at: 0, orphan_running: false, orphan_tx: orphan_jobs.tx, orphan_rx: orphan_jobs.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, check_pending: false, check_tx: checks.tx, check_rx: checks.rx, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), setup_rx: setup_chan.rx, setup_tx: setup_chan.tx, setup_messages: []RestoreCommand.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
+        handoffs: []ContextHandoff.new(), interrupts: []TurnInterrupt.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, sessions: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, orphan_swept_at: 0, orphan_running: false, orphan_tx: orphan_jobs.tx, orphan_rx: orphan_jobs.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, check_pending: false, check_tx: checks.tx, check_rx: checks.rx, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), workspace_lifecycle_rx: workspace_lifecycle.rx, workspace_lifecycle_tx: workspace_lifecycle.tx, setup_rx: setup_chan.rx, setup_tx: setup_chan.tx, setup_messages: []RestoreCommand.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
     }
     if settings.agents.len() > 0 { ro started = hub.start_mcp() }
     ro pg = settings.store == "pg"
@@ -1740,7 +1753,7 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
         None => @say_log("the session ${id} cannot be resumed: no usable snapshot")
         Some(restored) => {
             ro engine = restored.engine
-            mut s = Dialog { id, name: id, agent: "", daemon_id: "", daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder: "", project_id: "", has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
+            mut s = Dialog { id, name: id, agent: "", daemon_id: "", daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder: "", project_id: "", has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
             mut tail_start = restored.events.len()
             mut tail_count = 0
             while tail_start > 0 && tail_count < MACHINE_JOURNAL_LINES {
@@ -2011,7 +2024,7 @@ fn Hub mut @cs_make_session(cid str, name str, agent str, folder str, project_id
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, cid)
     ro engine = begin_session_engine(pg, root, world, @machine, cid)
-    mut s = Dialog { id: cid, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
+    mut s = Dialog { id: cid, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
     accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, "", project_id, parent, pkind, daemon_id)))
     @add_session(s)
     ro at = @sessions.len() - 1
@@ -2108,6 +2121,13 @@ fn Hub mut @start_workspace_setup(at int, conn int, input JsonObject, tree bool,
     // D454: daemon configuration and transport are real despite hub test mocks.
     ro endpoint = (with Fs = real_fs() { daemon_endpoint(@settings.layout.state, daemon) })?.ok_or("Демон ${daemon} не настроен.")?
     ro choice = jtext(input, if mode == "reuse" { "environment_path" } else { "source_branch" })
+    if mode == "reuse" {
+        for other in @sessions {
+            if other.workspace_state != "" && (normalize_folder_path(choice) ?? choice) == other.workspace_cwd {
+                return Err("Рабочее дерево закрыто или меняет состояние. Откройте его из исходной сессии.")
+            }
+        }
+    }
     ro plan = WorkspaceSetupPlan { trace: s.id, conn, input, tree, stage }
     ro tx = @setup_tx
     s.setup_waiting = true
@@ -2219,7 +2239,7 @@ fn Hub mut @register_session(trace str, name str, agent str, folder str, project
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, trace)
     ro engine = begin_session_engine(pg, root, world, @machine, trace)
-    mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
+    mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
     accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, parent, if parent == "" { "" } else { "session" }, daemon_id)))
     @add_session(s)
     ro at = @sessions.len() - 1
@@ -3817,7 +3837,7 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         return
     }
     // These commands compute ordering across the entire project.
-    if (kind == "session_reorder" || kind == "session_move") && @restoring.keys().len() > 0 {
+    if (kind == "session_reorder" || kind == "session_move" || kind == "session_worktree_lifecycle") && @restoring.keys().len() > 0 {
         @restore_commands.push(RestoreCommand { conn, trace: "", text })
         return
     }
@@ -3834,6 +3854,15 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
     if kind == "model_probe" { @start_model_probe(conn, trace, input); return }
     if kind == "session_history_get" { @send_history(conn, trace, input); return }
     ro active_at = @find(trace)
+    if kind == "session_worktree_lifecycle" {
+        if active_at >= 0 { @worktree_lifecycle(active_at, conn, jtext(input, "action")) }
+        return
+    }
+    if active_at >= 0 && @sessions[active_at].workspace_state != "" &&
+        !["machine_state_get", "request_get", "session_rename"].contains(kind) {
+        @tell_error(conn, trace, @sessions[active_at].engine.step_number(), "", "Сначала переоткройте рабочее дерево сессии.")
+        return
+    }
     if ["agent_auth_start", "agent_auth_input", "agent_auth_resize", "agent_auth_cancel"].contains(kind) {
         @auth_page(conn, active_at, kind, input)
         return
@@ -4154,6 +4183,7 @@ fn Hub @prioritize_agent_start() Time -> bool {
 export fn Hub mut @pump(agent_budget_ms int = 0) Fs Proc Detach Time -> int {
     ro pumped_at = now_millis()
     @poll_workspace_setup()
+    @poll_worktree_lifecycle()
     @mcp_poll()
     @poll_context_handoffs()
     @poll_model_probes()

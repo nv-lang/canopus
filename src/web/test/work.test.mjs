@@ -66,6 +66,7 @@ test('виды событий ленты и состояния сессии', ()
     'session_setup',
     'session_source',
     'session_workspace_prepared',
+    'session_worktree_state',
     'setting_chosen',
     'setting_dropped',
     'task_details',
@@ -492,4 +493,31 @@ test('completed indexed task opens its read-only card after route hydration', ()
   assert.match(refs.rail.textContent, /Canopus не подтверждает выкладку/);
   assert.match(refs.rail.textContent, /Выкладка на 7391/);
   assert.doesNotMatch(refs.rail.textContent, /Начать маршрут/);
+});
+
+test('закрытое рабочее дерево приостанавливает ввод и открывается из той же сессии', () => {
+  const doc = createFakeDocument();
+  const refs = {};
+  for (const name of ['app', 'side', 'main', 'rail', 'status', 'overlay']) {
+    refs[name] = doc.createElement('div');
+    doc.body.append(refs[name]);
+  }
+  const calls = [];
+  const view = createView(doc, refs, {
+    agents: [{ id: 'opencode' }], now: () => 0,
+    handlers: { queued: () => 0, queuedItems: () => [], onWorktreeLifecycle: (...args) => calls.push(args) },
+  });
+  const render = model => view.render(model, { selected: 's1', projects: [], pins: {}, theme: 'system' }, { state: 'connected' });
+  const model = run([
+    ev('session_created', { name: 'Проект', agent: 'opencode', workspace_cwd: '/work/session', workspace_base: 'base' }),
+    ev('session_worktree_state', { status: 'closed' }),
+  ]);
+  render(model);
+  assert.equal(refs.main.querySelector('.box').hidden, true);
+  const reopen = refs.main.querySelectorAll('button').find(row => row.textContent === 'Переоткрыть рабочее дерево');
+  assert.ok(reopen);
+  reopen.click();
+  assert.deepEqual(calls, [['s1', 'open']]);
+  render(st.reduce(model, ev('session_worktree_state', { status: '' })));
+  assert.equal(refs.main.querySelector('.box').hidden, false);
 });

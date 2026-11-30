@@ -352,6 +352,137 @@ try {
         const invalid = await startRemote("selectel-invalid-ref", { source_branch: "refs/heads/selected~0" });
         assert.equal(invalid.kind, "error", JSON.stringify(invalid));
         assert.doesNotMatch(remoteGit("worktree", "list", "--porcelain"), /selectel-(clean|invalid-ref)/);
+        const wipTrace = "selectel-wip";
+        const prepared = await startRemote(wipTrace);
+        assert.equal(prepared.kind, "session_workspace_prepared", JSON.stringify(prepared));
+        const wipPath = prepared.input.path;
+        assert.deepEqual(await turn(wipTrace, "no-edits"), []);
+        const wipGit = (...args) => execFileSync("git", ["-C", wipPath, ...args]);
+        const lifecycle = async (trace, action, status) => {
+            const start = events.length;
+            send("session_worktree_lifecycle", trace, { action });
+            return waitFor(() => events.slice(start).find((e) => e.trace === trace &&
+                (e.kind === "error" || (e.kind === "session_worktree_state" && e.input.status === status))), action);
+        };
+        const reusedTrace = "selectel-shared";
+        const shared = await startRemote(reusedTrace, { environment_mode: "reuse", environment_path: wipPath });
+        assert.equal(shared.input.path, wipPath);
+        const sharedError = await lifecycle(wipTrace, "close", "closed");
+        assert.match(JSON.stringify(sharedError.input), /другая сессия/);
+        assert.match(JSON.stringify((await lifecycle(reusedTrace, "close", "closed")).input), /не владеет/);
+        send("session_delete", reusedTrace, {});
+        await waitFor(() => events.find((e) => e.trace === reusedTrace && e.kind === "session_deleted"), "remove reuse session");
+
+        const commonTrace = "selectel-common";
+        const common = await startRemote(commonTrace, { environment_mode: "checkout" });
+        assert.equal(common.input.path, checkout);
+        assert.match(JSON.stringify((await lifecycle(commonTrace, "close", "closed")).input), /не владеет/);
+
+        wipGit("switch", "-c", "wip-topic");
+        await writeFile(join(wipPath, "committed.txt"), "local commit\n");
+        wipGit("add", "--", "committed.txt");
+        wipGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false", "commit", "-m", "WIP branch commit");
+        const originalHead = wipGit("rev-parse", "HEAD");
+        await writeFile(join(wipPath, "one.txt"), "staged\n");
+        wipGit("add", "--", "one.txt");
+        await writeFile(join(wipPath, "one.txt"), "unstaged\r\n");
+        await rm(join(wipPath, "two.txt"));
+        await writeFile(join(wipPath, "staged new.txt"), "new staged\n");
+        wipGit("add", "--", "staged new.txt");
+        await writeFile(join(wipPath, "intent.txt"), "intent\n");
+        wipGit("add", "-N", "--", "intent.txt");
+        const binaryContents = Buffer.from([0, 255, 10, 13, 0]);
+        await writeFile(join(wipPath, "untracked file.bin"), binaryContents);
+        await writeFile(join(checkout, ".git", "info", "exclude"), "ignored.txt\n");
+        await writeFile(join(wipPath, "ignored.txt"), "ignored but preserved\n");
+        const statusArgs = ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored"];
+        const beforeStatus = wipGit(...statusArgs);
+        const beforeStaged = wipGit("diff", "--cached", "--binary");
+        const beforeUnstaged = wipGit("diff", "--binary");
+
+        // Block the publication of the ref after the snapshot has been read.
+        const ref = `refs/canopus/worktree-wip/${wipTrace}-wip`;
+        const refFile = join(checkout, ".git", ref);
+        await mkdir(resolve(refFile, ".."), { recursive: true });
+        await writeFile(`${refFile}.lock`, "");
+        const failed = await lifecycle(wipTrace, "close", "closed");
+        assert.match(JSON.stringify(failed.input), /подтвердить ссылку WIP/);
+        assert.deepEqual(wipGit(...statusArgs), beforeStatus);
+        assert.deepEqual(wipGit("diff", "--cached", "--binary"), beforeStaged);
+        assert.deepEqual(wipGit("diff", "--binary"), beforeUnstaged);
+        await rm(`${refFile}.lock`);
+        const closed = await lifecycle(wipTrace, "close", "closed");
+        assert.equal(closed.kind, "session_worktree_state", JSON.stringify(closed));
+        assert.equal(remoteGit("rev-parse", ref), closed.input.commit);
+        await assert.rejects(readFile(join(wipPath, "one.txt")), { code: "ENOENT" });
+        await writeFile(binding, JSON.stringify({ daemon_sources: { selectel: join(dir, "moved-source") } }));
+
+        page.close();
+        daemon.kill();
+        await once(daemon, "exit");
+        front.kill();
+        await exited;
+        remoteGit("gc", "--prune=now");
+        assert.equal(remoteGit("rev-parse", ref), closed.input.commit);
+        daemon = spawn(program, ["daemon", "--id", "selectel", "--port", String(daemonPort), "--key-file", key],
+            { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+        const daemonReady = createInterface({ input: daemon.stdout });
+        const restarted = await Promise.race([once(daemonReady, "line").then(([line]) => line), delay(5000).then(() => "")]);
+        daemonReady.close();
+        assert.ok(restarted.endsWith(`127.0.0.1:${daemonPort}`), restarted || "daemon did not restart");
+        front = spawn(program, ["--config", config, "serve"], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+        exited = once(front, "exit");
+        front.stdout.on("data", (chunk) => { log += chunk; });
+        front.stderr.on("data", (chunk) => { log += chunk; });
+        await waitFor(async () => (await fetch(`${url}/health`, { signal: AbortSignal.timeout(300) }).catch(() => null))?.ok, "restarted hub");
+        page = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+        page.addEventListener("message", ({ data }) => { events.push(...[JSON.parse(data)].flat()); });
+        await once(page, "open");
+
+        const sinceRestart = events.length;
+        send("session_history_get", wipTrace, {});
+        const history = await waitFor(() => events.slice(sinceRestart).find((e) => e.trace === wipTrace && e.kind === "session_history"), "archived history");
+        assert.ok(history.entries.some((e) => e.kind === "session_worktree_state" && e.input.commit === closed.input.commit));
+        assert.ok(history.entries.some((e) => e.kind === "user_message" && e.input.text === "no-edits"));
+        send("user_message", wipTrace, { text: "should not reach the agent" });
+        const blocked = await waitFor(() => events.slice(sinceRestart).find((e) => e.trace === wipTrace && e.kind === "error"), "closed dispatch refusal");
+        assert.match(JSON.stringify(blocked.input), /переоткройте рабочее дерево/);
+
+        // The branch being held elsewhere blocks restore and leaves its work intact.
+        const busy = join(dir, "occupied-branch");
+        remoteGit("worktree", "add", busy, "wip-topic");
+        const cannotOpen = await lifecycle(wipTrace, "open", "");
+        assert.equal(cannotOpen.kind, "error", JSON.stringify(cannotOpen));
+        assert.equal(remoteGit("rev-parse", ref), closed.input.commit);
+        assert.equal(await readFile(join(busy, "one.txt"), "utf8"), "selected branch\n");
+        remoteGit("worktree", "remove", busy);
+        const opened = await lifecycle(wipTrace, "open", "");
+        assert.equal(opened.kind, "session_worktree_state", JSON.stringify(opened));
+        assert.equal(wipGit("branch", "--show-current").toString().trim(), "wip-topic");
+        assert.deepEqual(wipGit("rev-parse", "HEAD"), originalHead);
+        assert.deepEqual(wipGit(...statusArgs), beforeStatus);
+        assert.deepEqual(wipGit("diff", "--cached", "--binary"), beforeStaged);
+        assert.deepEqual(wipGit("diff", "--binary"), beforeUnstaged);
+        assert.deepEqual(await readFile(join(wipPath, "untracked file.bin")), binaryContents);
+        assert.equal(await readFile(join(wipPath, "one.txt"), "utf8"), "unstaged\r\n");
+        assert.equal(await readFile(join(wipPath, "ignored.txt"), "utf8"), "ignored but preserved\n");
+        assert.equal(remoteGit("branch", "--show-current"), "main");
+        assert.equal(remoteGit("status", "--porcelain"), "");
+
+        assert.deepEqual(await turn(wipTrace, "no-edits"), []);
+
+        await writeFile(binding, JSON.stringify({ daemon_sources: { selectel: checkout } }));
+        const detachedTrace = "selectel-detached";
+        const detached = await startRemote(detachedTrace);
+        const detachedGit = (...args) => execFileSync("git", ["-C", detached.input.path, ...args], { encoding: "utf8" }).trim();
+        const detachedHead = detachedGit("rev-parse", "HEAD");
+        const detachedClosed = await lifecycle(detachedTrace, "close", "closed");
+        assert.equal(detachedClosed.kind, "session_worktree_state", JSON.stringify(detachedClosed));
+        const detachedOpened = await lifecycle(detachedTrace, "open", "");
+        assert.equal(detachedOpened.kind, "session_worktree_state", JSON.stringify(detachedOpened));
+        assert.equal(detachedGit("rev-parse", "HEAD"), detachedHead);
+        assert.equal(detachedGit("branch", "--show-current"), "");
+        console.log("PASS WIP close/reopen via hub and daemon, exact HEAD and index, failures and retries, GC and restart, shared and unmanaged checkouts");
         console.log("PASS Selectel worktree, selected branch, ACP edits, diff and cleanup");
     }
 } finally {

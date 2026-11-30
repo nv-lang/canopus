@@ -209,6 +209,7 @@ function applySessionIndex(entries, refreshHistory = true) {
       const { name, agent, folder, project_id, rank, task_number, task_title, task_state, list_status, list_wait_key, waiting_reason } = event.input;
       model = { ...model, sessions: { ...model.sessions, [event.trace]: {
         ...previous, name, agent, folder, projectId: project_id, rank,
+        workspaceBase: event.input.workspace_base || '', workspaceState: event.input.workspace_state || '',
         indexTaskNumber: task_number || '', indexTaskTitle: task_title || '', indexTaskState: task_state || '',
         ...(ui.historyPending.has(event.trace) ? { indexStatus: list_status, indexWaitKey: list_wait_key, waitingReason: waiting_reason || '' } : {}),
         updatedAt: Math.max(previous.updatedAt, event.time),
@@ -485,7 +486,7 @@ function drainRestoreQueue() {
   for (const [trace, queued] of ui.restoreQueued) {
     if (ui.historyPending.has(trace) || waitingRoute.has(trace) || !sessionTransportReady) continue;
     const session = model.sessions[trace];
-    if (session && (isBusy(session.state) || session.pendingQuestion)) continue;
+    if (session && (isBusy(session.state) || session.pendingQuestion || session.workspaceState)) continue;
     ui.restoreQueued.delete(trace);
     if (!session || restoreTarget(session) !== queued.target
         || ['preparing', 'selected'].includes(ui.handoffStatus.get(trace)?.phase)) {
@@ -504,7 +505,7 @@ function applyDeferredSource(trace) {
   if (choice?.phase !== 'deferred') return true;
   const session = model.sessions[trace];
   if (!session) { ui.handoffStatus.delete(trace); return false; }
-  if (isBusy(session.state) || session.pendingQuestion || ui.historyPending.has(trace) || ui.interruptPending.has(trace)) return false;
+  if (session.workspaceState || isBusy(session.state) || session.pendingQuestion || ui.historyPending.has(trace) || ui.interruptPending.has(trace)) return false;
   if (needsContextHandoff(session, choice.source)) {
     ui.handoffStatus.set(trace, { ...choice, phase: 'selected', previous: session.agent });
     return true;
@@ -539,7 +540,7 @@ function drain() {
   for (const trace of queue.traces()) {
     const session = model.sessions[trace];
     if (justSent.has(trace) || ui.restoreQueued.has(trace) || ui.historyPending.has(trace) || ui.interruptPending.has(trace) ||
-      session?.providerPaused || session?.pendingQuestion || deliveryInFlight(trace)) continue;
+      session?.providerPaused || session?.pendingQuestion || session?.workspaceState || deliveryInFlight(trace)) continue;
     const phase = ui.handoffStatus.get(trace)?.phase;
     if (phase === 'preparing' || phase === 'deferred') continue;
     const item = queue.take(trace, session);
@@ -647,6 +648,7 @@ const handlers = {
   onSound() { notifier.setSound(!notifier.soundOn()); render(); },
   onUnread(trace, on) { ui.unread = { ...ui.unread, [trace]: on }; saveUnread(ui.unread); render(); },
   onMoveSession(trace, projectId) { send('session_move', trace, nextStep(model, trace), { project_id: projectId }); },
+  onWorktreeLifecycle(trace, action) { send('session_worktree_lifecycle', trace, nextStep(model, trace), { action }); },
   onDeleteSession(trace, branch = '') { send('session_delete', trace, nextStep(model, trace), branch ? { branch } : {}); },
   onReorderSessions(ids) { if (ids.length > 0) send('session_reorder', ids[0], nextStep(model, ids[0]), { ids }); },
   // порядок проектов: страница показывает его сразу, сервер запоминает для всех страниц
@@ -886,7 +888,7 @@ const handlers = {
       ui.modelProbes.set(trace, { key: probeKey, source, request: '', status: 'checking' });
       sendModelProbe(trace, ui.modelProbes.get(trace));
     }
-    if (isBusy(session.state) || session.pendingQuestion || ui.historyPending.has(trace)) {
+    if (session.workspaceState || isBusy(session.state) || session.pendingQuestion || ui.historyPending.has(trace)) {
       ui.handoffStatus.set(trace, { phase: 'deferred', source });
       render();
       return;

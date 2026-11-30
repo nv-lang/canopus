@@ -2,8 +2,12 @@
 module canopus.server
 
 import std.encoding.json.{Json, JsonValue, JsonObject}
-import canopus.daemon.{DaemonEndpoint, PreparedWorkspace, TurnDiff, TurnDiffStat, daemon_endpoint, daemon_remove_worktree, daemon_workspace_snapshot, discard_turn_diff, turn_diff_stats}
+import canopus.daemon.{DaemonEndpoint, PreparedWorkspace, TurnDiff, TurnDiffStat, daemon_endpoint, daemon_remove_worktree, daemon_worktree_lifecycle, daemon_workspace_snapshot, discard_turn_diff, turn_diff_stats}
+import canopus.projects.{normalize_folder_path, project_daemon_sources, projects_load}
+import canopus.storage.{secret_redact}
+import std.encoding.hex.{Hex}
 import std.fs.{Fs, real_fs}
+import std.prelude.effects.{real_random}
 import std.net.{Net, real_net}
 import std.os.{real_proc}
 
@@ -62,9 +66,119 @@ fn remove_remote_worktree(state str, s Dialog, force bool) Fs Net Time -> Result
     daemon_remove_worktree(endpoint, workspace, s.id, force)
 }
 
+type WorkspaceLifecycleDone { trace str, conn int, closing bool, token str, result Result[str, str] }
+
+fn Hub mut @record_worktree_state(at int, status str, token str, commit str = "") Time -> () {
+    mut data = JsonObject.new()
+    js(data, "status", status)
+    js(data, "token", token)
+    if commit != "" { js(data, "commit", commit) }
+    @session_record(at, "session_worktree_state", data)
+}
+
+fn workspace_contains(tree str, raw str) -> bool {
+    ro path = normalize_folder_path(raw) ?? raw
+    path == tree || path.starts_with("${tree}/")
+}
+
+fn Hub @managed_worktree_problem(s Dialog) -> str {
+    if s.workspace_base == "" || s.workspace_checkout == "" || s.workspace_cwd == "" {
+        return "Сессия не владеет рабочим деревом демона."
+    }
+    for other in @sessions {
+        if other.id == s.id { continue }
+        if other.setup_waiting {
+            return "Дождитесь подготовки других рабочих сред и повторите операцию."
+        }
+        if workspace_contains(s.workspace_cwd, other.workspace_cwd) || workspace_contains(s.workspace_cwd, @agent_cwd(other)) {
+            return "Эту рабочую папку использует другая сессия."
+        }
+    }
+    ro projects = match projects_load(@settings.layout.data) {
+        Ok(value) => value
+        Err(reason) => return "Не удалось проверить зарегистрированные папки проектов."
+    }
+    for project in projects {
+        for folder in project.folders {
+            if workspace_contains(s.workspace_cwd, folder.path) { return "Рабочая папка зарегистрирована как общая папка проекта." }
+        }
+        ro sources = match project_daemon_sources(project, @settings.layout.home) {
+            Ok(value) => value
+            Err(reason) => return "Не удалось проверить зарегистрированную рабочую папку проекта."
+        }
+        for id in sources.keys() {
+            ro path = jtext(sources, id)
+            if workspace_contains(s.workspace_cwd, path) {
+                return "Рабочая папка зарегистрирована как общая папка проекта."
+            }
+        }
+    }
+    ""
+}
+
+fn Hub mut @worktree_lifecycle(at int, conn int, action str) Proc Detach Time -> () {
+    mut s = @sessions[at]
+    ro closing = action == "close"
+    if s.workspace_busy { return }
+    if !(closing && (s.workspace_state == "" || s.workspace_state == "closing")) &&
+        !(action == "open" && (s.workspace_state == "closed" || s.workspace_state == "opening")) { return }
+    mut problem = @managed_worktree_problem(s)
+    if problem == "" && (s.setup_waiting || s.auth.id != "" || s.engine.open_ids().len() > 0 ||
+        @interrupt_pending(s.id) || @migration_pending(s.id) || @has_running_handoff(s.id)) {
+        problem = "Дождитесь завершения работы сессии перед закрытием рабочего дерева."
+    }
+    if problem == "" && !closing && !@work_allowed(at, "tree") {
+        problem = "Режим работы не разрешает восстановление рабочего дерева."
+    }
+    if problem != "" { @tell_error(conn, s.id, s.engine.step_number(), "", problem); return }
+
+    // D454: the pinned daemon and transport belong to the real instance, outside hub test mocks.
+    ro configured = with Fs = real_fs() { daemon_endpoint(@settings.layout.state, s.daemon_id) }
+    ro candidate = configured ?? None
+    if candidate.is_none() { @tell_error(conn, s.id, s.engine.step_number(), "", "Демон рабочего дерева недоступен."); return }
+    ro endpoint DaemonEndpoint = candidate.unwrap()
+    ro token = if closing && s.workspace_state == "" {
+        with Random = real_random() { Hex.encode(Random.bytes(16)) }
+    } else { s.workspace_token }
+    @record_worktree_state(at, if closing { "closing" } else { "opening" }, token)
+    s = @sessions[at]
+    s.workspace_busy = true
+    @mcp_withdraw(s.id)
+    mut i = 0
+    while i < s.clients.len() { s.clients[i].close(); i += 1 }
+    s.clients = []AcpClient.new()
+    discard_session_diff(s.turn_diff)
+    s.turn_diff = SessionTurnDiff { local: None, remote: None }
+    @sessions[at] = s
+    ro workspace = PreparedWorkspace { path: s.workspace_cwd, checkout: s.workspace_checkout, base: s.workspace_base, branch: "", commit: "" }
+    ro trace = s.id
+    ro tx = @workspace_lifecycle_tx
+    detach { worktree_lifecycle_job(tx, endpoint, workspace, trace, conn, action, token) }
+}
+
+fn worktree_lifecycle_job(tx ChanTx[WorkspaceLifecycleDone], endpoint DaemonEndpoint, workspace PreparedWorkspace, trace str, conn int, action str, token str) Time -> () {
+    // D454: this job calls the real daemon pinned to the session.
+    ro result = with Net = real_net() { daemon_worktree_lifecycle(endpoint, workspace, trace, action, token) }
+    ro sent = tx.send(WorkspaceLifecycleDone { trace, conn, closing: action == "close", token, result })
+}
+
+fn Hub mut @poll_worktree_lifecycle() Time -> () {
+    while true {
+        ro done = @workspace_lifecycle_rx.try_recv() ?? return
+        ro at = @find(done.trace)
+        if at < 0 { continue }
+        @sessions[at].workspace_busy = false
+        match done.result {
+            Ok(commit) => @record_worktree_state(at, if done.closing { "closed" } else { "" }, done.token, commit: commit)
+            Err(reason) => @tell_error(done.conn, done.trace, @sessions[at].engine.step_number(), "", secret_redact(reason))
+        }
+    }
+}
+
 // Shared by prompt dispatch and every cold/ready client path (including other UI settings).
 fn Hub @workspace_agent_ready(at int) -> bool {
     ro s = @sessions[at]
+    if s.workspace_state != "" { return false }
     ro required = s.project_id.byte_len() > 0 && s.rt.use_tree && wip_explicit(s.rt) && s.rt.worktree.byte_len() == 0 && s.rt.result_repo.byte_len() == 0
     workspace_dispatch_allows(@work_mode, s.rt.route, required, s.rt.wip_tree.byte_len() > 0, s.rt.workspace_failed)
 }

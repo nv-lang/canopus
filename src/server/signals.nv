@@ -27,6 +27,7 @@ export fn signals_given_by_code() -> []CodeSignal => [
     cs("session_setup", "input", "src/server/hub.nv: Hub.setup_event (343)", "stage, status, daemon and duration (JSON text)", false),
     cs("session_first_request", "input", "src/server/hub.nv: Hub.remember_first_request (343)", "first request text and attachments (JSON text)", false),
     cs("session_workspace_prepared", "input", "src/server/hub.nv: Hub.poll_workspace_setup (343)", "daemon workspace path, branch and commit (JSON text)", false),
+    cs("session_worktree_state", "input", "src/server/workspace_hub.nv: Hub.record_worktree_state (340)", "status, token and confirmed WIP commit (JSON text)", false),
     cs("session_renamed", "input", "src/server/hub.nv: Hub.rename", "name (JSON text)", false),
     cs("session_preset", "input", "src/server/hub.nv: Hub.set_preset (the owner chose the preset and role assignment)", "preset, role, weight (JSON text; old events omit role and weight)", false),
     cs("session_source", "input", "src/server/hub.nv: Hub.set_source", "family, model, effort OR pool, level (JSON text)", false),

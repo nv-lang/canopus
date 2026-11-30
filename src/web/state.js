@@ -24,7 +24,7 @@ import { t } from './strings.js';
 import { safeError } from './delivery.js';
 
 export const KINDS = Object.freeze([
-  'agent_auth_result', 'session_created', 'session_setup', 'session_first_request', 'session_workspace_prepared', 'user_message', 'agent_actual', 'agent_chunk', 'agent_done', 'agent_refused', 'next_suggestion',
+  'agent_auth_result', 'session_created', 'session_setup', 'session_first_request', 'session_workspace_prepared', 'session_worktree_state', 'user_message', 'agent_actual', 'agent_chunk', 'agent_done', 'agent_refused', 'next_suggestion',
   'permission_request', 'permission_decision', 'cancel', 'error', 'turn_resume', 'turn_interrupt_queued', 'turn_stop_failed', 'provider_recovery',
   // задача 094: рабочие события хода (соответствуют ACP session/update)
   'usage_update', 'tool_call', 'tool_call_update', 'output_file', 'file_diff',
@@ -312,6 +312,8 @@ function apply(session, event) {
       return { ...session, firstRequest: { text: str(input.text), attachments: input.attachments, images: Array.isArray(input.images) ? input.images : [] } };
     case 'session_workspace_prepared':
       return { ...session, workspaceCwd: str(input.path), workspaceBase: str(input.base) };
+    case 'session_worktree_state':
+      return { ...session, workspaceState: str(input.status) };
     case 'session_placed': {
       // владелец перетащил сессию (задача 192): место в списке; project_id и project — если её перенесли в другой проект ('' — без проекта)
       const out = Number.isFinite(input.rank) ? { ...session, rank: input.rank } : { ...session };
@@ -744,6 +746,7 @@ export function reduce(model, event) {
       folder: str(event.input.folder),
       workspaceCwd: str(event.input.workspace_cwd),
       workspaceBase: str(event.input.workspace_base),
+      workspaceState: str(event.input.workspace_state),
       branch: str(event.input.branch),
       parent: str(event.input.parent),
       pinned: event.input.pinned === true,

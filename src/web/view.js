@@ -1126,7 +1126,7 @@ export function createView(doc, refs, deps) {
   });
   function renderWorkspaceDiff() {
     const key = 'workspace-diff:' + currentTrace;
-    workspaceDiffButton.hidden = !currentSession?.workspaceCwd;
+    workspaceDiffButton.hidden = !currentSession?.workspaceCwd || Boolean(currentSession.workspaceState);
     const expanded = !workspaceDiffButton.hidden && open.has(key);
     workspaceDiffButton.textContent = expanded ? 'Скрыть изменения' : 'Показать изменения';
     workspaceDiffButton.setAttribute('aria-expanded', String(expanded));
@@ -1873,7 +1873,15 @@ export function createView(doc, refs, deps) {
   const routeOver = h(doc, 'div', { class: 'route-over' }, routeCards, routeBanner);
 
   const auth = terminalAuthView(doc, (kind, trace, input) => handlers.onTerminalAuth?.(kind, trace, input));
-  const composer = h(doc, 'div', { class: 'composer' }, routeOver, auth.node, box, voiceHint, queueButton);
+  const worktreeLabel = h(doc, 'span', { class: 'route-card-text', role: 'status' });
+  const worktreeAction = h(doc, 'button', { type: 'button', class: 'primary' });
+  worktreeAction.addEventListener('click', () => {
+    const session = current.session;
+    if (session?.workspaceState) handlers.onWorktreeLifecycle?.(session.id, session.workspaceState === 'closing' ? 'close' : 'open');
+  });
+  const worktreeStatus = h(doc, 'div', { class: 'route-card', hidden: true }, worktreeLabel,
+    h(doc, 'div', { class: 'route-actions' }, worktreeAction));
+  const composer = h(doc, 'div', { class: 'composer' }, routeOver, auth.node, worktreeStatus, box, voiceHint, queueButton);
 
   // Кнопка «вниз»: круглая, по центру над полем; есть, только когда лента не в самом низу; точка — пришло новое, пока читали выше.
   const jumpButton = h(doc, 'button', { type: 'button', class: 'jump-btn', hidden: true, title: t('chat.to_bottom'), 'aria-label': t('chat.to_bottom') },
@@ -1986,7 +1994,7 @@ export function createView(doc, refs, deps) {
     const suggestion = nextSuggestionFor(current.session);
     const text = suggestion?.prompt === originalText || originalText.trim().startsWith('/') ? originalText : originalText.trim();
     const images = attach.items();
-    if (!currentTrace || uploading || (text.length === 0 && images.length === 0)) return;
+    if (!currentTrace || current.session?.workspaceState || uploading || (text.length === 0 && images.length === 0)) return;
     if (!asText && isHubCommand(text)) {
       if (!(current.ui?.commands || []).some(command => command.name === commandName(text))) {
         commandDismissed = '';
@@ -2074,7 +2082,7 @@ export function createView(doc, refs, deps) {
   function syncSend() {
     const can = canSend(input.value, attach.items(), uploading);
     const restoring = current.ui?.historyPending?.has(currentTrace);
-    const unavailable = current.ui?.restoreQueued?.has(currentTrace) || (restoring
+    const unavailable = Boolean(current.session?.workspaceState) || current.ui?.restoreQueued?.has(currentTrace) || (restoring
       && (!current.ui.historyPreview?.has(currentTrace) || attach.items().length > 0));
     sendButton.hidden = !isHubCommand(input.value) && current.session && isBusy(current.session.state) && (urgentLabel.hidden || !urgentInput.checked);
     sendButton.disabled = !can || recordingNow || unavailable;
@@ -2975,7 +2983,16 @@ export function createView(doc, refs, deps) {
       : handoff?.compacting ? t('handoff.compacting')
       : handoff?.phase === 'preparing' ? t('handoff.preparing', { agent: sourceLabel(handoff.source, pickerModelsFor(handoff.source.family, directModelsFor(handoff.source.family))) }) : '';
     const queued = handlers.queued(session.id);
-    queueButton.hidden = queued === 0;
+    const workspaceState = session.workspaceState || '';
+    box.hidden = Boolean(workspaceState);
+    worktreeStatus.hidden = !workspaceState;
+    if (workspaceState) {
+      worktreeLabel.textContent = workspaceState === 'closing' ? t('session.worktree_closing')
+        : workspaceState === 'opening' ? t('session.worktree_opening') : t('session.worktree_closed');
+      worktreeAction.textContent = t(workspaceState === 'closing' ? 'session.worktree_retry_close'
+        : workspaceState === 'opening' ? 'session.worktree_retry_open' : 'session.worktree_open');
+    }
+    queueButton.hidden = Boolean(workspaceState) || queued === 0;
     if (queued > 0) queueButton.textContent = t(handlers.queuePaused?.(session.id) ? 'composer.queue_paused' : 'composer.queued', { n: queued });
     cancelButton.hidden = !busy;
     urgentLabel.hidden = !busy || awaitingHistory || Boolean(session.draft)

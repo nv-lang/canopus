@@ -116,7 +116,11 @@ export function createSideKit(doc, deps) {
       }),
       menuRow({ label: t('session.menu_move'), iconId: 'i-folder', arrow: true, onPick: () => { menu = { ...menu, sub: 'move' }; render(); } }),
       separator(),
-      menuRow({ label: t('session.menu_delete'), iconId: 'i-trash', danger: true, onPick: () => askDelete(session) }));
+      ...(session.workspaceBase && !session.workspaceState && handlers.onWorktreeLifecycle ? [menuRow({
+        label: t('session.worktree_close'), iconId: 'i-folder',
+        onPick: () => { closeMenu(); handlers.onWorktreeLifecycle(session.id, 'close'); },
+      })] : []),
+      ...(!session.workspaceState ? [menuRow({ label: t('session.menu_delete'), iconId: 'i-trash', danger: true, onPick: () => askDelete(session) })] : []));
   }
 
   /** Шеврон ⌄ в шапке чата (задача 192.6): открывает то же меню действий сессии. */

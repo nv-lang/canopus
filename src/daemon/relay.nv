@@ -276,6 +276,18 @@ export fn daemon_remove_worktree(endpoint DaemonEndpoint, workspace PreparedWork
     Ok(())
 }
 
+export fn daemon_worktree_lifecycle(endpoint DaemonEndpoint, workspace PreparedWorkspace, session str, mode str, token str) Net Time -> Result[str, str] {
+    mut body = workspace_rpc(endpoint, "project_worktree_lifecycle", workspace.checkout, session: session)
+    put(body, "tree", JsonValue.str(workspace.path))
+    put(body, "base", JsonValue.str(workspace.base))
+    put(body, "mode", JsonValue.str(mode))
+    put(body, "token", JsonValue.str(token))
+    ro reply = workspace_exchange(endpoint, body)?
+    ro commit = text(reply, "commit")
+    if !workspace_oid(commit) { return Err("Демон не подтвердил ссылку на WIP-коммит.") }
+    Ok(commit)
+}
+
 export fn daemon_workspace_snapshot(endpoint DaemonEndpoint, cwd str, action str, snapshot JsonObject = JsonObject.new()) Net Time -> Result[JsonObject, str] {
     mut body = workspace_rpc(endpoint, "project_snapshot", cwd)
     put(body, "mode", JsonValue.str(action))

@@ -1,0 +1,319 @@
+// A WIP ref in the common repository owns both the snapshot and its original HEAD.
+// The archive stores raw working files (including ignored files), so Git filters,
+// line endings and unstaged content cannot change during the round trip.
+module canopus.daemon
+
+import canopus.process.{command_run_timed}
+import canopus.projects.{normalize_folder_path}
+import canopus.storage.{valid_session_name}
+import std.encoding.hex.{Hex}
+import std.encoding.json.{JsonObject, JsonValue}
+import std.fs.{Fs, Path, Permissions, canonicalize, copy_file, create_dir, read_dir, read_text, remove_dir_all, set_permissions, symlink_metadata, try_exists, write_text}
+import std.os.{Command, Os, Proc, temp_dir}
+import std.prelude.effects.{real_random}
+import std.time.{Time}
+
+fn wip_git(cwd str) -> Command {
+    mut git = Command.new("git")
+    git.arg("-C").arg(cwd).arg("-c").arg("core.fsync=all")
+    git.env("GIT_TERMINAL_PROMPT", "0")
+    git
+}
+
+fn wip_run(template Command, args []str, action str, quiet bool = false) Proc Time -> Result[str, str] {
+    mut command = template
+    for arg in args { command.arg(arg) }
+    ro run = command_run_timed(command, 20000)
+    if !run.finished || run.code != 0 || (quiet && run.err.len() != 0) {
+        return Err("Не удалось ${action} для рабочего дерева.")
+    }
+    Ok(run.out.to_str_lossy().trim_ascii())
+}
+
+fn wip_git_path(tree str, name str) Proc Time -> Result[Path, str] {
+    ro path = wip_run(wip_git(tree), ["rev-parse", "--path-format=absolute", "--git-path", name], "найти данные Git")?
+    Ok(Path.from_bytes(path.bytes()))
+}
+
+fn wip_exists(path Path) Fs -> Result[bool, str] =>
+    try_exists(path).map_err(|_| "Не удалось проверить путь рабочего дерева.")
+
+fn wip_write(path Path, value str) Fs -> Result[(), str] =>
+    write_text(path, value).map_err(|_| "Не удалось записать данные архива рабочего дерева.")
+
+fn wip_owner(tree str, name str, marker str) Fs Proc Time -> Result[bool, str] {
+    ro path = wip_git_path(tree, name)?
+    if !wip_exists(path)? { return Ok(false) }
+    Ok((read_text(path) ?? "") == marker)
+}
+
+fn wip_branch(tree str) Proc Time -> Result[str, str] {
+    ro head_file = wip_run(wip_git(tree), ["rev-parse", "--abbrev-ref", "HEAD"], "прочитать HEAD")?
+    if head_file == "HEAD" { return Ok("") }
+    wip_run(wip_git(tree), ["symbolic-ref", "HEAD"], "прочитать ветку")
+}
+
+fn wip_head(tree str) Proc Time -> Result[str, str] =>
+    wip_run(wip_git(tree), ["rev-parse", "--verify", "HEAD"], "прочитать коммит HEAD")
+
+fn wip_copy(from Path, to Path) Fs -> Result[(), str] {
+    if copy_file(from, to).is_err() { return Err("Не удалось скопировать данные WIP.") }
+    Ok(())
+}
+
+fn wip_index_git(cwd str, index Path) -> Command {
+    mut git = wip_git(cwd)
+    git.env("GIT_INDEX_FILE", index.display()).arg("-c").arg("core.fsmonitor=false").arg("-c").arg("core.splitIndex=false")
+    git
+}
+
+fn wip_commit(cwd str, tree str, parent str, message str) Proc Time -> Result[str, str] {
+    mut git = wip_git(cwd)
+    git.arg("-c").arg("commit.gpgSign=false")
+    git.env("GIT_AUTHOR_NAME", "Canopus").env("GIT_COMMITTER_NAME", "Canopus")
+    git.env("GIT_AUTHOR_EMAIL", "canopus@localhost").env("GIT_COMMITTER_EMAIL", "canopus@localhost")
+    wip_run(git, ["commit-tree", tree, "-p", parent, "-m", message], "создать WIP-коммит")
+}
+
+fn wip_hash(tree str, file Path, save bool) Proc Time -> Result[str, str] {
+    mut git = wip_git(tree)
+    git.arg("hash-object").arg("--no-filters")
+    if save { git.arg("-w") }
+    wip_run(git, ["--", file.display()], "проверить содержимое архива")
+}
+
+fn wip_tar(tree str, scratch Path, create bool) Proc Time -> Result[str, str] {
+    ro archive = scratch.join("files").display()
+    ro args = if create { ["--exclude=./.git", "-cf", archive, "-C", tree, "."] }
+        else { ["-xpf", archive, "-C", tree] }
+    mut tar = Command.new("tar")
+    tar.env("TAR_OPTIONS", "")
+    wip_run(tar, args, if create { "сохранить файлы" } else { "восстановить файлы" }, quiet: true)
+}
+
+fn wip_registered(cwd str, tree str) Fs Proc Time -> Result[(), str] {
+    if !workspace_has(project_worktrees(cwd, internal: true)?, tree) { return Err("Рабочее дерево не принадлежит проекту.") }
+    ro path = Path.from_bytes(tree.bytes())
+    ro meta = symlink_metadata(path).map_err(|_| "Папка рабочего дерева недоступна.")?
+    if !meta.is_dir() { return Err("Путь рабочего дерева заменён.") }
+    ro root_common = wip_run(wip_git(cwd), ["rev-parse", "--path-format=absolute", "--git-common-dir"], "проверить основной репозиторий")?
+    ro tree_common = wip_run(wip_git(tree), ["rev-parse", "--path-format=absolute", "--git-common-dir"], "проверить репозиторий рабочего дерева")?
+    if root_common != tree_common { return Err("Рабочее дерево принадлежит другому репозиторию.") }
+    ro checkout = wip_run(wip_git(tree), ["rev-parse", "--show-toplevel"], "проверить принадлежность рабочего дерева")?
+    ro actual = canonicalize(Path.from_bytes(checkout.bytes())).map_err(|_| "Не удалось проверить путь Git.")?
+    ro expected = canonicalize(path).map_err(|_| "Не удалось проверить путь рабочего дерева.")?
+    if actual.display() != expected.display() { return Err("Путь не является корнем рабочего дерева.") }
+    Ok(())
+}
+
+fn wip_save(cwd str, tree str, closing_tree str, archive_ref str, token str, scratch Path) Fs Proc Time -> Result[str, str] {
+    wip_registered(cwd, tree)?
+    for name in ["index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "rebase-apply", "rebase-merge", "sequencer", "BISECT_START"] {
+        if wip_exists(wip_git_path(tree, name)?)? {
+            return Err("Завершите текущую операцию Git в рабочем дереве и повторите закрытие.")
+        }
+    }
+    for name in ["config.worktree", "info/sparse-checkout"] {
+        if wip_exists(wip_git_path(tree, name)?)? {
+            return Err("Рабочее дерево с отдельной конфигурацией Git оставлено на месте.")
+        }
+    }
+    ro head = wip_head(tree)?
+    ro branch = wip_branch(tree)?
+    ro index = wip_git_path(tree, "index")?
+    ro saved_index = scratch.join("index")
+    wip_copy(index, saved_index)?
+    ro initial_index = wip_hash(tree, saved_index, false)?
+    // Materialize a standalone index and keep its staged blobs reachable via a parent tree.
+    ro standalone = wip_run(wip_index_git(tree, saved_index), ["update-index", "--no-split-index"], "скопировать индекс")?
+    ro staged_tree = wip_run(wip_index_git(tree, saved_index), ["write-tree"], "сохранить staged-состояние")?
+    ro staged_entries = wip_run(wip_index_git(tree, saved_index), ["ls-files", "--stage"], "проверить индекс на субмодули")?
+    ro head_entries = wip_run(wip_git(tree), ["ls-tree", "-r", head], "проверить исходный коммит на субмодули")?
+    for line in "${staged_entries}\n${head_entries}".split("\n") {
+        if line.starts_with("160000 ") { return Err("Рабочее дерево с субмодулями оставлено на месте.") }
+    }
+    ro packed = wip_tar(tree, scratch, true)?
+    ro files = wip_hash(tree, scratch.join("files"), true)?
+    ro staged = wip_commit(tree, staged_tree, head, "Canopus staged index")?
+    ro payload = scratch.join("payload-index")
+    for name in ["files", "index"] {
+        ro blob = if name == "files" { files } else { wip_hash(tree, scratch.join(name), true)? }
+        ro entry = wip_run(wip_index_git(tree, payload), ["update-index", "--add", "--cacheinfo", "100644,${blob},${name}"], "собрать WIP-архив")?
+    }
+    ro payload_tree = wip_run(wip_index_git(tree, payload), ["write-tree"], "записать WIP-архив")?
+    ro commit = wip_commit(tree, payload_tree, staged, "Canopus worktree WIP v1\n${token}\n${branch}")?
+    ro updated = wip_run(wip_git(cwd), ["update-ref", archive_ref, commit], "подтвердить ссылку WIP")?
+    ro checked = wip_tar(tree, scratch, true)?
+    if wip_hash(tree, scratch.join("files"), false)? != files ||
+        wip_head(tree)? != head || wip_branch(tree)? != branch || wip_hash(tree, index, false)? != initial_index ||
+        wip_run(wip_git(cwd), ["rev-parse", "--verify", archive_ref], "прочитать ссылку WIP")? != commit {
+        return Err("Рабочее дерево или ссылка WIP изменились во время сохранения. Повторите закрытие.")
+    }
+    // Move first so a partial worktree removal can never replace the good ref
+    // with a snapshot of the partly removed directory on retry.
+    wip_write(wip_git_path(tree, "canopus-wip-close")?, commit)?
+    ro moved = wip_run(wip_git(cwd), ["worktree", "move", "--", tree, closing_tree], "переместить сохранённое рабочее дерево")?
+    wip_finish_close(cwd, closing_tree, commit)
+}
+
+fn wip_finish_close(cwd str, closing_tree str, commit str) Fs Proc Time -> Result[str, str] {
+    ro path = Path.from_bytes(closing_tree.bytes())
+    ro still_present = wip_exists(path)?
+    ro registered = workspace_has(project_worktrees(cwd, internal: true)?, closing_tree)
+    if !registered && !still_present { return Ok(commit) }
+
+    // A previous removal may have deleted the linked .git file before failing.
+    // Read the ownership marker in the common repository, not through that file.
+    ro admin = wip_git_path(cwd, "worktrees")?
+    ro entries = read_dir(admin).map_err(|_| "Не удалось прочитать служебные данные рабочего дерева.")?
+    for entry in entries {
+        if !entry.is_dir() { continue }
+        ro record = admin.join(entry.name.display())
+        ro pointer = (read_text(record.join("gitdir")) ?? "").trim_ascii()
+        if (normalize_folder_path(pointer) ?? pointer) != "${closing_tree}/.git" { continue }
+        if (read_text(record.join("canopus-wip-close")) ?? "") != commit { break }
+        if still_present {
+            ro meta = symlink_metadata(path).map_err(|_| "Служебная папка закрытия недоступна.")?
+            if !meta.is_dir() { return Err("Служебная папка закрытия заменена.") }
+            ro contents = read_dir(path).map_err(|_| "Не удалось проверить служебную папку закрытия.")?
+            mut has_git_link = false
+            for item in contents {
+                if item.name.display() == ".git" { has_git_link = true; break }
+            }
+            if !has_git_link { wip_write(path.join(".git"), "gitdir: ${record.display()}\n")? }
+        }
+        ro removed = wip_run(wip_git(cwd), ["worktree", "remove", "--force", "--", closing_tree], "снять сохранённое рабочее дерево")?
+        return Ok(commit)
+    }
+    Err("Служебная папка закрытия занята. Ссылка WIP сохранена.")
+}
+
+type WipArchive { commit str, head str, branch str }
+
+fn wip_read(cwd str, archive_ref str, token str) Proc Time -> Result[WipArchive, str] {
+    ro commit = wip_run(wip_git(cwd), ["rev-parse", "--verify", "${archive_ref}^{commit}"], "найти WIP-коммит")?
+    ro message = wip_run(wip_git(cwd), ["show", "-s", "--format=%B", commit], "прочитать данные WIP-коммита")?
+    ro prefix = "Canopus worktree WIP v1\n${token}"
+    ro branch = if message == prefix { "" } else {
+        message.strip_prefix("${prefix}\n").ok_or("Ссылка WIP относится к другому закрытию рабочего дерева.")?
+    }
+    if branch != "" && (!branch.starts_with("refs/heads/") || project_git_command(cwd, ["check-ref-format", branch]).is_err()) {
+        return Err("В архиве рабочего дерева указана неверная ветка.")
+    }
+    ro head = wip_run(wip_git(cwd), ["rev-parse", "--verify", "${commit}~2"], "найти исходный HEAD")?
+    Ok(WipArchive { commit, head, branch })
+}
+
+fn wip_unpack(cwd str, scratch Path, archive WipArchive, name str) Fs Proc Time -> Result[(), str] {
+    ro common = wip_run(wip_git(cwd), ["rev-parse", "--path-format=absolute", "--git-common-dir"], "найти основной репозиторий")?
+    mut git = Command.new("git")
+    git.dir(scratch).arg("--git-dir=${common}")
+    ro file = wip_run(git, ["unpack-file", "${archive.commit}:${name}"], "прочитать содержимое WIP")?
+    if !file.starts_with(".merge_file_") || file.contains("/") || file.contains("\\") { return Err("Git вернул неверный путь файла WIP.") }
+    wip_copy(scratch.join(file), scratch.join(name))
+}
+
+fn wip_restore(cwd str, tree str, stage str, archive WipArchive, scratch Path) Fs Proc Time -> Result[(), str] {
+    if wip_exists(Path.from_bytes(tree.bytes()))? {
+        wip_registered(cwd, tree)?
+        if wip_owner(tree, "canopus-wip-restore", archive.commit)? { return Ok(()) }
+        return Err("Путь восстановления уже занят. Рабочее дерево оставлено на месте.")
+    }
+    if wip_exists(Path.from_bytes(stage.bytes()))? {
+        wip_registered(cwd, stage)?
+        if !wip_owner(stage, "canopus-wip-restore", archive.commit)? {
+            // Recover a crash after worktree add and before its marker was written.
+            ro entries = read_dir(Path.from_bytes(stage.bytes())).map_err(|_| "Не удалось проверить папку восстановления.")?
+            if entries.len() != 1 || entries[0].name.display() != ".git" || wip_head(stage)? != archive.head {
+                return Err("Служебный путь восстановления уже занят.")
+            }
+        }
+        ro removed = wip_run(wip_git(cwd), ["worktree", "remove", "--force", "--", stage], "убрать незавершённое восстановление")?
+    }
+    mut args = ["worktree", "add", "--no-checkout"]
+    mut target = archive.head
+    if archive.branch == "" { args.push("--detach") } else {
+        target = archive.branch[11..]
+        ro branches = wip_run(wip_git(cwd), ["for-each-ref", "--format=%(refname)", archive.branch], "найти исходную ветку")?
+        if workspace_has(workspace_fields(branches, "\n"), archive.branch) {
+            if wip_run(wip_git(cwd), ["rev-parse", "--verify", archive.branch], "прочитать исходную ветку")? != archive.head {
+                return Err("Исходная ветка сдвинулась. Архив сохранён, ветка оставлена на месте.")
+            }
+        } else {
+            args.push("-b")
+            args.push(target)
+            target = archive.head
+        }
+    }
+    wip_unpack(cwd, scratch, archive, "files")?
+    wip_unpack(cwd, scratch, archive, "index")?
+    args.push("--")
+    args.push(stage)
+    args.push(target)
+    ro added = wip_run(wip_git(cwd), args, "подготовить восстановление рабочего дерева")?
+    ro restored = wip_fill(cwd, tree, stage, archive, scratch)
+    if restored.is_err() {
+        ro removed = wip_run(wip_git(cwd), ["worktree", "remove", "--force", "--", stage], "убрать незавершённое восстановление")
+    }
+    restored
+}
+
+fn wip_fill(cwd str, tree str, stage str, archive WipArchive, scratch Path) Fs Proc Time -> Result[(), str] {
+    wip_write(wip_git_path(stage, "canopus-wip-restore")?, archive.commit)?
+    if wip_head(stage)? != archive.head || wip_branch(stage)? != archive.branch { return Err("Исходная ветка изменилась во время восстановления.") }
+    ro unpacked = wip_tar(stage, scratch, false)?
+    wip_copy(scratch.join("index"), wip_git_path(stage, "index")?)?
+    ro moved = wip_run(wip_git(cwd), ["worktree", "move", "--", stage, tree], "вернуть сохранённое рабочее дерево")?
+    Ok(())
+}
+
+fn worktree_lifecycle(request JsonObject) Fs Proc Os Time -> Result[JsonObject, str] {
+    ro cwd = workspace_root(text(request, "cwd"))?
+    ro session = text(request, "session")
+    ro tree = text(request, "tree")
+    ro token = text(request, "token")
+    ro mode = text(request, "mode")
+    if !valid_session_name(session) || tree != "${cwd}.canopus-worktrees/${session}" ||
+        !workspace_oid(text(request, "base")) || token.byte_len() != 32 || !workspace_hex(token) ||
+        (mode != "close" && mode != "open") {
+        return Err("Рабочее дерево не принадлежит сессии.")
+    }
+    ro archive_ref = "refs/canopus/worktree-wip/${session}-wip"
+    ro closing_tree = "${cwd}.canopus-worktrees/.canopus-close-${session}"
+    if mode == "close" {
+        if !wip_exists(Path.from_bytes(tree.bytes()))? {
+            ro saved = wip_read(cwd, archive_ref, token)?
+            ro finished str = wip_finish_close(cwd, closing_tree, saved.commit)?
+            return wip_reply(finished)
+        }
+        if wip_exists(Path.from_bytes(closing_tree.bytes()))? {
+            return Err("Служебная папка закрытия занята. Рабочее дерево оставлено на месте.")
+        }
+    }
+    ro random = with Random = real_random() { Random.bytes(16) }
+    ro scratch = temp_dir().join("canopus-worktree-wip-${Hex.encode(random)}")
+    if create_dir(scratch).is_err() { return Err("Не удалось создать временную папку архива.") }
+    ro result Result[str, str] = if set_permissions(scratch, Permissions.from_mode(448)).is_err() {
+        Err("Не удалось защитить временную папку архива.")
+    } else if mode == "close" {
+        wip_save(cwd, tree, closing_tree, archive_ref, token, scratch)
+    } else {
+        wip_reopen(cwd, tree, archive_ref, token, scratch)
+    }
+    ro removed = remove_dir_all(scratch)
+    ro commit str = result?
+    wip_reply(commit)
+}
+
+fn wip_reopen(cwd str, tree str, archive_ref str, token str, scratch Path) Fs Proc Time -> Result[str, str] {
+    ro saved = wip_read(cwd, archive_ref, token)?
+    ro stage = "${cwd}.canopus-worktrees/.canopus-restore-${saved.commit}"
+    wip_restore(cwd, tree, stage, saved, scratch)?
+    Ok(saved.commit)
+}
+
+fn wip_reply(commit str) -> Result[JsonObject, str] {
+    mut response = JsonObject.new()
+    put(response, "commit", JsonValue.str(commit))
+    Ok(response)
+}
