@@ -308,6 +308,9 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
         }])))
         artifacts.mkdir()
         shutil.copyfile(repo / "scripts/daemon/install.sh", artifacts / "install.sh")
+        supervisor = (repo / "scripts/daemon/service-linux.sh").read_bytes()
+        (artifacts / "service-linux.sh").write_bytes(supervisor)
+        (artifacts / "service-linux.sh.sha256").write_text(hashlib.sha256(supervisor).hexdigest() + "\n")
         shutil.copyfile(binary, artifacts / "canopus-linux-x86_64")
         (artifacts / "canopus-linux-x86_64.sha256").write_text(hashlib.sha256(Path(binary).read_bytes()).hexdigest() + "\n")
         (root / "daemon-ingress.json").write_text(json.dumps(dict(port=ingress, artifacts=str(artifacts))))
@@ -454,7 +457,7 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
             assert identities[id]["id"] == id and machine(id)["build"]
             catalog = machine(id)
             assert catalog["worktree_root"] == str(worktree_root)
-            assert catalog["update_mode"] == "manual"
+            assert catalog["update_mode"] == "hub"
             assert [(a["id"], a["available"]) for a in catalog["agents"]] == [
                 (a["id"], a["id"] != "absent") for a in agents
             ]

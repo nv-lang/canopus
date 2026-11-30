@@ -330,7 +330,7 @@ fn machine_row(target DaemonTarget, status str, last Option[int]) -> JsonObject 
     row
 }
 
-fn inventory(state_dir str, health JsonObject, relay Option[JsonObject]) Fs Time -> Result[JsonObject, str] {
+fn inventory(state_dir str, artifacts str, health JsonObject, relay Option[JsonObject]) Fs Time -> Result[JsonObject, str] {
     mut ids = []JsonValue.new()
     mut machines = []JsonValue.new()
     for target in daemon_targets(state_dir)? {
@@ -338,7 +338,7 @@ fn inventory(state_dir str, health JsonObject, relay Option[JsonObject]) Fs Time
         ro probe = (health.get(target.id) ?? JsonValue.null()).object() ?? JsonObject.new()
         if target.direct {
             ro row = enrollment_read(state_dir, target.id)?.ok_or("missing direct daemon record")?
-            machines.push(JsonValue.object(direct_machine_row(target.id, row, probe)))
+            machines.push(JsonValue.object(direct_machine_row(state_dir, artifacts, target.id, row, probe)))
         } else {
             ro status = text(probe, "status")
             machines.push(JsonValue.object(machine_row(target, if status == "" { "checking" } else { status }, number(probe, "last_contact"))))
@@ -350,7 +350,7 @@ fn inventory(state_dir str, health JsonObject, relay Option[JsonObject]) Fs Time
         if phase == "active" { continue }
         if text(row, "transport") == "direct" {
             ro probe = (health.get(id) ?? JsonValue.null()).object() ?? JsonObject.new()
-            machines.push(JsonValue.object(direct_machine_row(id, row, probe)))
+            machines.push(JsonValue.object(direct_machine_row(state_dir, artifacts, id, row, probe)))
             continue
         }
         ro target = daemon_target(id, row, "")?
@@ -371,9 +371,9 @@ fn inventory(state_dir str, health JsonObject, relay Option[JsonObject]) Fs Time
     Ok(result)
 }
 
-fn admin_request(state_dir str, enroll_port int, op str, input JsonObject, health JsonObject, direct_enabled bool, relay Option[JsonObject] = None) Fs Time Random -> DaemonAdminReply {
+fn admin_request(state_dir str, artifacts str, enroll_port int, op str, input JsonObject, health JsonObject, direct_enabled bool, relay Option[JsonObject] = None) Fs Time Random -> DaemonAdminReply {
     if op == "list" {
-        return match inventory(state_dir, health, relay) {
+        return match inventory(state_dir, artifacts, health, relay) {
             Ok(body) => admin_ok(body)
             Err(reason) => storage_error(reason)
         }
@@ -383,6 +383,11 @@ fn admin_request(state_dir str, enroll_port int, op str, input JsonObject, healt
     ro row = match enrollment_read(state_dir, id) {
         Ok(value) => value
         Err(reason) => return storage_error(reason)
+    }
+    if op == "update" {
+        ro record = row ?? return admin_error(404, "not_found", "unknown daemon")
+        ro observed = (health.get(id) ?? JsonValue.null()).object() ?? JsonObject.new()
+        return hub_update_queue(state_dir, artifacts, id, text(input, "version"), record, observed)
     }
     if op == "enroll" { return redeem_enrollment(state_dir, id, text(input, "enroll_key"), row) }
     ro targets = match static_daemon_targets(state_dir) {
@@ -394,7 +399,7 @@ fn admin_request(state_dir str, enroll_port int, op str, input JsonObject, healt
 }
 
 /// Serialize token redemption and revocation. Network probes run independently of registry writes.
-export fn run_daemon_admin(state_dir str, enroll_port int, requests ChanRx[DaemonAdminRequest], dispatch_key str = "", cli_handler Option[DaemonCliHandler] = None) Fs Net Time Random Detach -> () {
+export fn run_daemon_admin(state_dir str, enroll_port int, requests ChanRx[DaemonAdminRequest], dispatch_key str = "", cli_handler Option[DaemonCliHandler] = None, artifacts str = "") Fs Net Time Random Detach -> () {
     ro probes = Chan[DaemonProbe].new(256)
     mut health = JsonObject.new()
     mut relay Option[JsonObject] = None
@@ -409,7 +414,7 @@ export fn run_daemon_admin(state_dir str, enroll_port int, requests ChanRx[Daemo
                         ro sent = request.reply.try_send(admin_error(503, "dispatch_unavailable", "daemon dispatch is unavailable"))
                     }
                 } else if request.op == "direct" {
-                    ro answer = direct_ingress(state_dir, request.input, health, broker, cli_calls, cli_handler)
+                    ro answer = direct_ingress(state_dir, artifacts, request.input, health, broker, cli_calls, cli_handler)
                     direct_wait(request, answer, broker)
                 } else if request.op == "relay" {
                     mut row = JsonObject.new()
@@ -418,11 +423,18 @@ export fn run_daemon_admin(state_dir str, enroll_port int, requests ChanRx[Daemo
                     relay = Some(row)
                     ro sent = request.reply.try_send(admin_ok(JsonObject.new()))
                 } else {
-                    ro answer = admin_request(state_dir, enroll_port, request.op, request.input, health, broker.enabled, relay: relay)
+                    ro answer = admin_request(state_dir, artifacts, enroll_port, request.op, request.input, health, broker.enabled, relay: relay)
                     if answer.status == 200 && request.op != "list" { next_probe = 0 }
                     if answer.status == 200 && request.op == "issue" { put(health, text(request.input, "id"), JsonValue.null()) }
                     if answer.status == 200 && request.op == "revoke" {
                         ro id = text(request.input, "id")
+                        match hub_update_read(state_dir, id) {
+                            Some(update) => if update_phase(text(update, "phase")) {
+                                update_set(update, "failed", reason: "daemon key revoked")
+                                ro saved = hub_update_save(state_dir, id, update)
+                            }
+                            None => ()
+                        }
                         revoke_direct_work(id, broker)
                         expire_cli_calls(cli_calls, now_ms(), revoked: id)
                     }

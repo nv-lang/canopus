@@ -96,6 +96,9 @@ def hub_setup(root, binary, relay_port, key_file, ingress, https, artifacts):
     artifacts.mkdir(exist_ok=True)
     repo = Path(__file__).resolve().parents[2]
     shutil.copyfile(repo / "scripts/daemon/install.sh", artifacts / "install.sh")
+    supervisor = (repo / "scripts/daemon/service-linux.sh").read_bytes()
+    (artifacts / "service-linux.sh").write_bytes(supervisor)
+    (artifacts / "service-linux.sh.sha256").write_text(hashlib.sha256(supervisor).hexdigest() + "\n")
     shutil.copyfile(binary, artifacts / "canopus-linux-x86_64")
     (artifacts / "canopus-linux-x86_64.sha256").write_text(hashlib.sha256(Path(binary).read_bytes()).hexdigest() + "\n")
     (root / "daemon-ingress.json").write_text(json.dumps(dict(port=ingress, artifacts=str(artifacts))))

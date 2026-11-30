@@ -1,0 +1,317 @@
+// Protocol extensions ride the existing authenticated direct exchange.
+module canopus.daemon
+
+import std.crypto.sha256.{Sha256}
+import std.encoding.base64.{Base64}
+import std.encoding.hex.{Hex}
+import std.encoding.json.{JsonObject, JsonValue}
+import std.fs.{Fs, File, OpenOptions, Path, read, read_text, remove_file, try_exists}
+
+const UPDATE_SUPERVISOR = 1
+const UPDATE_CHUNK = 256 * 1024
+const UPDATE_LIMIT = 128 * 1024 * 1024
+
+fn update_path(root str, name str) -> Path => Path.from_bytes("${root}/${name}".bytes())
+
+fn update_row(root str, name str) Fs -> Option[JsonObject] {
+    ro path = update_path(root, name)
+    if !(try_exists(path) ?? false) { return None }
+    match json_file(path) { Ok(value) => Some(value), Err(e) => None }
+}
+
+fn update_phase(phase str) -> bool =>
+    ["queued", "downloading", "restarting", "checking"].contains(phase)
+
+fn update_build(build str) -> Option[[]int] {
+
+    mut version = []int.new()
+    for part in build.split(".") {
+        if part.byte_len() < 1 || part.byte_len() > 6 { return None }
+        mut value = 0
+        for digit in part.bytes() {
+            if digit < 48 || digit > 57 { return None }
+            value = value * 10 + digit as int - 48
+        }
+        version.push(value)
+    }
+    if version.len() == 3 { Some(version) } else { None }
+}
+
+fn update_newer(target str, installed str) -> bool {
+    ro left = update_build(target) ?? return false
+    ro right = update_build(installed) ?? return false
+    for index in 0..3 {
+        if left[index] != right[index] { return left[index] > right[index] }
+    }
+    false
+}
+
+fn update_release(artifacts str, platform str) Fs -> Option[JsonObject] {
+    if artifacts == "" || !["linux", "windows"].contains(platform) { return None }
+    update_row(artifacts, "update-${platform}.json")
+}
+
+fn hub_update_path(state str, id str) -> Path => enrollment_dir(state).join("${id}.update")
+
+fn hub_update_read(state str, id str) Fs -> Option[JsonObject] {
+    ro path = hub_update_path(state, id)
+    if !(try_exists(path) ?? false) { return None }
+    match json_file(path) { Ok(value) => Some(value), Err(e) => None }
+}
+
+fn hub_update_save(state str, id str, update JsonObject) Fs Random -> Result[(), str] =>
+    write_private(hub_update_path(state, id), JsonValue.object(update).to_str())
+
+fn update_set(mut row JsonObject, phase str, reason str = "") -> () {
+    put(row, "phase", JsonValue.str(phase))
+    put(row, "reason", JsonValue.str(reason))
+}
+
+fn update_manifest_reason(release JsonObject, platform str, installed str) -> str {
+    ro size = number(release, "size") ?? 0
+    if text(release, "platform") != platform || text(release, "arch") != "x86_64" { return "release platform does not match the service" }
+    if number(release, "protocol") != Some(DIRECT_VERSION) || number(release, "supervisor") != Some(UPDATE_SUPERVISOR) {
+        return "release protocol or service supervisor is incompatible"
+    }
+    if !update_newer(text(release, "version"), installed) { return "release version must be newer than the installed version" }
+    if !fixed_hex(text(release, "sha256"), 64) || size < 1 || size > UPDATE_LIMIT { return "invalid release size or SHA-256" }
+    ""
+}
+
+fn hub_update_queue(state str, artifacts str, id str, requested str, record JsonObject, observed JsonObject) Fs Time Random -> DaemonAdminReply {
+    if text(record, "phase") != "active" || text(record, "transport") != "direct" {
+        return admin_error(409, "update_unavailable", "the daemon is not enrolled for HTTPS exchange")
+    }
+    match hub_update_read(state, id) {
+        Some(prior) => if update_phase(text(prior, "phase")) { return admin_ok(prior) }
+        None => ()
+    }
+    ro platform = text(record, "platform")
+    mut release = update_release(artifacts, platform) ?? JsonObject.new()
+    ro build = text(observed, "build")
+    ro reason = if text(observed, "status") != "online" || now_ms() - (number(observed, "last_contact") ?? 0) > 15000 {
+        "the daemon is offline"
+    } else if text(observed, "update_mode") != "hub" {
+        "the service requires update preparation"
+    } else if text(observed, "platform") != platform {
+        "the daemon reports a different platform than its registration"
+    } else if release.keys().len() == 0 { "no release for this platform" }
+    else if requested != text(release, "version") { "the selected release changed; reload the daemon list" }
+    else { update_manifest_reason(release, platform, build) }
+    put(release, "id", JsonValue.str(Hex.encode(Random.bytes(24))))
+    put(release, "from", JsonValue.str(build))
+    put(release, "offset", JsonValue.int(0))
+    update_set(release, if reason == "" { "queued" } else { "refused" }, reason: reason)
+    match hub_update_save(state, id, release) {
+        Ok(done) => if reason == "" { admin_ok(release) } else { admin_error(409, "update_refused", reason) }
+        Err(reason) => storage_error(reason)
+    }
+}
+
+fn update_read_chunk(path Path, size int, offset int, count int) Fs -> Result[[]u8, str] {
+    consume file = match File.open(path) {
+        Ok(consume file) => file
+        Err(e) => return Err("release artifact is unavailable")
+    }
+    mut bytes = []u8.new()
+    bytes.resize(count, 0 as u8)
+    ro read = match file.metadata() {
+        Ok(meta) => if meta.is_file() && meta.len() == size { file.read_at(bytes, offset).ok() } else { None }
+        Err(error) => None
+    }
+    ro closed = file.close()
+    if read != Some(count) || closed.is_err() { return Err("release artifact has an unexpected length") }
+    Ok(bytes)
+}
+
+fn hub_update_exchange(state str, artifacts str, id str, input JsonObject, mut response JsonObject) Fs Random -> Result[bool, str] {
+    mut update = match hub_update_read(state, id) { Some(value) => value, None => return Ok(false) }
+    ro phase = text(update, "phase")
+    if !update_phase(phase) { return Ok(false) }
+    ro operation = text(update, "id")
+    ro report = (input.get("update") ?? JsonValue.null()).object() ?? JsonObject.new()
+    ro matching = text(report, "id") == operation
+    ro reported = if matching { text(report, "phase") } else { "" }
+    ro installed = text(input, "build")
+    ro expected = text(update, "version")
+    if ["failed", "rolled_back", "succeeded"].contains(reported) {
+        if (reported == "succeeded" && installed != expected) ||
+            (reported != "succeeded" && installed != text(update, "from")) { return Ok(true) }
+        ro reason = text(report, "reason")
+        update_set(update, reported, reason: if reason.byte_len() <= 200 { reason } else { "update failed" })
+        hub_update_save(state, id, update)?
+        return Ok(false)
+    }
+    if reported == "checking" {
+        if phase != "checking" {
+            update_set(update, "checking")
+            hub_update_save(state, id, update)?
+        }
+        if installed == expected { put(response, "update_ready", JsonValue.str(operation)) }
+        return Ok(true)
+    }
+    if reported == "restarting" {
+        if phase != "restarting" {
+            update_set(update, "restarting")
+            hub_update_save(state, id, update)?
+        }
+        put(response, "update_restart", JsonValue.str(operation))
+        return Ok(true)
+    }
+    if installed != text(update, "from") || number(input, "update_supervisor") != Some(UPDATE_SUPERVISOR) ||
+        text(input, "update_platform") != text(update, "platform") { return Ok(true) }
+    ro size = number(update, "size") ?? 0
+    ro offset = if matching { number(report, "offset") ?? 0 } else { 0 }
+    ro digest = text(update, "sha256")
+    if !fixed_hex(digest, 64) || size < 1 || size > UPDATE_LIMIT || offset < 0 || offset > size { return Err("invalid daemon update offset") }
+    if phase != "downloading" || number(update, "offset") != Some(offset) {
+        update_set(update, "downloading")
+        put(update, "offset", JsonValue.int(offset))
+        hub_update_save(state, id, update)?
+    }
+    if offset < size {
+        ro count = if size - offset < UPDATE_CHUNK { size - offset } else { UPDATE_CHUNK }
+        match update_read_chunk(update_path(artifacts, "updates/${digest}"), size, offset, count) {
+            Ok(bytes) => {
+                put(update, "data", JsonValue.str(Base64.encode(bytes)))
+                put(response, "update", JsonValue.object(update))
+            }
+            Err(reason) => {
+                update_set(update, "failed", reason: reason)
+                hub_update_save(state, id, update)?
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn response_without_work(response JsonObject) -> JsonObject {
+    mut reply = JsonObject.new()
+    put(reply, "update_wait", JsonValue.bool(true))
+    for field in ["update_restart", "update_ready"] {
+        match response.get(field) {
+            Some(value) => put(reply, field, value)
+            None => ()
+        }
+    }
+    reply
+}
+
+fn update_manager_report(bin str) Fs -> Option[JsonObject] {
+    ro result = match read_text(update_path(bin, "update-result")) { Ok(value) => value, Err(e) => return None }
+    mut lines = []str.new()
+    for value in result.trim().split("\n") { lines.push(value.trim()) }
+    if lines.len() != 3 || !fixed_hex(lines[0].trim(), 48) { return None }
+    mut row = JsonObject.new()
+    put(row, "id", JsonValue.str(lines[0].trim()))
+    update_set(row, lines[1].trim(), reason: lines[2].trim())
+    Some(row)
+}
+
+fn daemon_update_report(bin str, platform str, trial str, mut body JsonObject) Fs -> () {
+    if bin == "" { return }
+    put(body, "update_supervisor", JsonValue.int(UPDATE_SUPERVISOR))
+    put(body, "update_platform", JsonValue.str(platform))
+    mut row = update_row(bin, "update.json") ?? JsonObject.new()
+    if trial != "" {
+        put(row, "id", JsonValue.str(trial))
+        update_set(row, "checking")
+    } else {
+        match update_manager_report(bin) {
+            Some(result) => if text(result, "id") == text(row, "id") { row = result }
+            None => ()
+        }
+    }
+    put(body, "update", if text(row, "id") != "" { JsonValue.object(row) } else { JsonValue.null() })
+}
+
+fn update_write_chunk(path Path, data []u8, offset int) Fs -> Result[(), str] {
+    consume file = match OpenOptions.new().write(true).create(true).truncate(offset == 0).mode(448).open(path) {
+        Ok(consume file) => file
+        Err(e) => return Err("cannot open the staged daemon binary")
+    }
+    ro written = file.write_at(data, offset) == Ok(data.len())
+    ro synced = written && file.sync_all().is_ok()
+    ro closed = file.close()
+    if !synced || closed.is_err() { return Err("cannot save the staged daemon binary") }
+    Ok(())
+}
+
+fn update_binary_platform(bytes []u8, platform str) -> bool {
+    if platform == "linux" {
+        return bytes.len() >= 64 && bytes[0] == 127 && bytes[1] == 69 &&
+            bytes[2] == 76 && bytes[3] == 70 && bytes[4] == 2 && bytes[5] == 1 &&
+            bytes[18] == 62 && bytes[19] == 0
+    }
+    if bytes.len() < 64 || bytes[0] != 77 || bytes[1] != 90 { return false }
+    ro pe = (bytes[60] as int) + (bytes[61] as int) * 256 +
+        (bytes[62] as int) * 65536 + (bytes[63] as int) * 16777216
+    pe >= 64 && pe <= bytes.len() - 26 &&
+        bytes[pe] == 80 && bytes[pe + 1] == 69 && bytes[pe + 2] == 0 && bytes[pe + 3] == 0 &&
+        bytes[pe + 4] == 100 && bytes[pe + 5] == 134 && bytes[pe + 24] == 11 && bytes[pe + 25] == 2
+}
+
+fn daemon_update_stage(bin str, platform str, update JsonObject, mut row JsonObject) Fs Random -> Result[(), str] {
+    ro reason = update_manifest_reason(update, platform, DIRECT_BUILD)
+    if reason != "" { return Err(reason) }
+    ro offset = number(update, "offset") ?? -1
+    ro size = number(update, "size") ?? 0
+    ro payload = text(update, "data")
+    ro expected = if size - offset < UPDATE_CHUNK { size - offset } else { UPDATE_CHUNK }
+    if offset < 0 || offset >= size || payload.byte_len() != 4 * ((expected + 2) / 3) { return Err("invalid release chunk") }
+    if offset != (number(row, "offset") ?? 0) { return Err("unexpected release chunk offset") }
+    ro data = Base64.decode(payload).map_err(|_| "invalid release chunk")?
+    if data.len() != expected { return Err("invalid release chunk length") }
+    ro path = update_path(bin, "update-candidate")
+    update_write_chunk(path, data, offset)?
+    ro next = offset + data.len()
+    put(row, "offset", JsonValue.int(next))
+    if next == size {
+        ro binary = match read(path) { Ok(binary) => binary, Err(e) => return Err("cannot read staged daemon binary") }
+        ro digest = text(update, "sha256")
+        if binary.len() != size || Sha256.hash_str(binary) != digest {
+            ro removed = remove_file(path)
+            return Err("release SHA-256 does not match the staged daemon binary")
+        }
+        if !update_binary_platform(binary, platform) {
+            ro removed = remove_file(path)
+            return Err("release executable does not match the platform")
+        }
+        put(row, "sha256", JsonValue.str(digest))
+        update_set(row, "restarting")
+    }
+    Ok(())
+}
+
+fn daemon_update_receive(bin str, platform str, trial str, response JsonObject) Fs Random -> Result[bool, str] {
+    if bin == "" { return Ok(false) }
+    if trial != "" {
+        if text(response, "update_ready") == trial {
+            write_private(update_path(bin, "update-ready"), "${trial}\n")?
+        }
+        return Ok(false)
+    }
+    mut row = update_row(bin, "update.json") ?? JsonObject.new()
+    ro restart = text(response, "update_restart")
+    if fixed_hex(restart, 48) && restart == text(row, "id") && text(row, "phase") == "restarting" {
+        write_private(update_path(bin, "update-request"), "${restart}\n${text(row, "sha256")}\n")?
+        return Ok(true)
+    }
+    ro update = match (response.get("update") ?? JsonValue.null()).object() {
+        Some(value) => value
+        None => return Ok(false)
+    }
+    ro id = text(update, "id")
+    if !fixed_hex(id, 48) { return Err("invalid daemon update ID") }
+    if text(row, "id") != id {
+        row = JsonObject.new()
+        put(row, "id", JsonValue.str(id))
+        update_set(row, "downloading")
+    }
+    match daemon_update_stage(bin, platform, update, row) {
+        Ok(done) => ()
+        Err(reason) => update_set(row, "failed", reason: reason)
+    }
+    write_private(update_path(bin, "update.json"), JsonValue.object(row).to_str())?
+    Ok(false)
+}

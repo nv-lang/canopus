@@ -90,3 +90,26 @@ test('the instance catalog keeps availability and compatibility visible', () => 
   assert.match(list.textContent, /Подключение отклонено.*unsupported daemon protocol version/);
   assert.equal(daemonAgentAllowed(refused, 'first'), false);
 });
+
+test('the panel binds an update to the displayed release and shows durable progress', async () => {
+  const doc = createFakeDocument();
+  doc.defaultView = { confirm: () => true };
+  const calls = [];
+  const worker = { id: 'worker', status: 'online', build: '0.3.0', target_build: '0.4.0', update_mode: 'hub' };
+  const ui = createDaemonSettings(doc, {
+    async mutate(action, input) { calls.push([action, input]); },
+    async refresh() { return { machines: [worker] }; },
+  });
+  const list = doc.body.querySelector('.daemon-list');
+  const button = () => list.querySelectorAll('button').find(element => element.textContent === 'Обновить');
+  ui.render([worker]);
+  assert.match(list.textContent, /Версия 0\.3\.0.*Обновление через хаб.*Целевая версия 0\.4\.0/);
+  button().click();
+  await settle();
+  assert.deepEqual(calls, [['update', { id: 'worker', version: '0.4.0' }]]);
+  ui.render([{ ...worker, status: 'offline', update: { phase: 'downloading', size: 100, offset: 46 } }]);
+  assert.match(list.textContent, /Скачивание.*46%/);
+  assert.equal(button(), undefined);
+  ui.render([{ ...worker, update: { phase: 'rolled_back', reason: 'new version timed out' } }]);
+  assert.match(list.textContent, /Прежняя версия восстановлена.*new version timed out/);
+});

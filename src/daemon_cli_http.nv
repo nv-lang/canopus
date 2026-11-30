@@ -107,7 +107,7 @@ export fn run_direct_daemon(root str) Fs Os Net Time Random Proc Io Detach Daemo
     result
 }
 
-fn serve_direct_daemon(daemon DirectDaemon, registry Path) Fs Net Time Random Proc Io Detach DaemonHttps -> Result[(), str] {
+fn serve_direct_daemon(daemon DirectDaemon, registry Path) Fs Os Net Time Random Proc Io Detach DaemonHttps -> Result[(), str] {
     consume listener = TcpListener.bind("127.0.0.1:0").map_err(|_| "cannot bind the local daemon CLI listener")?
     ro identity = DaemonCliInstance {
         id: daemon.id, port: listener.local_port(), started_at: Time.now().unix_millis(),

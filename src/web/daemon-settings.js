@@ -11,6 +11,17 @@ const STATUS_LABEL = {
   refused: 'daemon.status_refused',
 };
 
+const UPDATE_LABEL = {
+  queued: 'daemon.update_queued',
+  downloading: 'daemon.update_downloading',
+  restarting: 'daemon.update_restarting',
+  checking: 'daemon.update_checking',
+  succeeded: 'daemon.update_succeeded',
+  rolled_back: 'daemon.update_rolled_back',
+  refused: 'daemon.update_refused',
+  failed: 'daemon.update_failed',
+};
+
 export function daemonStatus(status) {
   return t(STATUS_LABEL[status] || STATUS_LABEL.checking);
 }
@@ -128,13 +139,20 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
       relayLine.textContent = '';
     }
     list.replaceChildren(...machines.map((machine) => {
-      const { id, host, port, hub, cwd, status, build, reason, worktree_root: worktreeRoot, update_mode: updateMode, last_contact: lastContact } = machine;
+      const { id, host, port, hub, cwd, status, build, reason, worktree_root: worktreeRoot, update_mode: updateMode, target_build: target, update: operation, last_contact: lastContact } = machine;
       const statusText = daemonStatus(status);
       const row = h(doc, 'li', { class: 'daemon-machine' },
         h(doc, 'div', {},
           h(doc, 'strong', { text: id }),
           h(doc, 'span', { class: 'muted', text: ` · ${daemonAddress(machine)}` }),
-          h(doc, 'div', { text: [statusText, build && t('daemon.version', { version: build }), updateMode === 'manual' && 'Обновление вручную'].filter(Boolean).join(' · ') }),
+          h(doc, 'div', { text: [statusText, build && t('daemon.version', { version: build }), updateMode && t(updateMode === 'hub' ? 'daemon.update_hub' : 'daemon.update_manual')].filter(Boolean).join(' · ') }),
+          target ? h(doc, 'div', { text: t('daemon.update_target', { version: target }) }) : null,
+          operation && UPDATE_LABEL[operation.phase] ? h(doc, 'div', { text: [
+            operation.version, t(UPDATE_LABEL[operation.phase]),
+            operation.phase === 'downloading' && operation.size > 0
+              ? `${Math.floor(100 * operation.offset / operation.size)}%` : '',
+            operation.reason,
+          ].filter(Boolean).join(' · ') }) : null,
           worktreeRoot ? h(doc, 'div', { class: 'muted', text: `Корень рабочих деревьев · ${worktreeRoot}` }) : null,
           machine.agents?.length ? h(doc, 'ul', {}, ...machine.agents.map(agent =>
             h(doc, 'li', { text: `${agent.label}${agent.available ? '' : ' · недоступен службе'}` }))) : null,
@@ -159,6 +177,16 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
           }
         });
         row.append(reissue);
+      }
+      if (status === 'online' && updateMode === 'hub' && target && target !== build &&
+          !['queued', 'downloading', 'restarting', 'checking'].includes(operation?.phase)) {
+        const apply = h(doc, 'button', { type: 'button', text: t('daemon.update_apply') });
+        apply.addEventListener('click', async () => {
+          if (pending || !win.confirm(t('daemon.update_confirm', { id, version: target }))) return;
+          await run('update', { id, version: target });
+          await update();
+        });
+        row.append(apply);
       }
       if (status !== 'revoked') {
         const revoke = h(doc, 'button', { type: 'button', text: t('daemon.revoke') });

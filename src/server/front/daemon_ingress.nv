@@ -39,7 +39,8 @@ fn daemon_artifact_route(root str) -> fn(ServerRequest) -> ServerResponse {
     ro files = DirFs.new(Path.from_bytes(root.bytes()))
     fn(req ServerRequest) -> ServerResponse {
         ro name = req.param("name") ?? ""
-        if !["install.sh", "install.ps1", "canopus-linux-x86_64", "canopus-windows-x86_64.exe",
+        if !["install.sh", "install.ps1", "service-linux.sh", "service-linux.sh.sha256",
+             "service-windows.cs", "service-windows.cs.sha256", "canopus-linux-x86_64", "canopus-windows-x86_64.exe",
              "canopus-linux-x86_64.sha256", "canopus-windows-x86_64.exe.sha256"].contains(name) {
             return json_reply(404, api_error_json("not_found", "unknown daemon artifact"))
         }

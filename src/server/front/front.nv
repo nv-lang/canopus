@@ -932,6 +932,7 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
     ro r4 = router.get("/api/agents", strict_query([]str.new(), agents_route(agents)))?
     ro daemons = router.get("/api/daemons", strict_query([]str.new(), daemon_admin_route(admin, port, "list")))?
     ro daemon_issue = router.post("/api/daemons/issue", strict_query([]str.new(), daemon_admin_route(admin, port, "issue")))?
+    ro daemon_update = router.post("/api/daemons/update", strict_query([]str.new(), daemon_admin_route(admin, port, "update")))?
     ro daemon_revoke = router.post("/api/daemons/revoke", strict_query([]str.new(), daemon_admin_route(admin, port, "revoke")))?
     ro r4a = router.post("/api/stt", strict_query(["lang"], stt_route(stt_url, stt_language, port)))?
     ro r4b = router.get("/api/stt/status", strict_query([]str.new(), stt_status_route(stt_mgr, stt_asks, stt_model)))?
@@ -1022,7 +1023,7 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
     ro cli_timeout = if hub_settings.ask_timeout_ms > 310000 { hub_settings.ask_timeout_ms } else { 310000 }
     ro cli_handler = daemon_cli_handler(commands.tx, daemon_admin.tx, settings, work_dir_now(), cli_timeout)
     detach {
-        with Random = real_random() { run_daemon_admin(settings.layout.state, enroll_port, daemon_admin.rx, dispatch_key: dispatch_key, cli_handler: Some(cli_handler)) }
+        with Random = real_random() { run_daemon_admin(settings.layout.state, enroll_port, daemon_admin.rx, dispatch_key: dispatch_key, cli_handler: Some(cli_handler), artifacts: direct.artifacts) }
     }
     if direct.port > 0 {
         ro router = match daemon_ingress_router(direct, daemon_admin.tx) {
