@@ -5,9 +5,11 @@
 // (name, input) pairs.
 module canopus.server.front
 
-import canopus.server.{TreeDiff}
-import std.os.{Os, Proc, real_os, real_proc}
+import std.encoding.json.{Json, JsonObject, JsonValue}
 import std.fs.{Fs, real_fs}
+import std.net.{Net, real_net}
+import std.os.{Os, Proc, real_os, real_proc}
+import std.prelude.effects.{real_random}
 
 test "diff api: the tree of the session comes from the journal of its route" {
     ro opened = diff_worktree_scan(
@@ -32,21 +34,25 @@ test "diff api: the tree of the session comes from the journal of its route" {
         ["{\"op\":\"open\",\"worktree\":\"/w/r-323-demo\"}", "{\"op\":\"child_merged\"}"]).byte_len() == 0)
 }
 
-test "diff api: the answer carries the patch and the cut flag, a refusal of git is a 500" {
-    ro good = diff_reply_of("src/a.js", TreeDiff { ok: true, patch: "+new\n", truncated: true, err: "" })
+test "diff api: the answer carries the patch and cut flag and redacts secrets" {
+    mut body = (Json.parse("{\"patch\":\"+new\",\"truncated\":true}") ?? JsonValue.null()).object().unwrap()
+    ro good = diff_success("src/a.js", body, false)
     assert(good.status == 200)
     assert(good.body.contains("\"path\":\"src/a.js\"") && good.body.contains("+new") && good.body.contains("\"truncated\":true"))
-    ro bad = diff_reply_of("", TreeDiff { ok: false, patch: "", truncated: false, err: "fatal: not a git repository" })
-    assert(bad.status == 500 && bad.body.contains("not a git repository"))
-    // the patch leaves the hub through secret_redact, as every text of the trace api does
+    mut raw = JsonObject.new()
     ro word = "tok123"
-    ro redacted = diff_reply_of("a", TreeDiff { ok: true, patch: "+Authorization: Bearer ${word}\n", truncated: false, err: "" })
+    ro added = raw.insert("patch", JsonValue.str("+Authorization: Bearer ${word}\n"))
+    ro redacted = diff_success("a", raw, false)
     assert(!redacted.body.contains(word) && redacted.body.contains("<token>"))
 }
 
 test "diff api: an unknown session and an unsafe name are a 404, not a crash" {
-    ro missing = with Proc = real_proc(), Os = real_os(), Fs = real_fs() { session_diff("no_such_root", "s-1", "") }
-    assert(missing.status == 404 && missing.body.contains("error"))
-    ro bad_name = with Proc = real_proc(), Os = real_os(), Fs = real_fs() { session_diff("no_such_root", "../x", "") }
-    assert(bad_name.status == 404)
+    ro source = ReviewSource { data: "no_such_root", state: "", store: "files",
+        pg: { host: "", port: 0, database: "", user: "", password: "" } }
+    with Fs = real_fs(), Net = real_net(), Proc = real_proc(), Os = real_os(), Random = real_random() {
+        ro missing = session_diff_result(source, "s-1", "", JsonObject.new())
+        assert(missing.status == 404 && missing.body.contains("error"))
+        ro bad_name = session_diff_result(source, "../x", "", JsonObject.new())
+        assert(bad_name.status == 404)
+    }
 }

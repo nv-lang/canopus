@@ -1,0 +1,48 @@
+module canopus.daemon
+
+import std.encoding.hex.{Hex}
+import std.encoding.json.{JsonObject, JsonValue}
+import std.fs.{Fs, real_fs, create_dir, read_text, remove_dir_all, try_exists, write_text}
+import std.os.{Os, Proc, real_os, real_proc, temp_dir}
+import std.prelude.effects.{real_random}
+
+fn test_review_request(reply JsonObject, action str) -> JsonObject {
+    mut request = JsonObject.new()
+    put(request, "action", JsonValue.str(action))
+    if action == "reject" {
+        ro hunk = reply.get("hunks").unwrap().array().unwrap()[0].object().unwrap()
+        put(request, "file", JsonValue.str(text(hunk, "file")))
+        put(request, "token", JsonValue.str(text(hunk, "token")))
+    } else {
+        put(request, "token", JsonValue.str(text(reply, "undo")))
+    }
+    request
+}
+
+test "review: new file with CRLF and no final LF can be rejected and restored" {
+    with Proc = real_proc(), Os = real_os(), Fs = real_fs(), Random = real_random() {
+        ro dir = temp_dir().join("canopus-review-test-${Hex.encode(Random.bytes(8))}")
+        assert(create_dir(dir).is_ok())
+        ro root = dir.display()
+        assert(project_git_command(root, ["init", "-b", "main"]).is_ok())
+        assert(project_git_command(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+            "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "Initial commit"]).is_ok())
+        ro file = "new file.txt"
+        ro path = dir.join(file)
+        ro original = "первая\r\nвторая"
+        assert(write_text(path, original).is_ok())
+        ro diff = workspace_review_diff(root, file, "", "review").unwrap()
+        ro reject = test_review_request(diff, "reject")
+        assert(write_text(path, "${original}!").is_ok())
+        assert(workspace_review_action(root, "", "review", reject).is_err())
+        assert(read_text(path).unwrap() == "${original}!")
+        assert(write_text(path, original).is_ok())
+        ro done = workspace_review_action(root, "", "review", reject).unwrap()
+        assert(!try_exists(path).unwrap())
+        ro undo = test_review_request(done, "undo")
+        assert(workspace_review_action(root, "", "review", undo).is_ok())
+        assert(read_text(path).unwrap() == original)
+        assert(workspace_review_action(root, "", "review", undo).is_err())
+        assert(remove_dir_all(dir).is_ok())
+    }
+}

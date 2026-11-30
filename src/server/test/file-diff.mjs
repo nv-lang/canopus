@@ -7,7 +7,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { initialModel, reduce } from "../../web/state.js";
@@ -26,6 +26,7 @@ let front;
 let daemon;
 let exited;
 let page;
+let browser;
 let log = "";
 const events = [];
 let serial = 0;
@@ -39,7 +40,8 @@ async function waitFor(predicate, label) {
         assert.equal(front.exitCode, null, log);
         await delay(25);
     }
-    assert.fail(`Timed out waiting for ${label}\n${JSON.stringify(events.slice(-8))}\n${log}`);
+    const recent = events.slice(-8).map(({ kind, trace, step }) => ({ kind, trace, step }));
+    assert.fail(`Timed out waiting for ${label}\n${JSON.stringify(recent)}\n${log}`);
 }
 
 function send(kind, trace, input) {
@@ -89,8 +91,10 @@ try {
     const { port } = listener.address();
     await new Promise((done) => listener.close(done));
     const url = `http://127.0.0.1:${port}`;
+    const database = process.env.CANOPUS_REVIEW_DATABASE;
+    if (database) await writeFile(join(dir, "secrets.json"), JSON.stringify({ database_url: database }), { mode: 0o600 });
     await writeFile(config, JSON.stringify({
-        port, store: "files", voice: false,
+        port, store: database ? "pg" : "files", voice: false,
         agents: [{ id: "opencode", label: "Fixture", program: process.execPath, args: [fixture, "--live", "--file-diff-fixture"] }],
     }));
     front = spawn(program, ["--config", config, "serve"], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
@@ -124,9 +128,9 @@ try {
         refs[name] = doc.createElement("div");
         doc.body.append(refs[name]);
     }
+    doc.defaultView = { fetch: (path, options) => fetch(new URL(path, url), options) };
     const view = createView(doc, refs, {
         agents: [{ id: "opencode" }], now: () => 0, handlers: { queued: () => 0, queuedItems: () => [] },
-        fetchDiff: (session, path) => fetch(`${url}/api/session-diff/${session}?path=${encodeURIComponent(path)}`).then((reply) => reply.json()),
     });
     const model = events.reduce((state, event) => reduce(state, event), initialModel());
     view.render(model, { selected: trace, projects: [], pins: {}, theme: "system" }, { state: "connected" });
@@ -138,6 +142,15 @@ try {
     const patch = await waitFor(() => refs.main.querySelector(".diff-patch"), "diff from the hub");
     assert.ok(patch.querySelector(".diff-line.add"));
     assert.ok(patch.querySelector(".diff-line.del"));
+    assert.ok(patch.querySelector(".diff-keep"), "keep action in the normal feed diff");
+    assert.ok(patch.querySelector(".diff-reject"), "reject action in the normal feed diff");
+    patch.querySelector(".diff-reject").click();
+    await waitFor(() => refs.main.querySelector(".diff-undo"), "local undo");
+    const localDiff = await fetch(`${url}/api/session-diff/${trace}?path=one.txt`).then((res) => res.json());
+    assert.equal(localDiff.patch, "", JSON.stringify(localDiff));
+    refs.main.querySelector(".diff-undo").click();
+    await waitFor(() => !refs.main.querySelector(".diff-undo") && refs.main.textContent.includes("Отклонение отменено."), "local undo success");
+    assert.match(refs.main.querySelector(".diff-patch").textContent, /first change/);
 
     const projectless = "without-tree";
     send("session_created", projectless, { name: "Projectless", agent: "opencode", worktree: true });
@@ -145,12 +158,15 @@ try {
     assert.deepEqual(await turn(projectless, "create-file"), []);
     console.log("PASS file_diff counters, turn isolation, history and live feed cards");
 
+    const baseText = Array.from({ length: 26 }, (_, i) => `line ${i + 1}\n`).join("");
     const checkout = join(dir, "selectel-checkout");
     git("clone", "--branch", "main", repo, checkout);
     const remoteGit = (...args) => execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8" }).trim();
     remoteGit("switch", "-c", "selected");
     await writeFile(join(checkout, "one.txt"), "selected branch\n");
-    remoteGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-am", "Selected branch");
+    await writeFile(join(checkout, "review-base.txt"), baseText);
+    remoteGit("add", "--", "one.txt", "review-base.txt");
+    remoteGit("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false", "commit", "-m", "Selected branch");
     remoteGit("switch", "main");
     const state = join(dir, "state");
     await mkdir(join(state, "daemon-keys"), { recursive: true });
@@ -175,12 +191,12 @@ try {
     const startRemote = async (trace, environment = {}) => {
         send("session_created", trace, { name: trace, agent: "opencode", project_id: body.id, folder: repo,
             daemon_id: "selectel", environment_mode: "worktree", source_branch: "refs/heads/selected", worktree: true, ...environment });
-        return waitFor(() => events.find((event) => event.trace === trace && ["session_created", "error"].includes(event.kind)), trace);
+        return waitFor(() => events.find((event) => event.trace === trace && ["session_workspace_prepared", "error"].includes(event.kind)), trace);
     };
     const remoteTrace = "selectel-tree";
     const created = await startRemote(remoteTrace);
-    assert.equal(created.kind, "session_created", JSON.stringify(created));
-    const tree = created.input.workspace_cwd;
+    assert.equal(created.kind, "session_workspace_prepared", JSON.stringify(created));
+    const tree = created.input.path;
     assert.ok(tree && tree !== checkout, JSON.stringify(created));
     assert.equal(await readFile(join(tree, "one.txt"), "utf8"), "selected branch\n");
     assert.deepEqual(await turn(remoteTrace, "edit-two"), [["one.txt", 1, 1], ["two.txt", 2, 1]]);
@@ -192,27 +208,154 @@ try {
     remoteButton.click();
     const remotePatch = await waitFor(() => refs.main.querySelector(".diff-patch"), "patch from Selectel");
     assert.match(remotePatch.textContent, /-selected branch/);
+    // Open the normal workspace diff and exercise the production POST client through the hub and daemon.
+    const treeGit = (...args) => execFileSync("git", ["-C", tree, ...args], { encoding: "utf8" });
+    const wsButton = doc.body.querySelector(".workspace-diff-btn");
+    assert.ok(wsButton);
+    wsButton.click();
+    const workspacePanel = doc.body.querySelector(".workspace-diff-panel");
+    const buttons = (selector) => workspacePanel.querySelectorAll(selector);
+    const refresh = async () => {
+        workspacePanel.querySelector(".diff-refresh").click();
+        await waitFor(() => workspacePanel.querySelector(".diff-refresh") && !workspacePanel.querySelector(".diff-refresh").disabled, "review refresh");
+    };
+    const getDiff = async (path = "") => fetch(`${url}/api/session-diff/${remoteTrace}?path=${encodeURIComponent(path)}`).then((r) => r.json());
+    const submitReview = (action, headers = {}) => fetch(`${url}/api/session-diff/${remoteTrace}/review`, {
+        method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(action),
+    });
+    const postFor = (hunk) => ({ action: "reject", file: hunk.file, token: hunk.token });
+    const loose = join(tree, "brand new.txt");
+    const looseBytes = "строка\r\nпоследняя";
+    await writeFile(loose, looseBytes);
+    await waitFor(() => workspacePanel.querySelector(".diff-refresh"), "workspace review");
+    await refresh();
+    const newDiff = await getDiff("brand new.txt");
+    assert.equal(newDiff.hunks.length, 1, JSON.stringify(newDiff));
+    assert.equal((await submitReview(postFor(newDiff.hunks[0]), { Origin: "https://example.test" })).status, 403);
+    await writeFile(loose, looseBytes + "!");
+    assert.equal((await submitReview(postFor(newDiff.hunks[0]))).status, 409);
+    assert.equal(await readFile(loose, "utf8"), looseBytes + "!");
+    const rejectNew = await submitReview(postFor((await getDiff("brand new.txt")).hunks[0]));
+    const rejectNewBody = await rejectNew.json();
+    assert.equal(rejectNew.status, 200, JSON.stringify(rejectNewBody));
+    await assert.rejects(readFile(loose), { code: "ENOENT" });
+    await writeFile(loose, "внешняя запись");
+    assert.equal((await submitReview({ action: "undo", token: rejectNewBody.undo })).status, 409);
+    assert.equal(await readFile(loose, "utf8"), "внешняя запись");
+    await rm(loose);
+    assert.equal((await submitReview({ action: "undo", token: rejectNewBody.undo })).status, 200);
+    assert.equal(await readFile(loose, "utf8"), looseBytes + "!");
+
+    // The originally selected branch contains a multi-line tracked file added in the fixture below.
+    const trackedPath = join(tree, "review-base.txt");
+    const firstOnly = baseText.replace("line 2\n", "first kept\n");
+    const both = firstOnly.replace("line 24\n", "second rejected\n");
+    await writeFile(trackedPath, both);
+    treeGit("add", "--", "review-base.txt");
+    const index = treeGit("diff", "--cached", "--", "review-base.txt");
+    await refresh();
+    const listed = await getDiff();
+    const single = await getDiff("review-base.txt");
+    assert.equal(single.hunks.length, 2, JSON.stringify(single));
+    const rowsForFile = listed.hunks.filter((h) => h.file === single.hunks[0].file);
+    assert.deepEqual(rowsForFile.map((h) => h.token), single.hunks.map((h) => h.token));
+    const hunkButton = (selector, hunk) => buttons(selector)[listed.hunks.indexOf(hunk)];
+    hunkButton(".diff-keep", rowsForFile[0]).click();
+    assert.equal(hunkButton(".diff-keep", rowsForFile[0]).getAttribute("aria-pressed"), "true");
+    await writeFile(trackedPath, both.replace("line 14\n", "outside this hunk\n"));
+    hunkButton(".diff-reject", rowsForFile[1]).click();
+    await waitFor(() => workspacePanel.querySelector(".diff-review-error"), "stale review error");
+    assert.match(workspacePanel.querySelector(".diff-review-error").textContent, /изменился/);
+    assert.match(await readFile(trackedPath, "utf8"), /outside this hunk/);
+    await writeFile(trackedPath, both.replace("line 14\n", "external neighbouring change\n"));
+    await refresh();
+    const refreshed = await getDiff();
+    const rejectRow = refreshed.hunks.findIndex((h) => h.key === rowsForFile[1].key);
+    assert.ok(rejectRow >= 0);
+    buttons(".diff-reject")[rejectRow].click();
+    await waitFor(() => workspacePanel.querySelector(".diff-undo") && !workspacePanel.querySelector(".diff-undo").disabled, "undo button");
+    const afterReject = firstOnly.replace("line 14\n", "external neighbouring change\n");
+    assert.equal(await readFile(trackedPath, "utf8"), afterReject);
+    const updated = await getDiff("review-base.txt");
+    assert.equal(updated.hunks.length, 2);
+    assert.doesNotMatch(updated.patch, /second rejected/);
+    assert.ok(buttons(".diff-keep").some((button) => button.getAttribute("aria-pressed") === "true"));
+    assert.equal(treeGit("diff", "--cached", "--", "review-base.txt"), index);
+    workspacePanel.querySelector(".diff-undo").click();
+    await waitFor(() => !workspacePanel.querySelector(".diff-undo") && workspacePanel.textContent.includes("Отклонение отменено."), "undo success");
+    assert.equal(await readFile(trackedPath, "utf8"), both.replace("line 14\n", "external neighbouring change\n"));
+
+    const rewritten = "целиком новое содержимое без перевода строки";
+    await writeFile(trackedPath, rewritten);
+    const staleRewrite = await getDiff("review-base.txt");
+    assert.equal(staleRewrite.hunks.length, 1, JSON.stringify(staleRewrite));
+    await writeFile(trackedPath, rewritten + ".");
+    assert.equal((await submitReview(postFor(staleRewrite.hunks[0]))).status, 409);
+    assert.equal(await readFile(trackedPath, "utf8"), rewritten + ".");
+    await writeFile(trackedPath, rewritten);
+    const rewrite = await getDiff("review-base.txt");
+    const races = await Promise.all([submitReview(postFor(rewrite.hunks[0])), submitReview(postFor(rewrite.hunks[0]))]);
+    assert.deepEqual(races.map((r) => r.status).sort(), [200, 409]);
+    const rewrittenUndo = await races.find((r) => r.ok).json();
+    assert.equal(await readFile(trackedPath, "utf8"), baseText);
+    await writeFile(trackedPath, baseText + "another writer\n");
+    assert.equal((await submitReview({ action: "undo", token: rewrittenUndo.undo })).status, 409);
+    assert.equal(await readFile(trackedPath, "utf8"), baseText + "another writer\n");
+    await writeFile(trackedPath, baseText);
+    assert.equal((await submitReview({ action: "undo", token: rewrittenUndo.undo })).status, 200);
+    assert.equal(await readFile(trackedPath, "utf8"), rewritten);
+    assert.equal(treeGit("diff", "--cached", "--", "review-base.txt"), index);
+    console.log("PASS hunk keep/reject, refreshed diff, index isolation, undo and stale conflicts via hub and daemon");
+
+    if (process.env.CANOPUS_REVIEW_PLAYWRIGHT) {
+        const { chromium } = await import(pathToFileURL(process.env.CANOPUS_REVIEW_PLAYWRIGHT).href);
+        browser = await chromium.launch({ executablePath: process.env.CANOPUS_REVIEW_CHROME, args: ["--no-sandbox"] });
+        const tab = await browser.newPage();
+        await tab.goto(`${url}/#s=${remoteTrace}`);
+        await tab.getByRole("button", { name: "Показать изменения" }).click();
+        const panel = tab.locator(".workspace-diff-panel");
+        const aggregate = await getDiff();
+        const position = aggregate.hunks.findIndex((hunk) => hunk.file === rewrite.hunks[0].file);
+        assert.ok(position >= 0);
+        await panel.getByRole("button", { name: "Оставить", exact: true }).nth(position).click();
+        assert.equal(await panel.getByRole("button", { name: "Оставлено" }).getAttribute("aria-pressed"), "true");
+        await panel.getByRole("button", { name: "Отклонить", exact: true }).nth(position).click();
+        await panel.getByRole("button", { name: "Отменить отклонение" }).waitFor();
+        assert.equal(await readFile(trackedPath, "utf8"), baseText);
+        await panel.getByRole("button", { name: "Отменить отклонение" }).click();
+        await panel.getByText("Отклонение отменено.", { exact: true }).waitFor();
+        assert.equal(await readFile(trackedPath, "utf8"), rewritten);
+        console.log("PASS Chromium app, workspace diff, keep, reject and undo");
+    }
     assert.equal(remoteGit("status", "--porcelain"), "");
     assert.equal(remoteGit("branch", "--show-current"), "main");
     send("session_delete", remoteTrace, {});
-    await waitFor(() => events.find((e) => e.trace === remoteTrace && e.kind === "session_deleted"), "delete dirty session");
-    assert.match(await readFile(join(tree, "one.txt"), "utf8"), /first change/);
+    if (database) {
+        const refusal = await waitFor(() => events.find((e) => e.trace === remoteTrace && e.kind === "error"), "PostgreSQL deletion refusal");
+        assert.match(JSON.stringify(refusal.input), /a session cannot be deleted over PostgreSQL/);
+        assert.match(await readFile(join(tree, "one.txt"), "utf8"), /first change/);
+        console.log("PASS PostgreSQL journal, selected worktree and clean project checkout");
+    } else {
+        await waitFor(() => events.find((e) => e.trace === remoteTrace && e.kind === "session_deleted"), "delete dirty session");
+        assert.match(await readFile(join(tree, "one.txt"), "utf8"), /first change/);
 
-    const cleanTrace = "selectel-clean";
-    const clean = await startRemote(cleanTrace);
-    assert.equal(clean.kind, "session_created", JSON.stringify(clean));
-    const binding = join(repo, ".canopus", "config.json");
-    await writeFile(binding, JSON.stringify({ daemon_sources: { selectel: join(dir, "moved-source") } }));
-    send("session_delete", cleanTrace, {});
-    await waitFor(() => events.find((e) => e.trace === cleanTrace && e.kind === "session_deleted"), "delete clean session");
-    await assert.rejects(readFile(join(clean.input.workspace_cwd, "one.txt")), { code: "ENOENT" });
-    assert.equal(remoteGit("status", "--porcelain"), "");
-    await writeFile(binding, JSON.stringify({ daemon_sources: { selectel: checkout } }));
-    const invalid = await startRemote("selectel-invalid-ref", { source_branch: "refs/heads/selected~0" });
-    assert.equal(invalid.kind, "error", JSON.stringify(invalid));
-    assert.doesNotMatch(remoteGit("worktree", "list", "--porcelain"), /selectel-(clean|invalid-ref)/);
-    console.log("PASS Selectel worktree, selected branch, ACP edits, diff and cleanup");
+        const cleanTrace = "selectel-clean";
+        const clean = await startRemote(cleanTrace);
+        assert.equal(clean.kind, "session_workspace_prepared", JSON.stringify(clean));
+        const binding = join(repo, ".canopus", "config.json");
+        await writeFile(binding, JSON.stringify({ daemon_sources: { selectel: join(dir, "moved-source") } }));
+        send("session_delete", cleanTrace, {});
+        await waitFor(() => events.find((e) => e.trace === cleanTrace && e.kind === "session_deleted"), "delete clean session");
+        await assert.rejects(readFile(join(clean.input.path, "one.txt")), { code: "ENOENT" });
+        assert.equal(remoteGit("status", "--porcelain"), "");
+        await writeFile(binding, JSON.stringify({ daemon_sources: { selectel: checkout } }));
+        const invalid = await startRemote("selectel-invalid-ref", { source_branch: "refs/heads/selected~0" });
+        assert.equal(invalid.kind, "error", JSON.stringify(invalid));
+        assert.doesNotMatch(remoteGit("worktree", "list", "--porcelain"), /selectel-(clean|invalid-ref)/);
+        console.log("PASS Selectel worktree, selected branch, ACP edits, diff and cleanup");
+    }
 } finally {
+    await browser?.close();
     page?.close();
     if (front && front.exitCode === null) {
         front.kill();

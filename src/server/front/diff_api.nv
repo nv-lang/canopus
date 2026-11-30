@@ -1,20 +1,18 @@
-// diff_api.nv - `GET /api/session-diff/<session>?path=<file>` (task 323): the git patch of the changes of the tree of
-// the session, for the button "Показать дифф" of the feed. The tree is recovered from the journal of the session; a
-// session without a tree of its own (projectless, or no task yet) gets an honest 404, and the page hides the button.
+// The feed and the workspace panel share the diff and review API. The session journal
+// selects the workspace and daemon; the browser supplies only hunk and undo tokens.
 // The patch is cut at 200 KiB with `truncated` in the answer.
 module canopus.server.front
 
-import canopus.server.{tree_diff_patch, TreeDiff}
-import canopus.daemon.{daemon_endpoint, daemon_workspace_diff}
-import std.net.{Net, real_net}
-import canopus.storage.{session_file, file_replay_journal, secret_redact}
+import canopus.server.{tree_diff_base}
+import canopus.daemon.{daemon_endpoint, daemon_workspace_diff, daemon_review_action, workspace_review_diff, workspace_review_action}
+import canopus.pgdb.{PgConfig}
+import canopus.pgstore.{PgWorld, pg_read_all}
+import canopus.storage.{session_file, file_replay_journal, secret_redact, valid_session_name}
 import alula.engine.{Journal, JournalEntry}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.fs.{Fs, real_fs, try_exists}
-import std.os.{Os, Proc, real_os, real_proc}
+import std.os.{Os, Proc}
 
-// The patch is cut at this many bytes; the page says so when `truncated` comes back true.
-const DIFF_MAX_BYTES = 204800
 
 /// DiffReply: the answer of the route: the HTTP status and the JSON body.
 export type DiffReply { status int, body str }
@@ -81,66 +79,79 @@ export fn diff_worktree_scan(names []str, inputs []str) -> str {
     wip
 }
 
-/// The JSON of the answer for a computed patch (pure, tested without git). The patch goes through `secret_redact`
-/// (tokens, keys, user names of paths), as every text that leaves the hub (the same rule as trace_api.nv).
-export fn diff_reply_of(path str, d TreeDiff) -> DiffReply {
-    if !d.ok { return diff_error(500, d.err) }
-    mut o = JsonObject.new()
-    ro p1 = o.insert("path", JsonValue.str(path))
-    ro p2 = o.insert("patch", JsonValue.str(secret_redact(d.patch)))
-    ro p3 = o.insert("truncated", JsonValue.bool(d.truncated))
-    DiffReply { status: 200, body: JsonValue.object(o).to_str() }
+fn diff_success(path str, mut reply JsonObject, action bool) -> DiffReply {
+    ro version = reply.remove("version")
+    if !action {
+        ro patch = reply.insert("patch", JsonValue.str(secret_redact(diff_jtext(reply, "patch"))))
+        ro named = reply.insert("path", JsonValue.str(path))
+    }
+    DiffReply { status: 200, body: JsonValue.object(reply).to_str() }
 }
 
-/// The answer for a session and a file ("" - all files of the tree): 404 for an unknown session and for a session
-/// without a tree of its own, 500 with the reason of git when git refused.
-export fn session_diff(root str, session str, path str) Proc Os Fs -> DiffReply {
-    ro journal_path = match session_file(root, session, "journal") {
-        Some(p) => p
-        None => return diff_error(404, "no such session")
-    }
-    ro there = with Fs = real_fs() {
-        match try_exists(journal_path) {
-            Ok(b) => b
-            Err(e) => false
+type ReviewWorkspace { cwd str, base str, daemon str }
+type ReviewSource { data str, state str, store str, pg PgConfig }
+
+fn diff_entries(source ReviewSource, session str) Fs Net -> Result[[]JournalEntry, str] {
+    if !valid_session_name(session) { return Ok([]JournalEntry.new()) }
+    if source.store == "pg" {
+        return match pg_read_all(PgWorld.open(source.pg, session)) {
+            Ok(entries) => Ok(entries)
+            Err(fault) => Err("Журнал сессии недоступен.")
         }
     }
-    if !there { return diff_error(404, "no such session") }
-    ro entries = with Journal = file_replay_journal(root, session) { Journal.read_all() }
-    ro tree = diff_worktree_of(entries)
-    if tree.byte_len() == 0 { return diff_error(404, "the session has no tree of its own") }
-    diff_reply_of(path, tree_diff_patch(tree, path, DIFF_MAX_BYTES))
+    ro path = session_file(source.data, session, "journal").unwrap()
+    if !(try_exists(path) ?? false) { return Ok([]JournalEntry.new()) }
+    with Journal = file_replay_journal(source.data, session) { Ok(Journal.read_all()) }
 }
 
-/// The same answer with the real effects given (the polaris Handler is effect-free, D454).
-export fn session_diff_now(root str, session str, path str) -> DiffReply =>
-    with Proc = real_proc(), Os = real_os(), Fs = real_fs() { session_diff(root, session, path) }
-
-
-fn resolved_workspace_diff(root str, state_dir str, session str, path str) -> Option[DiffReply] {
-    ro journal_path = session_file(root, session, "journal")?
-    if !(with Fs = real_fs() { try_exists(journal_path) } ?? false) { return None }
-    ro entries = with Fs = real_fs(), Journal = file_replay_journal(root, session) { Journal.read_all() }
+fn diff_workspace(entries []JournalEntry) -> Option[ReviewWorkspace] {
     mut folder = ""
     mut daemon = ""
     mut base = ""
     for entry in entries {
         if entry.event.code != "event_accepted" { continue }
         ro kind = entry.event.value_of("name") ?? ""
-        if kind != "session_created" && kind != "session_migrated" { continue }
+        if kind != "session_created" && kind != "session_migrated" && kind != "session_workspace_prepared" { continue }
         ro input = (Json.parse(entry.event.value_of("input") ?? "") ?? JsonValue.null()).object() ?? JsonObject.new()
-        daemon = diff_jtext(input, if kind == "session_created" { "daemon_id" } else { "to_daemon" })
-        folder = diff_jtext(input, "workspace_cwd")
-        base = diff_jtext(input, "workspace_base")
+        if kind == "session_workspace_prepared" {
+            folder = diff_jtext(input, "path")
+            base = diff_jtext(input, "base")
+        } else {
+            daemon = diff_jtext(input, if kind == "session_created" { "daemon_id" } else { "to_daemon" })
+            folder = diff_jtext(input, "workspace_cwd")
+            base = diff_jtext(input, "workspace_base")
+        }
     }
-    if folder == "" || daemon == "" { return None }
-    ro endpoint = match with Fs = real_fs() { daemon_endpoint(state_dir, daemon) } {
-        Ok(Some(value)) => value
-        _ => return Some(diff_error(503, "Демон рабочей папки недоступен."))
+    if folder != "" && daemon != "" { return Some(ReviewWorkspace { cwd: folder, base, daemon }) }
+    ro tree = diff_worktree_of(entries)
+    if tree == "" { return None }
+    Some(ReviewWorkspace { cwd: tree, base: "", daemon: "" })
+}
+
+fn session_diff_result(source ReviewSource, session str, path str, action JsonObject) Fs Net Proc Os Random Time -> DiffReply {
+    ro entries = match diff_entries(source, session) {
+        Ok(value) => value
+        Err(reason) => return diff_error(503, reason)
     }
-    match with Net = real_net() { daemon_workspace_diff(endpoint, folder, path, base: base) } {
-        Err(reason) => Some(diff_error(503, reason))
-        Ok(data) => Some(diff_reply_of(path, TreeDiff { ok: true, patch: diff_jtext(data, "patch"),
-            truncated: (data.get("truncated") ?? JsonValue.bool(false)).bool() ?? false, err: "" }))
+    ro workspace = match diff_workspace(entries) {
+        Some(place) => place
+        None => return diff_error(404, "the session has no tree of its own")
+    }
+    ro mutating = diff_jtext(action, "action") != ""
+    ro result = if workspace.daemon == "" {
+        ro base = tree_diff_base(workspace.cwd)
+        if mutating { workspace_review_action(workspace.cwd, base, session, action) }
+        else { workspace_review_diff(workspace.cwd, path, base, session) }
+    } else {
+        ro endpoint = match daemon_endpoint(source.state, workspace.daemon) {
+            Ok(Some(value)) => value
+            _ => return diff_error(503, "Демон рабочей папки недоступен.")
+        }
+        if mutating { daemon_review_action(endpoint, workspace.cwd, workspace.base, session, action) }
+        else { daemon_workspace_diff(endpoint, workspace.cwd, path, base: workspace.base, session: session) }
+    }
+    match result {
+        Err(reason) => diff_error(if mutating { 409 } else if workspace.daemon == "" { 500 } else { 503 }, secret_redact(reason))
+        Ok(reply) => diff_success(path, reply, mutating)
     }
 }

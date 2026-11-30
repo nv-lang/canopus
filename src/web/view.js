@@ -120,6 +120,13 @@ export function createView(doc, refs, deps) {
   const {
     agents, now, handlers, imageSrc = (image) => image.src, projectsApi, presets = () => null, daemonMachines = () => [], openDaemonSettings, modelMetadata = () => null,
     fetchDiff = (id, path) => doc.defaultView.fetch(`/api/session-diff/${encodeURIComponent(id)}${path ? `?path=${encodeURIComponent(path)}` : ''}`, { cache: 'no-store' }).then((r) => r.json()),
+    reviewDiff = (id, action) => doc.defaultView.fetch(`/api/session-diff/${encodeURIComponent(id)}/review`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action),
+    }).then(async (response) => {
+      const body = await response.json();
+      if (!response.ok) throw new Error(body?.message || body?.error || t('diffs.review_error'));
+      return body;
+    }),
   } = deps;
   let { registryFailed = false, registryPending = false } = deps;
   const win = doc.defaultView;
@@ -1101,8 +1108,8 @@ export function createView(doc, refs, deps) {
   box.append(boxBar, daemonWarning);
   const status = h(doc, 'div', { class: 'composer-status', 'data-empty': 'true' }, h(doc, 'div', { class: 'env-row' }, icon(doc, 'i-folder'), h(doc, 'span', { class: 'muted', text: t('rail.workspace_setup') }), worktreeButton, whereNote),
     h(doc, 'div', { class: 'env-row env-result' }, icon(doc, 'i-branch'), h(doc, 'span', { class: 'muted', text: t('rail.result_repo') }), resultRepoButton), presetSelect);
-  const workspaceDiffButton = h(doc, 'button', { type: 'button', class: 'link-btn', text: 'Показать изменения', hidden: true });
-  const workspaceDiffPanel = h(doc, 'div', { hidden: true });
+  const workspaceDiffButton = h(doc, 'button', { type: 'button', class: 'link-btn workspace-diff-btn', text: 'Показать изменения', hidden: true });
+  const workspaceDiffPanel = h(doc, 'div', { class: 'workspace-diff-panel', hidden: true });
   status.append(workspaceDiffButton, workspaceDiffPanel);
   workspaceDiffButton.addEventListener('click', () => {
     const trace = currentTrace;
@@ -2360,32 +2367,146 @@ export function createView(doc, refs, deps) {
   }
 
   // задача 323: просмотр диффа — патч запрашивается у хаба по кнопке; кеш по сессии и пути переживает перерисовку
-  const diffPatches = new Map(); // `${trace}${item.key}:${path}` -> { state: 'loading'|'ok'|'error', patch, truncated, error }
+  const diffPatches = new Map();
+  const diffReviews = new Map();
+  const diffViewKey = (trace, item, path) => JSON.stringify([trace, item.key, path]);
+
+  function reviewState(trace) {
+    if (!diffReviews.has(trace)) {
+      let kept = [];
+      try {
+        const saved = JSON.parse(win?.localStorage?.getItem(`canopus.diff-review.${trace}`) || '[]');
+        if (Array.isArray(saved)) kept = saved;
+      } catch {}
+      diffReviews.set(trace, { kept: new Set(kept), undo: '', busy: false, generation: 0, error: '', notice: '' });
+    }
+    return diffReviews.get(trace);
+  }
+
+  function redrawDiffViews(trace) {
+    if (currentTrace !== trace) return;
+    const scroll = new Map([...doc.querySelectorAll('.diff-patch[data-diff-view]')].map((panel) =>
+      [panel.getAttribute('data-diff-view'), [panel.scrollTop, panel.scrollLeft]]));
+    renderWorkspaceDiff();
+    for (const entry of nodes.values()) {
+      if (entry.item.type === 'diffs') {
+        entry.sig = null;
+        fillDiffs(entry, entry.item);
+      }
+    }
+    for (const panel of doc.querySelectorAll('.diff-patch[data-diff-view]')) {
+      const previous = scroll.get(panel.getAttribute('data-diff-view'));
+      if (previous) [panel.scrollTop, panel.scrollLeft] = previous;
+    }
+  }
+
+  async function refreshDiffViews(trace) {
+    const loads = [];
+    for (const [key, entry] of diffPatches) {
+      if (entry.trace !== trace) continue;
+      if (open.has(key)) loads.push(loadDiffPatch(trace, entry.path, key));
+      else diffPatches.delete(key);
+    }
+    await Promise.all(loads);
+  }
+
+  async function actOnDiff(trace, action) {
+    const state = reviewState(trace);
+    if (state.busy) return;
+    state.busy = true;
+    state.generation += 1;
+    state.error = '';
+    state.notice = '';
+    redrawDiffViews(trace);
+    try {
+      if (action) {
+        const result = await reviewDiff(trace, action);
+        if (result?.error) throw new Error(result.error);
+        state.undo = result?.undo || '';
+        state.notice = t(action.action === 'reject' ? 'diffs.rejected' : 'diffs.restored');
+      }
+      await refreshDiffViews(trace);
+    } catch (error) {
+      state.error = error?.message || t('diffs.review_error');
+    } finally {
+      state.busy = false;
+      redrawDiffViews(trace);
+    }
+  }
 
   function diffPanelNodes(viewKey) {
     const cached = diffPatches.get(viewKey);
     if (!cached || cached.state === 'loading') return [h(doc, 'p', { class: 'muted diff-patch-status', role: 'status', text: t('diffs.loading') })];
-    if (cached.state === 'error') return [h(doc, 'p', { class: 'muted diff-patch-status', role: 'status', text: cached.error })];
-    if (cached.patch.length === 0) return [h(doc, 'p', { class: 'muted diff-patch-status', role: 'status', text: t('diffs.empty') })];
-    const lines = cached.patch.replace(/\n$/, '').split('\n').map((line) => {
-      const cls = line.startsWith('+++') || line.startsWith('---') || line.startsWith('diff --git') || line.startsWith('index ') ? 'meta'
-        : line.startsWith('+') ? 'add'
-          : line.startsWith('-') ? 'del'
-            : line.startsWith('@@') ? 'hunk' : 'ctx';
-      return h(doc, 'div', { class: `diff-line ${cls}`, text: line });
+    const { trace } = cached;
+    const state = reviewState(trace);
+    const nodes = [];
+    if (cached.state === 'error') nodes.push(h(doc, 'p', { class: 'muted diff-patch-status', role: 'status', text: cached.error }));
+    if (state.error || state.notice || state.undo || cached.reviewable) {
+      const refresh = h(doc, 'button', { type: 'button', class: 'link-btn diff-refresh', disabled: state.busy, text: t('diffs.refresh') });
+      refresh.addEventListener('click', () => actOnDiff(trace));
+      const undo = state.undo ? h(doc, 'button', { type: 'button', class: 'link-btn diff-undo', disabled: state.busy || !!state.error, text: t('diffs.undo') }) : null;
+      undo?.addEventListener('click', () => actOnDiff(trace, { action: 'undo', token: state.undo }));
+      nodes.push(h(doc, 'div', { class: 'diff-review-bar' }, refresh, undo,
+        state.error ? h(doc, 'span', { role: 'alert', class: 'diff-review-error', text: state.error }) : false,
+        state.notice ? h(doc, 'span', { role: 'status', text: state.notice }) : false));
+    }
+    if (cached.state === 'error') return nodes;
+    if (cached.patch.length === 0) {
+      nodes.push(h(doc, 'p', { class: 'muted diff-patch-status', role: 'status', text: t('diffs.empty') }));
+      return nodes;
+    }
+    const hunks = new Map(cached.hunks.map((hunk) => [hunk.row, hunk]));
+    let inHunk = false;
+    const lines = cached.patch.replace(/\n$/, '').split('\n').map((line, row) => {
+      if (line.startsWith('diff --git ')) inHunk = false;
+      if (line.startsWith('@@ ')) inHunk = true;
+      const cls = line.startsWith('@@ ') ? 'hunk'
+        : !inHunk && /^(?:diff --git |index |--- |\+\+\+ )/.test(line) ? 'meta'
+          : line.startsWith('+') ? 'add'
+            : line.startsWith('-') ? 'del' : 'ctx';
+      const diffLine = h(doc, 'div', { class: `diff-line ${cls}`, text: line });
+      const hunk = hunks.get(row);
+      if (!hunk || cls !== 'hunk') return diffLine;
+      const kept = state.kept.has(hunk.key);
+      const keep = h(doc, 'button', { type: 'button', class: 'link-btn diff-keep', 'aria-pressed': String(kept), 'data-hunk-key': hunk.key,
+        disabled: state.busy || !!state.error, text: t(kept ? 'diffs.kept' : 'diffs.keep') });
+      keep.addEventListener('click', () => {
+        const pressed = !state.kept.delete(hunk.key);
+        if (pressed) state.kept.add(hunk.key);
+        try { win?.localStorage?.setItem(`canopus.diff-review.${trace}`, JSON.stringify([...state.kept])); } catch {}
+        for (const button of doc.querySelectorAll('.diff-keep')) {
+          if (button.getAttribute('data-hunk-key') !== hunk.key) continue;
+          button.setAttribute('aria-pressed', String(pressed));
+          button.textContent = t(pressed ? 'diffs.kept' : 'diffs.keep');
+        }
+      });
+      const reject = h(doc, 'button', { type: 'button', class: 'link-btn diff-reject', disabled: state.busy || !!state.error, text: t('diffs.reject') });
+      reject.addEventListener('click', () => actOnDiff(trace, { action: 'reject', file: hunk.file, token: hunk.token }));
+      return h(doc, 'div', { class: 'diff-hunk-head' }, diffLine, h(doc, 'div', { class: 'diff-hunk-actions' }, keep, reject));
     });
-    const nodes = [h(doc, 'div', { class: 'diff-patch' }, ...lines)];
+    nodes.push(h(doc, 'div', { class: 'diff-patch', 'data-diff-view': viewKey }, ...lines));
     if (cached.truncated) nodes.push(h(doc, 'p', { class: 'muted diff-patch-status', text: t('diffs.truncated') }));
     return nodes;
   }
 
-  function loadDiffPatch(trace, path, key) {
-    diffPatches.set(key, { state: 'loading' });
-    return fetchDiff(trace, path).then(body => {
-      diffPatches.set(key, typeof body?.patch === 'string'
-        ? { state: 'ok', patch: body.patch, truncated: body.truncated === true }
-        : { state: 'error', error: typeof body?.error === 'string' && body.error.length > 0 ? t('diffs.error_why', { why: body.error }) : t('diffs.error') });
-    }, () => diffPatches.set(key, { state: 'error', error: t('diffs.error') }));
+  async function loadDiffPatch(trace, path, key) {
+    const state = reviewState(trace);
+    const generation = state.generation;
+    const loading = { state: 'loading', trace, path };
+    diffPatches.set(key, loading);
+    let entry;
+    try {
+      const body = await fetchDiff(trace, path);
+      entry = typeof body?.patch === 'string'
+        ? { state: 'ok', patch: body.patch, truncated: body.truncated === true,
+          reviewable: Array.isArray(body.hunks), hunks: Array.isArray(body.hunks) ? body.hunks : [] }
+        : { state: 'error', error: typeof body?.error === 'string' && body.error.length > 0 ? t('diffs.error_why', { why: body.error }) : t('diffs.error') };
+      if (diffPatches.get(key) !== loading) return;
+      if (generation === state.generation && typeof body?.undo === 'string') state.undo = body.undo;
+    } catch {
+      entry = { state: 'error', error: t('diffs.error') };
+    }
+    if (diffPatches.get(key) === loading) diffPatches.set(key, { ...entry, trace, path });
   }
 
   function toggleDiffPanel(entry, item, path, viewKey) {
@@ -2395,9 +2516,8 @@ export function createView(doc, refs, deps) {
       open.add(viewKey);
       const cached = diffPatches.get(viewKey);
       if (!cached || cached.state === 'error') {
-        loadDiffPatch(currentTrace, path, viewKey).finally(() => {
-          if (open.has(viewKey)) { entry.sig = null; fillDiffs(entry, item); }
-        });
+        const trace = currentTrace;
+        loadDiffPatch(trace, path, viewKey).finally(() => redrawDiffViews(trace));
       }
     }
     entry.sig = null;
@@ -2420,7 +2540,7 @@ export function createView(doc, refs, deps) {
     const rows = all ? item.rows : item.rows.slice(0, FOLD_DIFFS);
     const list = h(doc, 'ul', { class: 'diff-list' }, ...rows.map((d) => {
       const fp = fileParts(d.path);
-      const viewKey = `${currentTrace}${item.key}:${d.path}`;
+      const viewKey = diffViewKey(currentTrace, item, d.path);
       const isOpen = open.has(viewKey);
       return h(doc, 'li', { class: isOpen ? 'diff-row open' : 'diff-row' },
         icon(doc, 'i-file'),
@@ -2440,7 +2560,7 @@ export function createView(doc, refs, deps) {
       entry.sig = null;
       fillDiffs(entry, item);
     });
-    const allKey = `${currentTrace}${item.key}:`;
+    const allKey = diffViewKey(currentTrace, item, '');
     const allOpen = open.has(allKey);
     entry.node.replaceChildren(...[
       h(doc, 'div', { class: 'card-title', text: t('diffs.title', { n: item.totals.files }) }),

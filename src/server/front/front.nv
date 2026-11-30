@@ -26,7 +26,7 @@ import canopus.storage.{session_file}
 import std.io.{stderr}
 import std.net.{TcpListener, TcpStream, real_net}
 import std.prelude.effects.{real_random}
-import std.os.{env, exit_process, real_os}
+import std.os.{env, exit_process, real_os, real_proc}
 
 // What the router tells a writer: 1 - a text, 2 - a pong, 3 - close.
 type WsOut { kind int, text str, history Option[[]str] }
@@ -466,15 +466,35 @@ fn history_preview_route(data_dir str, port int) -> fn(ServerRequest) -> ServerR
 }
 
 // Task 323: the git patch of the changes of the tree of the session ("Показать дифф" of the feed).
-fn session_diff_route(data_dir str, state_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
+fn session_diff_route(source ReviewSource, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         if !origin_allowed(req, port) { return json_reply(403, "{\"error\":\"origin not allowed\"}") }
         // D454: boundary override inside non-test code, see module-conventions (polaris Handler is effect-free)
         ro id = req.param("id") ?? ""
         ro path = req.query_param("path") ?? ""
-        ro reply = match resolved_workspace_diff(data_dir, state_dir, id, path) {
-            Some(workspace) => workspace
-            None => session_diff_now(data_dir, id, path)
+        ro reply = with Fs = real_fs(), Net = real_net(), Proc = real_proc(), Os = real_os(), Random = real_random() {
+            session_diff_result(source, id, path, JsonObject.new())
+        }
+        json_reply(reply.status, reply.body)
+    }
+}
+
+fn diff_review_route(source ReviewSource, port int) -> fn(ServerRequest) -> ServerResponse {
+    fn(req ServerRequest) -> ServerResponse {
+        if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
+        ro raw = req.body_bytes()
+        if (req.header("Content-Type") ?? "") != "application/json" || raw.len() > 16384 {
+            return json_reply(400, api_error_json("invalid_body", "expected a JSON body up to 16 KiB"))
+        }
+        ro input = (Json.parse(raw.to_str() ?? "") ?? JsonValue.null()).object() ?? JsonObject.new()
+        ro action = diff_jtext(input, "action")
+        ro token = diff_jtext(input, "token")
+        if (action != "reject" && action != "undo") || token.byte_len() != 64 {
+            return json_reply(400, api_error_json("invalid_body", "invalid diff review action"))
+        }
+        // D454: the Polaris handler is effect-free; apply changes to the resolved workspace.
+        ro reply = with Fs = real_fs(), Net = real_net(), Proc = real_proc(), Os = real_os(), Random = real_random() {
+            session_diff_result(source, req.param("id") ?? "", "", input)
         }
         json_reply(reply.status, reply.body)
     }
@@ -763,7 +783,7 @@ fn image_get_route(data_dir str) -> fn(ServerRequest) -> ServerResponse {
     }
 }
 
-fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx ChanTx[HubCommand], reg_tx ChanTx[Reg], agents []AgentChoice, stt_url str, stt_language str, stt_model str, stt_asks ChanTx[SttAsk], stt_mgr ChanTx[SttMgrAsk], data_dir str, image_limit int, layout ConfigLayout, preset str, reviewer_order []str, metadata_source Option[MetadataHook], metadata_directory str) -> Result[Router, HttpError] {
+fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx ChanTx[HubCommand], reg_tx ChanTx[Reg], agents []AgentChoice, stt_url str, stt_language str, stt_model str, stt_asks ChanTx[SttAsk], stt_mgr ChanTx[SttMgrAsk], data_dir str, image_limit int, layout ConfigLayout, preset str, reviewer_order []str, metadata_source Option[MetadataHook], metadata_directory str, diff_source ReviewSource) -> Result[Router, HttpError] {
     mut router = Router.new()
     ro r1 = router.get("/", files_route(web_dir))?
     ro r2 = router.get("/health", fn(req ServerRequest) -> ServerResponse => ServerResponse.text(StatusCode.OK, "ok"))?
@@ -801,7 +821,8 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
     ro r4t = router.get("/api/session-trace/{id}", strict_query(["from", "to", "mail_at", "mail_bytes"], trace_route(data_dir, port)))?
     ro sessions = router.get("/api/sessions-index", strict_query([]str.new(), session_index_route(layout.cache, port)))?
     ro history = router.get("/api/session-history/{id}", strict_query([]str.new(), history_preview_route(data_dir, port)))?
-    ro r4diff = router.get("/api/session-diff/{id}", strict_query(["path"], session_diff_route(data_dir, layout.state, port)))?
+    ro r4diff = router.get("/api/session-diff/{id}", strict_query(["path"], session_diff_route(diff_source, port)))?
+    ro reviewed = router.post("/api/session-diff/{id}/review", strict_query([]str.new(), diff_review_route(diff_source, port)))?
     ro r5 = router.get("/{*path}", files_route(web_dir))?
     Ok(router)
 }
@@ -862,7 +883,8 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
         detach consume ingress { run_daemon_ingress(ingress, router) }
         log_line("daemon ingress listening on 127.0.0.1:${direct.port} for the HTTPS proxy")
     }
-    match build_router(settings.web_dir, settings.port, daemon_admin.tx, commands.tx, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, settings.stt_model, stt_asks.tx, stt_mgr.tx, settings.data_dir, settings.max_image_bytes, settings.layout, settings.preset, settings.reviewer_order, meta_source, work_dir_now()) {
+    ro diff_source = ReviewSource { data: settings.data_dir, state: settings.layout.state, store: hub_settings.store, pg: hub_settings.pg }
+    match build_router(settings.web_dir, settings.port, daemon_admin.tx, commands.tx, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, settings.stt_model, stt_asks.tx, stt_mgr.tx, settings.data_dir, settings.max_image_bytes, settings.layout, settings.preset, settings.reviewer_order, meta_source, work_dir_now(), diff_source) {
         Err(e) => {
             log_line("the routes cannot be set: ${e}")
             exit_process(2)

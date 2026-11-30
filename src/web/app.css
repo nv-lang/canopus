@@ -634,6 +634,12 @@ pre code { font: inherit; }
 .diff-line.del { color: var(--danger); }
 .diff-line.hunk { color: var(--fg-muted); }
 .diff-line.meta { color: var(--fg-muted); font-weight: 600; }
+.diff-hunk-head, .diff-review-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.diff-review-bar { flex-basis: 100%; font-size: 13px; }
+.diff-hunk-head { justify-content: space-between; }
+.diff-hunk-actions { display: flex; gap: 8px; }
+.diff-keep[aria-pressed="true"] { color: var(--ok); }
+.diff-reject, .diff-review-error { color: var(--danger); }
 .diff-patch-status { margin: 4px 0 0; font-size: 13px; }
 
 .item-actions { display: flex; align-items: center; gap: 5px; margin: -6px 0 0 -10px; color: var(--fg-muted); font-size: 13px; }

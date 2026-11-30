@@ -16,7 +16,9 @@ fn test_router(root str) -> Router {
     ro stt_asks = Chan[SttAsk].new(1)
     ro stt_mgr = Chan[SttMgrAsk].new(1)
     ro layout = fs_defaults().layout
-    match build_router(root, 59999, admin.tx, hub.tx, reg.tx, []AgentChoice.new(), "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, root, 1024, layout, "default", []str.new(), None, root) {
+    ro diff_source = ReviewSource { data: root, state: layout.state, store: "files",
+        pg: { host: "", port: 0, database: "", user: "", password: "" } }
+    match build_router(root, 59999, admin.tx, hub.tx, reg.tx, []AgentChoice.new(), "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, root, 1024, layout, "default", []str.new(), None, root, diff_source) {
         Ok(router) => router
         Err(e) => panic("the router of the test did not build: ${e}")
     }

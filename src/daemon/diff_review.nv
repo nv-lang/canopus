@@ -1,0 +1,392 @@
+// A review changes one file in the selected workspace. Git supplies the hunk boundaries;
+// the file itself is edited by byte range so neighbouring changes and the index stay intact.
+module canopus.daemon
+
+import canopus.storage.{valid_session_name}
+import std.crypto.sha256.{Sha256}
+import std.encoding.hex.{Hex}
+import std.encoding.json.{Json, JsonObject, JsonValue}
+import std.fs.{Fs, Path, OpenOptions, Permissions, create_dir, create_dir_all, read_text, remove_dir, remove_file, rename, set_permissions, symlink_metadata, try_exists}
+
+const REVIEW_PATCH_LIMIT = 204800
+const REVIEW_FILE_LIMIT = 8388608
+const REVIEW_STALE = "Файл или diff изменился. Обновите diff и повторите действие."
+
+type ReviewFile { present bool, mode int, bytes str }
+type ReviewEdit { row int, key str, token str, offset int, removed int, restored str, present bool, mode int }
+type ReviewPatch { patch str, edits []ReviewEdit }
+
+fn review_path(file str) -> bool {
+    if file == "" || file.contains("\\") || file.contains(":") || file.contains([0 as u8].to_str().unwrap()) { return false }
+    for part in file.split("/") {
+        if part == "" || part == "." || part == ".." || part.to_ascii_lower() == ".git" { return false }
+    }
+    true
+}
+
+// Check every component, including the final one, without following symlinks.
+fn review_target(cwd str, file str) Fs -> Result[Path, str] {
+    if !review_path(file) { return Err("Путь файла должен быть относительным к рабочей папке.") }
+    mut path = Path.from_bytes(cwd.bytes())
+    ro parts = workspace_fields(file, "/")
+    mut i = 0
+    while i + 1 < parts.len() {
+        path = path.join(parts[i])
+        match symlink_metadata(path) {
+            Ok(info) => if !info.is_dir() || info.is_symlink() { return Err("Путь файла проходит через ссылку или не является каталогом.") }
+            Err(e) => return Err("Каталог файла недоступен.")
+        }
+        i += 1
+    }
+    Ok(path.join(parts[i]))
+}
+
+fn review_read(path Path) Fs -> Result[ReviewFile, str] {
+    match symlink_metadata(path) {
+        Ok(info) => {
+            if !info.is_file() || info.is_symlink() || info.len() > REVIEW_FILE_LIMIT {
+                return Err("Для ревью нужен обычный текстовый файл размером до 8 МиБ.")
+            }
+            match read_text(path) {
+                Ok(bytes) => Ok(ReviewFile { present: true, mode: info.permissions().mode() & 511, bytes })
+                Err(e) => Err("Не удалось прочитать текст файла.")
+            }
+        }
+        Err(e) => {
+            if !(try_exists(path) ?? true) { return Ok(ReviewFile { present: false, mode: 0, bytes: "" }) }
+            Err("Не удалось проверить состояние файла.")
+        }
+    }
+}
+
+fn review_hash(s str) -> str => Sha256.hash_str(s.bytes())
+
+fn review_version(file ReviewFile) -> str =>
+    review_hash("${file.present}:${file.mode}:${review_hash(file.bytes)}")
+
+fn review_base(cwd str, base str) Proc Time -> Result[str, str] {
+    ro from = if workspace_oid(base) { base } else { "HEAD" }
+    Ok(project_git_command(cwd, ["rev-parse", "--verify", from])?.trim_ascii())
+}
+
+fn review_files(cwd str, from str, file str, loose bool) Proc Time -> Result[[]str, str] {
+    mut args = if loose { ["--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard", "--"] }
+               else { ["--literal-pathspecs", "diff", "--relative", "--no-renames", "--name-only", "-z", from, "--"] }
+    if file != "" { args.push(file) }
+    Ok(workspace_fields(project_git_command(cwd, args)?, [0 as u8].to_str().unwrap()))
+}
+
+fn review_file_patch(cwd str, from str, file str, loose bool) Proc Time -> Result[str, str] {
+    mut args = ["--literal-pathspecs", "-c", "diff.suppressBlankEmpty=false", "diff",
+        "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--unified=3", "--src-prefix=a/", "--dst-prefix=b/"]
+    if loose {
+        args.push("--no-index")
+        args.push("--")
+        args.push("/dev/null")
+    } else {
+        args.push("--relative")
+        args.push(from)
+        args.push("--")
+    }
+    args.push(file)
+    project_git_command(cwd, args, accepts_changes: loose)
+}
+
+fn review_offset(bytes str, lines int) -> Option[int] {
+    if lines < 0 { return None }
+    mut pos = 0
+    mut remaining = lines
+    while remaining > 0 {
+        if pos == bytes.byte_len() { return None }
+        pos = match bytes[pos..].find("\n") {
+            Some(at) => pos + at + 1
+            None => bytes.byte_len()
+        }
+        remaining -= 1
+    }
+    Some(pos)
+}
+
+// Git can normalize CRLF in a tracked file. The exact byte comparison is still mandatory.
+fn review_crlf(text str) -> str => text.replace("\r\n", "\n").replace("\n", "\r\n")
+
+fn review_edit(lines []str, start int, end int, cwd str, version str, from str, file str,
+               before ReviewFile, new_file bool, deleted_mode int) -> Option[ReviewEdit] {
+    ro header = workspace_fields(lines[start], " ")
+    if header.len() < 4 || !header[2].starts_with("+") { return None }
+    ro range = workspace_fields(header[2][1..], ",")
+    ro line = range[0].to_int().ok()?
+    ro count = if range.len() == 2 { range[1].to_int().ok()? } else { 1 }
+    ro offset = review_offset(before.bytes, if count == 0 { line } else { line - 1 })?
+    mut current = ""
+    mut restored = ""
+    mut i = start + 1
+    while i < end {
+        ro row = lines[i]
+        if row == "" { break }
+        if !row.starts_with("+") && !row.starts_with("-") && !row.starts_with(" ") { return None }
+        ro no_lf = i + 1 < end && lines[i + 1].starts_with("\\ ")
+        ro content = if no_lf { row[1..] } else { "${row[1..]}\n" }
+        if !row.starts_with("-") { current = "${current}${content}" }
+        if !row.starts_with("+") { restored = "${restored}${content}" }
+        i += if no_lf { 2 } else { 1 }
+    }
+    ro use_crlf = !before.bytes[offset..].starts_with(current) &&
+        before.bytes.contains("\r\n") && !before.bytes.replace("\r\n", "").contains("\n")
+    ro expected = if use_crlf { review_crlf(current) } else { current }
+    ro replacement = if use_crlf { review_crlf(restored) } else { restored }
+    if !before.bytes[offset..].starts_with(expected) { return None }
+    if new_file && (offset != 0 || expected != before.bytes || replacement != "") { return None }
+    if !before.present && deleted_mode == 0 { return None }
+    ro mode = if new_file { 0 } else if before.present { before.mode } else { deleted_mode }
+    ro key = review_hash("${cwd}\n${from}\n${file}\n${header[1]}\n${current.byte_len()}\n${current}${restored}")
+    ro token = review_hash("${key}:${version}:${header[2]}")
+    Some(ReviewEdit { row: start, key, token, offset, removed: expected.byte_len(),
+        restored: replacement, present: !new_file, mode })
+}
+
+fn review_describe(cwd str, from str, file str, patch str, before ReviewFile) -> []ReviewEdit {
+    ro lines = workspace_fields(patch, "\n")
+    mut starts = []int.new()
+    mut new_file = false
+    mut deleted_mode = 0
+    mut sections = 0
+    mut i = 0
+    while i < lines.len() {
+        ro line = lines[i]
+        if line.starts_with("diff --git ") { sections += 1 }
+        if sections > 1 { return []ReviewEdit.new() }
+        if line.starts_with("@@ ") { starts.push(i) }
+        if starts.len() == 0 {
+            if line.starts_with("new file mode ") { new_file = true }
+            if line == "deleted file mode 100644" { deleted_mode = 420 }
+            if line == "deleted file mode 100755" { deleted_mode = 493 }
+        }
+        i += 1
+    }
+    mut edits = []ReviewEdit.new()
+    ro version = review_version(before)
+    mut n = 0
+    while n < starts.len() {
+        ro start = starts[n]
+        ro end = if n + 1 < starts.len() { starts[n + 1] } else { lines.len() }
+        match review_edit(lines, start, end, cwd, version, from, file, before, new_file, deleted_mode) {
+            Some(edit) => edits.push(edit)
+            None => ()
+        }
+        n += 1
+    }
+    edits
+}
+
+fn review_snapshot(cwd str, from str, file str, loose bool) Fs Proc Time -> Result[ReviewPatch, str] {
+    ro target = review_target(cwd, file)
+    ro before = match target {
+        Ok(path) => review_read(path).ok()
+        Err(e) => None
+    }
+    ro patch = review_file_patch(cwd, from, file, loose)?
+    mut edits = []ReviewEdit.new()
+    if patch.byte_len() <= REVIEW_PATCH_LIMIT {
+        match before {
+            Some(file_state) => {
+                ro path = target.unwrap()
+                match review_read(path) {
+                    Ok(after) => if review_version(after) == review_version(file_state) {
+                        edits = review_describe(cwd, from, file, patch, file_state)
+                    }
+                    Err(e) => ()
+                }
+            }
+            None => ()
+        }
+    }
+    Ok(ReviewPatch { patch, edits })
+}
+
+fn review_store(cwd str) Fs Proc Time -> Result[Path, str] {
+    ro git_dir = project_git_command(cwd, ["rev-parse", "--absolute-git-dir"])?.trim_ascii()
+    Ok(Path.from_bytes(git_dir.bytes()).join("canopus-review"))
+}
+
+fn review_receipt(path Path) Fs -> JsonObject {
+    (Json.parse(read_text(path) ?? "") ?? JsonValue.null()).object() ?? JsonObject.new()
+}
+
+// A pending receipt survives a stop between the file change and promotion to last undo.
+fn review_last(cwd str, store Path, session str) Fs -> JsonObject {
+    ro pending = review_receipt(store.join("${session}.pending"))
+    match review_target(cwd, text(pending, "path")) {
+        Ok(target) => match review_read(target) {
+            Ok(state) => if review_version(state) == text(pending, "after") { return pending }
+            Err(e) => ()
+        }
+        Err(e) => ()
+    }
+    review_receipt(store.join("${session}.json"))
+}
+
+export fn workspace_review_diff(raw str, file str, base str, session str) Fs Proc Time -> Result[JsonObject, str] {
+    ro cwd = workspace_root(raw)?
+    if file != "" && !review_path(file) { return Err("Путь файла должен быть относительным к рабочей папке.") }
+    ro from = review_base(cwd, base)?
+    ro tracked = review_files(cwd, from, file, false)?
+    ro loose = review_files(cwd, from, file, true)?
+    mut patch = ""
+    mut row = 0
+    mut hunks = []JsonValue.new()
+    mut truncated = false
+    mut paths = []str.new()
+    for path in tracked { paths.push(path) }
+    for path in loose { if !workspace_has(tracked, path) { paths.push(path) } }
+    for path in paths {
+        if truncated { break }
+        ro value = review_snapshot(cwd, from, path, !workspace_has(tracked, path))?
+        if patch.byte_len() + value.patch.byte_len() > REVIEW_PATCH_LIMIT {
+            for line in workspace_fields(value.patch, "\n") {
+                if patch.byte_len() + line.byte_len() + 1 > REVIEW_PATCH_LIMIT { break }
+                patch = "${patch}${line}\n"
+            }
+            truncated = true
+            break
+        }
+        for edit in value.edits {
+            mut hunk = JsonObject.new()
+            put(hunk, "row", JsonValue.int(row + edit.row))
+            put(hunk, "file", JsonValue.str(review_hash(path)))
+            put(hunk, "key", JsonValue.str(edit.key))
+            put(hunk, "token", JsonValue.str(edit.token))
+            hunks.push(JsonValue.object(hunk))
+        }
+        patch = "${patch}${value.patch}"
+        row += workspace_fields(value.patch, "\n").len()
+    }
+    mut reply = JsonObject.new()
+    put(reply, "patch", JsonValue.str(patch))
+    put(reply, "truncated", JsonValue.bool(truncated))
+    put(reply, "hunks", JsonValue.array(hunks))
+    if valid_session_name(session) {
+        match review_store(cwd) {
+            Ok(store) => put(reply, "undo", JsonValue.str(text(review_last(cwd, store, session), "token")))
+            Err(e) => ()
+        }
+    }
+    Ok(reply)
+}
+
+fn review_replace(cwd str, file str, path Path, before ReviewFile, after ReviewFile) Fs Random -> Result[(), str] {
+    ro version = review_version(before)
+    if !after.present {
+        if review_version(review_read(review_target(cwd, file)?)?) != version { return Err(REVIEW_STALE) }
+        if remove_file(path).is_err() { return Err("Не удалось удалить новый файл.") }
+        return Ok(())
+    }
+    ro parent = path.parent().ok_or("Каталог файла недоступен.")?
+    ro suffix = Hex.encode(Random.bytes(16))
+    ro temporary = parent.join(".canopus-review-${suffix}")
+    consume handle = match OpenOptions.new().write(true).create_new(true).mode(384).open(temporary) {
+        Ok(consume opened) => opened
+        Err(e) => return Err("Не удалось подготовить замену файла.")
+    }
+    ro bytes = after.bytes.bytes()
+    ro complete = handle.write(bytes) == Ok(bytes.len()) && handle.sync_all().is_ok()
+    ro closed = handle.close()
+    mut outcome Result[(), str] = Err("Не удалось записать файл ревью.")
+    if complete && closed.is_ok() && set_permissions(temporary, Permissions.from_mode(after.mode)).is_ok() {
+        ro fresh = match review_target(cwd, file) {
+            Ok(target) => review_read(target)
+            Err(e) => Err(e)
+        }
+        match fresh {
+            Ok(state) => if review_version(state) == version {
+                if rename(temporary, path).is_ok() { return Ok(()) }
+            } else { outcome = Err(REVIEW_STALE) }
+            Err(e) => { outcome = Err(e) }
+        }
+    }
+    ro removed = remove_file(temporary)
+    outcome
+}
+
+fn review_action(cwd str, base str, session str, store Path, request JsonObject) Fs Proc Random Time -> Result[JsonObject, str] {
+    ro last = store.join("${session}.json")
+    ro pending = store.join("${session}.pending")
+    ro receipt = review_last(cwd, store, session)
+    ro token = text(request, "token")
+    if text(request, "action") == "undo" {
+        if token == "" || text(receipt, "token") != token { return Err("Последнее отклонение уже изменилось.") }
+        ro file = text(receipt, "path")
+        ro path = review_target(cwd, file)?
+        ro before = review_read(path)?
+        if review_version(before) != text(receipt, "after") { return Err(REVIEW_STALE) }
+        ro present = (receipt.get("present") ?? JsonValue.bool(false)).bool() ?? false
+        ro offset = number(receipt, "offset") ?? -1
+        ro removed = number(receipt, "removed") ?? -1
+        if offset < 0 || removed < 0 || offset > before.bytes.byte_len() || removed > before.bytes.byte_len() - offset {
+            return Err("Запись об отклонении повреждена.")
+        }
+        ro bytes = if present { "${before.bytes[..offset]}${text(receipt, "bytes")}${before.bytes[offset + removed..]}" } else { "" }
+        ro restored = ReviewFile { present, mode: number(receipt, "mode") ?? 0, bytes }
+        review_replace(cwd, file, path, before, restored)?
+        ro consumed = remove_file(last)
+        ro cleared = remove_file(pending)
+        return Ok(JsonObject.new())
+    }
+    if text(request, "action") != "reject" { return Err("Неизвестное действие ревью.") }
+    ro from = review_base(cwd, base)?
+    ro choice = text(request, "file")
+    ro tracked = review_files(cwd, from, "", false)?
+    mut file = ""
+    for path in tracked { if review_hash(path) == choice { file = path; break } }
+    ro loose = file == ""
+    if loose {
+        for path in review_files(cwd, from, "", true)? { if review_hash(path) == choice { file = path; break } }
+    }
+    if file == "" { return Err(REVIEW_STALE) }
+    ro path = review_target(cwd, file)?
+    ro before = review_read(path)?
+    ro patch = review_file_patch(cwd, from, file, loose)?
+    if patch.byte_len() > REVIEW_PATCH_LIMIT { return Err(REVIEW_STALE) }
+    for edit in review_describe(cwd, from, file, patch, before) {
+        if edit.token != token { continue }
+        // Preserve the previous undo if this write fails.
+        if text(receipt, "token") != "" && text(review_receipt(pending), "token") == text(receipt, "token") {
+            if rename(pending, last).is_err() { return Err("Не удалось сохранить предыдущее отклонение.") }
+        }
+        ro end = edit.offset + edit.removed
+        ro updated = ReviewFile { present: edit.present, mode: edit.mode,
+            bytes: "${before.bytes[..edit.offset]}${edit.restored}${before.bytes[end..]}" }
+        mut next = JsonObject.new()
+        put(next, "path", JsonValue.str(file))
+        put(next, "token", JsonValue.str(Hex.encode(Random.bytes(32))))
+        put(next, "after", JsonValue.str(review_version(updated)))
+        put(next, "present", JsonValue.bool(before.present))
+        put(next, "mode", JsonValue.int(before.mode))
+        put(next, "offset", JsonValue.int(edit.offset))
+        put(next, "removed", JsonValue.int(edit.restored.byte_len()))
+        put(next, "bytes", JsonValue.str(before.bytes[edit.offset..end]))
+        write_private(pending, JsonValue.object(next).to_str())?
+        match review_replace(cwd, file, path, before, updated) {
+            Err(reason) => { ro removed = remove_file(pending); return Err(reason) }
+            Ok(done) => {
+                ro promoted = rename(pending, last)
+                mut reply = JsonObject.new()
+                put(reply, "undo", JsonValue.str(text(next, "token")))
+                return Ok(reply)
+            }
+        }
+    }
+    Err(REVIEW_STALE)
+}
+
+export fn workspace_review_action(raw str, base str, session str, request JsonObject) Fs Proc Random Time -> Result[JsonObject, str] {
+    if !valid_session_name(session) { return Err("Некорректная сессия ревью.") }
+    ro cwd = workspace_root(raw)?
+    ro store = review_store(cwd)?
+    if create_dir_all(store).is_err() { return Err("Не удалось открыть журнал ревью.") }
+    ro lock = store.join("write.lock")
+    if create_dir(lock).is_err() { return Err("В этой рабочей папке уже выполняется действие ревью.") }
+    ro result = review_action(cwd, base, session, store, request)
+    ro released = remove_dir(lock)
+    result
+}

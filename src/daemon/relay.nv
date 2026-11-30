@@ -251,13 +251,20 @@ export fn daemon_prepare_workspace(endpoint DaemonEndpoint, cwd str, mode str, c
     Ok(PreparedWorkspace { path, checkout, base, branch: text(reply, "branch"), commit: if workspace_oid(commit) { commit } else { base } })
 }
 
-export fn daemon_workspace_diff(endpoint DaemonEndpoint, cwd str, file str, base str = "") Net Time -> Result[JsonObject, str] {
-    mut body = workspace_rpc(endpoint, "project_diff", cwd)
+export fn daemon_workspace_diff(endpoint DaemonEndpoint, cwd str, file str, base str = "", session str = "") Net Time -> Result[JsonObject, str] {
+    mut body = workspace_rpc(endpoint, "project_diff", cwd, session: session)
     put(body, "choice", JsonValue.str(file))
     if base != "" { put(body, "base", JsonValue.str(base)) }
     ro reply = workspace_exchange(endpoint, body)?
     if reply.get("patch").is_none() { return Err("invalid daemon diff response") }
     Ok(reply)
+}
+
+export fn daemon_review_action(endpoint DaemonEndpoint, cwd str, base str, session str, action JsonObject) Net Time -> Result[JsonObject, str] {
+    mut body = workspace_rpc(endpoint, "project_diff_review", cwd, session: session)
+    put(body, "base", JsonValue.str(base))
+    for field in ["action", "file", "token"] { put(body, field, JsonValue.str(text(action, field))) }
+    workspace_exchange(endpoint, body)
 }
 
 export fn daemon_remove_worktree(endpoint DaemonEndpoint, workspace PreparedWorkspace, session str, force bool) Net Time -> Result[(), str] {

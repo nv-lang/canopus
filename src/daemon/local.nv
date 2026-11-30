@@ -489,49 +489,6 @@ fn workspace_operation_reply(result Result[JsonObject, str]) -> str {
     }
 }
 
-fn workspace_diff_patch(raw str, file str, base str) Fs Proc Time -> Result[str, str] {
-    ro cwd = workspace_root(raw)?
-    if file.starts_with("/") || file.contains("\\") || file.contains(":") || workspace_has(workspace_fields(file, "/"), "..") {
-        return Err("Путь файла должен быть относительным к рабочей папке.")
-    }
-    ro from = if workspace_oid(base) { base } else { "HEAD" }
-    mut args = ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", from, "--"]
-    if file != "" { args.push(file) }
-    mut patch = project_git_command(cwd, args)?
-    mut files = ["--literal-pathspecs", "ls-files", "-z", "--others", "--exclude-standard", "--"]
-    if file != "" { files.push(file) }
-    ro paths = project_git_command(cwd, files)?
-    ro separator = [0 as u8].to_str().unwrap()
-    for path in workspace_fields(paths, separator) {
-        if path == "" || patch.byte_len() > 204800 { continue }
-        ro loose = project_git_command(cwd, ["diff", "--no-ext-diff", "--no-textconv", "--no-index", "--", "/dev/null", path], accepts_changes: true)?
-        patch = "${patch}${loose}"
-    }
-    Ok(patch)
-}
-
-fn project_diff_reply(cwd str, file str, base str) Fs Proc Time -> str {
-    match workspace_diff_patch(cwd, file, base) {
-        Err(reason) => error("diff_failed", reason)
-        Ok(patch) => {
-            mut bounded = ""
-            if patch.byte_len() > 204800 {
-                mut used = 0
-                for line in workspace_fields(patch, "\n") {
-                    if used + line.byte_len() + 1 > 204800 { break }
-                    bounded = "${bounded}${line}\n"
-                    used += line.byte_len() + 1
-                }
-            } else { bounded = patch }
-            mut reply = JsonObject.new()
-            put(reply, "version", JsonValue.int(VERSION))
-            put(reply, "patch", JsonValue.str(bounded))
-            put(reply, "truncated", JsonValue.bool(patch.byte_len() > 204800))
-            JsonValue.object(reply).to_str()
-        }
-    }
-}
-
 type DaemonAccess { token str, daemon_id str, key_file Path }
 
 fn daemon_request_problem(body JsonObject, access DaemonAccess) -> Option[str] {
@@ -618,7 +575,7 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                         Err(reason) => { ro told = request.reply.try_send(error("command_storage", reason)); continue }
                     }
                 }
-                if ["project_git", "project_workspace", "project_diff", "project_snapshot", "project_worktree_remove"].contains(verb) {
+                if ["project_git", "project_workspace", "project_diff", "project_diff_review", "project_snapshot", "project_worktree_remove"].contains(verb) {
                     match daemon_request_problem(request.body, access) {
                         Some(problem) => { ro told = request.reply.try_send(problem) }
                         None => {
@@ -631,7 +588,8 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                             detach {
                                 ro result = if verb == "project_git" { project_git_reply(cwd, choice) }
                                     else if verb == "project_workspace" { project_workspace_reply(cwd, mode, choice, session) }
-                                    else if verb == "project_diff" { project_diff_reply(cwd, choice, text(body, "base")) }
+                                    else if verb == "project_diff" { workspace_operation_reply(workspace_review_diff(cwd, choice, text(body, "base"), session)) }
+                                    else if verb == "project_diff_review" { workspace_operation_reply(workspace_review_action(cwd, text(body, "base"), session, body)) }
                                     else if verb == "project_worktree_remove" { workspace_operation_reply(worktree_remove(body)) }
                                     // D454: a snapshot uses the daemon machine's actual temporary directory.
                                     else { with Os = real_os() { workspace_operation_reply(workspace_snapshot(body)) } }
@@ -680,7 +638,7 @@ fn read_daemon_message(mut conn TcpStream, limit int = WIRE_LIMIT) Net -> Option
 fn request_timeout(body JsonObject) -> int {
     ro op = text(body, "op")
     ro mode = text(body, "mode")
-    if op == "project_snapshot" || op == "project_worktree_remove" ||
+    if op == "project_snapshot" || op == "project_worktree_remove" || op == "project_diff" || op == "project_diff_review" ||
         (op == "project_workspace" && (mode == "worktree" || mode == "owned_worktree")) {
         return 25000
     }

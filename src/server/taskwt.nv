@@ -705,11 +705,15 @@ export fn diff_stat(task_tree_path str) Proc Os Fs -> []DiffStat {
 /// `max` bytes on a line boundary and `truncated` says it was cut; `ok` false - git refused (`err`, without secrets).
 export type TreeDiff { ok bool, patch str, truncated bool, err str }
 
-export fn tree_diff_patch(tree_path str, path str, max int) Proc Os Fs -> TreeDiff {
-    ro dir = tw_norm(tree_path)
+export fn tree_diff_base(dir str) Proc Os Fs -> str {
     ro base = tw_base_ref(dir)
     ro mb = tw_git(dir, ["merge-base", base, "HEAD"])
-    ro from = if mb.code == 0 && mb.out.trim_ascii().byte_len() > 0 { mb.out.trim_ascii() } else { "HEAD" }
+    if mb.code == 0 && mb.out.trim_ascii().byte_len() > 0 { mb.out.trim_ascii() } else { "HEAD" }
+}
+
+export fn tree_diff_patch(tree_path str, path str, max int) Proc Os Fs -> TreeDiff {
+    ro dir = tw_norm(tree_path)
+    ro from = tree_diff_base(dir)
     mut args = ["diff", "--no-renames", from, "--"]
     if path.byte_len() > 0 { args.push(path) }
     ro r = tw_git(dir, args)
