@@ -7,6 +7,7 @@ and an isolated hub, HTTPS proxy, CA, state directories and ACP fixture.
 import argparse
 import base64
 from contextlib import ExitStack
+import fcntl
 import hashlib
 import json
 import os
@@ -79,7 +80,159 @@ def post(origin, ca, fields=None, path="/daemon/v1/exchange", status=200):
         return json.loads(payload) if response.headers.get_content_type() == "application/json" else payload
 
 
-def main(binary, caddy, expiry_only=False):
+def probe_project_workspaces(root, port, instance_ids, worktree_roots, daemon_data, machine, open_front, open_ws):
+    lines, send = open_ws()
+
+    def event(kind, trace, status=None):
+        wire, _ = lines.until(
+            lambda line: (message := json.loads(line)).get("kind") == kind
+            and message.get("trace") == trace
+            and (status is None or message.get("input", {}).get("status") == status),
+            timeout=35,
+        )
+        return json.loads(wire)["input"]
+
+    def checkout(project, daemon, path, repository=""):
+        endpoint = f"http://127.0.0.1:{port}/api/projects/{project}/daemons/{daemon}/checkout"
+        request = Request(endpoint, json.dumps(dict(path=str(path), repository=str(repository))).encode(),
+                          {"Content-Type": "application/json"}, method="PUT")
+        with urlopen(request, timeout=30) as response:
+            assert json.load(response)["path"] == str(path.resolve())
+
+    def prepare(trace, daemon, project, folder, mode, existing=None, branch="refs/heads/fixture"):
+        fields = dict(trace=trace, name=trace, agent="fixture", daemon_id=daemon, project_id=project,
+                      folder=str(folder), environment_mode=mode, worktree=mode == "worktree")
+        if mode == "worktree":
+            fields["source_branch"] = branch
+        if existing is not None:
+            fields["environment_path"] = str(existing)
+        send("session_created", **fields)
+        assert event("session_created", trace)["daemon_id"] == daemon
+
+    def run(trace, path):
+        send("user_message", trace=trace, text=f"Run in workspace {trace}")
+        event("agent_done", trace)
+        assert trace in (path / "agent-prompts").read_text()
+
+    def delete(trace):
+        send("session_delete", trace=trace)
+        event("session_deleted", trace)
+
+    sites = []
+    for number in range(2):
+        source = root / f"site-{number}"
+        quiet("git", "init", "-b", "fixture", source)
+        (source / "tracked.txt").write_text(f"source {number}\n")
+        quiet("git", "-C", source, "add", "--", "tracked.txt")
+        quiet("git", "-C", source, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "initial")
+        project_dir = source / ".canopus"
+        project_dir.mkdir()
+        inherited = {instance_ids[0]: str(source)}
+        alternative = root / f"second-copy-{number}"
+        if number == 0:
+            alternative.symlink_to(source, target_is_directory=True)
+            inherited[instance_ids[1]] = str(alternative)
+        (project_dir / "config.json").write_text(json.dumps({"daemon_sources": inherited}))
+        project = api(port, "/api/projects", dict(name=f"Workspace {number}", folders=[dict(path=str(source))]), status=201)["id"]
+        if number == 1:
+            checkout(project, instance_ids[0], source)
+            checkout(project, instance_ids[1], alternative, repository=source)
+        sites.append((project, source, [source, alternative.resolve()]))
+
+    old = None
+    for number, (project, folder, checkouts) in enumerate(sites):
+        for daemon_index, daemon in enumerate(instance_ids):
+            key = f"work-{number}-{daemon_index}"
+            path = Path(worktree_roots[daemon]) / project / key
+            prepare(key, daemon, project, folder, "worktree")
+            assert event("session_workspace_prepared", key)["path"] == str(path)
+            run(key, path)
+            assert (path / "tracked.txt").read_text() == f"source {number}\n"
+            assert not (checkouts[daemon_index] / "agent-prompts").exists()
+            reuse = f"reuse-{number}-{daemon_index}"
+            prepare(reuse, daemon, project, folder, "reuse", existing=path)
+            assert event("session_workspace_prepared", reuse)["path"] == str(path)
+            run(reuse, path)
+            tree_list = api(port, f"/api/projects/{project}/daemons/{daemon}/git")["worktree_inventory"]
+            assert any(row["path"] == str(path) and row["dirty"] for row in tree_list), tree_list
+            if old is None:
+                old = key, path, project, folder
+
+    for number, (project, folder, checkouts) in enumerate(sites):
+        for daemon_index, daemon in enumerate(instance_ids):
+            key = f"checkout-{number}-{daemon_index}"
+            if number == 0 and daemon_index == 1:
+                prepare("checkout-conflict", daemon, project, folder, "checkout")
+                send("user_message", trace="checkout-conflict", text="Preserve the checkout request")
+                details = event("session_setup", "checkout-conflict", "blocked")
+                assert "уже использует другой агент" in details["reason"], details
+                # The request is journalled separately from provider dispatch.
+                journal = root / "data/threads/checkout-conflict/journal"
+                wait_for(lambda: journal.exists() and "Preserve the checkout request" in journal.read_text())
+                delete("checkout-0-0")
+
+                def released():
+                    lock_file = folder / ".git/canopus-agent-checkout.lock"
+                    with lock_file.open() as lock:
+                        try:
+                            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        except BlockingIOError:
+                            return False
+                    return True
+
+                wait_for(released)
+            prepare(key, daemon, project, folder, "checkout")
+            assert event("session_workspace_prepared", key)["path"] == str(checkouts[daemon_index])
+            run(key, checkouts[daemon_index])
+
+    key, path, project, folder = old
+    clean = "cleanup-untouched"
+    prepare(clean, instance_ids[0], project, folder, "worktree")
+    created = Path(event("session_workspace_prepared", clean)["path"])
+    delete(clean)
+    assert not created.exists(), created
+
+    for protected in ("dirty", "unpublished"):
+        trace = f"cleanup-{protected}"
+        prepare(trace, instance_ids[0], project, folder, "worktree")
+        protected_path = Path(event("session_workspace_prepared", trace)["path"])
+        if protected == "dirty":
+            (protected_path / "uncommitted.txt").write_text("keep")
+        else:
+            quiet("git", "-C", protected_path, "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                  "commit", "--allow-empty", "-m", "keep unpublished commit")
+        delete(trace)
+        assert protected_path.exists(), protected_path
+
+    active = "cleanup-occupied"
+    prepare(active, instance_ids[0], project, folder, "worktree")
+    occupied = Path(event("session_workspace_prepared", active)["path"])
+    prepare("cleanup-user", instance_ids[1], project, folder, "reuse", existing=occupied)
+    event("session_workspace_prepared", "cleanup-user")
+    run("cleanup-user", occupied)
+    delete(active)
+    assert occupied.is_dir()
+
+    changed_root = root / "worktrees-after-restart"
+    changed_root.mkdir()
+    config = daemon_data / instance_ids[0] / "instance.json"
+    instance = json.loads(config.read_text())
+    instance["worktree_root"] = str(changed_root)
+    config.write_text(json.dumps(instance))
+    quiet("systemctl", "--user", "restart", f"canopus-daemon-{instance_ids[0]}.service")
+    wait_for(lambda: machine(instance_ids[0]).get("worktree_root") == str(changed_root), timeout=20)
+    open_front()
+    lines, send = open_ws()
+    run(key, path)
+    fresh = "work-after-root-change"
+    prepare(fresh, instance_ids[0], project, folder, "worktree")
+    assert event("session_workspace_prepared", fresh)["path"] == str(changed_root / project / fresh)
+    inventory = api(port, f"/api/projects/{project}/daemons/{instance_ids[0]}/git")["worktree_inventory"]
+    assert {str(path), str(changed_root / project / fresh)} <= {row["path"] for row in inventory}
+    print("checkout bindings, two projects and instances, persisted old path, alias exclusion and cleanup: OK")
+
+
+def main(binary, caddy, expiry_only=False, workspace_only=False):
     repo = Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory(prefix="canopus-direct-") as temp, ExitStack() as stack:
         root = Path(temp)
@@ -259,6 +412,16 @@ def main(binary, caddy, expiry_only=False):
             assert post(origin, ca, payload(id, command), status=403)["code"] == "invalid_enroll_key"
         assert set(api(port, "/api/daemons")["daemons"]) == {"local", *instance_ids}
 
+        if workspace_only:
+            def restart_front():
+                front.terminate()
+                front.wait(timeout=8)
+                return start_front()
+
+            probe_project_workspaces(root, port, instance_ids, {id: catalogs[id]["worktree_root"] for id in instance_ids},
+                                     daemon_data, machine, restart_front, lambda: open_page(spawn, port))
+            return
+
         def await_event(lines, kind, trace, text="", timeout=25):
             wire, seen = lines.until(
                 lambda line: json.loads(line).get("kind") == kind and
@@ -420,5 +583,6 @@ if __name__ == "__main__":
     parser.add_argument("canopus", type=Path)
     parser.add_argument("caddy", type=Path)
     parser.add_argument("--expiry-only", action="store_true", help="wait for the actual 15-minute key lifetime")
+    parser.add_argument("--workspace-only", action="store_true", help="exercise the project/instance workspace matrix")
     args = parser.parse_args()
-    main(str(args.canopus.resolve()), str(args.caddy.resolve()), args.expiry_only)
+    main(str(args.canopus.resolve()), str(args.caddy.resolve()), args.expiry_only, args.workspace_only)

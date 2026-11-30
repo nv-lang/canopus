@@ -31,11 +31,11 @@ fn agent_workspace_lock(path str) Fs Proc Time -> Result[AgentWorkspaceLock, str
     Ok(AgentWorkspaceLock { file: "${repository}/canopus-agent-${key}.lock", shared: true })
 }
 
-fn with_worktree_inactive(verb str, body JsonObject) Fs Proc Time -> Result[JsonObject, str] {
+fn with_worktree_inactive(verb str, body JsonObject, state str) Fs Proc Time -> Result[JsonObject, str] {
     ro workspace = agent_workspace_lock(text(body, "tree"))?
     ro lease = acquire_workspace_lock(workspace.file, "В рабочем дереве работает агент другого экземпляра демона.")?
     // D454: the lifecycle work area comes from the daemon's actual temporary directory.
-    ro result = if verb == "project_worktree_remove" { worktree_remove(body) } else { with Os = real_os() { worktree_lifecycle(body) } }
+    ro result = if verb == "project_worktree_remove" { worktree_remove(body, state) } else { with Os = real_os() { worktree_lifecycle(body, state) } }
     release_workspace_lock(lease)
     result
 }

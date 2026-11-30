@@ -1,0 +1,81 @@
+module canopus.daemon
+
+import canopus.projects.{valid_project_id}
+import canopus.storage.{valid_thread_name}
+import std.encoding.json.{Json, JsonObject, JsonValue}
+import std.fs.{Fs, Path, create_dir_all, read_text, try_exists, write_atomic}
+
+type ManagedWorktree { project str, repository str, path str, base str }
+
+fn managed_worktrees(state str) -> Path =>
+    Path.from_bytes(state.bytes()).join("managed-worktrees")
+
+fn managed_worktree(state str, thread str) Fs -> Result[Option[ManagedWorktree], str] {
+    if state == "" { return Ok(None) }
+    if !valid_thread_name(thread) { return Err("Неверный идентификатор потока.") }
+    ro file = managed_worktrees(state).join("${thread}.json")
+    if !try_exists(file).map_err(|_| "Не удалось проверить запись рабочего дерева.")? { return Ok(None) }
+    ro data = read_text(file).map_err(|_| "Не удалось прочитать запись рабочего дерева.")?
+    ro row = Json.parse(data).map_err(|_| "Повреждена запись рабочего дерева.")?.object().ok_or("Повреждена запись рабочего дерева.")?
+    ro tree = ManagedWorktree { project: text(row, "project"), repository: text(row, "repository"), path: text(row, "path"), base: text(row, "base") }
+    if !valid_project_id(tree.project) || tree.repository == "" || !tree.path.ends_with("/${thread}") || !workspace_oid(tree.base) {
+        return Err("Повреждена запись рабочего дерева.")
+    }
+    Ok(Some(tree))
+}
+
+fn save_managed_worktree(state str, thread str, tree ManagedWorktree) Fs -> Result[(), str] {
+    ro dir = managed_worktrees(state)
+    create_dir_all(dir).map_err(|_| "Не удалось создать каталог учёта рабочих деревьев.")?
+    mut row = JsonObject.new()
+    put(row, "project", JsonValue.str(tree.project))
+    put(row, "repository", JsonValue.str(tree.repository))
+    put(row, "path", JsonValue.str(tree.path))
+    put(row, "base", JsonValue.str(tree.base))
+    write_atomic(dir.join("${thread}.json"), JsonValue.object(row).to_str().bytes()).map_err(|_| "Не удалось сохранить запись рабочего дерева.")
+}
+
+fn instance_project_tree(state str, root str, checkout str, project str, thread str, commit str) Fs Proc Time -> Result[ManagedWorktree, str] {
+    if !valid_project_id(project) || !valid_thread_name(thread) { return Err("Неверный проект или поток рабочего дерева.") }
+    ro common = repository_lock_path(checkout)?
+    if common == "" { return Err("В папке проекта на демоне нет Git.") }
+    match managed_worktree(state, thread)? {
+        Some(tree) => {
+            if tree.project != project || tree.repository != common { return Err("Потоку уже выделено дерево другого проекта или репозитория.") }
+            ro parent = tree.path[..tree.path.byte_len() - thread.byte_len() - 1]
+            if workspace_canonical_path(parent)? != parent { return Err("Каталог выделенного рабочего дерева изменился.") }
+            return Ok(tree)
+        }
+        None => ()
+    }
+    ro actual_root = workspace_canonical_path(root)?
+    ro project_dir = Path.from_bytes(actual_root.bytes()).join(project)
+    create_dir_all(project_dir).map_err(|_| "Не удалось создать каталог проекта под корнем рабочих деревьев.")?
+    ro parent = workspace_canonical_path(project_dir.to_str().ok_or("Путь использует неподдерживаемую кодировку.")?)?
+    ro prefix = if actual_root.ends_with("/") { actual_root } else { "${actual_root}/" }
+    if parent != "${prefix}${project}" { return Err("Каталог рабочих деревьев проекта указывает за пределы корня экземпляра.") }
+    ro path = "${parent}/${thread}"
+    if try_exists(Path.from_bytes(path.bytes())).map_err(|_| "Не удалось проверить путь рабочего дерева.")? {
+        return Err("Путь рабочего дерева уже занят.")
+    }
+    ro tree = ManagedWorktree { project, repository: common, path, base: commit }
+    // Keep the allocation through a retry, including a restart between git add and the reply.
+    save_managed_worktree(state, thread, tree)?
+    Ok(tree)
+}
+
+fn owned_worktree_parent(state str, checkout str, tree str, thread str, base str) Fs Proc Time -> Result[str, str] {
+    if !valid_thread_name(thread) || !workspace_oid(base) { return Err("Рабочее дерево не принадлежит потоку.") }
+    match managed_worktree(state, thread)? {
+        Some(record) => {
+            if record.path == tree && record.base == base && record.repository == repository_lock_path(checkout)? {
+                return Ok(tree[..tree.byte_len() - thread.byte_len() - 1])
+            }
+        }
+        None => {
+            ro legacy = "${checkout}.canopus-worktrees"
+            if tree == "${legacy}/${thread}" { return Ok(legacy) }
+        }
+    }
+    Err("Рабочее дерево не принадлежит потоку.")
+}
