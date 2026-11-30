@@ -70,3 +70,42 @@ export fn scenario_interrupt(settings ServerSettings, original str, letter bool)
     rig.shut()
     c.report()
 }
+
+export fn scenario_honest_stop(settings ServerSettings, original str, explicit_stop bool) Proc Detach Time Net Fs Os -> str {
+    mut c = kit_check()
+    mut rig = rig_open(settings)
+    ro trace = "s-stop"
+    rig.attach(1)
+    rig.page(1, "session_created", trace, "{\"name\":\"Отмена\",\"agent\":\"opencode\"}")
+    rig.page(1, "user_message", trace, "{\"text\":\"${original}\"}")
+    c.expect(rig.until("original partial", 5000), "the first answer is streaming")
+    ro old_turn = rig.hub.sessions[0].turn
+    if explicit_stop {
+        rig.page(1, "cancel", trace, "{}")
+        c.expect(!rig.hub.takes_message(trace), "the original request stays open until the ACP terminal reply")
+    }
+    ro refused = original == "interrupt-refused" || original == "interrupt-timeout"
+    if refused {
+        c.expect(rig.until("\"kind\":\"turn_stop_failed\"", 5000), "a failed cancellation has a separate notice")
+        c.expect(rig.until(KIT_DONE, 5000), "the original answer completes normally after a failed cancellation")
+    } else {
+        c.expect(rig.until("\"kind\":\"cancel\"", 5000), "the ACP cancellation is visible")
+    }
+    rig.run(100)
+    ro lines = rig.lines_for(1)
+    ro partial = answer_of(lines, old_turn)
+    c.expect(partial.contains("original partial"), "the partial answer is retained")
+    if original == "stop-delayed" {
+        c.expect(partial.contains("```text"), "the buffered suffix was flushed before the cancellation")
+    }
+    c.expect(kit_with(lines, "\"kind\":\"agent_refused\"") == 0, "normal cancellation is not an error")
+    c.expect(kit_with(lines, "\"kind\":\"cancel\"") == (if refused { 0 } else { 1 }), "cancel is recorded once and only when confirmed")
+    if !refused {
+        c.expect(line_input(first_of(lines, "cancel", 0), "source") == (if explicit_stop { "owner" } else { "agent" }), "the cancellation source is preserved")
+    }
+    c.expect(rig.hub.takes_message(trace), "the original request frees the dialog")
+    rig.page(1, "user_message", trace, "{\"text\":\"after stop\"}")
+    c.expect(rig.until("Echo: after stop", 5000), "the next prompt gets a fresh reply")
+    rig.shut()
+    c.report()
+}

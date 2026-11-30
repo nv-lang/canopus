@@ -2211,6 +2211,7 @@ export function createView(doc, refs, deps) {
         (r.status === 'completed' || r.status === 'in_progress')
           ? h(doc, 'span', { class: 'sr-only', text: t(TOOL_STATUS[r.status]) })
           : h(doc, 'span', { text: t(TOOL_STATUS[r.status]) }),
+        r.partial ? h(doc, 'span', { text: t('work.edit_partial') }) : false,
         live || elapsed ? h(doc, 'span', { class: 'row-duration', 'data-since': live ? r.startedAt : undefined,
           text: durationText((live ? now() : r.finishedAt) - r.startedAt) }) : false);
     }
@@ -2566,6 +2567,7 @@ export function createView(doc, refs, deps) {
     const allOpen = open.has(allKey);
     entry.node.replaceChildren(...[
       h(doc, 'div', { class: 'card-title', text: t('diffs.title', { n: item.totals.files }) }),
+      item.rows.some(d => d.partial) ? h(doc, 'p', { class: 'muted', text: t('diffs.partial') }) : false,
       list,
       ...(allOpen ? diffPanelNodes(allKey) : []),
       h(doc, 'div', { class: 'diff-foot' },
@@ -2884,7 +2886,7 @@ export function createView(doc, refs, deps) {
         h(doc, 'span', { class: 'msg-time', 'data-at': item.at || undefined, text: timeText(item.at) }));
     }
     row.append(iconButton(doc, 'i-copy', t('msg.copy'), () => handlers.onCopy(item.text)),
-      iconButton(doc, 'i-undo', t('msg.restore'), () => putInField(item.text)));
+      ...(!queued ? [iconButton(doc, 'i-undo', t('msg.restore'), () => putInField(item.text))] : []));
     if (queued) {
       row.append(iconButton(doc, 'i-x', t('msg.unqueue'), () => {
         const back = handlers.onUnqueueAt(currentTrace, item.index);
@@ -2974,7 +2976,7 @@ export function createView(doc, refs, deps) {
       : handoff?.phase === 'preparing' ? t('handoff.preparing', { agent: sourceLabel(handoff.source, pickerModelsFor(handoff.source.family, directModelsFor(handoff.source.family))) }) : '';
     const queued = handlers.queued(session.id);
     queueButton.hidden = queued === 0;
-    if (queued > 0) queueButton.textContent = t('composer.queued', { n: queued });
+    if (queued > 0) queueButton.textContent = t(handlers.queuePaused?.(session.id) ? 'composer.queue_paused' : 'composer.queued', { n: queued });
     cancelButton.hidden = !busy;
     urgentLabel.hidden = !busy || awaitingHistory || Boolean(session.draft)
       || ['preparing', 'selected', 'deferred', 'applying'].includes(handoff?.phase);

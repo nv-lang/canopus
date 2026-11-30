@@ -131,7 +131,8 @@ event"); "-" means that the page has no kind for it and `page_event` gives None.
 | `session/request_permission` (a call of the agent) | Progress / `permission_request` / `{request, tool_call, action, detail, options:[{id,name,kind}]}`; `request` is the key of the JSON-RPC id. `action`: «Выполнить команду» for kind `execute` or a `Bash` title, the kind itself for a known kind, otherwise «неизвестное действие» + the title. `detail`: `rawInput.command`, else the first line of `content`, else the paths from `locations`, else the title; a single long line is cut after 300 chars with a mark | `permission_request` `{turn, request, action, detail}` |
 | any of the above when no turn is open | Input / `acp_note` / `<name>: <input>` (a progress event of no request would be discarded) | - |
 | the answer to `session/prompt`, `stopReason` `end_turn` | Answered / `agent_done` | `agent_done` `{turn}` |
-| `max_tokens`, `max_turn_requests`, `refusal`, `cancelled` | Refused / `agent_refused` / `MaxTokens`, `MaxTurnRequests`, `ModelRefused`, `StoppedByHuman` | `agent_refused` `{turn, reason}` |
+| `max_tokens`, `max_turn_requests`, `refusal` | Refused / `agent_refused` / `MaxTokens`, `MaxTurnRequests`, `ModelRefused` | `agent_refused` `{turn, reason}` |
+| `cancelled` without a matching hub cancellation | Refused / `agent_refused` / `StoppedByHuman` | `cancel` `{turn, source: "agent"}` |
 | a `stopReason` the table does not know; a JSON-RPC error answer to `session/prompt` | Refused / `agent_refused` / `NoResult` | `agent_refused` |
 | the process ended, the connection is lost | Refused / `agent_refused` / `ConnectionLost` | `agent_refused` |
 | (the engine) the idle term passed | Expired / `timeout` | `agent_refused` `{turn, reason: "Timeout"}` |

@@ -8,6 +8,8 @@ import std.encoding.json.{JsonValue, JsonObject}
 
 const INTERRUPT_CONFIRM_MS = 2000
 
+fn TurnInterrupt @manual() -> bool => @owner.is_none() && @letter == 0
+
 fn Hub mut @interrupt_event(at int, name str, reason str, previous str = "") Time -> () {
     mut input = JsonObject.new()
     if reason != "" { js(input, "reason", reason) }
@@ -25,10 +27,11 @@ fn Hub @interrupt_pending(trace str) -> bool {
 }
 
 // The page's ordinary FIFO must not dispatch in the gap between a terminal event and its replacement.
-fn Hub mut @send_interrupt_pending(conn int, at int, pending bool) -> () {
+fn Hub mut @send_interrupt_pending(conn int, at int, pending bool, manual bool = false) -> () {
     ro s = @sessions[at]
     mut input = JsonObject.new()
     jput(input, "pending", JsonValue.bool(pending))
+    if manual { jput(input, "manual", JsonValue.bool(true)) }
     @serial += 1
     @send(conn, event_line("srv-${@serial}", s.id, s.engine.step_number(), "turn_interrupt_pending", input, 0))
 }
@@ -36,7 +39,13 @@ fn Hub mut @send_interrupt_pending(conn int, at int, pending bool) -> () {
 fn Hub mut @interrupt_attach(conn int) -> () {
     mut at = 0
     while at < @sessions.len() {
-        if @interrupt_pending(@sessions[at].id) { @send_interrupt_pending(conn, at, true) }
+        ro trace = @sessions[at].id
+        for job in @interrupts {
+            if job.trace == trace {
+                @send_interrupt_pending(conn, at, true, manual: job.manual())
+                break
+            }
+        }
         at += 1
     }
 }
@@ -49,7 +58,7 @@ fn Hub mut @interrupt_drop(trace str) -> () {
     @interrupts = keep
 }
 
-fn Hub mut @start_interrupt(at int, owner Option[JsonObject], client_id str, letter int) Time -> () {
+fn Hub mut @start_interrupt(at int, owner Option[JsonObject], client_id str, letter int) Proc Detach Time -> () {
     mut s = @sessions[at]
     ro open = s.engine.open_ids()
     if open.len() == 0 {
@@ -79,6 +88,43 @@ fn Hub mut @start_interrupt(at int, owner Option[JsonObject], client_id str, let
     if job.request != "" || owner.is_some() {
         @interrupts.push(job)
         if !queued { @send_interrupt_pending(0, at, true) }
+        if job.request != "" { @mcp_withdraw(s.id) }
+    }
+}
+
+// While ACP is active the page must keep showing the open turn, even after Stop is clicked.
+fn Hub mut @start_manual_stop(at int) Proc Detach Time -> () {
+    mut s = @sessions[at]
+    ro open = s.engine.open_ids()
+    if open.len() == 0 || @has_running_handoff(s.id) {
+        @cancel(s.id, source: "owner")
+        return
+    }
+    mut stop = TurnInterrupt { trace: s.id, owner: None, client_id: "", letter: 0, request: open[0], deadline: now_millis() + INTERRUPT_CONFIRM_MS }
+    mut reused = false
+    for job in @interrupts {
+        if job.trace != s.id { continue }
+        if job.manual() { return }
+        if job.request == stop.request {
+            stop.deadline = job.deadline
+            reused = true
+        }
+        if job.owner.is_some() {
+            @serial += 1
+            mut input = error_input("", "Срочная поправка не отправлена: владелец остановил ход.")
+            js(input, "client_id", job.client_id)
+            @send(0, event_line("srv-${@serial}", s.id, s.engine.step_number(), "error", input, now_millis()))
+        }
+    }
+    @interrupt_drop(s.id)
+    @send_interrupt_pending(0, at, true, manual: true)
+    if reused || (s.clients.len() > 0 && s.clients[0].try_interrupt(stop.request)) {
+        @interrupts.push(stop)
+        @mcp_withdraw(s.id)
+    } else {
+        // No ACP prompt has been dispatched yet, so closing the engine request is sufficient.
+        @cancel(s.id, source: "owner")
+        @send_interrupt_pending(0, at, false)
     }
 }
 
@@ -107,14 +153,22 @@ fn Hub mut @interrupt_pump(at int) Fs Proc Detach Time -> () {
         }
         mut reason = outcome.unwrap()
         if reason == "" && open.contains(job.request) {
-            context = "[Контекст прерванного хода. Продолжи с учётом поправки ниже.]\n\n${handoff_tail(s.lines)}"
-            @cancel(s.id)
+            // A bounded pump may have read the acknowledgement before committing all preceding chunks.
+            if !s.clients[0].interrupt_reply_ready() { return }
+            if !job.manual() { context = "[Контекст прерванного хода. Продолжи с учётом поправки ниже.]\n\n${handoff_tail(s.lines)}" }
+            @cancel(s.id, source: if job.manual() { "owner" } else { "interrupt" })
             // A service letter owns no workflow step. Let its replacement take the same slot.
-            s.rt.awaiting = false
+            if !job.manual() { s.rt.awaiting = false }
         } else if reason == "" {
             reason = "исходный ход уже завершился"
         }
         if s.clients.len() > 0 { s.clients[0].finish_interrupt() }
+        if job.manual() {
+            @interrupts.remove(index)
+            if reason != "" { @interrupt_event(at, "turn_stop_failed", reason) }
+            if !@interrupt_pending(s.id) { @send_interrupt_pending(0, at, false) }
+            return
+        }
         if reason != "" { @interrupt_event(at, "turn_interrupt_queued", reason) }
         job.request = ""
         @interrupts[index] = job

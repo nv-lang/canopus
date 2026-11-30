@@ -8,6 +8,7 @@
 //   tools            unknown update, tool_call, tool_call_update, plan, usage_update, thought, a chunk, end_turn
 //   permission       a tool_call, then session/request_permission; the chunk tells what the client decided
 //   fs               asks the client for fs/read_text_file and terminal/create; the chunk tells the error codes
+//   after stop       echoes a fresh prompt after cancellation in a single chunk
 //   slow             a chunk, then waits for session/cancel and answers stopReason cancelled (a late chunk first)
 //   crash            a chunk, then exits with code 3
 //   silent           says nothing at all for this prompt (the process stays alive)
@@ -357,19 +358,23 @@ async function prompt(id, params) {
         const text = await res.text();
         return { status: res.status, body: text ? JSON.parse(text) : null };
       };
+      let cancelled = false;
+      cancelWaiter = () => { cancelled = true; };
       try {
-      const init = await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "fake-agent", version: "0" } } });
-      await post({ jsonrpc: "2.0", method: "notifications/initialized" });
-      const tools = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
-      const names = ((tools.body && tools.body.result && tools.body.result.tools) || []).map((t) => t.name).join(",");
-      const called = await post({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "ask_user_question", arguments: { questions: [{ question: "Какой формат?", header: "Формат", multiSelect: false, options: [{ label: "JSON", description: "машинный" }, { label: "YAML", description: "" }] }] } } });
-      const content = called.body && called.body.result && called.body.result.content;
-      const textOut = content && content[0] ? content[0].text : JSON.stringify(called.body);
-      chunk("askmcp: " + init.status + " " + names + " | " + textOut);
+        const init = await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "fake-agent", version: "0" } } });
+        await post({ jsonrpc: "2.0", method: "notifications/initialized" });
+        const tools = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+        const names = ((tools.body && tools.body.result && tools.body.result.tools) || []).map((t) => t.name).join(",");
+        const called = await post({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "ask_user_question", arguments: { questions: [{ question: "Какой формат?", header: "Формат", multiSelect: false, options: [{ label: "JSON", description: "машинный" }, { label: "YAML", description: "" }] }] } } });
+        const content = called.body && called.body.result && called.body.result.content;
+        const textOut = content && content[0] ? content[0].text : JSON.stringify(called.body);
+        chunk("askmcp: " + init.status + " " + names + " | " + textOut);
       } catch (e) {
         chunk("askmcp: error " + (e && e.message));
+      } finally {
+        cancelWaiter = null;
       }
-      return respond(id, { stopReason: "end_turn" });
+      return respond(id, { stopReason: cancelled ? "cancelled" : "end_turn" });
     }
     case "fs": {
       const a = await callClient("fs/read_text_file", { sessionId: SESSION, path: "C:/work/x.txt" });
@@ -390,12 +395,21 @@ async function prompt(id, params) {
       return write({ jsonrpc: "2.0", id, error: { code: -32000, message: "Reconnecting 5/5, idle timeout waiting for SSE" } });
     case "provider-filter":
       return write({ jsonrpc: "2.0", id, error: { code: -32000, message: "This content was flagged for possible cybersecurity risk. Daybreak access." } });
+    case "stop-delayed":
+      interruptPrompt = { id, kind: word };
+      update({ sessionUpdate: "tool_call", toolCallId: "cancel-edit", title: "Edit notes.md", kind: "edit", status: "in_progress" });
+      chunk("original partial\n```text");
+      return;
+    case "stop-crash":
     case "interrupt-original":
     case "interrupt-refused":
     case "interrupt-timeout":
       interruptPrompt = { id, kind: word };
       chunk("original partial");
       return;
+    case "cancelled-by-agent":
+      chunk("original partial");
+      return respond(id, { stopReason: "cancelled" });
     case "slow": {
       chunk("started");
       await new Promise((resolve) => { cancelWaiter = resolve; setTimeout(resolve, 15000); });
@@ -478,7 +492,7 @@ async function prompt(id, params) {
     }
     default: {
       const echo = "Echo: " + (args.includes("--user-echo") ? plain : text);
-      const words = args.includes("--fast-echo") ? [echo] : echo.split(" ");
+      const words = args.includes("--fast-echo") || plain === "after stop" ? [echo] : echo.split(" ");
       for (let i = 0; i < words.length; i++) {
         chunk((i === 0 ? "" : " ") + words[i]);
         await sleep(5);
@@ -518,6 +532,13 @@ function handle(line) {
         interruptedReply = id;
         respond(id, { stopReason: "cancelled" });
         chunk("fixture late abandoned chunk");
+      } else if (kind === "stop-crash") {
+        process.exit(3);
+      } else if (kind === "stop-delayed") {
+        setTimeout(() => {
+          interruptPrompt = null;
+          respond(id, { stopReason: "cancelled" });
+        }, 500);
       } else {
         if (kind === "interrupt-refused") {
           write({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "cancel denied" } });

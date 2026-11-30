@@ -800,7 +800,7 @@ export fn scenario_question_mcp(settings ServerSettings) Proc Detach Time Net Fs
     ro cancels = kit_with(rig.lines_for(1), "\"kind\":\"cancel\"")
     rig.page(1, "cancel", "s-mcp", "{}")
     c.expect(rig.until("\"kind\":\"question_resolved\"", 5000), "a cancelled turn settles the question")
-    // cancel may be emitted before question_resolved; until has already advanced past that line.
+    c.expect(rig.until("\"kind\":\"cancel\"", 5000), "the page sees the ACP acknowledgement")
     c.expect(kit_with(rig.lines_for(1), "\"kind\":\"cancel\"") == cancels + 1, "the cancel is shown exactly once")
     c.expect(rig.hub.takes_message("s-mcp"), "the session is open after the cancel")
     rig.shut()

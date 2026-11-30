@@ -445,11 +445,11 @@ The source check discovers production `hub.nv` and `*_hub.nv` modules, including
 | signal | who gives it | fields | the table |
 |---|---|---|---|
 | `user_message` | the hub, `Hub.say`, from the page | `content` (text) | declared: a signal of the party `пользователь`; the row of `ПОКОЙ` |
-| `cancel_request` | the hub, `Hub.cancel`, from the page or after ACP confirms an urgent interruption | none | common event in `ОЖИДАНИЕ` from the call-cancel library |
+| `cancel_request` | the hub, `Hub.cancel`, after ACP confirms a stop or urgent interruption | optional `source` (JSON text) | common event in `ОЖИДАНИЕ` from the call-cancel library |
 | `permission_decision` | the hub, `Hub.decide`, from the page | `request`, `decision` (JSON text) | **not known** on purpose: it goes to the client of the agent, and the engine journals it; the machine writes `event_unknown` |
 | `message_delivery` | the hub, `Hub.handle`, before and after handling a page message (260) | `client_id`, `accepted`, `turn` (JSON text) | **not known** on purpose: durable host metadata; it does not drive the scenario or grant permission to retry an uncertain send |
-| `turn_resume`, `turn_interrupt_queued` | the hub, `interrupt.nv` (324) | `previous_turn` or `reason` (JSON text) | journaled host metadata for the feed |
-| `file_diff` | the hub, `finish_turn_diff` (327) | `path`, `added`, `removed`, `turn` (JSON text) | journaled host metadata for the feed; the machine has no row for it |
+| `turn_resume`, `turn_interrupt_queued`, `turn_stop_failed` | the hub, `interrupt.nv` (324) | `previous_turn` or `reason` (JSON text) | journaled host metadata for the feed |
+| `file_diff` | the hub, `finish_turn_diff` (327) | `path`, `added`, `removed`, `turn`, optional `partial` (JSON text) | journaled host metadata for the feed; the machine has no row for it |
 | `question_answer` | the hub, `Hub.answer`, from the page (and `Hub.cancel` for the questions it withdraws) | `request`, `skipped`, `answers` (JSON text) | **not known** on purpose, like `permission_decision`: the client of the agent or the MCP tool gets the answer, the engine journals it |
 | `setting_chosen` (task 192t) | the hub, `Hub.watch_agent`, when the agent took a choice of the owner | `agent`, `setting`, `value`, `at` (JSON text) | **not known** on purpose, no page event. The last word per `(agent, setting)` is read back at the resume of the hub; every agent that is started for the session (first start, after a death or a restart of the hub, after a change of the family to that family) is asked for these choices after `session/new` (`AcpClient.set_presets`), and the first summary of the page waits (at most 5 s) until they are settled |
 | `setting_dropped` (task 192t) | the hub, `Hub.watch_agent`, when the new agent does not offer a saved value | `agent`, `setting`, `value`, `used` (JSON text) | **not known** on purpose; the page gets the event `setting_dropped` (a grey line in the feed); the saved choice is dropped (a later start does not ask for it) |
@@ -462,7 +462,7 @@ The source check discovers production `hub.nv` and `*_hub.nv` modules, including
 | `agent_done` | the client of ACP, `stop_event` (`end_turn`) | none | the answer: the row `ответ` of `ОЖИДАНИЕ` |
 | `agent_refused` | the client of ACP, `refused_event` | the code of `FailCode` | the failure: the row `сбой(код)` of `ОЖИДАНИЕ` |
 | `timeout` | the engine, when the term of a request ends | none | the term: the row `срок` of `ОЖИДАНИЕ` |
-| `agent_thought`, `tool_call`, `tool_call_update`, `usage_update`, `plan`, `permission_request`, `question_request`, `question_resolved`, `acp_skipped`, `acp_note`, `agent_model` | the client of ACP (`question_request` is also the hub's own event for the MCP tool) | JSON text or text | **not known** on purpose: the page sees them (`page_event`), the machine writes `event_unknown` and nothing changes |
+| `agent_thought`, `tool_call`, `tool_call_update`, `usage_update`, `plan`, `permission_request`, `permission_resolved`, `question_request`, `question_resolved`, `acp_skipped`, `acp_note`, `agent_model` | the client of ACP (`question_request` is also the hub's own event for the MCP tool) | JSON text or text | **not known** on purpose: the page sees them (`page_event`), the machine writes `event_unknown` and nothing changes |
 
 - **`session_created` is a signal the table does not know, on purpose.** The first event of a session is made by the server and kept in the journal like any other (`Engine.history` tells the whole story after a restart),
   so it is given to the machine; the machine has no row for it and writes `event_unknown` (the state does not change, nothing is saved). The page needs the event and the machine does not.

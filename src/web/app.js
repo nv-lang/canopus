@@ -527,16 +527,22 @@ function sendModelProbe(trace, probe) {
   }, 35000);
 }
 
+function deliveryInFlight(trace) {
+  return delivery.items(trace).some(item => ['sending', 'uploading', 'retrying', 'accepted'].includes(item.state));
+}
+
 function drain() {
   for (const [trace, probe] of ui.modelProbes) sendModelProbe(trace, probe);
   for (const trace of ui.handoffStatus.keys()) applyDeferredSource(trace);
   const justSent = drainRestoreQueue();
   queue.prune(model.sessions);
   for (const trace of queue.traces()) {
-    if (justSent.has(trace) || ui.restoreQueued.has(trace) || ui.historyPending.has(trace) || ui.interruptPending.has(trace) || model.sessions[trace]?.providerPaused) continue;
+    const session = model.sessions[trace];
+    if (justSent.has(trace) || ui.restoreQueued.has(trace) || ui.historyPending.has(trace) || ui.interruptPending.has(trace) ||
+      session?.providerPaused || session?.pendingQuestion || deliveryInFlight(trace)) continue;
     const phase = ui.handoffStatus.get(trace)?.phase;
-    if (phase === 'preparing' || phase === 'deferred' || (phase === 'selected' && model.sessions[trace]?.pendingQuestion)) continue;
-    const item = queue.take(trace, model.sessions[trace]);
+    if (phase === 'preparing' || phase === 'deferred') continue;
+    const item = queue.take(trace, session);
     if (item === undefined) continue;
     // в очереди лежит { text, images }: картинки уходят на сервер при выдаче, а не при постановке
     const images = item.images ?? [];
@@ -584,7 +590,10 @@ const handlers = {
   onRetry(trace, id) {
     if (!canRetryMessage(trace)) return;
     const item = delivery.beginRetry(id);
-    if (item) retryMessage(item);
+    if (item) {
+      queue.resume(trace);
+      retryMessage(item);
+    }
   },
   onForgetDelivery(id) {
     if (!delivery.forget(id)) return;
@@ -592,6 +601,7 @@ const handlers = {
     render();
   },
   queued(trace) { return queue.count(trace); },
+  queuePaused(trace) { return queue.paused(trace); },
   onQueue(trace, text, images = [], asText = false) {
     queue.push(trace, { text, images, asText });
     render();
@@ -606,12 +616,18 @@ const handlers = {
     render();
     return item;
   },
-  /** «Отправить сейчас»: сообщение первым в очереди, текущий ход отменяется, как кнопкой «Отмена хода»; дальше выдача сама. */
   onSendNow(trace, index) {
-    queue.moveToFront(trace, index);
-    if (isBusy(model.sessions[trace]?.state)) handlers.onCancel(trace);
-    else drain();
-    render();
+    if (ui.interruptPending.has(trace) || deliveryInFlight(trace)) return;
+    const item = queue.removeAt(trace, index);
+    if (!item) return;
+    const urgent = isBusy(model.sessions[trace]?.state);
+    const sent = handlers.onSend(trace, item.text, item.images, urgent, item.asText);
+    const finish = (ok) => {
+      if (!ok) queue.restore(trace, item, index);
+      render();
+    };
+    if (typeof sent?.then === 'function') sent.then(finish, () => finish(false));
+    else finish(sent);
   },
   onSelect(trace) {
     ui.awaiting = null;
@@ -754,6 +770,11 @@ const handlers = {
   },
   // Без картинок — как раньше, сразу. С картинками — сначала они на сервер по очереди, потом сообщение с их номерами.
   onSend(trace, text, images = [], urgent = false, asText = false) {
+    const sent = handlers.sendOwnerMessage(trace, text, images, urgent, asText);
+    if (sent && (asText || !isHubCommand(text))) queue.resume(trace);
+    return sent;
+  },
+  sendOwnerMessage(trace, text, images, urgent, asText) {
     const draft = model.sessions[trace];
     if (!asText && isHubCommand(text) && draft && !draft.draft) return sendMessage(trace, text);
     if (ui.historyPending.has(trace)) return sendAfterRestore(trace, text, images, asText);
@@ -827,6 +848,8 @@ const handlers = {
     return sendMessage(trace, text, images, reserved, urgent, asText);
   },
   onCancel(trace) {
+    queue.pause(trace);
+    render();
     const session = model.sessions[trace];
     const open = session ? session.messages.filter((m) => m.role === 'agent' && m.status === 'streaming').pop() : undefined;
     send('cancel', trace, nextStep(model, trace), open ? { turn: open.turn } : {});
@@ -1114,7 +1137,10 @@ async function start() {
         const handoffFailed = handoff?.phase === 'preparing' && event.kind === 'error'
           && (event.input?.client_id === handoff.clientId || (!event.input?.turn && !event.input?.client_id));
         if (event.kind === 'turn_interrupt_pending') {
-          if (event.input?.pending) ui.interruptPending.add(event.trace);
+          if (event.input?.pending) {
+            ui.interruptPending.add(event.trace);
+            if (event.input.manual) queue.pause(event.trace);
+          }
           else { ui.interruptPending.delete(event.trace); drain(); }
           render();
           return;
@@ -1170,6 +1196,8 @@ async function start() {
         }
         const changed = next !== model;
         model = next;
+        if (event.kind === 'cancel' && event.input?.source === 'owner' &&
+          model.sessions[event.trace]?.state === 'cancelled') queue.pause(event.trace);
         const reset = ui.routeResets.get(event.trace);
         if (reset && (event.kind === 'session_deleted' ||
           (event.kind === 'route_state' &&
@@ -1199,7 +1227,7 @@ async function start() {
           const missingProfile = event.input?.code === 'preparation_profile_missing';
           handoff.finish(false, t(missingProfile ? 'handoff.no_preparation' : 'handoff.failed'), true);
         }
-        else if (changed) drain();
+        else if (changed || (event.kind === 'message_delivery' && event.input?.accepted === true)) drain();
         if (changed || event.kind === 'message_delivery' || event.kind === 'error') render();
       } catch (e) {
         reportError(e);

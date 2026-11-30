@@ -25,7 +25,7 @@ import { safeError } from './delivery.js';
 
 export const KINDS = Object.freeze([
   'agent_auth_result', 'session_created', 'session_setup', 'session_first_request', 'session_workspace_prepared', 'user_message', 'agent_actual', 'agent_chunk', 'agent_done', 'agent_refused', 'next_suggestion',
-  'permission_request', 'permission_decision', 'cancel', 'error', 'turn_resume', 'turn_interrupt_queued', 'provider_recovery',
+  'permission_request', 'permission_decision', 'cancel', 'error', 'turn_resume', 'turn_interrupt_queued', 'turn_stop_failed', 'provider_recovery',
   // задача 094: рабочие события хода (соответствуют ACP session/update)
   'usage_update', 'tool_call', 'tool_call_update', 'output_file', 'file_diff',
   'background_task', 'background_task_update',
@@ -425,6 +425,9 @@ function apply(session, event) {
     }
 
     case 'agent_refused': {
+      if (input.reason === 'StoppedByHuman') {
+        return apply(session, { ...event, kind: 'cancel', input: { ...input, source: 'agent' } });
+      }
       const { index, message } = agentMessageFor(session.messages, turn);
       if (message.status !== 'streaming') return session;
       const question = session.pendingQuestion;
@@ -485,7 +488,7 @@ function apply(session, event) {
     case 'permission_decision': {
       const request = str(input.request);
       const decision = input.decision;
-      if (decision !== 'allow' && decision !== 'deny') return session;
+      if (!['allow', 'deny', 'cancelled'].includes(decision)) return session;
       const i = session.messages.findIndex((m) => m.key === permKey(turn, request));
       if (i < 0 || session.messages[i].decision !== null) return session;
       const messages = session.messages.map((m, j) => (j === i ? { ...m, decision } : m));
@@ -517,6 +520,9 @@ function apply(session, event) {
         messages: [...session.messages, { role: 'service_note', key: `service:${event.id}`, text }] };
     }
 
+    case 'turn_stop_failed':
+      return { ...session, messages: [...session.messages, { role: 'service_note', key: `service:${event.id}`, text: t('chat.stop_failed', { reason: str(input.reason) }) }] };
+
     case 'turn_resume':
     case 'turn_interrupt_queued': {
       const text = event.kind === 'turn_resume' ? t('chat.urgent_resume')
@@ -529,15 +535,27 @@ function apply(session, event) {
     }
 
     case 'cancel': {
-      if (!live(session)) return session.pendingQuestion ? { ...session, pendingQuestion: null } : session;
+      if (!live(session)) {
+        return session.pendingQuestion?.turn === turn || (!input.turn && session.pendingQuestion)
+          ? { ...session, pendingQuestion: null } : session;
+      }
+      const activeTurn = lastTurn(session);
+      if (turn && turn !== activeTurn) return session;
       const messages = session.messages.map((m) => {
+        if (m.turn !== activeTurn) return m;
         if (m.role === 'agent' && m.status === 'streaming') return { ...m, status: 'cancelled' };
         if (m.role === 'permission' && m.decision === null) return { ...m, decision: 'cancelled' };
         return m;
       });
-      const tools = session.tools.map((x) => (x.status === 'pending' || x.status === 'in_progress' ? { ...x, status: 'cancelled' } : x));
+      const tools = session.tools.map((tool) => {
+        if (tool.turn !== activeTurn) return tool;
+        const open = tool.status === 'pending' || tool.status === 'in_progress';
+        const partial = ['edit', 'delete', 'move'].includes(tool.kind) && ['in_progress', 'completed'].includes(tool.status);
+        return { ...tool, ...(open ? { status: 'cancelled', finishedAt: event.time } : {}), ...(partial ? { partial: true } : {}) };
+      });
       const tasks = session.tasks.map((x) => (x.status === 'running' ? { ...x, status: 'stopped', finishedAt: event.time } : x));
-      return { ...session, state: 'cancelled', selectionPending: false, pending: null, pendingQuestion: null, messages, tools, tasks };
+      const diffs = session.diffs.map(diff => diff.turn === activeTurn ? { ...diff, partial: true } : diff);
+      return { ...session, state: 'cancelled', cancelSource: str(input.source), selectionPending: false, pending: null, pendingQuestion: null, messages, tools, tasks, diffs };
     }
 
     case 'turn_usage': {
@@ -614,7 +632,8 @@ function apply(session, event) {
     case 'file_diff': {
       const path = str(input.path);
       if (!path) return session;
-      const entry = { path, added: count(input.added), removed: count(input.removed), step: event.step, turn };
+      const partial = input.partial === true || agentMessageFor(session.messages, turn).message.status === 'cancelled';
+      const entry = { path, added: count(input.added), removed: count(input.removed), ...(partial ? { partial: true } : {}), step: event.step, turn };
       const i = session.diffs.findIndex((x) => x.path === path && x.turn === turn);
       if (i < 0) return { ...session, diffs: [...session.diffs, entry] };
       if (event.step < session.diffs[i].step) return session;

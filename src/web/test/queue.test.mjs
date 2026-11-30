@@ -12,7 +12,7 @@ import { createFakeDocument, key as domKey } from './fake-dom.mjs';
 
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const key = (extra = {}) => ({ key: 'Enter', ctrlKey: false, metaKey: false, shiftKey: false, isComposing: false, ...extra });
-const session = (state, n = 2) => ({ state, messages: new Array(n).fill({}) });
+const session = (state, n = 2) => ({ state, messages: [{ role: 'user', turn: String(n) }] });
 
 test('Enter — отправка (свободен или занят агент решает страница); Ctrl+Enter и Cmd+Enter — особого действия нет', () => {
   assert.equal(keyAction(key()), 'send');

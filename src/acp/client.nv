@@ -586,7 +586,6 @@ fn AcpClient mut @on_result(id JsonValue, result JsonValue) -> () {
                 @interrupted_rpcs.push(key)
                 @interrupt_result = Some("")
                 @cancelling = true
-                @marker = marker_start()
                 @active = ""
                 @prompt_rpc = -1
                 @push(stop_event(request, reason))
@@ -595,6 +594,14 @@ fn AcpClient mut @on_result(id JsonValue, result JsonValue) -> () {
             @interrupt_result = Some("агент завершил ход без подтверждения отмены")
         }
         if !@cancelling { @flush_answer(request) }
+        if reason == "cancelled" {
+            // Some agents can cancel a prompt on their own, e.g. when a bridge intercepts it.
+            @interrupted_rpcs.push(key)
+            @cancelling = true
+            @cancel_pending_calls()
+        } else {
+            @cancelling = false
+        }
         @active = ""
         @prompt_rpc = -1
         // the tokens of the turn go before its end (when the agent says them), so that they belong to the turn on the page
@@ -619,7 +626,10 @@ fn AcpClient mut @on_failure(id JsonValue, code int, message str) -> () {
     if @interrupt_rpc >= 0 && (key == "" || key == "null" || key == "${@interrupt_rpc}") {
         @interrupt_rpc = -1
         @interrupt_result = Some("агент отказал в отмене (код ACP ${code})")
-        if key == "" || key == "null" { return }
+        if key == "" || key == "null" {
+            @cancelling = false
+            return
+        }
     }
     if @interrupted_rpcs.contains(key) {
         @note("stale: an error for the interrupted prompt (id ${key})")
@@ -1233,21 +1243,23 @@ export fn AcpClient mut @try_interrupt(request str) -> bool {
     if @phase != "ready" || @active != request || @prompt_rpc < 0 || @cancelling || @interrupt_rpc >= 0 { return false }
     @interrupt_result = None
     @interrupt_rpc = @prompt_rpc
-    @say(rpc_notification_line("session/cancel", session_params(@session)))
+    @request_cancel(request)
     true
 }
 
 export fn AcpClient @interrupt_result() -> Option[str] => @interrupt_result
 
+export fn AcpClient @interrupt_reply_ready() -> bool {
+    if @ready.len() == 0 { return false }
+    ro next = @ready[0].event
+    next.kind == EventKind.Refused && next.input == FailCode.StoppedByHuman.name()
+}
+
 export fn AcpClient mut @finish_interrupt() -> () {
-    if @interrupt_result == Some("") {
-        ro open = @permissions
-        @permissions = []AcpPending.new()
-        for p in open { @say(rpc_result_line(p.id, outcome_result("cancelled", ""))) }
-        @resolve_asks(true)
-    }
+    if @prompt_rpc >= 0 { @cancelling = false }
     @interrupt_result = None
     @interrupt_rpc = -1
+    @save_checkpoint(@ready.len())
 }
 
 export fn AcpClient mut @set_handoff_context(context str) -> () { @handoff_context = context }
@@ -1261,26 +1273,34 @@ fn AcpClient mut @cancel_request(request_id str) -> () {
     @queue = rest
     if removed { @save_checkpoint(@ready.len()); return }
     if @active != request_id || @phase == "dead" || @phase == "closed" || @phase == "failed" { return }
+    if !@cancelling { @request_cancel(request_id) }
+    // The slot stays taken until the agent's terminal reply.
+}
+
+fn AcpClient mut @request_cancel(request str) -> () {
+    @flush_answer(request)
     @cancelling = true
-    @marker = marker_start()
-    if @interrupt_rpc < 0 { @say(rpc_notification_line("session/cancel", session_params(@session))) }
-    // the protocol: every request for permission that is still open of a cancelled turn is answered "cancelled"
+    @say(rpc_notification_line("session/cancel", session_params(@session)))
+    @cancel_pending_calls()
+}
+
+fn AcpClient mut @cancel_pending_calls() -> () {
     ro open = @permissions
     @permissions = []AcpPending.new()
-    for p in open { @say(rpc_result_line(p.id, outcome_result("cancelled", ""))) }
+    for p in open {
+        @say(rpc_result_line(p.id, outcome_result("cancelled", "")))
+        mut input = JsonObject.new()
+        put(input, "request", JsonValue.str(p.key))
+        put(input, "decision", JsonValue.str("cancelled"))
+        @push(progress_event(@active, Projection { name: "permission_resolved", input: JsonValue.object(input).to_str() }))
+    }
     @resolve_asks(true)
-    // task 317: the slot stays taken until the agent's terminal reply, so late updates of the cancelled turn
-    // are never attributed to the next one; a reply that never comes is handled by the hub (`@ensure_client`
-    // starts a fresh agent when a cancelled turn is already closed and the agent still has not answered).
 }
 
 fn AcpClient mut @next_event(poll_wire bool) -> Option[Incoming] {
     if poll_wire { @poll() }
     if @ready.len() == 0 { return None }
-    if @interrupt_result == Some("") {
-        ro next = @ready[0].event
-        if next.kind == EventKind.Refused && next.input == FailCode.StoppedByHuman.name() { return None }
-    }
+    if @interrupt_result == Some("") && @interrupt_reply_ready() { return None }
     ro item = @ready.remove(0)
     @taken.push(item)
     Some(item.event)

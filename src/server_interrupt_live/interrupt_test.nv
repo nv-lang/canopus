@@ -1,6 +1,6 @@
 module canopus.server_interrupt_live
 
-import canopus.server.{kit_chat_files, kit_files_mcp, scenario_interrupt}
+import canopus.server.{kit_chat_files, kit_files_mcp, scenario_interrupt, scenario_honest_stop}
 
 test "324: urgent page message cancels, resumes and discards late replies" {
     ro report = scenario_interrupt(kit_chat_files("interrupt-ok", 30000), "interrupt-original", false)
@@ -19,5 +19,25 @@ test "324: cancellation without acknowledgement falls back to the queue" {
 
 test "324: urgent canopus_send letter resumes the same dialogue" {
     ro report = scenario_interrupt(kit_files_mcp("interrupt-letter", 30000, 30000), "interrupt-original", true)
+    if report != "" { panic(report) }
+}
+
+test "324: manual stop waits for ACP idle" {
+    ro report = scenario_honest_stop(kit_chat_files("stop-delayed", 30000), "stop-delayed", true)
+    if report != "" { panic(report) }
+}
+
+test "324: manual stop refusal remains distinct from cancellation" {
+    ro report = scenario_honest_stop(kit_chat_files("interrupt-refused", 30000), "interrupt-refused", true)
+    if report != "" { panic(report) }
+}
+
+test "324: manual stop timeout leaves the original turn open" {
+    ro report = scenario_honest_stop(kit_chat_files("interrupt-timeout", 30000), "interrupt-timeout", true)
+    if report != "" { panic(report) }
+}
+
+test "324: ZCode-style unsolicited cancelled is a normal terminal reply" {
+    ro report = scenario_honest_stop(kit_chat_files("cancelled-by-agent", 30000), "cancelled-by-agent", false)
     if report != "" { panic(report) }
 }

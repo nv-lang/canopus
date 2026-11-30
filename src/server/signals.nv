@@ -19,7 +19,7 @@ fn cs(name str, kind str, source str, fields str, known bool) -> CodeSignal => {
 /// The signals that the hub gives to the machine (page input and journaled host decisions).
 export fn signals_given_by_code() -> []CodeSignal => [
     cs("user_message", "input", "src/server/hub.nv: Hub.say", "content (text)", true),
-    cs("cancel_request", "input", "src/server/hub.nv: Hub.cancel", "-", true),
+    cs("cancel_request", "input", "src/server/hub.nv: Hub.cancel", "optional source (JSON text)", true),
     cs("permission_decision", "input", "src/server/hub.nv: Hub.decide", "request, decision (JSON text)", false),
     cs("question_answer", "input", "src/server/hub.nv: Hub.answer", "request, skipped, answers (JSON text)", false),
     cs("mcp_recovery_read", "input", "src/server/canopus_tools_hub.nv: Hub.ctl_take", "stable recovery qid", false),
@@ -43,7 +43,8 @@ export fn signals_given_by_code() -> []CodeSignal => [
     cs("provider_recovery", "input", "src/server/provider_recovery_hub.nv: Hub.provider_record (332)", "action, code, failed_turn, attempt, limit, text (JSON text)", false),
     cs("turn_resume", "input", "src/server/interrupt.nv: Hub.interrupt_pump (324)", "previous_turn (JSON text)", false),
     cs("turn_interrupt_queued", "input", "src/server/interrupt.nv: Hub.interrupt_event (324)", "reason (JSON text)", false),
-    cs("file_diff", "input", "src/server/hub.nv: finish_turn_diff (327)", "path, added, removed, turn (JSON text)", false),
+    cs("turn_stop_failed", "input", "src/server/interrupt.nv: Hub.interrupt_pump (324)", "reason (JSON text)", false),
+    cs("file_diff", "input", "src/server/hub.nv: finish_turn_diff (327)", "path, added, removed, turn, optional partial (JSON text)", false),
     cs("route_set", "input", "src/server/routes_hub.nv: Hub.rt_journal (mode, worktree and owner-confirmed result binding)", "route, worktree, repo, repo_label, repo_dir, repo_common, repo_url, repo_remote, repo_ref (JSON text)", false),
     cs("route_task", "input", "src/server/routes_hub.nv: Hub.rt_task_op (the task and its subtasks, trees, state)", "op and its fields (JSON text)", false),
     cs("route_step", "input", "src/server/routes_hub.nv: Hub.rt_step (the state of a step of the mode)", "n, state (JSON text)", false),
@@ -78,6 +79,7 @@ export fn signals_from_agent() -> []CodeSignal => [
     cs("compaction_update", "progress", "src/acp/project.nv: project_update (task 305: the agent reports its own compaction; opencode v2 and those like it)", "status, compactionId (JSON text)", false),
     cs("plan", "progress", "src/acp/project.nv: project_update", "JSON text", false),
     cs("permission_request", "progress", "src/acp/project.nv: project_permission", "JSON text", false),
+    cs("permission_resolved", "progress", "src/acp/client.nv: AcpClient.cancel_pending_calls", "request, cancelled decision (JSON text)", false),
     cs("question_request", "progress", "src/acp/ask.nv: project_question", "JSON text", false),
     cs("question_resolved", "progress", "src/acp/client.nv: AcpClient.resolve_asks", "JSON text", false),
     cs("acp_skipped", "progress", "src/acp/project.nv: project_update", "text", false),

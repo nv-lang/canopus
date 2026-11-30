@@ -74,6 +74,7 @@ test('виды событий ленты и состояния сессии', ()
     'turn_interrupt_queued',
     'turn_request',
     'turn_resume',
+    'turn_stop_failed',
     'turn_usage',
     'usage_update',
     'user_message',

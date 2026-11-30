@@ -20,8 +20,11 @@ export function keyAction(e) {
 }
 
 export function createQueue() {
-  const lists = new Map();   // trace -> string[]
-  const sentAt = new Map();  // trace -> число сообщений сессии в момент выдачи (страховка от двойной выдачи)
+  const lists = new Map();
+  const sentAt = new Map(); // Последний известный ход при отправке элемента.
+  const paused = new Set();
+
+  const turn = session => session.messages.findLast(message => message.role === 'user')?.turn ?? '';
 
   return {
     push(trace, text) {
@@ -41,13 +44,9 @@ export function createQueue() {
       if (list.length === 0) lists.delete(trace);
       return item;
     },
-    /** «Отправить сейчас»: сообщение встаёт первым, остальные идут за ним. */
-    moveToFront(trace, index) {
-      const list = lists.get(trace);
-      if (!list || index <= 0 || index >= list.length) return;
-      const [item] = list.splice(index, 1);
-      list.unshift(item);
-    },
+    pause(trace) { paused.add(trace); },
+    resume(trace) { paused.delete(trace); },
+    paused(trace) { return paused.has(trace); },
     traces() { return [...lists.keys()]; },
     /** Убрать последнее поставленное сообщение (клик по счётчику). Возвращает его текст или undefined. */
     popLast(trace) {
@@ -57,29 +56,32 @@ export function createQueue() {
       return text;
     },
     /**
-     * Выдать следующее сообщение, если ход закончился (агент не отвечает и не ждёт разрешения: «ждёт», «отменён», «ошибка»). Пока отправленное не дошло
-     * до модели (число сообщений не выросло), второе не выдаётся.
+     * Выдать один элемент после штатного завершения. До появления нового хода
+     * служебные события и дописанные части предыдущего хода не дают второй выдачи.
      */
     take(trace, session) {
       const list = lists.get(trace);
-      if (!list || list.length === 0 || !session || isBusy(session.state)) return undefined;
-      if (sentAt.get(trace) === session.messages.length) return undefined;
+      if (!list?.length || !session || paused.has(trace)) return undefined;
+      if (session.state !== 'idle' && !(session.state === 'cancelled' && session.cancelSource === 'agent')) return undefined;
+      const previous = turn(session);
+      if (sentAt.get(trace) === previous) return undefined;
       const text = list.shift();
       if (list.length === 0) lists.delete(trace);
-      sentAt.set(trace, session.messages.length);
+      sentAt.set(trace, previous);
       return text;
     },
     /** Отправка не удалась: вернуть сообщение в начало очереди. */
-    restore(trace, text) {
+    restore(trace, text, index = 0) {
       const list = lists.get(trace) ?? [];
-      list.unshift(text);
+      list.splice(index, 0, text);
       lists.set(trace, list);
       sentAt.delete(trace);
     },
     /** Сессии нет в модели (удалена): её очередь сбрасывается. */
     prune(sessions) {
       for (const trace of [...lists.keys()]) if (!sessions[trace]) lists.delete(trace);
-      for (const trace of [...sentAt.keys()]) if (!sessions[trace]) sentAt.delete(trace);
+      for (const trace of sentAt.keys()) if (!sessions[trace]) sentAt.delete(trace);
+      for (const trace of paused) if (!sessions[trace]) paused.delete(trace);
     },
   };
 }

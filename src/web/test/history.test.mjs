@@ -85,22 +85,20 @@ test('время сообщения: только что, сегодня ЧЧ:М
   assert.equal(S['msg.time_now'], 'только что');
 });
 
-test('очередь: убрать по номеру («✕»), поставить первым («Отправить сейчас»), выдача и после отмены хода', () => {
+test('очередь убирает редактируемый элемент и ждёт штатного завершения', () => {
   const q = createQueue();
-  const m = (text) => ({ text, images: [] });
-  q.push('s', m('a'));
-  q.push('s', m('b'));
-  q.push('s', m('c'));
-  assert.deepEqual(q.items('s').map((x) => x.text), ['a', 'b', 'c']);
+  for (const text of ['a', 'b', 'c']) q.push('s', { text, images: [] });
   assert.equal(q.removeAt('s', 1).text, 'b');
   assert.equal(q.removeAt('s', 5), undefined);
-  q.moveToFront('s', 1);
-  assert.deepEqual(q.items('s').map((x) => x.text), ['c', 'a']);
-  const sess = (state, n) => ({ state, messages: new Array(n).fill({}) });
-  assert.equal(q.take('s', sess('answering', 2)), undefined);
-  // ход отменён или кончился ошибкой: очередь идёт дальше
-  assert.equal(q.take('s', sess('cancelled', 2)).text, 'c');
-  assert.equal(q.take('s', sess('error', 4)).text, 'a');
+  assert.deepEqual(q.items('s').map(x => x.text), ['a', 'c']);
+  const turn = (state, key, cancelSource) => ({ state, cancelSource, messages: [{ role: 'user', turn: key }] });
+  assert.equal(q.take('s', turn('answering', 'first')), undefined);
+  assert.equal(q.take('s', turn('cancelled', 'first', 'owner')), undefined);
+  assert.equal(q.take('s', turn('cancelled', 'first', 'interrupt')), undefined);
+  assert.equal(q.take('s', turn('error', 'first')), undefined);
+  assert.equal(q.take('s', turn('idle', 'first')).text, 'a');
+  assert.equal(q.take('s', turn('idle', 'first')), undefined);
+  assert.equal(q.take('s', turn('idle', 'next')).text, 'c');
 });
 
 test('сообщение владельца: ряд иконок (доставлено, время, копировать, вернуть в поле) скрыт без наведения, виден при наведении и в очереди; ✕ и «Отправить сейчас» только в очереди', () => {
@@ -130,7 +128,6 @@ test('сообщения в очереди — приглушённые пузы
   const app = read('app.js');
   assert.match(view, /handlers\.queuedItems\(session\.id\)\.forEach\(\(q, index\) => \{\s*items\.push\(\{ type: 'queued'/);
   assert.match(read('app.css'), /\.item-queued \.bubble \{ opacity: \.7; \}/);
-  assert.match(app, /onSendNow\(trace, index\) \{\s*queue\.moveToFront\(trace, index\);\s*if \(isBusy\(model\.sessions\[trace\]\?\.state\)\) handlers\.onCancel\(trace\);\s*else drain\(\);/);
   assert.match(app, /onUnqueueAt\(trace, index\) \{\s*const item = queue\.removeAt\(trace, index\);/);
 });
 

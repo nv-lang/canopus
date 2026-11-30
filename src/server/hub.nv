@@ -466,7 +466,7 @@ fn feed_turn(pg bool, root str, state str, mut s Dialog, mut client AcpClient, m
     feed_with_client(pg, root, s, client, message)
 }
 
-fn finish_turn_diff(pg bool, root str, mut s Dialog) Time -> () {
+fn finish_turn_diff(pg bool, root str, mut s Dialog, partial bool) Time -> () {
     ro snapshot = s.turn_diff
     s.turn_diff = SessionTurnDiff { local: None, remote: None }
     for stat in session_diff_stats(snapshot) {
@@ -475,6 +475,7 @@ fn finish_turn_diff(pg bool, root str, mut s Dialog) Time -> () {
         ji(input, "added", stat.added)
         ji(input, "removed", stat.removed)
         js(input, "turn", s.turn)
+        if partial { jput(input, "partial", JsonValue.bool(true)) }
         accept_in(pg, root, s, Incoming.signal("file_diff", JsonValue.object(input).to_str()))
     }
 }
@@ -549,12 +550,14 @@ fn line_of(mut s Dialog, e Incoming) -> Option[str] {
         if e.name == "permission_request" {
             s.list_permission = jtext(jobject(e.input) ?? JsonObject.new(), "request")
         }
-        if e.name == "permission_decision" {
+        if e.name == "permission_decision" || e.name == "permission_resolved" {
             if s.list_permission == jtext(jobject(e.input) ?? JsonObject.new(), "request") { s.list_permission = "" }
         }
         if e.name == "user_message" { s.list_status = "running" }
-        if e.name == "agent_done" || e.name == "cancel" || e.name == "cancel_request" { s.list_status = "idle" }
-        if e.kind == EventKind.Refused || e.kind == EventKind.Expired {
+        if e.name == "agent_done" || e.name == "cancel" || e.name == "cancel_request" ||
+            (e.kind == EventKind.Refused && e.name == "agent_refused" && e.input == FailCode.StoppedByHuman.name()) {
+            s.list_status = "idle"
+        } else if e.kind == EventKind.Refused || e.kind == EventKind.Expired {
             s.list_status = if (e.kind == EventKind.Expired || e.input == "Timeout") && s.list_question != "" && s.list_permission == "" { "question-timeout" } else { "error" }
         }
         if s.list_status != "running" {
@@ -687,7 +690,7 @@ fn Hub mut @drain(at int) Time -> () {
                     @send(0, line)
                     if was_running && s.list_status != "running" && s.engine.open_ids().len() == 0 {
                         @ctl_report_turn(s, line)
-                        finish_turn_diff(@settings.store == "pg", @settings.data_dir, s)
+                        finish_turn_diff(@settings.store == "pg", @settings.data_dir, s, line_field(line, "kind") == "cancel")
                     }
                 }
                 None => ()
@@ -2485,7 +2488,7 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
     @route_broadcast(at, false)
 }
 
-fn Hub mut @cancel(trace str) Proc Detach Time -> () {
+fn Hub mut @cancel(trace str, source str = "") Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
     mut s = @sessions[at]
@@ -2507,7 +2510,9 @@ fn Hub mut @cancel(trace str) Proc Detach Time -> () {
         jput(withdrawn, "cancelled", JsonValue.bool(true))
         feed_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("question_answer", JsonValue.object(withdrawn).to_str()))
     }
-    feed_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("cancel_request", ""))
+    mut input = JsonObject.new()
+    if source != "" { js(input, "source", source) }
+    feed_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("cancel_request", if source == "" { "" } else { JsonValue.object(input).to_str() }))
     @drain(at)
 }
 
@@ -3883,7 +3888,10 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
                 @task_check_control(active_at, "pause")
             }
         }
-        @cancel(trace)
+        if active_at >= 0 {
+            ro target = jtext(input, "turn")
+            if target == "" || target == @sessions[active_at].turn { @start_manual_stop(active_at) }
+        }
     } else if kind == "permission_decision" {
         @decide(trace, jtext(input, "request"), jtext(input, "decision"))
     } else if kind == "question_answer" {

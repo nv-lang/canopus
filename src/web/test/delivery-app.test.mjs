@@ -685,6 +685,7 @@ test('324: срочная поправка уходит с пометкой, о�
   page.event('turn_interrupt_pending', { pending: true });
   page.event('cancel', { turn: 'old-turn' });
   assert.equal(page.sent.length, 1);
+  page.event('message_delivery', { client_id: correction.id, accepted: true, turn: 'new-turn' });
   page.event('user_message', { turn: 'new-turn', text: 'Срочная поправка' });
   page.event('turn_resume', { previous_turn: 'old-turn', turn: 'new-turn' });
   page.event('turn_interrupt_pending', { pending: false });
@@ -726,6 +727,7 @@ test('332: provider pause shows its cause and blocks the automatic page queue un
   page.handlers.onSend('s', 'Решение владельца');
   page.event('provider_recovery', { action: 'reset', attempt: 0 });
   assert.equal(page.sent.length, 1);
+  page.event('message_delivery', { client_id: page.sent[0].id, accepted: true, turn: 'manual' });
   page.event('user_message', { turn: 'manual', text: 'Решение владельца' });
   page.event('agent_done', { turn: 'manual' });
   assert.equal(page.sent.length, 2);
@@ -755,4 +757,52 @@ test('333: unviewed delivered letters survive browser reload; owner messages do 
   a.event('user_message', { turn: 'mail', text: '[canopus] Письмо от Работник: Готово' }, { trace: 'other', id: 'mail' });
   const reloaded = await app(a.storage);
   assert.equal(reloaded.getUI().unviewedMail.other.length, 1);
+});
+
+test('324: ручной стоп держит FIFO на паузе даже при гонке с обычным завершением', async () => {
+  const page = await app();
+  page.event('user_message', { turn: 'old', text: 'Работай' });
+  page.handlers.onQueue('s', 'следующее');
+  page.handlers.onCancel('s');
+  page.event('agent_done', { turn: 'old' });
+  assert.deepEqual(page.sent.map(event => event.kind), ['cancel']);
+  page.handlers.onSend('s', 'новое указание');
+  page.event('message_delivery', { client_id: page.sent[1].id, accepted: true, turn: 'new' });
+  page.event('user_message', { turn: 'new', text: 'новое указание' });
+  page.event('agent_done', { turn: 'new' });
+  assert.deepEqual(page.sent.map(event => event.input.text), [undefined, 'новое указание', 'следующее']);
+});
+
+test('324: отправка из очереди сейчас использует cancel+send и оставляет редактируемый элемент в поле', async () => {
+  const page = await app();
+  page.event('user_message', { turn: 'old', text: 'Работай' });
+  for (const text of ['первое', 'на правку', 'срочное']) page.handlers.onQueue('s', text);
+  assert.equal(page.handlers.onUnqueueAt('s', 1).text, 'на правку');
+  page.handlers.onSendNow('s', 1);
+  assert.deepEqual(page.sent.map(event => [event.kind, event.input.text, event.input.urgent]), [['user_message', 'срочное', true]]);
+  page.event('turn_interrupt_pending', { pending: true });
+  page.event('cancel', { turn: 'old', source: 'interrupt' });
+  page.event('turn_interrupt_pending', { pending: false });
+  assert.equal(page.sent.length, 1);
+  page.event('user_message', { turn: 'new', text: 'срочное' });
+  page.event('agent_done', { turn: 'new' });
+  assert.equal(page.sent.length, 1);
+  page.event('message_delivery', { client_id: page.sent[0].id, accepted: true, turn: 'new' });
+  assert.deepEqual(page.sent.map(event => event.input.text), ['срочное', 'первое']);
+});
+
+test('324: отмена со стороны агента сохраняет текст, закрывает инструменты и выпускает FIFO', async () => {
+  const page = await app();
+  page.event('user_message', { turn: 'old', text: 'Работай' });
+  page.event('agent_chunk', { turn: 'old', text: 'частичный ответ' });
+  page.event('tool_call', { turn: 'old', id: 'edit', kind: 'edit', status: 'in_progress' });
+  page.handlers.onQueue('s', 'следующее');
+  page.event('agent_refused', { turn: 'old', reason: 'StoppedByHuman' });
+  page.event('file_diff', { turn: 'old', path: 'file.md', added: 1, removed: 0, partial: true });
+  const s = page.getModel().sessions.s;
+  assert.equal(s.state, 'cancelled');
+  assert.equal(s.messages.find(message => message.role === 'agent').text, 'частичный ответ');
+  assert.equal(s.tools[0].status, 'cancelled');
+  assert.equal(s.diffs[0].partial, true);
+  assert.deepEqual(page.sent.map(event => event.input.text), ['следующее']);
 });
