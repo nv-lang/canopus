@@ -8,9 +8,11 @@ import std.os.{Command}
 
 fn project_checkout(body JsonObject) Fs Proc Time -> Result[JsonObject, str] {
     ro destination = normalize_folder_path(text(body, "cwd"))?
+    ro file = Path.from_bytes(destination.bytes())
+    if !file.is_absolute() { return Err("Укажите абсолютный путь на этом демоне.") }
     ro repository = text(body, "repository").trim_ascii()
     if repository != "" {
-        if try_exists(Path.from_bytes(destination.bytes())).map_err(|_| "Не удалось проверить папку для клонирования.")? {
+        if try_exists(file).map_err(|_| "Не удалось проверить папку для клонирования.")? {
             return Err("Папка для клонирования уже существует. Для проверки существующей папки уберите адрес репозитория.")
         }
         mut git = Command.new("git")

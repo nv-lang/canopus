@@ -125,6 +125,10 @@ def probe_project_workspaces(root, port, instance_ids, worktree_roots, daemon_da
         (source / "tracked.txt").write_text(f"source {number}\n")
         quiet("git", "-C", source, "add", "--", "tracked.txt")
         quiet("git", "-C", source, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "initial")
+        quiet("git", "-C", source, "switch", "-c", "topic")
+        (source / "tracked.txt").write_text(f"topic {number}\n")
+        quiet("git", "-C", source, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-am", "topic")
+        quiet("git", "-C", source, "switch", "fixture")
         project_dir = source / ".canopus"
         project_dir.mkdir()
         inherited = {instance_ids[0]: str(source)}
@@ -144,10 +148,12 @@ def probe_project_workspaces(root, port, instance_ids, worktree_roots, daemon_da
         for daemon_index, daemon in enumerate(instance_ids):
             key = f"work-{number}-{daemon_index}"
             path = Path(worktree_roots[daemon]) / project / key
-            prepare(key, daemon, project, folder, "worktree")
+            source_branch = "refs/remotes/origin/topic" if number == 1 and daemon_index == 1 else "refs/heads/topic"
+            prepare(key, daemon, project, folder, "worktree", branch=source_branch)
             assert event("session_workspace_prepared", key)["path"] == str(path)
             run(key, path)
-            assert (path / "tracked.txt").read_text() == f"source {number}\n"
+            assert (path / "tracked.txt").read_text() == f"topic {number}\n"
+            assert (checkouts[daemon_index] / "tracked.txt").read_text() == f"source {number}\n"
             assert not (checkouts[daemon_index] / "agent-prompts").exists()
             reuse = f"reuse-{number}-{daemon_index}"
             prepare(reuse, daemon, project, folder, "reuse", existing=path)
@@ -185,6 +191,17 @@ def probe_project_workspaces(root, port, instance_ids, worktree_roots, daemon_da
             assert event("session_workspace_prepared", key)["path"] == str(checkouts[daemon_index])
             run(key, checkouts[daemon_index])
 
+    linked_project, linked_source, _ = sites[1]
+    linked = root / "linked-checkout"
+    quiet("git", "-C", linked_source, "worktree", "add", "--detach", linked, "refs/heads/fixture")
+    for daemon in instance_ids:
+        checkout(linked_project, daemon, linked)
+    prepare("linked-holder", instance_ids[0], linked_project, linked_source, "checkout")
+    assert event("session_workspace_prepared", "linked-holder")["path"] == str(linked)
+    run("linked-holder", linked)
+    prepare("linked-conflict", instance_ids[1], linked_project, linked_source, "checkout")
+    assert "уже использует другой агент" in event("session_setup", "linked-conflict", "blocked")["reason"]
+
     key, path, project, folder = old
     clean = "cleanup-untouched"
     prepare(clean, instance_ids[0], project, folder, "worktree")
@@ -216,11 +233,14 @@ def probe_project_workspaces(root, port, instance_ids, worktree_roots, daemon_da
     changed_root = root / "worktrees-after-restart"
     changed_root.mkdir()
     config = daemon_data / instance_ids[0] / "instance.json"
+    identity = config.with_name("identity.json")
+    identity_before = identity.read_bytes()
     instance = json.loads(config.read_text())
     instance["worktree_root"] = str(changed_root)
     config.write_text(json.dumps(instance))
     quiet("systemctl", "--user", "restart", f"canopus-daemon-{instance_ids[0]}.service")
     wait_for(lambda: machine(instance_ids[0]).get("worktree_root") == str(changed_root), timeout=20)
+    assert identity.read_bytes() == identity_before
     open_front()
     lines, send = open_ws()
     run(key, path)

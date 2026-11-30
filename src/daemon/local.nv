@@ -237,7 +237,8 @@ fn launch(body JsonObject, thread str, owner str, now int, direct_root str, inst
     }
     if program == "" { return Err("program is required") }
     ro workspace = agent_workspace_lock(cwd)?
-    match connect_env(program, args, cwd, env, wire: true, lock_file: workspace.file, lock_shared: workspace.shared) {
+    ro exclusive_checkout = (body.get("exclusive_checkout") ?? JsonValue.bool(false)).bool() ?? false
+    match connect_env(program, args, cwd, env, wire: true, lock_file: workspace.file, lock_shared: workspace.shared && !exclusive_checkout) {
         Ok(link) => {
             ro agent = DaemonAgent { thread, instance: Hex.encode(Random.bytes(24)), link, owner, touched: now, stopping: false, exited: false, eof: false, stderr: "", head: 0, bytes: 0, frames: []DaemonFrame.new(), direct_root, acked: 0, storage_problem: "", launch: AuthLaunch { program, args, cwd, env }, auth_descriptor: "", descriptor_seq: 0, auth_terminal: None, auth_attempt: "", auth_deadline: 0 }
             if direct_root != "" {
@@ -414,11 +415,9 @@ fn prepare_project_workspace(raw str, mode str, choice str, thread str, state st
     if mode == "checkout" {
         ro path = workspace_canonical_path(root)?
         ro lock = agent_workspace_lock(path)?
-        if !lock.shared {
-            ro lease = acquire_workspace_lock(lock.file, "Эту рабочую папку уже использует другой агент.")?
-            release_workspace_lock(lease)
-        }
-        return Ok(PreparedWorkspace { path, checkout: "", base: "", branch: "", commit: "" })
+        ro lease = acquire_workspace_lock(lock.file, "Эту рабочую папку уже использует другой агент.")?
+        release_workspace_lock(lease)
+        return Ok(PreparedWorkspace { path, checkout: path, base: "", branch: "", commit: "" })
     }
     if project_git_command(root, ["rev-parse", "--is-inside-work-tree"]).is_err() { return Err("В папке проекта на демоне нет Git.") }
     if mode == "reuse" {
@@ -480,10 +479,8 @@ fn project_workspace_reply(cwd str, mode str, choice str, thread str, state str,
             ro commit = if place.commit != "" { place.commit } else { workspace_git_value(place.path, ["rev-parse", "--verify", "HEAD"]) }
             if branch != "" { put(reply, "branch", JsonValue.str(branch)) }
             if commit != "" { put(reply, "commit", JsonValue.str(commit)) }
-            if place.base != "" {
-                put(reply, "base", JsonValue.str(place.base))
-                put(reply, "checkout", JsonValue.str(place.checkout))
-            }
+            if place.base != "" { put(reply, "base", JsonValue.str(place.base)) }
+            if place.checkout != "" { put(reply, "checkout", JsonValue.str(place.checkout)) }
             JsonValue.object(reply).to_str()
         }
     }

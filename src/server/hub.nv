@@ -1344,7 +1344,7 @@ fn Hub @has_daemon_checkpoint(s Dialog) -> bool {
     }
 }
 
-fn Hub @open_agent(agent_id str, config AcpConfig, trace str, trace_limit int, ask AskSetup, env []EnvEntry, recovering bool = false, daemon_id str = "", project_id str = "", workspace_cwd str = "") Proc Detach Time -> Result[AcpClient, str] {
+fn Hub @open_agent(agent_id str, config AcpConfig, trace str, trace_limit int, ask AskSetup, env []EnvEntry, recovering bool = false, daemon_id str = "", project_id str = "", workspace_cwd str = "", exclusive_checkout bool = false) Proc Detach Time -> Result[AcpClient, str] {
     // D454: the production ACP transport runs outside the simulated hub's filesystem and network handlers.
     ro saved = with Fs = real_fs() { daemon_resume(config.inbox_path) }?
     ro pinned = match saved { Some(resume) => resume.ticket.daemon_id, None => daemon_id }
@@ -1384,7 +1384,7 @@ fn Hub @open_agent(agent_id str, config AcpConfig, trace str, trace_limit int, a
         Some(endpoint) => {
             ro cwd = if workspace_cwd != "" { workspace_cwd } else if machine_cwd != "" && pinned != "local" { machine_cwd } else if (pinned == "local" && project_id != "") || remote_cwd == "" { config.cwd } else { remote_cwd }
             ro link = with Net = real_net(), Random = real_random() {
-                connect_daemon(endpoint, agent_id, config.program, config.args, cwd, env, inbox: config.inbox_path)
+                connect_daemon(endpoint, agent_id, config.program, config.args, cwd, env, inbox: config.inbox_path, exclusive_checkout: exclusive_checkout)
             }?
             ro client = open_client_full(config, trace, trace_limit, ask, env, transport: Some(link), session_cwd: cwd)?
             with Fs = real_fs() { clear_daemon_launch(endpoint, config.inbox_path) }
@@ -1503,7 +1503,7 @@ fn Hub mut @ensure_client(at int, recovering bool = false) Proc Detach Time -> s
         s.clients = []AcpClient.new()
     }
     @setup_event(at, "agent")
-    ro opened = match @open_agent(if preparation { "${s.agent}-preparation" } else { s.agent }, config, @trace_path_of(s), TRACE_LIMIT, if preparation { no_ask() } else { @ask_for(s.agent, s.id) }, if preparation { []EnvEntry.new() } else { @agent_env(s.agent, @env_of(s)) }, recovering: recovering, daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd) {
+    ro opened = match @open_agent(if preparation { "${s.agent}-preparation" } else { s.agent }, config, @trace_path_of(s), TRACE_LIMIT, if preparation { no_ask() } else { @ask_for(s.agent, s.id) }, if preparation { []EnvEntry.new() } else { @agent_env(s.agent, @env_of(s)) }, recovering: recovering, daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd, exclusive_checkout: s.workspace_base == "" && s.workspace_checkout != "") {
             Ok(client) => {
                 s.clients.push(client)
                 if !s.clients[0].managed() { @roster_note(s.clients[0].pid(), s.agent) }
@@ -3086,7 +3086,7 @@ fn Hub mut @switch_agent(trace str, agent str) Proc Detach Time -> () {
             return
         }
     }
-    match @open_agent(agent, config, @trace_path_of(s), TRACE_LIMIT, @ask_for(agent, s.id), @agent_env(agent, @env_of(s)), daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd) {
+    match @open_agent(agent, config, @trace_path_of(s), TRACE_LIMIT, @ask_for(agent, s.id), @agent_env(agent, @env_of(s)), daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd, exclusive_checkout: s.workspace_base == "" && s.workspace_checkout != "") {
         Err(reason) => {
             @say_log("the agent of ${trace} cannot be changed to ${agent}: ${reason}")
             @tell_error(0, trace, s.engine.step_number(), "", "the agent ${agent} cannot be started: ${reason}; the session stays with ${s.agent}")
@@ -3192,7 +3192,7 @@ fn Hub mut @start_context_handoff(trace str, source JsonObject) Proc Detach Time
     }
     ro temporary = acp_config_of(config.program, config.args, config.cwd, "")
     ro ask = @ask_for(target, s.id)
-    match @open_agent(target, temporary, "", 0, ask, @agent_env(target, @env_of(s)), daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd) {
+    match @open_agent(target, temporary, "", 0, ask, @agent_env(target, @env_of(s)), daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd, exclusive_checkout: s.workspace_base == "" && s.workspace_checkout != "") {
         Err(reason) => @tell_error(0, trace, s.engine.step_number(), "", "Не удалось запустить ${target} для переноса")
         Ok(consume started) => {
             mut client = AcpClient { ...started }
@@ -3220,7 +3220,7 @@ fn Hub mut @handoff_client(s Dialog, family str, receiving bool) Proc Detach Tim
     }
     ro temporary = acp_config_of(config.program, config.args, config.cwd, "")
     ro ask = if receiving { @ask_for(family, s.id) } else { no_ask() }
-    match @open_agent(family, temporary, "", 0, ask, @agent_env(family, @env_of(s)), daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd) {
+    match @open_agent(family, temporary, "", 0, ask, @agent_env(family, @env_of(s)), daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd, exclusive_checkout: s.workspace_base == "" && s.workspace_checkout != "") {
         Ok(client) => {
             if !client.managed() { @roster_note(client.pid(), family) }
             Ok(client)
@@ -3266,7 +3266,7 @@ fn Hub mut @start_model_probe(conn int, trace str, input JsonObject) Proc Detach
         None => { @model_probe_result(listener, "unavailable"); return }
     }
     ro temporary = acp_config_of(config.program, config.args, config.cwd, "")
-    match @open_agent(family, temporary, "", 0, no_ask(), @agent_env(family, @env_of(s)), daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd) {
+    match @open_agent(family, temporary, "", 0, no_ask(), @agent_env(family, @env_of(s)), daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd, exclusive_checkout: s.workspace_base == "" && s.workspace_checkout != "") {
         Err(reason) => @model_probe_result(listener, "unavailable")
         Ok(consume started) => {
             mut client = AcpClient { ...started }
