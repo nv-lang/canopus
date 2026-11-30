@@ -52,6 +52,48 @@ cp "$root/scripts/start-live.ps1" "$kit/start.ps1" || exit 1
 for asset in scripts/native-acp-catalog.mjs scripts/zai-acp.mjs scripts/acp-silence.mjs scripts/hub-processes.ps1 scripts/zcode-acp/package.json scripts/zcode-acp/package-lock.json scripts/task-store.mjs opencode-plugin/shared-task-store.ts opencode-plugin/shared-task-config.ts opencode-plugin/shared-task-snapshot.ts opencode-plugin/task-numbers.ts opencode-plugin/task-assignment.ts; do
   cp "$root/$asset" "$kit/$asset" || { echo "FAIL: shared task adapter not copied: $asset"; exit 1; }
 done
+# Build the native addon for this host, then copy just the files used at runtime.
+auth_build=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$auth_build"' EXIT
+mkdir -p "$auth_build/pty" "$auth_build/web" "$kit/scripts/terminal-auth" "$kit/web/fonts" || exit 1
+for manifest in package.json package-lock.json; do
+  cp "$root/scripts/terminal-auth/$manifest" "$auth_build/pty/" || exit 1
+  cp "$root/src/web/$manifest" "$auth_build/web/" || exit 1
+done
+npm ci --prefix "$auth_build/pty" --omit=dev --no-audit --no-fund || exit 1
+npm ci --prefix "$auth_build/web" --omit=dev --no-audit --no-fund || exit 1
+auth_platform=$(node -p process.platform) || exit 1
+"$PYTHON" - "$root" "$kit" "$auth_build" "$auth_platform" <<'PYTHON' || exit 1
+import json
+from pathlib import Path
+from shutil import copy2
+import sys
+
+root, kit, build = map(Path, sys.argv[1:4])
+platform = sys.argv[4]
+source = root / "scripts/terminal-auth"
+target = kit / "scripts/terminal-auth"
+manifest = json.loads((source / "runtime-files.json").read_text(encoding="utf-8"))
+if platform not in manifest["native"]:
+    raise SystemExit("unsupported terminal release platform: " + platform)
+
+def copy(source_file, target_file):
+    target_file.parent.mkdir(parents=True, exist_ok=True)
+    copy2(source_file, target_file)
+
+copy(source / "pty.mjs", target / "pty.mjs")
+for name in manifest["pty"] + manifest["native"][platform]:
+    copy(build / "pty/node_modules/node-pty" / name, target / "node_modules/node-pty" / name)
+for name in manifest["web"]:
+    copy(build / "web/node_modules" / name, kit / "web/node_modules" / name)
+web = root / "src/web"
+for item in web.iterdir():
+    if item.is_file() and item.suffix in (".js", ".css", ".html", ".svg", ".png"):
+        copy(item, kit / "web" / item.name)
+for item in (web / "fonts").iterdir():
+    if item.is_file():
+        copy(item, kit / "web/fonts" / item.name)
+PYTHON
 if [ -f "$root/scripts/checks.toml" ]; then
   for asset in checks.toml task-check.py task-check.Dockerfile; do
     cp "$root/scripts/$asset" "$kit/scripts/" || exit 1

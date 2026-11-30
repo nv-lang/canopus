@@ -1,0 +1,190 @@
+module canopus.server
+
+import canopus.acp.{TRACE_LIMIT}
+import std.encoding.hex.{Hex}
+import std.encoding.json.{JsonObject, JsonValue}
+import std.prelude.effects.{real_random}
+
+const AUTH_WINDOW_MS = 600000
+
+type AuthWait { id str, owner int, until int, verify bool, due int }
+
+fn empty_auth() -> AuthWait => { id: "", owner: 0, until: 0, verify: false, due: 0 }
+
+fn Hub mut @auth_event(conn int, at int, kind str, data JsonObject) Time -> () {
+    @serial += 1
+    ro s = @sessions[at]
+    @send(conn, event_line("srv-${@serial}", s.id, s.engine.step_number(), kind, data, now_millis()))
+}
+
+fn Hub mut @send_auth(conn int, at int) Time -> () {
+    ro s = @sessions[at]
+    mut data = JsonObject.new()
+    js(data, "attempt", s.auth.id)
+    js(data, "agent", s.agent)
+    js(data, "machine", if s.daemon_id == "" { "local" } else { s.daemon_id })
+    if s.auth.verify { js(data, "status", "verifying") }
+    else if s.auth.owner > 0 { js(data, "status", if conn == s.auth.owner { "running" } else { "busy" }) }
+    else { js(data, "status", "required") }
+    if s.clients.len() > 0 && s.auth.owner == 0 && !s.auth.verify {
+        mut methods = []JsonValue.new()
+        for choice in s.clients[0].auth_choices() { methods.push(JsonValue.int(choice)) }
+        jput(data, "methods", JsonValue.array(methods))
+    }
+    @auth_event(conn, at, "agent_auth", data)
+}
+
+fn Hub mut @auth_wait(at int) Time -> () {
+    if @sessions[at].auth.id != "" { return }
+    ro id = with Random = real_random() { Hex.encode(Random.bytes(16)) }
+    @sessions[at].auth = AuthWait { id, owner: 0, until: now_millis() + AUTH_WINDOW_MS, verify: false, due: 0 }
+    @send_auth(0, at)
+}
+
+fn Hub mut @auth_end(at int, status str, reason str) Time -> () {
+    ro id = @sessions[at].auth.id
+    if id == "" { return }
+    @sessions[at].auth = empty_auth()
+    mut data = JsonObject.new()
+    js(data, "attempt", id)
+    js(data, "status", status)
+    js(data, "reason", reason)
+    @session_record(at, "agent_auth_result", data)
+    if @sessions[at].clients.len() == 0 { return }
+    if status == "ready" {
+        @sessions[at].agent_event_at = now_millis()
+        @sessions[at].clients[0].release_handoff_prompt()
+    } else {
+        @sessions[at].clients[0].end_auth()
+        @sessions[at].clients[0].fail_auth_verification()
+        @sessions[at].announced = true
+        if @sessions[at].setup_stage == "agent" { @setup_finish(at, reason: reason) }
+    }
+}
+
+fn Hub mut @auth_page(conn int, at int, kind str, input JsonObject) Proc Detach Time -> () {
+    if at < 0 { return }
+    mut s = @sessions[at]
+    if s.auth.id == "" || s.auth.id != jtext(input, "attempt") || s.clients.len() == 0 { return }
+    if kind == "agent_auth_cancel" {
+        if !s.auth.verify && (s.auth.owner == 0 || s.auth.owner == conn) {
+            @auth_end(at, "cancelled", "Вход отменён.")
+        }
+        return
+    }
+    if kind == "agent_auth_start" {
+        if s.auth.owner != 0 || s.auth.verify || !@work_allowed(at, "execute") { return }
+        if @execution_problem(at) != "" {
+            @auth_end(at, "failed", "Запуск агента сейчас запрещён.")
+            return
+        }
+        match s.clients[0].begin_terminal_auth(s.auth.id, jnumber(input, "method")) {
+            Err(reason) => @auth_end(at, "failed", reason)
+            Ok(done) => {
+                s.auth.owner = conn
+                @sessions[at] = s
+                @send_auth(0, at)
+                @send_auth(conn, at)
+            }
+        }
+        return
+    }
+    if s.auth.owner != conn || s.auth.verify { return }
+    mut terminal_input = JsonObject.new()
+    if kind == "agent_auth_input" {
+        js(terminal_input, "data", jtext(input, "data"))
+    } else {
+        ji(terminal_input, "cols", jnumber(input, "cols"))
+        ji(terminal_input, "rows", jnumber(input, "rows"))
+    }
+    if !s.clients[0].auth_terminal_input(JsonValue.object(terminal_input).to_str()) {
+        @auth_end(at, "failed", "Ввод в терминал не доставлен.")
+    }
+}
+
+fn auth_prior_context(s Dialog) -> str {
+    if s.turn == "" { return "" }
+    ro current = "${s.id}/${s.turn}"
+    mut prior = []str.new()
+    for line in s.lines {
+        ro item = jobject(line) ?? JsonObject.new()
+        if jtext(item, "id") == current { break }
+        prior.push(line)
+    }
+    ro context = build_transfer(prior, s.agent)
+    if context.total > 0 { context.text } else { "" }
+}
+
+fn Hub mut @auth_reconnect(at int) Proc Detach Time -> () {
+    mut s = @sessions[at]
+    if !@work_allowed(at, "execute") || @execution_problem(at) != "" {
+        @auth_end(at, "failed", "Продолжение работы агента сейчас запрещено.")
+        return
+    }
+    s.auth.verify = true
+    s.auth.until = now_millis() + @settings.agent_start_ms
+    s.clients[0].stop_terminal_auth()
+    ro previous = s.clients[0]
+    s.clients[0].close()
+    @sessions[at] = s
+    @send_auth(0, at)
+    match @open_agent(previous.config, @trace_path_of(s), TRACE_LIMIT, @ask_for(s.agent, s.id), previous.launch_env(), daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd) {
+        Err(reason) => @auth_end(at, "failed", "После входа не удалось подключиться к агенту.")
+        Ok(mut client) => {
+            client.continue_after_auth(previous, context: auth_prior_context(s))
+            if !client.managed() { @roster_note(client.pid(), s.agent) }
+            s.clients[0] = client
+            s.announced = false
+            s.started_at = now_millis()
+            s.client_updates = 0
+            @sessions[at] = s
+        }
+    }
+}
+
+fn Hub mut @pump_auth(at int) Proc Detach Time -> () {
+    mut s = @sessions[at]
+    if s.auth.id == "" { return }
+    ro now = now_millis()
+    if s.clients.len() == 0 || (!s.auth.verify && s.clients[0].phase() != "auth_wait") {
+        @auth_end(at, "failed", "Соединение с агентом закрыто.")
+        return
+    }
+    if now >= s.auth.until {
+        @auth_end(at, "failed", if s.auth.verify { "Агент не подтвердил готовность после входа." } else { "Время на вход истекло." })
+        return
+    }
+    if s.auth.due <= now {
+        s.clients[0].renew_auth_wait()
+        s.auth.due = now + if @settings.idle_term_ms > 0 && @settings.idle_term_ms < 10000 { @settings.idle_term_ms / 3 } else { 3000 }
+        @sessions[at] = s
+    }
+    if s.auth.verify {
+        ro phase = s.clients[0].phase()
+        if phase == "ready" && s.clients[0].sets_pending() == 0 { @auth_end(at, "ready", "") }
+        else if phase == "failed" || phase == "dead" { @auth_end(at, "failed", "Агент не подтвердил готовность после входа.") }
+        return
+    }
+    if s.auth.owner == 0 { return }
+    for read in 0..32 {
+        match s.clients[0].take_terminal_frame() {
+            None => { break }
+            Some(frame) => {
+                if frame.contains("result") {
+                    ro code = jint(frame, "result")
+                    if code == 0 { @auth_reconnect(at) }
+                    else { @auth_end(at, "failed", if code < 0 { "Терминальный процесс входа завершился аварийно." } else { "Процесс входа завершился с кодом ${code}." }) }
+                    return
+                }
+                if jflag(frame, "eof") {
+                    @auth_end(at, "failed", "Терминал закрылся до подтверждения входа.")
+                    return
+                }
+                mut data = JsonObject.new()
+                js(data, "attempt", s.auth.id)
+                js(data, "data", jtext(frame, "data"))
+                @auth_event(s.auth.owner, at, "agent_auth_data", data)
+            }
+        }
+    }
+}

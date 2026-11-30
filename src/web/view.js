@@ -9,6 +9,7 @@
 //   * значки — один спрайт, встроенный в index.html (<use href="#i-имя">), цвет берут из темы; ширина полоски и кольца контекста
 //     ставится свойством --fill / --ring через CSSOM, а не атрибутом style (его запрещает CSP).
 
+import { terminalAuthView } from './terminal-auth.js';
 import { daemonAddress, daemonContact, daemonStatus } from './daemon-settings.js';
 import { commandName, isHubCommand } from './commands.js';
 import { t } from './strings.js';
@@ -1871,7 +1872,8 @@ export function createView(doc, refs, deps) {
 
   const routeOver = h(doc, 'div', { class: 'route-over' }, routeCards, routeBanner);
 
-  const composer = h(doc, 'div', { class: 'composer' }, routeOver, box, voiceHint, queueButton);
+  const auth = terminalAuthView(doc, (kind, trace, input) => handlers.onTerminalAuth?.(kind, trace, input));
+  const composer = h(doc, 'div', { class: 'composer' }, routeOver, auth.node, box, voiceHint, queueButton);
 
   // Кнопка «вниз»: круглая, по центру над полем; есть, только когда лента не в самом низу; точка — пришло новое, пока читали выше.
   const jumpButton = h(doc, 'button', { type: 'button', class: 'jump-btn', hidden: true, title: t('chat.to_bottom'), 'aria-label': t('chat.to_bottom') },
@@ -4133,6 +4135,9 @@ export function createView(doc, refs, deps) {
   let formSig = '';
   return {
     tick,
+    authData(trace, input) { auth.write(trace, input); },
+    authClose(trace) { auth.dispose(trace); },
+    authDisconnect() { auth.disconnect(); },
     /** Десятые доли в «Агент работает N.N с» — чаще секундного тика (вызывается отдельным таймером). */
     tickElapsed() {
       for (const node of doc.querySelectorAll('.elapsed[data-since]')) {
@@ -4166,6 +4171,7 @@ export function createView(doc, refs, deps) {
       renderToggles(ui);
       renderList(model, ui);
       renderChat(model, ui);
+      auth.update(session?.id, ui.terminalAuth?.get(session?.id), session?.authResult);
       renderRail(session);
       renderDialog(model, ui);
       renderAsk(model, ui);

@@ -40,7 +40,10 @@ fn daemon_artifact_route(root str) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         ro name = req.param("name") ?? ""
         if !["install.sh", "install.ps1", "canopus-linux-x86_64", "canopus-windows-x86_64.exe",
-             "canopus-linux-x86_64.sha256", "canopus-windows-x86_64.exe.sha256"].contains(name) {
+             "canopus-linux-x86_64.sha256", "canopus-windows-x86_64.exe.sha256",
+             "terminal-auth-pty.mjs", "terminal-auth-pty.mjs.sha256",
+             "terminal-auth-package.json", "terminal-auth-package.json.sha256",
+             "terminal-auth-package-lock.json", "terminal-auth-package-lock.json.sha256"].contains(name) {
             return json_reply(404, api_error_json("not_found", "unknown daemon artifact"))
         }
         mut config = Static.new()

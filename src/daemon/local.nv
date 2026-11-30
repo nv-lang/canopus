@@ -2,7 +2,7 @@
 // the daemon drains and numbers agent frames even when there is no socket connected.
 module canopus.daemon
 
-import canopus.acp.{AgentLink, Inbound, connect_env, ACP_WIRE_LINE_LIMIT, LEGACY_DAEMON_ID}
+import canopus.acp.{AgentLink, Inbound, connect_env, AuthLaunch, is_auth_descriptor, auth_trace_line, close_auth_terminal, ACP_WIRE_LINE_LIMIT, LEGACY_DAEMON_ID}
 import canopus.projects.{EnvEntry, normalize_folder_path}
 import canopus.process.{command_run_timed}
 import canopus.storage.{valid_session_name}
@@ -46,7 +46,13 @@ type DaemonAgent {
     frames []DaemonFrame,
     direct_root str,
     acked int,
-    storage_problem str
+    storage_problem str,
+    launch AuthLaunch,
+    auth_descriptor str,
+    descriptor_seq int,
+    auth_terminal Option[AgentLink],
+    auth_attempt str,
+    auth_deadline int
 }
 
 fn put(mut o JsonObject, key str, value JsonValue) -> () { ro replaced = o.insert(key, value) }
@@ -68,7 +74,8 @@ fn ok(agent DaemonAgent, frames []JsonValue) -> str {
     put(o, "pid", JsonValue.int(agent.link.pid))
     put(o, "head", JsonValue.int(agent.head))
     put(o, "frames", JsonValue.array(frames))
-    put(o, "stderr", JsonValue.str(agent.stderr))
+    put(o, "stderr", JsonValue.str(if agent.auth_descriptor != "" { "" } else { agent.stderr }))
+    put(o, "terminal_auth", JsonValue.bool(agent.link.terminal_auth))
     JsonValue.object(o).to_str()
 }
 
@@ -85,7 +92,18 @@ fn DaemonAgent mut @record(item Inbound) Fs Random -> () {
     mut o = JsonObject.new()
     put(o, "seq", JsonValue.int(@head + 1))
     put(o, "kind", JsonValue.str(item.kind))
-    put(o, "data", JsonValue.str(item.text))
+    mut data = item.text
+    if item.kind == "line" {
+        ro line = match Base64.decode(data) { Ok(bytes) => bytes.to_str() ?? "", Err(e) => "" }
+        if is_auth_descriptor(line) {
+            @auth_descriptor = line
+            @descriptor_seq = @head + 1
+            @stderr = ""
+        }
+        ro redacted = auth_trace_line(line)
+        if redacted != line { data = Base64.encode("${redacted}\n".bytes()) }
+    }
+    put(o, "data", JsonValue.str(data))
     put(o, "code", JsonValue.int(item.code))
     if @direct_root != "" {
         if @storage_problem != "" { return }
@@ -116,10 +134,10 @@ fn DaemonAgent @replay(after int) -> str {
         frames.push(frame.value)
         bytes += frame.size
     }
-    ok(@, frames)
+    @auth_replay(ok(@, frames), after)
 }
 
-fn DaemonAgent mut @command(body JsonObject, owner str, verb str, now int) Fs Random -> str {
+fn DaemonAgent mut @command(body JsonObject, owner str, verb str, now int) Fs Proc Detach Random Time -> str {
     if text(body, "instance") != @instance { return error("wrong_instance", "agent instance changed") }
     if @owner != owner && now - @touched < LEASE_MS { return error("busy", "another hub is attached") }
     if verb == "poll" {
@@ -138,7 +156,7 @@ fn DaemonAgent mut @command(body JsonObject, owner str, verb str, now int) Fs Ra
             }
             @owner = owner
             @touched = now
-            return durable_replay(folder, @instance, @link.pid, after, @head, @stderr)
+            return @auth_replay(durable_replay(folder, @instance, @link.pid, after, @head, if @auth_descriptor != "" { "" } else { @stderr }), after)
         }
         if after < @head - @frames.len() || after > @head { return @replay(after) }
         @owner = owner
@@ -147,7 +165,9 @@ fn DaemonAgent mut @command(body JsonObject, owner str, verb str, now int) Fs Ra
     }
     if @owner != owner { return error("not_attached", "poll before issuing a command") }
     @touched = now
+    if verb == "terminal_auth" { return @terminal_command(body, now) }
     if verb == "stop" {
+        @stop_terminal()
         @stopping = true
         @link.stop()
         return ok(@, []JsonValue.new())
@@ -188,7 +208,7 @@ fn launch(body JsonObject, session str, owner str, now int, direct_root str) Fs 
     }
     match connect_env(program, args, text(body, "cwd"), env, wire: true) {
         Ok(link) => {
-            ro agent = DaemonAgent { session, instance: Hex.encode(Random.bytes(24)), link, owner, touched: now, stopping: false, exited: false, eof: false, stderr: "", head: 0, bytes: 0, frames: []DaemonFrame.new(), direct_root, acked: 0, storage_problem: "" }
+            ro agent = DaemonAgent { session, instance: Hex.encode(Random.bytes(24)), link, owner, touched: now, stopping: false, exited: false, eof: false, stderr: "", head: 0, bytes: 0, frames: []DaemonFrame.new(), direct_root, acked: 0, storage_problem: "", launch: AuthLaunch { program, args, cwd: text(body, "cwd"), env }, auth_descriptor: "", descriptor_seq: 0, auth_terminal: None, auth_attempt: "", auth_deadline: 0 }
             if direct_root != "" {
                 match durable_agent(direct_root, agent, text(body, "command_id")) {
                     Err(reason) => { link.stop(); return Err(reason) }
@@ -519,7 +539,7 @@ fn authenticate(mut agents []DaemonAgent, body JsonObject, now int, mut access D
             Ok(done) => ()
         }
         access.token = REVOKED_DAEMON_KEY
-        for agent in agents { agent.link.stop() }
+        for agent in agents { agent.link.stop(); match agent.auth_terminal { Some(terminal) => close_auth_terminal(terminal), None => () } }
         return error("revoked", "daemon ${daemon_id} was revoked")
     }
     dispatch(agents, body, now, direct_root)
@@ -543,6 +563,7 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                     None => { break }
                 }
             }
+            if agent.auth_deadline > 0 && now >= agent.auth_deadline { agent.stop_terminal() }
             ro retain = if agent.stopping { STOPPED_RETAIN_MS } else { RETAIN_MS }
             if direct_root == "" && now - agent.touched > retain {
                 if !agent.stopping { agent.link.stop(); agent.stopping = true }
@@ -558,12 +579,12 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
             Some(request) => {
                 ro verb = text(request.body, "op")
                 if direct_root != "" && verb == "direct_halt" {
-                    for agent in agents { agent.link.stop() }
+                    for agent in agents { agent.link.stop(); match agent.auth_terminal { Some(terminal) => close_auth_terminal(terminal), None => () } }
                     1500.to_millis().sleep()
                     ro told = request.reply.try_send("{}")
                     return
                 }
-                ro durable = direct_root != "" && verb != "poll"
+                ro durable = direct_root != "" && verb != "poll" && verb != "terminal_auth"
                 if durable {
                     match daemon_request_problem(request.body, access) {
                         Some(problem) => { ro told = request.reply.try_send(problem); continue }

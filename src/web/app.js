@@ -139,6 +139,7 @@ let savedSessionId = readLastSession();
 const linked = /^#s=(.+)$/.exec(globalThis.location ? globalThis.location.hash : '');
 const ui = {
   interruptPending: new Set(),
+  terminalAuth: new Map(),
   historyPending: new Set(),
   historyPreview: new Set(),
   restoreQueued: new Map(),
@@ -894,6 +895,7 @@ const handlers = {
     }
     send('session_setting', trace, nextStep(model, trace), { family, setting: 'mode', value });
   },
+  onTerminalAuth(kind, trace, input) { return send(kind, trace, nextStep(model, trace), input); },
   onAnswer(trace, answer) {
     return send('question_answer', trace, nextStep(model, trace), answer);
   },
@@ -1082,6 +1084,20 @@ async function start() {
     WebSocketImpl: globalThis.WebSocket, timers,
     onEvent(event) {
       try {
+        if (event.kind === 'agent_auth_data') {
+          view.authData?.(event.trace, event.input);
+          return;
+        }
+        if (event.kind === 'agent_auth') {
+          ui.terminalAuth.set(event.trace, event.input);
+          if (event.input.status === 'verifying') view.authClose?.(event.trace);
+          render();
+          return;
+        }
+        if (event.kind === 'agent_auth_result' && ui.terminalAuth.get(event.trace)?.attempt === event.input.attempt) {
+          ui.terminalAuth.delete(event.trace);
+          view.authClose?.(event.trace);
+        }
         if (event.kind === 'composer_commands') {
           ui.commands = Array.isArray(event.commands) ? event.commands : [];
           render();
@@ -1192,6 +1208,8 @@ async function start() {
     onStatus(next) {
       status = next;
       if (next.state === 'retry') {
+        ui.terminalAuth.clear();
+        view.authDisconnect?.();
         ui.interruptPending.clear();
         delivery.disconnected();
         for (const [trace, handoff] of ui.handoffStatus) {

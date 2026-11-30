@@ -5,6 +5,7 @@ Pass the Canopus and Caddy binaries. The test uses unique user services
 and an isolated hub, HTTPS proxy, CA, state directories and ACP fixture.
 """
 import argparse
+import base64
 from contextlib import ExitStack
 import hashlib
 import json
@@ -72,14 +73,27 @@ def main(binary, caddy, expiry_only=False):
         port, ingress, https = (free_port() for _ in range(3))
         origin = f"https://localhost:{https}"
         state, config, artifacts = root / "state", root / "config.json", root / "artifacts"
+        auth_fixture = root / "auth-fixture"
+        auth_fixture.mkdir()
+        node = shutil.which("node")
+        assert node, "the terminal fixture needs Node"
         config.write_text(json.dumps(dict(port=port, store="files", voice=False, agents=[{
             "id": "fixture", "label": "Fixture", "program": sys.executable,
             "args": [str(Path(__file__).with_name("hub_test.py").resolve()), "--agent"], "ask": "off",
+        }, {
+            "id": "auth-fixture", "label": "Auth Fixture", "program": node,
+            "args": [str(repo / "src/acp/testdata/fake-terminal-auth.mjs"), str(auth_fixture), "success"],
+            "ask": "off",
         }])))
         artifacts.mkdir()
         shutil.copyfile(repo / "scripts/daemon/install.sh", artifacts / "install.sh")
         shutil.copyfile(binary, artifacts / "canopus-linux-x86_64")
         (artifacts / "canopus-linux-x86_64.sha256").write_text(hashlib.sha256(Path(binary).read_bytes()).hexdigest() + "\n")
+        for asset in ("pty.mjs", "package.json", "package-lock.json"):
+            data = (repo / "scripts" / "terminal-auth" / asset).read_bytes()
+            name = f"terminal-auth-{asset}"
+            (artifacts / name).write_bytes(data)
+            (artifacts / f"{name}.sha256").write_text(hashlib.sha256(data).hexdigest() + "\n")
         (root / "daemon-ingress.json").write_text(json.dumps(dict(port=ingress, artifacts=str(artifacts))))
         ca, cert, key = certificates(root)
         caddyfile = root / "Caddyfile"
@@ -201,8 +215,8 @@ def main(binary, caddy, expiry_only=False):
             )
             return json.loads(wire), [json.loads(line) for line in seen]
 
-        def track(lines, send, id, trace):
-            send("session_created", trace=trace, name=trace, agent="fixture", daemon_id=id)
+        def track(lines, send, id, trace, agent="fixture"):
+            send("session_created", trace=trace, name=trace, agent=agent, daemon_id=id)
             event, _ = await_event(lines, "session_created", trace)
             assert event["input"]["daemon_id"] == id
 
@@ -243,6 +257,27 @@ def main(binary, caddy, expiry_only=False):
         await_event(lines, "cancel", "cancel-session")
         wait_for(lambda: (work_dirs[second] / "cancelled-rpc").is_file())
 
+        track(lines, send, second, "auth-session", agent="auth-fixture")
+        send("user_message", trace="auth-session", text="original auth fixture request")
+        required, _ = await_event(lines, "agent_auth", "auth-session", '"status":"required"')
+        attempt = required["input"]["attempt"]
+        send("agent_auth_start", trace="auth-session", attempt=attempt, method=1)
+        await_event(lines, "agent_auth_data", "auth-session", "LOGIN-INPUT")
+        sentinel = "terminal-fixture-" + "one-time-data"
+        send("agent_auth_input", trace="auth-session", attempt=attempt, data=sentinel + "\r")
+        await_event(lines, "agent_auth_result", "auth-session", '"status":"ready"')
+        await_event(lines, "agent_done", "auth-session")
+        recorded = (auth_fixture / "accepted").read_text().splitlines()
+        assert len(recorded) == 1 and recorded[0].count("original auth fixture request") == 1
+        assert (auth_fixture / "acp-account").read_text() == (auth_fixture / "terminal-account").read_text()
+        for folder in (root / "data/sessions/auth-session", root / "daemon-data/canopus-daemon" / second / "events"):
+            for record in folder.rglob("*"):
+                if record.is_file():
+                    data = record.read_bytes()
+                    assert sentinel.encode() not in data
+                    for encoded in re.findall(rb'"data":"([A-Za-z0-9+/]+=*)"', data):
+                        assert sentinel.encode() not in base64.b64decode(encoded, validate=True)
+
         dispatch = json.loads((state / "daemon-local-dispatch.json").read_text())
         command = dict(op="start", version=1, daemon_id=first, key=identities[first]["key"],
                        command_id=secrets.token_hex(24), session=secrets.token_hex(24), owner=secrets.token_hex(24),
@@ -280,7 +315,7 @@ def main(binary, caddy, expiry_only=False):
         assert (moved["input"]["from_daemon"], moved["input"]["to_daemon"]) == ("local", second)
         send("user_message", trace="legacy-session", turn="migrated-turn", text="continue after migration")
         await_event(lines, "agent_done", "legacy-session")
-    print("direct Linux service, HTTPS boundary, enrollment, durable restart, cancellation, deduplication, revocation and legacy coexistence: OK")
+    print("direct Linux service, HTTPS boundary, enrollment, durable restart, cancellation, terminal auth, deduplication, revocation and legacy coexistence: OK")
 
 
 if __name__ == "__main__":

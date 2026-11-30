@@ -24,7 +24,7 @@ import { t } from './strings.js';
 import { safeError } from './delivery.js';
 
 export const KINDS = Object.freeze([
-  'session_created', 'session_setup', 'session_first_request', 'session_workspace_prepared', 'user_message', 'agent_actual', 'agent_chunk', 'agent_done', 'agent_refused', 'next_suggestion',
+  'agent_auth_result', 'session_created', 'session_setup', 'session_first_request', 'session_workspace_prepared', 'user_message', 'agent_actual', 'agent_chunk', 'agent_done', 'agent_refused', 'next_suggestion',
   'permission_request', 'permission_decision', 'cancel', 'error', 'turn_resume', 'turn_interrupt_queued', 'provider_recovery',
   // задача 094: рабочие события хода (соответствуют ACP session/update)
   'usage_update', 'tool_call', 'tool_call_update', 'output_file', 'file_diff',
@@ -290,6 +290,9 @@ function apply(session, event) {
       if (message.status !== 'streaming' || message.chunks.length > 0) return session;
       return { ...session, messages: putMessage(session.messages, index, { ...message, actual }) };
     }
+    case 'agent_auth_result':
+      return ['ready', 'failed', 'cancelled'].includes(input.status)
+        ? { ...session, authResult: { status: input.status, reason: str(input.reason) } } : session;
     case 'session_setup': {
       const stage = str(input.stage);
       if (!['directory', 'daemon', 'worktree', 'agent'].includes(stage)) return session;

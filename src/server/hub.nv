@@ -20,7 +20,7 @@ module canopus.server
 import alula.engine.{Engine, Incoming, EventKind, Journal, Store, Link, PartyRequest, FailCode, start_engine, resume_engine, decode_snapshot}
 import canopus.product_machines.{find_machines_dir, load_product_machines}
 import alula.machine_run.{AlulaMachine, AlulaState}
-import canopus.acp.{AcpConfig, AcpClient, AcpImage, AcpPreset, AcpQueued, AskSetup, no_ask, open_client_full, daemon_resume, acp_link, page_event, refused_event, daemon_revoked_event, acp_context_overflow, TRACE_LIMIT}
+import canopus.acp.{AcpConfig, AcpClient, AcpImage, AcpPreset, AcpQueued, AskSetup, no_ask, open_client_full, daemon_resume, acp_link, page_event, refused_event, daemon_revoked_event, acp_context_overflow, acp_auth_signal, TRACE_LIMIT}
 import canopus.daemon.{daemon_endpoint, daemon_ids, daemon_configured, daemon_revocation, connect_daemon, resume_daemon, daemon_launch_pending, clear_daemon_launch, daemon_prepare_workspace, PreparedWorkspace, DaemonEndpoint, begin_turn_diff}
 import canopus.agent_config.{opencode_env}
 import canopus.process.{ShellRaw}
@@ -85,6 +85,7 @@ type Dialog {
     agent_event_at int,
     client_updates int,
     auth_told str,
+    auth AuthWait,
     folder str,
     project_id str,
     has_rank bool,
@@ -1004,6 +1005,9 @@ export fn Hub mut @attach_lazy(conn int) Fs -> () {
     if !@conns.contains(conn) { @conns.push(conn) }
     @send(conn, "{\"kind\":\"sessions_index\",\"entries\":${@session_index()}}")
     @interrupt_attach(conn)
+    for at in 0..@sessions.len() {
+        if @sessions[at].auth.id != "" { @send_auth(conn, at) }
+    }
     @send_sessions_ready(conn)
     @send_page_commands(conn)
     ro known = @catalog_lines()
@@ -1057,6 +1061,7 @@ fn Hub mut @send_history(conn int, trace str, known JsonObject) Time -> () {
     @route_line(conn, trace, @route_state_text(at))
     @machine_line(conn, at, @machine_since(trace))
     for line in s.rt.reqs { @send(conn, line) }
+    if s.auth.id != "" { @send_auth(conn, at) }
 }
 
 /// Legacy clients receive the full snapshot on attach.
@@ -1077,7 +1082,12 @@ export fn Hub mut @attach(conn int) Fs -> () {
 }
 
 /// A page is gone (it is not told anything more).
-export fn Hub mut @release(conn int) -> () {
+export fn Hub mut @release(conn int) Time -> () {
+    for at in 0..@sessions.len() {
+        if @sessions[at].auth.owner == conn && !@sessions[at].auth.verify {
+            @auth_end(at, "cancelled", "Соединение с пультом закрыто. Вход отменён.")
+        }
+    }
     mut rest = []int.new()
     for c in @conns {
         if c != conn { rest.push(c) }
@@ -1386,10 +1396,7 @@ fn Hub mut @orphan_sweep() Proc Detach Time -> () {
 }
 
 /// Task 317: does an error text of the agent say that a sign-in is needed?
-export fn auth_signal(text str) -> bool {
-    ro lower = text.to_ascii_lower()
-    lower.contains("login") || lower.contains("sign in") || lower.contains("signin") || lower.contains("unauthorized") || lower.contains("unauthenticated") || lower.contains("not authorized") || lower.contains("auth required") || lower.contains("authentication required") || lower.contains("credential") || lower.contains("401")
-}
+export fn auth_signal(text str) -> bool => acp_auth_signal(text)
 
 // task 317: the hub watch lets the machine's own turn term fire first; it acts only after this extra silence.
 const WATCH_GRACE_MS = 30000
@@ -1462,7 +1469,7 @@ fn Hub mut @ensure_client(at int, recovering bool = false) Proc Detach Time -> s
         // task 317: a cancelled turn the engine already closed but the agent never answered must not block the
         // next prompt for good, and must not let the old turn's late updates into the new one: start a fresh agent
         ro unanswered_cancel = phase == "ready" && s.clients[0].awaiting_cancel_reply() && s.engine.open_ids().len() == 0
-        if same && !unanswered_cancel && (phase == "ready" || phase == "initializing" || phase == "opening") { return "" }
+        if same && !unanswered_cancel && (phase == "ready" || phase == "initializing" || phase == "opening" || phase == "auth_wait") { return "" }
         s.clients[0].close()
         s.clients = []AcpClient.new()
     }
@@ -1730,7 +1737,7 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
         None => @say_log("the session ${id} cannot be resumed: no usable snapshot")
         Some(restored) => {
             ro engine = restored.engine
-            mut s = Dialog { id, name: id, agent: "", daemon_id: "", daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", folder: "", project_id: "", has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
+            mut s = Dialog { id, name: id, agent: "", daemon_id: "", daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder: "", project_id: "", has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
             mut tail_start = restored.events.len()
             mut tail_count = 0
             while tail_start > 0 && tail_count < MACHINE_JOURNAL_LINES {
@@ -2001,7 +2008,7 @@ fn Hub mut @cs_make_session(cid str, name str, agent str, folder str, project_id
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, cid)
     ro engine = begin_session_engine(pg, root, world, @machine, cid)
-    mut s = Dialog { id: cid, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
+    mut s = Dialog { id: cid, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
     accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, "", project_id, parent, pkind, daemon_id)))
     @add_session(s)
     ro at = @sessions.len() - 1
@@ -2209,7 +2216,7 @@ fn Hub mut @register_session(trace str, name str, agent str, folder str, project
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, trace)
     ro engine = begin_session_engine(pg, root, world, @machine, trace)
-    mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
+    mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, engine, world, clients: []AcpClient.new(), turn: "", turn_diff: SessionTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_session_new(), chosen: []SavedChoice.new(), preset: "" }
     accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, parent, if parent == "" { "" } else { "session" }, daemon_id)))
     @add_session(s)
     ro at = @sessions.len() - 1
@@ -3822,6 +3829,20 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
     if kind == "model_probe" { @start_model_probe(conn, trace, input); return }
     if kind == "session_history_get" { @send_history(conn, trace, input); return }
     ro active_at = @find(trace)
+    if ["agent_auth_start", "agent_auth_input", "agent_auth_resize", "agent_auth_cancel"].contains(kind) {
+        @auth_page(conn, active_at, kind, input)
+        return
+    }
+    if active_at >= 0 && @sessions[active_at].auth.id != "" {
+        if kind == "cancel" && !@sessions[active_at].auth.verify && (@sessions[active_at].auth.owner == 0 || @sessions[active_at].auth.owner == conn) {
+            @auth_end(active_at, "cancelled", "Вход отменён.")
+            return
+        }
+        if ["session_agent", "session_source", "session_setting", "session_context_handoff", "session_move", "session_delete", "session_workspace", "session_worktree", "session_preset", "session_route", "route_run"].contains(kind) {
+            @tell_error(conn, trace, @sessions[active_at].engine.step_number(), "", "Дождитесь завершения входа агента.")
+            return
+        }
+    }
     if active_at >= 0 && @sessions[active_at].setup_waiting {
         if kind == "user_message" {
             @remember_first_request(active_at, jtext(input, "text"), jlist(input, "images"))
@@ -3956,6 +3977,13 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
 // The first time an agent is ready, or has refused to start, is told: to the log, and a refusal to the page.
 fn Hub mut @watch_agent(at int) Time -> () {
     mut s = @sessions[at]
+    if s.auth.id != "" { return }
+    if s.clients[0].phase() == "auth_wait" ||
+        (s.clients[0].phase() == "opening" && now_millis() - s.started_at > AUTH_NOTICE_MS && s.clients[0].wait_for_auth()) {
+        @sessions[at] = s
+        @auth_wait(at)
+        return
+    }
     mut told = false
     // the choices of the owner the agent took go to the journal; the ones it does not offer any more are dropped there, and the owner is told (task 192t)
     for p in s.clients[0].take_settled() {
@@ -3973,10 +4001,8 @@ fn Hub mut @watch_agent(at int) Time -> () {
     ro failure = s.clients[0].last_error()
     if failure.byte_len() > 0 && failure != s.auth_told && auth_signal(failure) {
         s.auth_told = failure
-        ro sign_in = s.clients[0].auth_methods()
-        ro hint = if sign_in.byte_len() > 0 { "агент ${s.agent} требует вход: ${sign_in}." } else { "агент ${s.agent} требует вход." }
-        @say_log("the agent of ${s.id} needs a sign-in: ${failure}")
-        @tell_error(0, s.id, s.engine.step_number(), if s.engine.open_ids().len() > 0 { s.turn } else { "" }, "${hint} Войдите в CLI на машине и повторите ход (${failure})")
+        @say_log("the agent of ${s.id} needs a sign-in")
+        @tell_error(0, s.id, s.engine.step_number(), if s.engine.open_ids().len() > 0 { s.turn } else { "" }, "Агент ${s.agent} требует вход. Войдите в его CLI на машине и повторите ход.")
     }
     ro updates = s.clients[0].updates()
     if updates != s.client_updates {
@@ -4129,6 +4155,7 @@ export fn Hub mut @pump(agent_budget_ms int = 0) Fs Proc Detach Time -> int {
     mut remaining = count
     while remaining > 0 && @sessions.len() > 0 {
         if at >= @sessions.len() { at = 0 }
+        @pump_auth(at)
         mut s = @sessions[at]
         if s.clients.len() > 0 && !@has_running_handoff(s.id) {
             made += pump_in(@settings.store == "pg", @settings.data_dir, s, agent_budget_ms > 0)

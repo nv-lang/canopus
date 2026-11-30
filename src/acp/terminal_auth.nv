@@ -1,0 +1,294 @@
+// The terminal is a separate process under the account that launches ACP.
+// Its frames travel through dedicated, volatile channels and never through Link.
+module canopus.acp
+
+import canopus.config.{install_paths}
+import alula.engine.{Incoming, EventKind}
+import canopus.projects.{EnvEntry}
+import std.encoding.json.{Json, JsonValue, JsonObject}
+import std.fs.{Fs, real_fs, Path, metadata, read_text}
+import std.os.{Os, real_os}
+
+export type AuthLaunch { program str, args []str, cwd str, env []EnvEntry }
+type TerminalMethod { index int, args []str, env []EnvEntry }
+
+/// The detector introduced in 317 also recognizes providers using application errors.
+export fn acp_auth_signal(text str) -> bool {
+    ro lower = text.to_ascii_lower()
+    lower.contains("login") || lower.contains("sign in") || lower.contains("signin") || lower.contains("unauthorized") || lower.contains("unauthenticated") || lower.contains("not authorized") || lower.contains("auth required") || lower.contains("authentication required") || lower.contains("credential") || lower.contains("401")
+}
+
+fn auth_failure(code int, description str) -> bool => code == -32000 || acp_auth_signal(description)
+
+fn safe_method_env(key str) -> bool {
+    ro name = key.to_ascii_lower()
+    if name == "" || name.contains("=") || name.contains("\0") { return false }
+    for prefix in ["ld_", "dyld_", "node_", "python", "ruby", "perl", "git_", "npm_", "ssl_", "curl_", "bash", "powershell_", "comspec"] {
+        if name.starts_with(prefix) { return false }
+    }
+    !["path", "pathext", "systemroot", "windir", "home", "userprofile", "appdata", "localappdata", "xdg_config_home", "xdg_data_home", "env"].contains(name) && !name.contains("proxy")
+}
+
+fn terminal_methods(result JsonValue) -> []TerminalMethod {
+    mut methods = []TerminalMethod.new()
+    mut index = 0
+    for item in (field(result, "authMethods") ?? JsonValue.null()).array() ?? []JsonValue.new() {
+        index += 1
+        if index > 16 { break }
+        if field_text(item, "type") != Some("terminal") || (field_text(item, "id") ?? "") == "" { continue }
+        mut args = []str.new()
+        mut env = []EnvEntry.new()
+        mut valid = true
+        ro argv = (field(item, "args") ?? JsonValue.array([]JsonValue.new())).array()
+        if argv.is_none() { continue }
+        for arg in argv ?? []JsonValue.new() {
+            match arg.str() {
+                Some(word) => if word.byte_len() <= 4096 && !word.contains("\0") { args.push(word) } else { valid = false }
+                None => { valid = false }
+            }
+        }
+        ro variables = (field(item, "env") ?? JsonValue.object(JsonObject.new())).object()
+        if variables.is_none() { continue }
+        for (key, value) in variables ?? JsonObject.new() {
+            match value.str() {
+                Some(entry) => if safe_method_env(key) && entry.byte_len() <= 4096 && !entry.contains("\0") {
+                    env.push(EnvEntry { key, value: entry })
+                } else { valid = false }
+                None => { valid = false }
+            }
+        }
+        if valid && args.len() <= 64 && env.len() <= 32 { methods.push(TerminalMethod { index, args, env }) }
+    }
+    methods
+}
+
+// Drop descriptions, arguments, and error details before saving protocol traffic.
+export fn is_auth_descriptor(line str) -> bool {
+    match parse_rpc(line) {
+        RpcResult { id, result } => field(result, "authMethods").is_some()
+        _ => false
+    }
+}
+
+export fn auth_trace_line(line str) -> str {
+    match parse_rpc(line) {
+        RpcResult { id, result } => {
+            ro methods = field(result, "authMethods")
+            if methods.is_none() { return line }
+            mut redacted = JsonObject.new()
+            for (key, value) in result.object() ?? JsonObject.new() {
+                if key != "authMethods" { put(redacted, key, value) }
+            }
+            mut labels = []JsonValue.new()
+            for method in methods.unwrap().array() ?? []JsonValue.new() {
+                mut label = JsonObject.new()
+                put(label, "type", JsonValue.str(if field_text(method, "type") == Some("terminal") { "terminal" } else { "agent" }))
+                labels.push(JsonValue.object(label))
+            }
+            put(redacted, "authMethods", JsonValue.array(labels))
+            rpc_result_line(id, JsonValue.object(redacted))
+        }
+        RpcFailure { id, code, message } => {
+            if auth_failure(code, message) { rpc_error_line(id, code, "authentication required") } else { line }
+        }
+        RpcGarbage { text } => if acp_auth_signal(text) { "[authentication diagnostic omitted]" } else { line }
+        _ => line
+    }
+}
+
+fn terminal_node(helper str) -> str {
+    ro path = Path.from_bytes(helper.bytes()).parent()
+    match path {
+        None => "node"
+        Some(folder) => {
+            // D454: the installer records the Node path used for this native module.
+            match with Fs = real_fs() { read_text(folder.join("node-path")) } {
+                Ok(source) => {
+                    ro candidate = source.trim_ascii()
+                    if Path.from_bytes(candidate.bytes()).is_absolute() { candidate } else { "node" }
+                }
+                Err(e) => "node"
+            }
+        }
+    }
+}
+
+fn terminal_helper() -> str {
+    // D454: the helper is shipped beside the binaries on the execution host.
+    ro paths = with Os = real_os(), Fs = real_fs() { install_paths() }
+    ro helper = "${paths.root}/scripts/terminal-auth"
+    ro file = Path.from_bytes("${helper}/node_modules/node-pty/package.json".bytes())
+    match with Fs = real_fs() { metadata(file) } {
+        Ok(m) => if m.is_file() { "${helper}/pty.mjs" } else { "" }
+        Err(e) => ""
+    }
+}
+
+export fn terminal_auth_available(program str) -> bool {
+    ro name = program.to_ascii_lower().replace("\\", "/").split("/").last() ?? ""
+    // Shells and batch launchers reparse provider-supplied arguments.
+    if name.ends_with(".cmd") || name.ends_with(".bat") || ["sh", "bash", "zsh", "fish", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe"].contains(name) { return false }
+    terminal_helper() != ""
+}
+
+fn terminal_launch(launch AuthLaunch, method TerminalMethod) -> str {
+    mut body = JsonObject.new()
+    put(body, "program", JsonValue.str(launch.program))
+    put(body, "cwd", JsonValue.str(launch.cwd))
+    mut args = []JsonValue.new()
+    for word in launch.args { args.push(JsonValue.str(word)) }
+    for word in method.args { args.push(JsonValue.str(word)) }
+    put(body, "args", JsonValue.array(args))
+    mut env = []JsonValue.new()
+    for pair in launch.env { env.push(auth_env_entry(pair)) }
+    for pair in method.env { env.push(auth_env_entry(pair)) }
+    put(body, "env", JsonValue.array(env))
+    JsonValue.object(body).to_str()
+}
+
+fn auth_env_entry(pair EnvEntry) -> JsonValue {
+    mut item = JsonObject.new()
+    put(item, "key", JsonValue.str(pair.key))
+    put(item, "value", JsonValue.str(pair.value))
+    JsonValue.object(item)
+}
+
+export fn start_auth_terminal(launch AuthLaunch, descriptor str, index int) Proc Detach Time -> Result[AgentLink, str] {
+    ro helper = terminal_helper()
+    if helper == "" || !terminal_auth_available(launch.program) { return Err("Терминальный вход на этой машине недоступен.") }
+    ro init = match parse_rpc(descriptor) {
+        RpcResult { id, result } => result
+        _ => return Err("Способ входа устарел.")
+    }
+    for method in terminal_methods(init) {
+        if method.index == index {
+            ro link = connect_env(terminal_node(helper), [helper], "", []EnvEntry.new()).map_err(|_e| "Не удалось открыть терминал агента.")?
+            if link.out.try_send(terminal_launch(launch, method)) { return Ok(link) }
+            link.stop()
+            return Err("Не удалось открыть терминал агента.")
+        }
+    }
+    Err("Способ входа недоступен.")
+}
+
+fn no_prompt() -> AcpQueued => { request: "", text: "", images: []AcpImage.new(), pre: "", native_command: false }
+
+export fn AcpClient @auth_choices() -> []int {
+    mut choices = []int.new()
+    if !@link.terminal_auth { return choices }
+    match parse_rpc(@auth_descriptor) {
+        RpcResult { id, result } => for method in terminal_methods(result) { choices.push(method.index) }
+        _ => ()
+    }
+    choices
+}
+
+export fn AcpClient mut @wait_for_auth() -> bool {
+    if @auth_retried || @auth_choices().len() == 0 { return false }
+    @phase = "auth_wait"
+    @last_error = ""
+    @stderr = ""
+    true
+}
+
+export fn AcpClient mut @begin_terminal_auth(attempt str, method int) Proc Detach Time -> Result[(), str] {
+    if @phase != "auth_wait" || @auth_attempt != "" || !@auth_choices().contains(method) {
+        return Err("Способ входа больше недоступен.")
+    }
+    if @link.managed {
+        mut action = JsonObject.new()
+        put(action, "action", JsonValue.str("start"))
+        put(action, "attempt", JsonValue.str(attempt))
+        put(action, "method", JsonValue.int(method))
+        if !@link.auth_out.try_send(JsonValue.object(action).to_str()) { return Err("Терминал демона недоступен.") }
+    } else {
+        @auth_terminals.push(start_auth_terminal(@auth_launch, @auth_descriptor, method)?)
+    }
+    @auth_attempt = attempt
+    Ok(())
+}
+
+export fn AcpClient @auth_terminal_input(input str) -> bool {
+    if @auth_attempt == "" || input.byte_len() > 32768 { return false }
+    if @link.managed {
+        mut action = JsonObject.new()
+        put(action, "action", JsonValue.str("io"))
+        put(action, "input", JsonValue.str(input))
+        return @link.auth_out.try_send(JsonValue.object(action).to_str())
+    }
+    @auth_terminals.len() > 0 && @auth_terminals[0].out.try_send(input)
+}
+
+export fn AcpClient @take_terminal_frame() -> Option[JsonObject] {
+    if @link.managed {
+        return match @link.auth_in.try_recv() { Some(line) => terminal_frame(line), None => None }
+    }
+    if @auth_terminals.len() == 0 { return None }
+    for read in 0..8 {
+        match @auth_terminals[0].inb.try_recv() {
+            Some(item) => {
+                if item.kind == "line" { return terminal_frame(item.text) }
+                if item.kind == "eof" { return terminal_frame("{\"eof\":true}") }
+            }
+            None => { break }
+        }
+    }
+    None
+}
+
+fn terminal_frame(line str) -> Option[JsonObject] {
+    match Json.parse(line) { Ok(value) => value.object(), Err(e) => None }
+}
+
+export fn close_auth_terminal(terminal AgentLink) -> () {
+    ro asked = terminal.out.try_send("{\"cancel\":true}")
+    terminal.out.close()
+}
+
+fn AcpClient mut @stop_auth_terminal() -> () {
+    if @auth_attempt == "" { return }
+    if @link.managed {
+        ro asked = @link.auth_out.try_send("{\"action\":\"cancel\"}")
+    } else {
+        for terminal in @auth_terminals { close_auth_terminal(terminal) }
+    }
+    @auth_attempt = ""
+    @auth_terminals = []AgentLink.new()
+}
+
+export fn AcpClient mut @end_auth() -> () {
+    @stop_auth_terminal()
+    if @phase == "auth_wait" || (@phase == "closed" && @queue.len() > 0) { @fail_handshake("authentication required") }
+}
+
+export fn AcpClient mut @continue_after_auth(previous AcpClient, context str) -> () {
+    @queue = previous.queue
+    @dispatch_role = previous.dispatch_role
+    @dispatch_family = previous.dispatch_family
+    @required_mode = previous.required_mode
+    @presets = previous.presets
+    @handoff_context = if previous.handoff_context != "" { previous.handoff_context } else { context }
+    @strict_source = previous.strict_source
+    @auth_retried = true
+    @hold_prompt = true
+    // The previous client already added the hint to a dispatched prompt.
+    @hint_due = previous.hint_due
+    @save_checkpoint(@ready.len())
+}
+
+export fn AcpClient @pending_auth_request() -> str => if @queue.len() > 0 { @queue[0].request } else { "" }
+
+export fn AcpClient mut @renew_auth_wait() -> () {
+    ro request = @pending_auth_request()
+    if request != "" { @push(Incoming.incoming(EventKind.Progress, "auth_wait", Some(request), "")) }
+}
+
+export fn AcpClient mut @stop_terminal_auth() -> () { @stop_auth_terminal() }
+
+export fn AcpClient @launch_env() -> []EnvEntry => @auth_launch.env
+
+export fn AcpClient mut @fail_auth_verification() -> () {
+    if @auth_retried && @hold_prompt && @phase != "failed" && @phase != "closed" {
+        @fail_handshake("authentication required")
+    }
+}

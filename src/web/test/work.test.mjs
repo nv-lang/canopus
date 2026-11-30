@@ -30,6 +30,7 @@ const base = () => [
 test('виды событий ленты и состояния сессии', () => {
   assert.deepEqual([...st.KINDS].sort(), [
     'agent_actual',
+    'agent_auth_result',
     'agent_catalog',
     'agent_chunk',
     'agent_done',

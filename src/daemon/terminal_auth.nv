@@ -1,0 +1,98 @@
+module canopus.daemon
+
+import canopus.acp.{start_auth_terminal, close_auth_terminal}
+import std.encoding.json.{Json, JsonObject, JsonValue}
+import std.concurrency.nvchan.{ChanTx, ChanRx}
+import std.net.{Net}
+
+fn DaemonAgent @auth_replay(reply str, after int) -> str {
+    if @descriptor_seq <= after || @auth_descriptor == "" { return reply }
+    mut response = parse_object(reply) ?? JsonObject.new()
+    if !response.contains("frames") { return reply }
+    put(response, "auth_seq", JsonValue.int(@descriptor_seq))
+    put(response, "auth_descriptor", JsonValue.str(@auth_descriptor))
+    JsonValue.object(response).to_str()
+}
+
+fn DaemonAgent mut @stop_terminal() -> () {
+    match @auth_terminal { Some(terminal) => close_auth_terminal(terminal), None => () }
+    @auth_terminal = None
+    @auth_deadline = 0
+}
+
+fn DaemonAgent mut @terminal_command(body JsonObject, now int) Proc Detach Time -> str {
+    ro action = text(body, "action")
+    ro attempt = text(body, "attempt")
+    if !fixed_hex(attempt, 32) { return error("invalid_auth", "invalid terminal attempt") }
+    if action == "start" {
+        if @auth_attempt == attempt || @auth_terminal.is_some() { return error("auth_busy", "terminal attempt already started") }
+        if @stopping { return error("agent_closed", "agent is stopping") }
+        @auth_attempt = attempt
+        match start_auth_terminal(@launch, @auth_descriptor, number(body, "method") ?? 0) {
+            Ok(terminal) => { @auth_terminal = Some(terminal); @auth_deadline = now + 20000 }
+            Err(reason) => return error("auth_start", reason)
+        }
+    } else if attempt != @auth_attempt { return error("invalid_auth", "terminal attempt changed") }
+    ro terminal = match @auth_terminal {
+        Some(link) => link
+        None => return error("auth_closed", "terminal is closed")
+    }
+    if action == "cancel" {
+        @stop_terminal()
+        return ok(@, []JsonValue.new())
+    }
+    if action == "io" {
+        ro input = text(body, "input")
+        if input.byte_len() > 0 && (input.byte_len() > 32768 || !terminal.out.try_send(input)) {
+            @stop_terminal()
+            return error("auth_input", "terminal input could not be delivered")
+        }
+    }
+    @auth_deadline = now + 20000
+    mut frames = []JsonValue.new()
+    mut ended = false
+    for read in 0..24 {
+        match terminal.inb.try_recv() {
+            Some(item) => {
+                if item.kind == "line" {
+                    match Json.parse(item.text) { Ok(value) => frames.push(value), Err(e) => () }
+                } else if item.kind == "eof" { ended = true; break }
+            }
+            None => { break }
+        }
+    }
+    if ended { @stop_terminal(); frames.push(Json.parse("{\"eof\":true}").unwrap()) }
+    mut response = parse_object(ok(@, []JsonValue.new())).unwrap()
+    put(response, "auth_frames", JsonValue.array(frames))
+    JsonValue.object(response).to_str()
+}
+
+
+fn relay_terminal(agent RelayAgent, active str, output ChanTx[str], input ChanRx[str]) Net Time -> str {
+    ro pending = input.try_recv()
+    if active == "" && pending.is_none() { return "" }
+    ro command = parse_object(pending ?? "") ?? JsonObject.new()
+    ro action = text(command, "action")
+    ro attempt = if action == "start" { text(command, "attempt") } else { active }
+    if attempt == "" { return "" }
+    mut body = request_for(agent, "terminal_auth")
+    put(body, "attempt", JsonValue.str(attempt))
+    put(body, "action", JsonValue.str(if action == "" { "io" } else { action }))
+    put(body, "method", JsonValue.int(number(command, "method") ?? 0))
+    put(body, "input", JsonValue.str(text(command, "input")))
+    match daemon_reply(agent, body) {
+        Err(reason) => {
+            ro told = output.try_send("{\"eof\":true}")
+            ""
+        }
+        Ok(reply) => {
+            if action == "cancel" { return "" }
+            mut ended = false
+            for frame in (reply.get("auth_frames") ?? JsonValue.null()).array() ?? []JsonValue.new() {
+                if !output.try_send(frame.to_str()) { ended = true; break }
+                if (frame.object() ?? JsonObject.new()).contains("eof") { ended = true }
+            }
+            if ended { "" } else { attempt }
+        }
+    }
+}

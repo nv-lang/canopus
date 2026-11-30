@@ -1,0 +1,40 @@
+{
+  "pty": [
+    "LICENSE",
+    "package.json",
+    "lib/conpty_console_list_agent.js",
+    "lib/eventEmitter2.js",
+    "lib/index.js",
+    "lib/interfaces.js",
+    "lib/shared/conout.js",
+    "lib/terminal.js",
+    "lib/types.js",
+    "lib/unixTerminal.js",
+    "lib/utils.js",
+    "lib/windowsConoutConnection.js",
+    "lib/windowsPtyAgent.js",
+    "lib/windowsTerminal.js",
+    "lib/worker/conoutSocketWorker.js"
+  ],
+  "native": {
+    "linux": [
+      "build/Release/pty.node"
+    ],
+    "win32": [
+      "prebuilds/win32-x64/pty.node",
+      "prebuilds/win32-x64/conpty.node",
+      "prebuilds/win32-x64/conpty_console_list.node",
+      "prebuilds/win32-x64/conpty/conpty.dll",
+      "prebuilds/win32-x64/conpty/OpenConsole.exe",
+      "prebuilds/win32-x64/winpty.dll",
+      "prebuilds/win32-x64/winpty-agent.exe"
+    ]
+  },
+  "web": [
+    "@xterm/xterm/LICENSE",
+    "@xterm/xterm/css/xterm.css",
+    "@xterm/xterm/lib/xterm.js",
+    "@xterm/addon-fit/LICENSE",
+    "@xterm/addon-fit/lib/addon-fit.js"
+  ]
+}

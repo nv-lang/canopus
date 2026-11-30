@@ -125,6 +125,7 @@ fn AcpClient @checkpoint(ticket DaemonTicket) -> JsonValue {
     put(o, "model_now", JsonValue.str(@model_now))
     put(o, "active", JsonValue.str(@active))
     put(o, "auth_methods", JsonValue.str(@auth_methods))
+    put(o, "auth_retried", JsonValue.bool(@auth_retried))
     put(o, "last_error", JsonValue.str(@last_error))
     put(o, "handoff_context", JsonValue.str(@handoff_context))
     put(o, "dispatch_family", JsonValue.str(@dispatch_family))
@@ -237,6 +238,7 @@ fn AcpClient mut @restore_checkpoint(state JsonValue) -> () {
     @images_ok = checkpoint_flag(state, "images_ok")
     @handoff_only = checkpoint_flag(state, "handoff_only")
     @hold_prompt = checkpoint_flag(state, "hold_prompt")
+    @auth_retried = checkpoint_flag(state, "auth_retried")
     @strict_source = checkpoint_flag(state, "strict_source")
     @modes = field(state, "modes") ?? JsonValue.null()
     @models = field(state, "models") ?? JsonValue.null()
@@ -267,4 +269,7 @@ fn AcpClient mut @restore_checkpoint(state JsonValue) -> () {
         @queue.push(AcpQueued { request: field_text(item, "request") ?? "", text: field_text(item, "text") ?? "", pre: field_text(item, "pre") ?? "", images, native_command: checkpoint_flag(item, "native_command") })
     }
     for item in checkpoint_array(state, "commands") { @commands.push(item.str() ?? "") }
+    if @phase == "auth_wait" || (@auth_retried && @hold_prompt) {
+        @fail_handshake("authentication required")
+    }
 }

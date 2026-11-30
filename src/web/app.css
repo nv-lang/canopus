@@ -1755,3 +1755,20 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .daemon-picker-warning { display: block; margin: 0 0.75rem 0.5rem; color: var(--warn); }
 .canopus-daemon { max-width: 100%; }
 .daemon-picker-warning[hidden] { display: none; }
+
+.terminal-auth {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-bottom: 8px;
+  overflow: hidden;
+}
+.auth-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.auth-title { font-weight: 600; }
+.auth-actions { display: flex; gap: 8px; align-items: center; margin-inline-start: auto; }
+.auth-terminal { height: 240px; padding: 8px; background: var(--tip-bg); }

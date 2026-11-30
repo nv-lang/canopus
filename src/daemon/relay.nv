@@ -187,7 +187,7 @@ fn exchange_direct(endpoint DaemonEndpoint, input JsonObject) Net Time -> Result
     ro verb = text(body, "op")
     // Keep the ID for every attempt. A poll resumes from its cursor. For a
     // mutating command, the daemon checks its durable receipt before dispatch.
-    ro attempts = if verb == "poll" { 1 } else if verb == "send" || verb == "stop" { 60 } else { 2 }
+    ro attempts = if verb == "poll" || verb == "terminal_auth" { 1 } else if verb == "send" || verb == "stop" { 60 } else { 2 }
     mut reason = "daemon dispatch is unavailable"
     for attempt in 0..attempts {
         with Fs = real_fs() { daemon_revocation(endpoint.state_dir, endpoint.id) }?
@@ -347,7 +347,9 @@ fn deliver(reply JsonObject, mut cursor RelayCursor, inbox ChanTx[Inbound]) -> R
         ro frame = value.object().ok_or("invalid daemon frame")?
         ro seq = number(frame, "seq") ?? 0
         if seq != cursor.after + 1 { return Err("daemon frame sequence gap") }
-        ro item = decode_frame(frame, seq)?
+        ro item = if seq == (number(reply, "auth_seq") ?? -1) && text(reply, "auth_descriptor") != "" {
+            Inbound { kind: "line", text: text(reply, "auth_descriptor"), code: 0, seq }
+        } else { decode_frame(frame, seq)? }
         if !inbox.try_send(item) { break }
         cursor.after = seq
         if item.kind == "eof" { cursor.eof = true }
@@ -377,13 +379,14 @@ fn poll_agent(agent RelayAgent, after int, lease_until int, committed int = 0) N
     Err("daemon did not answer")
 }
 
-fn relay(agent RelayAgent, after int, incoming ChanTx[Inbound], outgoing ChanRx[str], killing ChanRx[int], acks ChanRx[int], receipts ChanTx[str]) Net Time -> Result[(), str] {
+fn relay(agent RelayAgent, after int, incoming ChanTx[Inbound], outgoing ChanRx[str], killing ChanRx[int], acks ChanRx[int], receipts ChanTx[str], auth_tx ChanTx[str], auth_rx ChanRx[str], terminal_auth bool) Net Time -> Result[(), str] {
     mut cursor = RelayCursor { after, stderr: "", eof: false, exited: false }
     mut committed = after
     ro attached = poll_agent(agent, after, now_ms() + LEASE_MS + 1000, committed: committed)?
     deliver(attached, cursor, incoming)?
     mut stop_at = 0
-    while !(cursor.eof && cursor.exited) {
+    mut auth = ""
+    while terminal_auth || !(cursor.eof && cursor.exited) {
         match killing.try_recv() {
             Some(signal) => {
                 if signal == 2 { return Ok(()) }
@@ -394,7 +397,11 @@ fn relay(agent RelayAgent, after int, incoming ChanTx[Inbound], outgoing ChanRx[
             }
             None => ()
         }
+        if stop_at > 0 && cursor.eof && cursor.exited { return Ok(()) }
         if stop_at > 0 && now_ms() >= stop_at { return Err("daemon did not confirm agent exit") }
+        if stop_at == 0 {
+            auth = relay_terminal(agent, auth, auth_tx, auth_rx)
+        }
         if stop_at == 0 && !cursor.eof {
             match outgoing.try_recv() {
                 Some(line) => {
@@ -410,6 +417,10 @@ fn relay(agent RelayAgent, after int, incoming ChanTx[Inbound], outgoing ChanRx[
                 None => { break }
             }
         }
+        if cursor.eof && cursor.exited {
+            75.to_millis().sleep()
+            continue
+        }
         ro reply = poll_agent(agent, cursor.after, 0, committed: committed)?
         ro before = cursor.after
         deliver(reply, cursor, incoming)?
@@ -418,8 +429,8 @@ fn relay(agent RelayAgent, after int, incoming ChanTx[Inbound], outgoing ChanRx[
     Ok(())
 }
 
-fn keep_relay(agent RelayAgent, after int, incoming ChanTx[Inbound], outgoing ChanRx[str], killing ChanRx[int], acks ChanRx[int], receipts ChanTx[str]) Net Time -> () {
-    match relay(agent, after, incoming, outgoing, killing, acks, receipts) {
+fn keep_relay(agent RelayAgent, after int, incoming ChanTx[Inbound], outgoing ChanRx[str], killing ChanRx[int], acks ChanRx[int], receipts ChanTx[str], auth_tx ChanTx[str], auth_rx ChanRx[str], terminal_auth bool) Net Time -> () {
+    match relay(agent, after, incoming, outgoing, killing, acks, receipts, auth_tx, auth_rx, terminal_auth) {
         Ok(done) => ()
         Err(reason) => {
             ro stopped = daemon_reply(agent, request_for(agent, "stop"))
@@ -491,15 +502,15 @@ export fn connect_daemon(endpoint DaemonEndpoint, program str, args []str, dir s
     }
     ro started = checked_reply(agent, result)?
     agent.instance = text(started, "instance")
-    Ok(relay_link(agent, number(started, "pid") ?? -1, 0))
+    Ok(relay_link(agent, number(started, "pid") ?? -1, 0, (started.get("terminal_auth") ?? JsonValue.null()).bool() ?? false))
 }
 
 export fn resume_daemon(endpoint DaemonEndpoint, ticket DaemonTicket, after int) Net Time Detach Random -> AgentLink {
     ro agent = RelayAgent { endpoint, session: ticket.session, owner: Hex.encode(Random.bytes(24)), instance: ticket.instance }
-    relay_link(agent, ticket.pid, after)
+    relay_link(agent, ticket.pid, after, true)
 }
 
-fn relay_link(agent RelayAgent, pid int, after int) Net Time Detach -> AgentLink {
+fn relay_link(agent RelayAgent, pid int, after int, terminal_auth bool) Net Time Detach -> AgentLink {
     ro incoming = Chan[Inbound].new(64)
     ro outgoing = Chan[str].new(64)
     ro killing = Chan[int].new(1)
@@ -510,6 +521,8 @@ fn relay_link(agent RelayAgent, pid int, after int) Net Time Detach -> AgentLink
     ro incoming_tx = incoming.tx
     ro outgoing_rx = outgoing.rx
     ro killing_rx = killing.rx
-    detach { keep_relay(agent, after, incoming_tx, outgoing_rx, killing_rx, ack_rx, receipt_tx) }
-    AgentLink { out: outgoing.tx, inb: incoming.rx, kill: killing.tx, pid, managed: true, ticket: Some(DaemonTicket { daemon_id: agent.endpoint.id, session: agent.session, instance: agent.instance, pid }), direct: agent.endpoint.direct, daemon_ack: acks.tx, command_ack: receipts.rx }
+    ro to_terminal = Chan[str].new(128)
+    ro from_terminal = Chan[str].new(256)
+    detach { keep_relay(agent, after, incoming_tx, outgoing_rx, killing_rx, ack_rx, receipt_tx, from_terminal.tx, to_terminal.rx, terminal_auth) }
+    AgentLink { out: outgoing.tx, inb: incoming.rx, kill: killing.tx, pid, managed: true, ticket: Some(DaemonTicket { daemon_id: agent.endpoint.id, session: agent.session, instance: agent.instance, pid }), direct: agent.endpoint.direct, daemon_ack: acks.tx, command_ack: receipts.rx, auth_out: to_terminal.tx, auth_in: from_terminal.rx, terminal_auth }
 }

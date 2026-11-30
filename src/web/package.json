@@ -3,5 +3,9 @@
   "type": "module",
   "scripts": {
     "test": "node --test --test-concurrency=4 \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "0.10.0",
+    "@xterm/xterm": "5.5.0"
   }
 }

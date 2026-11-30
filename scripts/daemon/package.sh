@@ -15,3 +15,10 @@ for name in canopus-linux-x86_64 canopus-windows-x86_64.exe; do
     digest=$(sha256sum < "$1/$name")
     printf '%s\n' "${digest%% *}" > "$1/$name.sha256"
 done
+
+for asset in pty.mjs package.json package-lock.json; do
+    name="terminal-auth-$asset"
+    install -m 644 -- "$here/../terminal-auth/$asset" "$1/$name"
+    digest=$(sha256sum < "$1/$name")
+    printf '%s\n' "${digest%% *}" > "$1/$name.sha256"
+done

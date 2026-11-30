@@ -41,6 +41,22 @@ digest=$(<"$tmp/$artifact.sha256")
 [[ $digest =~ ^[0-9a-f]{64}$ ]] || { echo "Invalid daemon artifact checksum" >&2; exit 2; }
 printf '%s  %s\n' "$digest" "$tmp/$artifact" | sha256sum --check --status
 install -m 700 -- "$tmp/$artifact" "$root/canopus"
+# Provision the PTY on the execution host when it has the Node toolchain.
+if command -v npm >/dev/null && command -v node >/dev/null; then
+    auth="$root/scripts/terminal-auth"
+    mkdir -p -m 700 -- "$root/scripts" "$auth"
+    for asset in pty.mjs package.json package-lock.json; do
+        name="terminal-auth-$asset"
+        download "$name"
+        download "$name.sha256"
+        digest=$(<"$tmp/$name.sha256")
+        [[ $digest =~ ^[0-9a-f]{64}$ ]] || exit 2
+        printf '%s  %s\n' "$digest" "$tmp/$name" | sha256sum --check --status
+        install -m 600 -- "$tmp/$name" "$auth/$asset"
+    done
+    npm ci --prefix "$auth" --omit=dev --no-audit --no-fund
+    command -v node > "$auth/node-path"
+fi
 if [[ -n ${CURL_CA_BUNDLE:-} ]]; then
     install -m 600 -- "$CURL_CA_BUNDLE" "$root/hub-ca.pem"
 fi
