@@ -9,6 +9,15 @@ message per line, over the stdin and stdout of a child process. This directory i
 The client is part of the product, not of a plugin. It decides nothing: the owner answers a request for permission, the
 machine decides what a turn is, the engine writes the journal.
 
+## Command execution boundary
+
+The hub advertises `terminal: false` in ACP and returns `-32601` for `terminal/*`. The hub's `watch` rejects a `command`.
+The daemon starts the configured ACP provider and relays its protocol. The provider owns any shell processes it starts
+itself. An ACP permission request or tool update lets the hub display the provider's request or status. Enforcement remains
+with the provider and the machine hosting it. The OpenCode pre-launch check applies when the
+[Canopus plugin](../../opencode-plugin/README.md#waiting-for-something-long-canopus_watch) is active in the server
+that owns the native shell executor. Hub-started ACP agents use the deactivated plugin mode described in task 304.
+
 ## Build and run the tests
 
 Setup of Oracle 0.1.0 is in [`spikes/env/README.md`](../../spikes/env/README.md), section 1. In PowerShell, from the root of

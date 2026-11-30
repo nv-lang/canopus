@@ -15,6 +15,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import path from "node:path"
 import { readJson } from "./core.ts"
 import { BASE } from "./base.ts"
+import { commandRefusal } from "./deny.ts"
+import { cleanShellEnvironment } from "./command-guard.ts"
 
 export const WATCHES = path.join(BASE, "watches")
 export const WATCH_MAX_MIN = 720
@@ -47,6 +49,7 @@ export type Watch = {
   started?: number
   ended?: number
   code?: number | null
+  refusal?: string
   /** снято: задача закрыта */
   dropped?: boolean
   /** отменено своей вкладкой (canopus_watch cancel) */
@@ -103,7 +106,11 @@ function pidAlive(pid?: number): boolean {
 
 /** Метка наблюдения (задача 101): каждый процесс команды наследует CANOPUS_WATCH_ID=<id> — по ней находят всё дерево команды, в том числе потомков, чьи родители уже мертвы. */
 export const WATCH_MARK = "CANOPUS_WATCH_ID"
-const watchEnv = (w: Watch) => ({ ...process.env, ...(w.env ?? {}), [WATCH_MARK]: w.id })
+function watchEnv(w: Watch): NodeJS.ProcessEnv {
+  const env = { ...process.env, ...(w.env ?? {}), [WATCH_MARK]: w.id }
+  cleanShellEnvironment(env)
+  return env
+}
 
 /** Скрипт Git Bash: pid (Windows-pid под msys, иначе обычный pid) всех процессов с меткой наблюдения $1 и их потомков по PPID.
  *  Окружение читается из /proc/<pid>/environ встроенными средствами bash (без вилок: весь обход — доли секунды).
@@ -187,7 +194,7 @@ function startWithConsole(w: Watch, script: string): number | undefined {
   const pidFile = forBash(file(w.id, ".pid"))
   const inner = `echo $(cat /proc/$$/winpid) > ${quote(pidFile + ".tmp")} && mv ${quote(pidFile + ".tmp")} ${quote(pidFile)}; ${script}`
   const outer = `nohup bash -c "$1" </dev/null >/dev/null 2>&1 &`
-  spawnSync(gitBash(), ["-c", outer, "_", inner], { cwd: existsSync(w.cwd) ? w.cwd : undefined, env: watchEnv(w), stdio: "ignore", windowsHide: true, timeout: 20_000 })
+  spawnSync(gitBash(), ["-c", outer, "_", inner], { cwd: w.cwd, env: watchEnv(w), stdio: "ignore", windowsHide: true, timeout: 20_000 })
   for (let i = 0; i < 100; i++) {
     try {
       const pid = Number(readFileSync(file(w.id, ".pid"), "utf8").trim())
@@ -208,7 +215,7 @@ function start(w: Watch, now: number, log: (s: string) => void): Watch {
       if (!pid) log(`watch ${w.id}: pid внутреннего bash не появился за 10 с`)
       return { ...w, status: "running", ...(pid ? { pid } : {}), started: now }
     }
-    const child = spawn(gitBash(), ["-c", script], { cwd: existsSync(w.cwd) ? w.cwd : undefined, env: watchEnv(w), detached: true, stdio: "ignore", windowsHide: true })
+    const child = spawn(gitBash(), ["-c", script], { cwd: w.cwd, env: watchEnv(w), detached: true, stdio: "ignore", windowsHide: true })
     child.on("error", (e) => log(`watch ${w.id}: ${e}`))
     child.unref()
     return { ...w, status: "running", pid: child.pid, started: now }
@@ -229,6 +236,7 @@ const minutesText = (ms: number) => (ms < 60_000 ? `${Math.max(1, Math.round(ms 
 /** Текст письма о конце наблюдения. */
 export function watchLetter(w: Watch, output: string): string {
   const what = w.note ? `«${w.note}»` : "без пометки"
+  if (w.refusal) return `Наблюдение ${what} не запущено: ${w.refusal}.`
   const how =
     w.code === null || w.code === undefined
       ? "ОБОРВАНО: процесс пропал без кода выхода (перезагрузка машины?) — проверь сам и при нужде поставь заново"
@@ -287,7 +295,14 @@ export function pollWatches(post: (w: Watch, text: string) => void, log: (s: str
       const w = readJson<Watch>(file(id, ".claim"))
       rmSync(file(id, ".claim"), { force: true })
       if (!w) continue
-      writeAtomic(file(id, ".json"), start(w, now, log))
+      const refusal = commandRefusal(w.command, w.cwd)
+      if (refusal) {
+        const done: Watch = { ...w, status: "done", ended: now, refusal }
+        writeAtomic(file(id, ".json"), done)
+        post(done, watchLetter(done, ""))
+      } else {
+        writeAtomic(file(id, ".json"), start(w, now, log))
+      }
       changed++
       continue
     }

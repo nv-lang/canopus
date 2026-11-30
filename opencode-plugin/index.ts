@@ -142,6 +142,7 @@ import {
   questionCardOf,
 } from "./core.ts"
 import { branchNotes, checkWindow, pruneStates, registerBranchHooks, turnWarning } from "./branch-guard.ts"
+import { registerCommandGuard } from "./command-guard.ts"
 import { executionHeld, gateHeld, holderOf, readRecord, taskHold, stepNotes, watchCovers, watchTick } from "./idle-watch.ts"
 import { boundedNativeGet, nativeGet, nativeState, readNative, saveNative, type NativeGet, type NativeState } from "./native-state.ts"
 import { pluginLifetime } from "./plugin-lifetime.ts"
@@ -1677,6 +1678,7 @@ export function createCanopusPlugin(native: { get?: NativeGet; spacingMs?: numbe
             const w = watchById(id)
             if (!w || ![x.author, holderOf(x).session, x.executor, x.reviewer].includes(w.session)) return undefined
             if (w.cancelled || w.dropped) return { result: "cancelled", why: "наблюдение отменено; результат требует диагностики" }
+            if (w.refusal) return { result: "failed", why: `наблюдение не запущено: ${w.refusal}` }
             if (w.status === "done") return { result: w.code === 0 ? "succeeded" : "failed", why: `наблюдение завершено, код ${w.code ?? "неизвестен"}`, proof: `canopus_watch ${w.id}, code ${w.code}, ended ${w.ended}` }
             return undefined
           },
@@ -2630,10 +2632,12 @@ export function createCanopusPlugin(native: { get?: NativeGet; spacingMs?: numbe
     // КАТАЛОГ И ВЕТКА ОКОН (задача 157): команды оболочки, меняющие ветку или историю в основной копии, в дереве чужой задачи или не на своей ветке,
     // и записи файлов там отклоняются, пока не записана причина (canopus_branch_note); после оболочки окно сверяется заново. Нет хуков — строка в журнал.
     await registerBranchHooks(ctx, log, { cardOf: cardNow, dirOf: dirOfSession, deps: bdeps })
+    const commandGuardAvailable = await registerCommandGuard(ctx, log)
 
     // САМОПРОВЕРКА: то, что умеет только процесс OpenCode.
     async function doctor(): Promise<string[]> {
       const out: string[] = []
+      if (!commandGuardAvailable) out.push("В этой версии OpenCode недоступна проверка обязательных запретов перед запуском встроенной оболочки.")
       for (const [name, f] of [["session.prompt", ctx?.session?.prompt], ["session.create", ctx?.session?.create], ["session.get", ctx?.session?.get], ["session.hook", ctx?.session?.hook]] as const)
         if (typeof f !== "function") out.push(`в этой версии OpenCode у плагина нет ${name} — доставка или задачи не работают`)
       const probe = allCards()[0]

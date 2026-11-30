@@ -221,11 +221,27 @@ letter says how long it waited. Use it only for heavy commands: waiting for a re
 and anything else that does not load the machine goes with `machine: false`, or it holds the slot while other windows'
 heavy runs stand idle. Ordinary watches and other projects do not wait ([plan 002.2](../docs/archive/plans/002.2-machine-queue.md)).
 
-**The project's deny rules.** The command runs outside the window's permissions, so `canopus_watch` checks it against
-`permissions.deny` of the project's `.claude/settings.json` (from the tab's directory up to the git root; no file — no
-check, an unreadable one — refusal): a command matching `Bash(…)` / `PowerShell(…)` (`prefix:*`, `*` as a wildcard),
-whole or in any subcommand (`&&`, `||`, `;`, `|`, a newline, the body of `bash -c '…'`, `$(…)`; `git -C <dir>` and
-`VAR=1 timeout N` prefixes do not hide it), or naming a file under a `Read(…)` glob is refused, naming the rule.
+**Mandatory command policy.** `canopus_watch` checks commands on submission and again when claiming them from the queue.
+A refusal from the queue closes the watch, frees its slot, and sends the reason in the usual result letter.
+The OpenCode native shell tool checks the resolved shell and working directory before the permission decision and before
+starting a process. The tool reports the reason as an error. A profile allow rule or a saved owner approval cannot override
+the policy. `canopus_doctor` reports OpenCode versions that lack the required native hooks.
+
+The policy reads `permissions.deny` from `.claude/settings.json` between the working directory and the nearest Git root.
+For native calls with another working directory, it also reads the policy for the session directory. A child file adds rules
+to its parent's rules. An unreadable file or an invalid deny list stops the launch. Keep these files under trusted project control.
+`Bash(…)` and `PowerShell(…)` match command text (`prefix:*` for a prefix, `*` as a wildcard). File rules such as
+`Read(…)` match literal path operands and redirection targets. The parser handles Bash and `sh` lists, pipelines,
+subshell groups, command substitutions and static `bash -c`, `sh -c` and `eval` bodies. It refuses unsupported or ambiguous
+forms such as here-documents and an executable selected through expansion. With applicable deny rules, it also refuses
+expansions whose resulting arguments could affect the decision. PowerShell-style rule names remain accepted for command
+matching. PowerShell command syntax requires a separate parser.
+
+The policy covers the submitted shell text. Executables and scripts invoked by file path have their own implementation
+and permissions. See the [ACP boundary](../src/acp/README.md#command-execution-boundary) for provider-owned processes.
+Test the native executor against an isolated server with
+`node opencode-plugin/test/canopus-command-native.test.mjs <OpenCode-2.2.5-executable>` from the repository root.
+
 **Who started it:** the command's environment carries `CANOPUS_SESSION_ID`, `CANOPUS_ROLE`, `CANOPUS_PROJECT`, and
 `CANOPUS_REVIEW_N` for the reviewer of an open task, `CANOPUS_TASK_N` for its executor — fixed when the watch is put and
 kept in its record, so a restart or a later role change does not alter them ([plan 002.7](../docs/archive/plans/002.7-acceptor-role.md)).

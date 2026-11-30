@@ -1645,9 +1645,8 @@ export const HELP = `canopus — письма между вкладками Open
                               machine: true — только для тяжёлых команд (сборки, тесты, гейты). Ожидание удалённого CI
                               (опрос gh или check-push-proven-by-ci в цикле с паузой) и всё, что не грузит машину, идёт с
                               machine: false: иначе оно занимает место очереди, и тяжёлые прогоны других окон стоят зря.
-       Команда запускается мимо прав окна, поэтому плагин сверяет её с permissions.deny проекта (.claude/settings.json
-       от каталога вкладки вверх до корня git): совпала целиком или подкомандой (&&, ||, ;, |, тело bash -c '…') с
-       Bash(…)/PowerShell(…) или упоминает файл под Read(…) — отказ с названием правила. В окружении команды —
+       Плагин сверяет команду с обязательными запретами проекта из .claude/settings.json при постановке и перед запуском.
+       При совпадении с запретом или если команду нельзя надёжно разобрать, плагин указывает причину отказа. В окружении команды —
        CANOPUS_SESSION_ID, CANOPUS_ROLE, CANOPUS_PROJECT и у приёмщика CANOPUS_REVIEW_N, у исполнителя CANOPUS_TASK_N
        (на момент постановки; переживают перезапуск сервера).
   canopus_role {role, force?}    — сменить роль: canopus_role {role: "integrator"}.
@@ -4184,7 +4183,7 @@ ${lockStillYours(stillHeld.n)}` : "") }
         `minutes - time limit from the start, default ${WATCH_DEFAULT_MIN}, at most ${WATCH_MAX_MIN}; then the command is stopped (exit 124).`,
         `machine - true only for heavy commands (build, tests, gate): wait for a slot in the project's machine queue (machine_slots at a time, default 1) so heavy runs of the windows do not pile up. Waiting for a remote CI (a gh polling loop with a pause) and anything light goes with machine false, otherwise it holds the only slot.`,
         `action cancel + id - cancel this tab's own watch: it leaves the queue or its process is stopped, the machine slot is freed (id: from the answer or the list).`,
-        `Permissions: the command runs outside the window's permissions, so it is checked against the project's permissions.deny (.claude/settings.json): a command matching a denied Bash/PowerShell prefix (whole or any subcommand) or naming a file under a denied Read glob is refused, naming the rule.`,
+        `Mandatory project policy: .claude/settings.json denies apply at submission and at launch. A matching rule or a command that cannot be reliably parsed returns a reason and starts no process.`,
         `Environment of the command: CANOPUS_SESSION_ID, CANOPUS_ROLE, CANOPUS_PROJECT, and CANOPUS_REVIEW_N (a reviewer) / CANOPUS_TASK_N (an executor).`,
       ].join("\n"),
     input: {
@@ -4243,7 +4242,11 @@ ${lockStillYours(stillHeld.n)}` : "") }
       if ("error" in spec) return { content: spec.error }
       const project = me.project ?? projOf(me)
       const note = String(input.note ?? "").trim() || `таймер ${Number(input.minutes)} мин`
-      const w = requestWatch({ session: me.session, command: `sleep ${spec.seconds}`, cwd: me.directory || host.defaultDir, note, minutes: spec.limit, machine: false, project, env: watchEnv(me, project) })
+      const command = `sleep ${spec.seconds}`
+      const cwd = me.directory || host.defaultDir
+      const refused = watchRefusal(command, cwd)
+      if (refused) return { content: refused }
+      const w = requestWatch({ session: me.session, command, cwd, note, minutes: spec.limit, machine: false, project, env: watchEnv(me, project) })
       return { content: `Таймер «${note}» ${w.id} поставлен (${hhmm(w.created)}): письмо придёт через ${Number(input.minutes)} мин. Отмена — canopus_watch {action: "cancel", id: "${w.id}"}. Закончи ход: письмо разбудит эту вкладку.` }
     },
   }
