@@ -131,25 +131,31 @@ test('новая сессия: режим по умолчанию — Интер
   assert.equal(real.sessions.d1.draft, undefined);
 });
 
-test('новая сессия: проект выбирается списком (значок папки, галочка у выбранного); в карточке композера режим · агент · модель · усилие, Worktree в строке статуса', () => {
-  assert.match(view, /class: 'project-picker', role: 'listbox'/);
-  assert.match(view, /icon\(doc, 'i-folder', 'project-icon'\)/);
-  assert.match(view, /class: 'project-check' \}, checked \? icon\(doc, 'i-check'\)/);
-  assert.match(view, /'aria-selected': checked \? 'true' : 'false'/);
+test('новая сессия (361, по образцу BB): проект — чипом в ряду редактора, список с поиском и действиями «Новый проект» и «Без проекта»; в карточке Проект · среда · Worktree · режим · агент · модель · усилие', () => {
+  assert.match(view, /class: 'status-btn project-chip', hidden: true, 'aria-haspopup': 'menu'/);
+  assert.match(view, /projectButton\.addEventListener\('click', \(\) => toggleMenu\('project'\)\)/);
+  assert.match(view, /if \(menuKind === 'project'\) \{/);
+  assert.match(view, /menuSearch\.hidden = list\.length <= 5;/);
+  assert.match(view, /\.map\(p => menuRow\(\{ name: p\.name, checked: p\.id === project\?\.id, onPick: \(\) => pick\(p\.id\) \}\)\)/);
+  assert.match(view, /menuRow\(\{ name: t\('chat\.project_new'\), onPick: \(\) => \{ closeMenu\(\); handlers\.onDraftNewProject\?\.\(currentTrace\); \} \}\)/);
+  assert.match(view, /menuRow\(\{ name: t\('chat\.project_none'\), checked: !project, onPick: \(\) => pick\(''\) \}\)/);
+  assert.match(view, /icon\(doc, project \? 'i-folder' : 'i-folder-minus'\), projectChipName, icon\(doc, 'i-chevron-down'\)/);
+  assert.match(view, /projectButton\.hidden = !session\.draft;/);
+  assert.ok(!/project-picker|project-card|draft-setup/.test(view), 'карточки выбора проекта в ленте нет');
   assert.ok(!/draft-project|draftBar/.test(view), 'прежнего выпадающего списка проекта нет');
   assert.ok(!/Choose environment/.test(view + read('strings.js')), 'выбора окружения нет');
   const bar = view.match(/const boxBar = h\(doc, 'div', \{ class: 'box-bar', 'data-empty': 'true' \},\s*([^;]*)\);/)[1];
-  const order = ['routeButton', 'statusGroup'].map((n) => bar.indexOf(n));
-  assert.ok(order.every((x) => x >= 0) && order.every((x, i) => i === 0 || order[i - 1] < x), 'порядок в карточке: режим слева, агент · модель · усилие справа');
+  const order = ['projectButton', 'daemonButton', 'worktreeButton', 'daemonBranch', 'routeButton', 'statusGroup'].map((n) => bar.indexOf(n));
+  assert.ok(order.every((x) => x >= 0) && order.every((x, i) => i === 0 || order[i - 1] < x), 'порядок в карточке как в BB: Проект · среда · Worktree · ветка · режим слева, агент · модель · усилие справа');
   assert.match(view, /agent-picker-anchor' \}, modelProbe, familyButton, effortButton, menu\)/);
   const row = view.match(/const status = h\(doc, 'div', \{ class: 'composer-status', [^}]*\}, ([^;]*)\);/)[1];
-  assert.ok(row.includes('worktreeButton'), 'Worktree остаётся в строке статуса');
+  assert.ok(!row.includes('worktreeButton'), 'Worktree — чипом среды в ряду редактора, не в строке статуса');
   assert.match(view, /boxBar\.dataset\.empty = 'false'/);
   assert.match(view, /worktreeButton\.setAttribute\('aria-pressed', String\(treeOn \|\| hasTree\)\)/);
   assert.match(view, /worktreeButton\.disabled = hasTree/);
   assert.match(view, /icon\(doc, 'i-branch'\), h\(doc, 'span', \{ text: t\('route\.worktree'\) \}\)/);
-  assert.match(css, /\.project-card \{/);
-  assert.match(css, /\.project-row\[aria-selected="true"\]/);
+  assert.match(css, /\.menu\[data-kind="project"\] \.menu-list \{/);
+  assert.match(css, /\.box-bar \.project-chip, \.box-bar \.worktree-chip, \.box-bar \.daemon-picker/);
   assert.match(css, /\.worktree-chip\[aria-pressed="true"\]/);
 });
 
@@ -160,8 +166,7 @@ test('удаление сессии с не влитой работой: вла�
   assert.match(app, /onDeleteThread\(trace, branch = ''\) \{ send\('session_delete', trace, nextStep\(model, trace\), branch \? \{ branch \} : \{\}\); \}/);
 });
 
-test('задача 192.6: в строке нового чата нет меню проекта, подпись «где работа» вне строки чипов, чипы не сжимаются', () => {
-  assert.ok(!/projectButton|project-chip|toggleMenu\('project'\)|menuKind === 'project'/.test(view), 'меню проекта в строке настроек убрано');
+test('задача 192.6 (меню проекта вернулось чипом по слову владельца 2026-12-01, задача 361): подпись «где работа» вне строки чипов, чипы не сжимаются', () => {
   const row = view.match(/const status = h\(doc, 'div', \{ class: 'composer-status', [^}]*\}, ([^;]*)\);/)[1];
   assert.ok(row.includes('whereNote'));
   assert.match(view, /whereNote\.hidden = !worktreeButton\.hidden/);

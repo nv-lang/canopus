@@ -137,14 +137,29 @@ try {
   const prompt = page.locator('[data-draft=true] textarea');
   const dialog = page.getByRole('dialog', { name: /Подключение проекта/ });
   const send = () => page.getByRole('button', { name: 'Отправить', exact: true }).click();
+  let projectChip;
   async function draft(project, text) {
     await page.getByRole('button', { name: 'Новый поток в проекте ' + project }).click();
-    await page.locator(`[role=option][data-project="${projects.get(project)}"][aria-selected=true]`).waitFor();
+    projectChip ??= page.locator('.project-chip');
+    await page.waitForFunction(label => document.querySelector('.project-chip')?.getAttribute('aria-label') === label, 'Проект нового потока: ' + project);
     await prompt.fill(text);
   }
-  async function chooseRemote() {
-    await page.locator('.daemon-picker').click();
-    await page.locator(`[data-kind=daemon] [data-daemon-id=${machine}]`).filter({ hasText: 'Папка проекта' }).click();
+  async function chooseProject(name) {
+    await projectChip.click();
+    await projectMenu.waitFor();
+    await projectItem(name).click();
+    await projectMenu.waitFor({ state: 'hidden' });
+  }
+  async function chooseRemote({ setup = true } = {}) {
+    // Строки меню машины перерисовываются, когда приходит ответ демона о Git; клик по строке повторяется, пока выбор не сработает.
+    const bound = () => setup ? dialog.isVisible() : page.locator('.daemon-picker').evaluate((el, id) => el.textContent.includes(id), machine);
+    for (let attempt = 0; attempt < 3 && !(await bound()); attempt++) {
+      await page.locator('.daemon-picker').click();
+      await page.locator(`[data-kind=daemon] [data-daemon-id=${machine}]`).filter({ hasText: 'Папка проекта' }).first().click();
+      await page.waitForFunction(() => !document.querySelector('.composer-menu') || document.querySelector('.composer-menu').hidden, null, { timeout: 3000 }).catch(() => {});
+      if (setup) await dialog.waitFor({ timeout: 3000 }).catch(() => {});
+    }
+    await waited(bound, 3000);
   }
   async function assertPrompt(checkout, text) {
     const log = path.join(checkout, 'agent-prompts');
@@ -163,20 +178,24 @@ try {
 
   await page.goto(origin);
   await page.locator('.sidebar-new').click();
+  await page.locator('.sidebar-new').click();
   assert.equal(await prompt.evaluate(el => el === document.activeElement), true);
-  const projectList = page.getByRole('listbox', { name: 'Проект нового потока' });
-  const projectSearch = page.locator('.project-search');
+  projectChip = page.locator('.project-chip');
+  const projectMenu = page.locator('.composer-menu[data-kind="project"]');
+  const projectSearch = projectMenu.locator('.menu-search');
+  const projectItem = (name) => projectMenu.locator('.menu-item').filter({ has: page.locator('.menu-label', { hasText: new RegExp(`^${name}$`) }) });
   const geometry = () => page.locator('.chat').evaluate(chat => {
     const log = chat.querySelector('.log');
     const editor = chat.querySelector('.composer');
-    const search = chat.querySelector('.project-search');
     return {
       bottomGap: chat.getBoundingClientRect().bottom - editor.getBoundingClientRect().bottom,
       composerLeft: editor.getBoundingClientRect().left,
       composerWidth: editor.getBoundingClientRect().width,
-      searchTop: search?.getBoundingClientRect().top,
-      feedTop: log.getBoundingClientRect().top,
-      feedScroll: log.scrollTop,
+      feedHeight: log.getBoundingClientRect().height,
+      feedChildren: log.querySelectorAll('.item, .project-card, .project-row, .project-picker').length,
+      chipTop: chat.querySelector('.project-chip')?.getBoundingClientRect().top,
+      chipBottom: chat.querySelector('.project-chip')?.getBoundingClientRect().bottom,
+      editorTop: editor.getBoundingClientRect().top,
     };
   });
   for (const [width, height] of [[1440, 900], [1280, 450]]) {
@@ -185,50 +204,59 @@ try {
     if (await rail.getAttribute('aria-pressed') !== 'true') await rail.click();
     assert.equal(await rail.getAttribute('aria-pressed'), 'true');
     await page.locator('#rail').waitFor();
-    await projectList.getByRole('option', { name: 'Layout project 30' }).waitFor();
-    const layout = await geometry();
-    assert.ok(Math.abs(layout.bottomGap) < 2, JSON.stringify(layout));
-    assert.equal(layout.feedScroll, 0, JSON.stringify(layout));
-    await projectSearch.click();
+    assert.equal(await projectChip.getAttribute('aria-label'), 'Проект нового потока: Без проекта');
+    const empty = await geometry();
+    assert.ok(Math.abs(empty.bottomGap) < 2, JSON.stringify(empty));
+    assert.equal(empty.feedChildren, 0, 'лента нового потока пуста: карточки выбора проекта в ней нет');
+    assert.equal(await page.locator('.project-card, .project-picker').count(), 0);
+    await projectChip.click();
+    await projectMenu.waitFor();
+    assert.equal(await projectSearch.isVisible(), true, 'проектов больше пяти — поиск показан');
+    const list = projectMenu.locator('.menu-list');
+    const box = await list.boundingBox();
+    assert.ok(box.height <= 297 && (await list.evaluate(el => el.scrollHeight)) > box.height, JSON.stringify(box));
+    await page.screenshot({ path: process.env.CANOPUS_SHOTS ? `${process.env.CANOPUS_SHOTS}/project-menu-${width}x${height}.png` : undefined });
     await projectSearch.press('ArrowDown');
     await page.keyboard.press('End');
-    const last = projectList.getByRole('option').last();
+    const last = projectMenu.locator('.menu-item:not([disabled])').last();
     assert.equal(await last.evaluate(el => el === document.activeElement), true);
     await page.keyboard.press('Home');
-    await page.keyboard.press('ArrowUp');
-    assert.equal(await projectSearch.evaluate(el => el === document.activeElement), true);
-    await projectSearch.press('Tab');
-    const first = projectList.getByRole('option').first();
-    assert.equal(await first.evaluate(el => el === document.activeElement), true);
-    for (const option of [first, last]) {
-      await option.scrollIntoViewIfNeeded();
-      assert.equal(await option.evaluate(el => {
-        const { x, y, width, height } = el.getBoundingClientRect();
-        return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
-      }), true);
-    }
-    assert.equal(await page.locator('.project-scroll').evaluate(el => el.scrollTop > 0), true);
-    assert.equal(await projectSearch.evaluate(el => {
-      const { x, y, width, height } = el.getBoundingClientRect();
-      return document.elementFromPoint(x + width / 2, y + height / 2) === el;
-    }), true);
+    await projectSearch.fill('Local library');
+    assert.equal(await projectItem('Local library').count(), 1);
+    assert.equal(await projectItem('Layout project 01').count(), 0);
+    await projectSearch.press('ArrowDown');
+    assert.equal(await projectItem('Local library').evaluate(el => el === document.activeElement), true);
+    await page.keyboard.press('Enter');
+    await projectMenu.waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.querySelector('.project-chip')?.getAttribute('aria-label') === 'Проект нового потока: Local library', null, { timeout: 3000 });
+    assert.equal(await prompt.evaluate(el => el === document.activeElement), true);
+    await projectChip.click();
+    await projectMenu.waitFor();
+    assert.equal(await projectSearch.inputValue(), '', 'поиск сбрасывается при открытии');
+    assert.equal(await projectItem('Local library').getAttribute('aria-checked'), 'true');
+    await projectMenu.screenshot({ path: process.env.CANOPUS_SHOTS ? `${process.env.CANOPUS_SHOTS}/project-menu-selected-${width}x${height}.png` : undefined });
+    await projectItem('Без проекта').click();
+    await page.waitForFunction(() => document.querySelector('.project-chip')?.getAttribute('aria-label') === 'Проект нового потока: Без проекта', null, { timeout: 3000 });
+    await projectMenu.waitFor({ state: 'hidden' });
+    assert.equal(await projectChip.getAttribute('aria-label'), 'Проект нового потока: Без проекта');
+    await projectChip.click();
+    await projectMenu.waitFor();
+    assert.equal(await projectItem('Новый проект').count(), 1);
+    await page.keyboard.press('Escape');
+    await projectMenu.waitFor({ state: 'hidden' });
+    await page.screenshot({ path: process.env.CANOPUS_SHOTS ? `${process.env.CANOPUS_SHOTS}/draft-${width}x${height}.png` : undefined });
   }
-  await projectSearch.fill('Local library');
-  assert.equal(await projectSearch.evaluate(el => el === document.activeElement), true);
-  await projectSearch.press('ArrowDown');
-  await page.keyboard.press('End');
-  const localProject = projectList.getByRole('option', { name: 'Local library', exact: true });
-  assert.equal(await localProject.evaluate(el => el === document.activeElement), true);
-  await page.keyboard.press('Enter');
-  await localProject.and(page.locator('[aria-selected=true]')).waitFor({ timeout: 3000 });
+  await projectChip.click();
+  await projectMenu.waitFor();
+  await projectItem('Local library').click();
+  await projectMenu.waitFor({ state: 'hidden' });
   assert.equal(await prompt.evaluate(el => el === document.activeElement), true);
-  await projectSearch.fill('');
+
   const draftLayout = await geometry();
   await prompt.fill('361 Chromium local prompt');
   await send();
   await assertPrompt(folder('Local library'), '361 Chromium local prompt');
   await prompt.waitFor({ state: 'hidden' });
-  assert.equal(await projectList.count(), 0);
   const chatLayout = await geometry();
   assert.ok(Math.abs(chatLayout.bottomGap) < 2, JSON.stringify(chatLayout));
   assert.equal(chatLayout.composerLeft, draftLayout.composerLeft);
@@ -239,7 +267,7 @@ try {
   await sourceRow.locator('.session-glyph[data-state=idle]').waitFor();
   await sourceRow.click({ button: 'right' });
   await page.getByRole('menuitem', { name: 'Продолжить в новом потоке' }).click();
-  await page.getByRole('option', { name: /Continuation library/ }).click();
+  await chooseProject('Continuation library');
   await prompt.fill('361 Chromium continuation prompt');
   await send();
   await assertPrompt(folder('Continuation library'), '361 Chromium continuation prompt');
@@ -252,7 +280,7 @@ try {
     await page.getByRole('menuitem', { name, exact: true }).click();
   }
   await threadAction(sourceRow, 'Новый поток с владельцем жизненного цикла');
-  await page.getByRole('option', { name: /Owned library/ }).click();
+  await chooseProject('Owned library');
   await prompt.fill('361 Chromium owned prompt');
   await send();
   await assertPrompt(folder('Owned library'), '361 Chromium owned prompt');
@@ -406,7 +434,7 @@ try {
   }
   await prompt.waitFor({ state: 'hidden' });
   await draft('Attach library', '361 second start');
-  await chooseRemote();
+  await chooseRemote({ setup: false });
   assert.equal(await dialog.count(), 0, 'a bound project opens the composer directly');
   assert.equal(await prompt.inputValue(), '361 second start');
 
@@ -423,7 +451,7 @@ try {
   await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
   assert.equal(await prompt.inputValue(), '361 offline draft');
   assert.deepEqual(errors, []);
-  console.log('Chromium: draft layout at 1440×900 and 1280×450 with right panel, full project list, keyboard and focus, chat transition, local launch, continuation, early history fork from the message menu, side chat, lifecycle archive and recovery, clone, cancel, reload, remote access denied, retry, remote browse, offline daemon and original prompts');
+  console.log('Chromium: BB-style draft row at 1440×900 and 1280×450 with right panel, project chip popover with search, keyboard and focus, no-project and new-project actions, chat transition, local launch, continuation, early history fork from the message menu, side chat, lifecycle archive and recovery, clone, cancel, reload, remote access denied, retry, remote browse, offline daemon and original prompts');
 } finally {
   await browser?.close();
   spawnSync(binary, ['--config', folder('config.json'), 'daemon', 'stop', '--id', managed],

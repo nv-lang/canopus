@@ -786,100 +786,29 @@ export function createView(doc, refs, deps) {
     if (e.key === 'Enter') { e.preventDefault(); finishRename(true); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finishRename(false); }
   });
   titleInput.addEventListener('blur', () => finishRename(true));
-  // Настройка нового потока перед первой отправкой.
+  // Настройка нового потока перед первой отправкой: проект — чипом в ряду редактора (задача 361, по образцу BB).
   let browseTicket = 0;
   const invalidateBrowse = () => { browseTicket += 1; };
-  const draftFolder = h(doc, 'select', { class: 'draft-folder', 'aria-label': t('chat.draft_folder'), hidden: true });
+  const baseName = (path) => path.split(/[\\/]/).filter(Boolean).at(-1) || path;
+  // У проекта с несколькими папками — какая из них; иначе выбор не показывается.
+  const draftFolder = h(doc, 'select', { class: 'status-btn draft-folder', 'aria-label': t('chat.draft_folder'), hidden: true });
   draftFolder.addEventListener('change', () => { invalidateBrowse(); if (currentTrace) handlers.onDraftFolder(currentTrace, draftFolder.value); });
-  const projectPicker = h(doc, 'div', { class: 'project-picker', role: 'listbox', 'aria-label': t('chat.draft_project') });
-  const draftBrowse = h(doc, 'button', { type: 'button', class: 'draft-browse', text: t('chat.project_browse') });
-  const draftSearch = h(doc, 'input', { type: 'search', class: 'project-search', autocomplete: 'off', placeholder: t('chat.project_search'), 'aria-label': t('chat.project_search') });
-  const projectFolder = h(doc, 'div', { class: 'project-folder', hidden: true }, draftFolder);
-  const projectScroll = h(doc, 'div', { class: 'project-scroll' }, projectPicker, draftBrowse, projectFolder);
-  const draftSetup = h(doc, 'div', { class: 'draft-setup', hidden: true },
-    h(doc, 'div', { class: 'project-card' }, draftSearch, projectScroll));
-
-  function focusProject(row) {
-    if (!row) return;
-    const previous = projectPicker.querySelector('[tabindex="0"]');
-    if (previous) previous.tabIndex = -1;
-    row.tabIndex = 0;
-    row.focus();
-  }
-  draftSearch.addEventListener('keydown', event => {
-    if (event.key !== 'ArrowDown') return;
-    event.preventDefault();
-    focusProject(projectPicker.firstElementChild);
-  });
-  projectPicker.addEventListener('keydown', event => {
-    const rows = Array.from(projectPicker.children);
-    const index = rows.indexOf(event.target);
-    if (index < 0) return;
-    const target = {
-      ArrowDown: rows[Math.min(index + 1, rows.length - 1)],
-      ArrowUp: rows[index - 1] ?? draftSearch,
-      Home: rows[0],
-      End: rows.at(-1),
-    }[event.key];
-    if (!target) return;
-    event.preventDefault();
-    if (target === draftSearch) draftSearch.focus();
-    else focusProject(target);
-  });
-  draftBrowse.addEventListener('click', async () => {
-    const trace = currentTrace;
-    if (!trace) return;
-    const ticket = ++browseTicket;
-    const path = await projectsUi.pickFolder('');
-    if (path === null || ticket !== browseTicket || currentTrace !== trace || current.session?.draft !== true) return;
-    handlers.onDraftBrowseFolder?.(trace, path);
-  });
-  draftSearch.addEventListener('input', () => { projectScroll.scrollTop = 0; if (current.session?.draft) syncProjectPicker(current.session); });
-  let draftSig = '';
-  function projectRow({ id, name, checked }) {
-    const row = h(doc, 'button', { type: 'button', class: 'project-row', role: 'option', 'aria-selected': checked ? 'true' : 'false', 'data-project': id, tabindex: '-1' },
-      icon(doc, 'i-folder', 'project-icon'),
-      h(doc, 'span', { class: 'project-name', text: name }),
-      h(doc, 'span', { class: 'project-check' }, checked ? icon(doc, 'i-check') : false));
-    row.addEventListener('click', () => {
-      invalidateBrowse();
-      const trace = currentTrace;
-      if (!trace) return;
-      input.focus({ preventScroll: true });
-      handlers.onDraftProject(trace, id);
-    });
-    return row;
-  }
   // папка черновика из списка проектов страницы (с признаком repo) или null
   function draftFolderInfo(session) {
     const project = (projectsList ?? []).find((p) => p.id === session.projectId);
     return project ? project.folders.find((f) => f.path === session.folder) || null : null;
   }
-  function syncProjectPicker(session) {
-    const list = projectsList ?? [];
-    const project = list.find((p) => p.id === session.projectId);
-    const many = Boolean(project) && project.folders.length > 1;
-    const query = draftSearch.value.trim().toLocaleLowerCase();
-    const sig = JSON.stringify([list.map((p) => [p.id, p.name]), session.projectId, many ? project.folders.map((f) => f.path) : [], session.folder, query]);
-    if (sig === draftSig) return;
-    draftSig = sig;
-    projectFolder.hidden = !many;
-    draftFolder.hidden = !many;
-    draftFolder.replaceChildren(...(many ? project.folders.map((f) => h(doc, 'option', { value: f.path, text: f.path })) : []));
-    if (many) draftFolder.value = session.folder;
-    const active = doc.activeElement;
-    const focusedProject = projectPicker.contains(active) ? active.dataset.project : undefined;
-    const rows = [
-      projectRow({ id: '', name: t('chat.project_none'), checked: !project }),
-      ...list.filter(p => p.name.toLocaleLowerCase().includes(query))
-        .map(p => projectRow({ id: p.id, name: p.name, checked: p.id === project?.id })),
-    ];
-    const focused = rows.find(row => row.dataset.project === focusedProject);
-    const tabbable = focused ?? rows.find(row => row.dataset.project === session.projectId) ?? rows[0];
-    tabbable.tabIndex = 0;
-    projectPicker.replaceChildren(...rows);
-    if (focused) focused.focus({ preventScroll: true });
-    else if (focusedProject !== undefined || (active === draftFolder && !many)) draftSearch.focus();
+  let folderSig = '';
+  function syncDraftFolder(session) {
+    const project = (projectsList ?? []).find((p) => p.id === session.projectId);
+    const folders = project ? project.folders : [];
+    const sig = JSON.stringify([folders.map((f) => f.path), session.folder]);
+    if (sig === folderSig) return;
+    folderSig = sig;
+    draftFolder.hidden = !session.draft || folders.length < 2;
+    draftFolder.replaceChildren(...folders.map((f) => h(doc, 'option', { value: f.path, text: baseName(f.path) })));
+    draftFolder.value = session.folder || folders[0]?.path || '';
+    draftFolder.title = draftFolder.value;
   }
   // Шапка чата (задача 192.6): только название (с «родитель ›» и номером задачи) и шеврон ⌄ с меню действий сессии
   const headMenu = h(doc, 'span', { class: 'head-menu' });
@@ -1206,6 +1135,11 @@ export function createView(doc, refs, deps) {
   const daemonWarning = h(doc, 'small', { class: 'daemon-picker-warning', hidden: true, role: 'status' });
   daemonButton.addEventListener('click', () => toggleMenu('daemon'));
   const daemonBranch = h(doc, 'select', { class: 'status-btn', 'aria-label': 'Создать от ветки', hidden: true });
+  // Задача 361, по образцу BB: в ряду редактора нового потока — Проект, среда (машина, папка или рабочее дерево), ветка.
+  const projectChipName = h(doc, 'span', { class: 'chip-name' });
+  const projectButton = h(doc, 'button', { type: 'button', class: 'status-btn project-chip', hidden: true, 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
+    icon(doc, 'i-folder'), projectChipName, icon(doc, 'i-chevron-down'));
+  projectButton.addEventListener('click', () => toggleMenu('project'));
   daemonBranch.addEventListener('change', () => handlers.onDraftEnvironmentBranch(currentTrace, daemonBranch.value));
   presetSelect.addEventListener('change', () => {
     if (!currentTrace) return;
@@ -1221,10 +1155,10 @@ export function createView(doc, refs, deps) {
   // Композиция нижней панели по макету 268 (task/design/new-chat.png): режим, семья, модель и усилие —
   // пилюли одной строкой ВНУТРИ карточки композера, а не отдельной строкой под ней.
   const boxBar = h(doc, 'div', { class: 'box-bar', 'data-empty': 'true' },
-    plusButton, routeButton, taskRouteLabel, h(doc, 'span', { class: 'grow' }), modeButton, modeError, daemonButton, daemonBranch, statusGroup, modelButton,
+    plusButton, projectButton, daemonButton, worktreeButton, daemonBranch, draftFolder, routeButton, taskRouteLabel, h(doc, 'span', { class: 'grow' }), modeButton, modeError, statusGroup, modelButton,
     h(doc, 'div', { class: 'box-row' }, urgentLabel, micWrap, cancelButton, sendButton));
   box.append(boxBar, daemonWarning);
-  const status = h(doc, 'div', { class: 'composer-status', 'data-empty': 'true' }, h(doc, 'div', { class: 'env-row' }, icon(doc, 'i-folder'), h(doc, 'span', { class: 'muted', text: t('rail.workspace_setup') }), worktreeButton, whereNote),
+  const status = h(doc, 'div', { class: 'composer-status', 'data-empty': 'true' }, whereNote,
     h(doc, 'div', { class: 'env-row env-result' }, icon(doc, 'i-branch'), h(doc, 'span', { class: 'muted', text: t('rail.result_repo') }), resultRepoButton), presetSelect);
   const workspaceDiffButton = h(doc, 'button', { type: 'button', class: 'link-btn workspace-diff-btn', text: 'Показать изменения', hidden: true });
   const workspaceDiffPanel = h(doc, 'div', { class: 'workspace-diff-panel', hidden: true });
@@ -1386,6 +1320,7 @@ export function createView(doc, refs, deps) {
     modelButton.setAttribute('aria-expanded', 'false');
     effortButton.setAttribute('aria-expanded', 'false');
     familyButton.setAttribute('aria-expanded', 'false');
+    projectButton.setAttribute('aria-expanded', 'false');
     routeButton.setAttribute('aria-expanded', 'false');
     resultRepoButton.setAttribute('aria-expanded', 'false');
     daemonButton.setAttribute('aria-expanded', 'false');
@@ -1415,7 +1350,8 @@ export function createView(doc, refs, deps) {
     const minLeft = Math.max(gap, bounds.left + gap);
     const right = Math.min(viewportWidth, bounds.right) - gap;
     menu.style.maxWidth = `${Math.max(0, right - minLeft)}px`;
-    menu.style.minWidth = menuKind === 'agent' || menuKind === 'effort' ? '0' : `${Math.min(250, right - minLeft)}px`;
+    if (menuKind === 'project') menu.style.maxWidth = `${Math.max(0, Math.min(320, right - minLeft))}px`;
+    menu.style.minWidth = menuKind === 'project' ? `${Math.min(208, right - minLeft)}px` : menuKind === 'agent' || menuKind === 'effort' ? '0' : `${Math.min(250, right - minLeft)}px`;
     const above = trigger.top - gap * 2;
     const below = viewportHeight - trigger.bottom - gap * 2;
     const openBelow = above < 180 && below > above;
@@ -1443,6 +1379,7 @@ export function createView(doc, refs, deps) {
   }
 
   const daemonMenuSignature = () => JSON.stringify([selectedDaemon, daemonMachines(), daemonProject, currentThread?.worktree, currentThread?.folder]);
+  const projectMenuSignature = () => JSON.stringify([(projectsList ?? []).map((p) => [p.id, p.name]), currentThread?.projectId]);
   function renderMenu() {
     const focusedDaemon = doc.activeElement?.dataset?.daemonId;
     menuList.replaceChildren();
@@ -1509,6 +1446,31 @@ export function createView(doc, refs, deps) {
       rows.find(row => row.dataset.daemonId === focusedDaemon)?.focus();
       return;
     }
+    if (menuKind === 'project') {
+      // Как в BB: поиск показывается, когда проектов больше пяти; список прокручивается; внизу — действия.
+      const list = projectsList ?? [];
+      const project = list.find(p => p.id === currentThread?.projectId);
+      const query = menuQuery.trim().toLocaleLowerCase();
+      menu.dataset.side = 'left';
+      menuSearch.hidden = list.length <= 5;
+      menuSearch.placeholder = t('chat.project_search');
+      menuSearch.setAttribute('aria-label', t('chat.project_search'));
+      const pick = (id) => { invalidateBrowse(); closeMenu(); input.focus({ preventScroll: true }); handlers.onDraftProject(currentTrace, id); };
+      const rows = list.filter(p => p.name.toLocaleLowerCase().includes(query))
+        .map(p => menuRow({ name: p.name, checked: p.id === project?.id, onPick: () => pick(p.id) }));
+      menuList.classList.toggle('is-project-list', true);
+      if (!rows.length) rows.push(h(doc, 'div', { class: 'menu-head', text: t('chat.project_not_found') }));
+      menuList.append(h(doc, 'div', { class: 'menu-head', text: t('chat.project_heading') }), ...rows);
+      if (!query) {
+        menuList.append(h(doc, 'div', { class: 'menu-sep', role: 'separator' }),
+          menuRow({ name: t('chat.project_new'), onPick: () => { closeMenu(); handlers.onDraftNewProject?.(currentTrace); } }),
+          menuRow({ name: t('chat.project_none'), checked: !project, onPick: () => pick('') }));
+      }
+      menu.hidden = false;
+      menu.querySelector('.menu-item[aria-checked="true"]')?.focus();
+      return;
+    }
+    if (menuList.classList.contains('is-project-list')) menuList.classList.remove('is-project-list');
     if (menuKind === 'agent') {
       const machine = daemonMachines().find(entry => entry.id === selectedDaemon);
       if (machine?.transport === 'direct') {
@@ -1754,12 +1716,13 @@ export function createView(doc, refs, deps) {
     if ((kind === 'model' || kind === 'more') && !hasOpts('models')) return;
     if (kind === 'effort' && !canChooseEffort) return;
     menuKind = kind;
-    menuTrigger = { agent: familyButton, daemon: daemonButton, route: routeButton, result: resultRepoButton, mode: modeButton, model: modelButton, more: modelButton, effort: effortButton }[kind] || null;
+    menuTrigger = { project: projectButton, agent: familyButton, daemon: daemonButton, route: routeButton, result: resultRepoButton, mode: modeButton, model: modelButton, more: modelButton, effort: effortButton }[kind] || null;
     if (kind === 'agent' || kind === 'effort') agentAnchor.append(menu); else if (kind === 'result') status.append(menu); else boxBar.append(menu);
     menuQuery = '';
     menuSearch.value = '';
-    menuSig = kind === 'daemon' ? daemonMenuSignature() : kind === 'effort' ? effortMenuSignature() : kind === 'route' ? currentRoute : kind === 'result' ? JSON.stringify(resultRepoShown) : JSON.stringify(options);
+    menuSig = kind === 'project' ? projectMenuSignature() : kind === 'daemon' ? daemonMenuSignature() : kind === 'effort' ? effortMenuSignature() : kind === 'route' ? currentRoute : kind === 'result' ? JSON.stringify(resultRepoShown) : JSON.stringify(options);
     familyButton.setAttribute('aria-expanded', kind === 'agent' ? 'true' : 'false');
+    projectButton.setAttribute('aria-expanded', kind === 'project' ? 'true' : 'false');
     daemonButton.setAttribute('aria-expanded', kind === 'daemon' ? 'true' : 'false');
     routeButton.setAttribute('aria-expanded', kind === 'route' ? 'true' : 'false');
     resultRepoButton.setAttribute('aria-expanded', kind === 'result' ? 'true' : 'false');
@@ -1769,7 +1732,8 @@ export function createView(doc, refs, deps) {
     renderMenu();
     positionMenu();
     if (kind === 'result') refreshResultRepos();
-    if (kind === 'model' || kind === 'more' || kind === 'agent') menuSearch.focus();
+    if (kind === 'project' && !menuSearch.hidden) menuSearch.focus();
+    else if (kind === 'model' || kind === 'more' || kind === 'agent') menuSearch.focus();
     else menu.querySelector(kind === 'effort' ? '.effort-slider' : '.menu-item')?.focus();
   }
 
@@ -1788,6 +1752,9 @@ export function createView(doc, refs, deps) {
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       if (at <= 0 && !menuSearch.hidden) menuSearch.focus(); else (items[at - 1] || items[items.length - 1])?.focus();
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      (e.key === 'Home' ? items[0] : items[items.length - 1])?.focus();
     } else if (e.key === 'Enter' && doc.activeElement === menuSearch && items.length > 0) {
       e.preventDefault();
       items[0].click();
@@ -2062,7 +2029,6 @@ export function createView(doc, refs, deps) {
     jumpButton.title = unseen ? t('chat.to_bottom_new') : t('chat.to_bottom');
   }
   function followLatest() {
-    if (!draftSetup.hidden) return;
     if (followTail && currentTrace) {
       log.scrollTop = log.scrollHeight;
       lastScrollTop = log.scrollTop;
@@ -2070,7 +2036,6 @@ export function createView(doc, refs, deps) {
     syncJump();
   }
   log.addEventListener('scroll', () => {
-    if (!draftSetup.hidden) return;
     if (distanceFromBottom() <= 1) followTail = true;
     else if (log.scrollTop < lastScrollTop) followTail = false;
     lastScrollTop = log.scrollTop;
@@ -2081,16 +2046,14 @@ export function createView(doc, refs, deps) {
     if (typeof log.scrollTo === 'function') log.scrollTo({ top: log.scrollHeight, behavior: 'smooth' });
     else followLatest();
   });
-  const chat = h(doc, 'section', { class: 'chat', hidden: true }, log, draftSetup, jumpWrap, composer);
+  const chat = h(doc, 'section', { class: 'chat', hidden: true }, log, jumpWrap, composer);
   if (win?.ResizeObserver) {
     const watchFeedSize = new win.ResizeObserver(() => {
-      const scrollport = draftSetup.hidden ? log : draftSetup;
-      const gutters = String(scrollport.offsetWidth - scrollport.clientWidth) + 'px';
+      const gutters = String(log.offsetWidth - log.clientWidth) + 'px';
       if (chat.style.getPropertyValue('--log-gutters') !== gutters) chat.style.setProperty('--log-gutters', gutters);
       followLatest();
     });
     watchFeedSize.observe(log);
-    watchFeedSize.observe(draftSetup);
     watchFeedSize.observe(thread);
   }
   const closeSide = h(doc, 'button', { type: 'button', class: 'icon-btn small', 'aria-label': 'Закрыть боковой чат' }, icon(doc, 'i-x'));
@@ -3248,8 +3211,6 @@ export function createView(doc, refs, deps) {
 
     const changedTrace = currentTrace !== session.id;
     if (changedTrace) {
-      draftSearch.value = '';
-      projectScroll.scrollTop = 0;
       browseTicket += 1;
       if (currentTrace) {
         drafts.set(currentTrace, input.value);
@@ -3377,6 +3338,14 @@ export function createView(doc, refs, deps) {
     const machines = daemonMachines();
     const project = ui.projects?.find((p) => p.id === session.projectId);
     daemonProject = project;
+    projectButton.hidden = !session.draft;
+    if (session.draft) {
+      const label = project ? project.name : t('chat.project_none');
+      projectChipName.textContent = label;
+      projectButton.title = label;
+      projectButton.setAttribute('aria-label', `${t('chat.draft_project')}: ${label}`);
+      projectButton.replaceChildren(icon(doc, project ? 'i-folder' : 'i-folder-minus'), projectChipName, icon(doc, 'i-chevron-down'));
+    }
     selectedDaemon = environmentDaemon(project, machines, session.daemonId);
     const machine = machines.find((entry) => entry.id === selectedDaemon);
     if (selectedDaemon && selectedDaemon !== 'local') {
@@ -3398,9 +3367,8 @@ export function createView(doc, refs, deps) {
     }
     const missing = selectedDaemon && !machine;
     daemonButton.hidden = !session.draft || !selectedDaemon;
-    daemonName.textContent = project && selectedDaemon
-      ? selectedDaemon + (session.environmentPath ? ' · Существующая среда' : session.worktree ? ' · Рабочее дерево' : ' · Папка проекта')
-      : selectedDaemon;
+    // Машина — в чипе среды; папка или рабочее дерево — в соседнем чипе, без повтора.
+    daemonName.textContent = machine?.name || selectedDaemon;
     const unbound = selectedDaemon && !hasMachineSource(project, selectedDaemon);
     daemonButton.dataset.status = unbound ? 'offline' : machine?.status || 'offline';
     daemonButton.title = unbound ? missingMachineSource : missing ? t('daemon.unavailable', { id: selectedDaemon }) : daemonStatus(machine?.status);
@@ -3497,6 +3465,14 @@ export function createView(doc, refs, deps) {
         if (sig !== menuSig) renderMenu();
         menuSig = sig;
       }
+    } else if (menuKind === 'project') {
+      // Список проектов не зависит от ответов агента: перерисовка только при смене проектов или выбора.
+      if (projectButton.hidden) closeMenu();
+      else {
+        const sig = projectMenuSignature();
+        if (sig !== menuSig) renderMenu();
+        menuSig = sig;
+      }
     } else if (menuKind === 'result') {
       if (resultRepoButton.disabled || resultRepoButton.hidden) closeMenu();
       else {
@@ -3561,11 +3537,11 @@ export function createView(doc, refs, deps) {
           : row.step <= pending.step && ['pending', 'in_progress'].includes(row.status))));
       if (anchor >= 0) items.splice(anchor + 1, 0, { type: 'permission', key: 'permission-slot' });
     }
+    // Новый поток без сообщений: лента пуста, редактор прижат к низу, выбор проекта — чипом в его ряду (задача 361).
     const choosingProject = Boolean(session.draft && items.length === 0);
-    draftSetup.hidden = !choosingProject;
-    log.hidden = choosingProject;
     jumpWrap.hidden = choosingProject;
-    if (choosingProject) syncProjectPicker(session);
+    if (choosingProject) thread.replaceChildren();
+    syncDraftFolder(session);
     if (!session.draft && items.length === 0) {
       if (!emptyChat.parentNode) thread.replaceChildren(emptyChat);
     } else if (emptyChat.parentNode) emptyChat.remove();
@@ -4492,7 +4468,7 @@ export function createView(doc, refs, deps) {
       agentNotice.textContent = t(failed ? 'sessions.agents_unavailable' : 'sessions.agents_none');
       agentNotice.hidden = agents.length > 0;
       retryAgents.hidden = !failed;
-      menuSig = ''; draftSig = '';
+      menuSig = ''; folderSig = '';
     },
     /** Вернуть текст в поле ввода сессии (черновик не создался: сообщение не теряется). */
     putText(trace, text) {

@@ -85,10 +85,10 @@ test('при удалении сессии её очередь сбрасыва�
   assert.deepEqual(q.traces(), ['b']);
 });
 
-test('подсказка в поле ввода: «Enter — отправить, Shift+Enter — новая строка», без Ctrl+Enter; в одну строку с многоточием', () => {
-  assert.equal(S['composer.placeholder'], 'Enter — отправить, Shift+Enter — новая строка');
-  assert.equal(S['composer.hint'], S['composer.placeholder']);
-  assert.ok(!/Ctrl/.test(S['composer.placeholder']));
+test('подсказка клавиш — подсказкой кнопки отправки: «Enter — отправить, Shift+Enter — новая строка», без Ctrl+Enter; поле ввода показывает только «Опишите задачу» (361, по образцу BB — без повторяющихся подписей)', () => {
+  assert.equal(S['composer.placeholder'], 'Опишите задачу');
+  assert.equal(S['composer.hint'], 'Enter — отправить, Shift+Enter — новая строка');
+  assert.ok(!/Ctrl/.test(S['composer.hint']));
   assert.equal(t('composer.queued', { n: 3 }), 'В очереди: 3');
   const view = fs.readFileSync(path.join(web, 'view.js'), 'utf8');
   const css = fs.readFileSync(path.join(web, 'app.css'), 'utf8');

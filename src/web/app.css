@@ -1411,32 +1411,26 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .title-input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); box-shadow: none; color: inherit; font: inherit; letter-spacing: inherit; outline: none; }
 .title-input[hidden] { display: none; }
 .title[hidden] { display: none; }
-.draft-folder { width: auto; max-width: 100%; min-height: 32px; padding: 4px 10px; border-radius: 8px; font-size: 14px; }
-/* Настройка нового потока занимает свободное место над редактором. */
-.draft-setup { display: flex; flex: 1; min-height: 0; overflow: hidden; scrollbar-gutter: stable both-edges; padding: 8px var(--chat-inset); }
-.project-card { margin: auto; width: min(400px, 100%); max-height: 100%; min-height: 0; display: flex; flex-direction: column; padding: 6px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow-soft); }
-.project-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 2px; }
-.project-search { flex: none; min-height: 36px; margin-bottom: 4px; padding: 6px 10px; }
-.draft-browse { min-height: 38px; margin-top: 4px; border-color: transparent; background: transparent; color: var(--accent); text-align: left; }
-.draft-browse:hover { background: var(--hover); }
-.project-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 6px 10px; border: 0; border-radius: 10px; background: transparent; color: var(--fg); font: inherit; text-align: left; cursor: pointer; }
-.project-row:hover { background: var(--hover); }
-.project-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.project-row[aria-selected="true"] { background: color-mix(in srgb, var(--fg) 5%, transparent); }
-.project-icon { width: 16px; height: 16px; flex: none; color: var(--fg-muted); }
-.project-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-check { width: 16px; height: 16px; flex: none; display: inline-flex; color: var(--fg); }
-.project-folder { padding: 6px 10px 4px; border-top: 1px solid var(--border); margin-top: 4px; }
-.worktree-chip { gap: 6px; flex: none; white-space: nowrap; }
-.worktree-chip { max-width: min(360px, 48vw); }
-.worktree-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.draft-folder { max-width: min(240px, 30vw); }
+/* Новый поток (задача 361, плотность ряда как в BB): Проект · среда · ветка — приглушённые чипы одной строки, без карточки в ленте. */
+.box-bar .project-chip, .box-bar .worktree-chip, .box-bar .daemon-picker, .box-bar .draft-folder { flex: none; gap: 5px; min-width: 0; max-width: min(280px, 32vw); color: var(--fg-muted); }
+.box-bar .project-chip .chip-name, .box-bar .worktree-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.box-bar .project-chip .icon:last-child { width: 13px; height: 13px; flex: none; opacity: .7; }
+.box-bar .project-chip .icon { width: 14px; height: 14px; flex: none; }
+.box-bar .draft-folder { padding-right: 4px; }
+.box-bar .worktree-chip { gap: 5px; }
+.box-bar .worktree-chip .icon { width: 14px; height: 14px; flex: none; }
+.box-bar .worktree-chip[aria-pressed="true"] { color: var(--fg-muted); background: transparent; }
+.box-bar .worktree-chip:disabled { cursor: default; opacity: .8; }
 .composer-status .status-btn, .composer-status .status-model { flex: none; white-space: nowrap; }
-.worktree-chip { color: var(--fg-muted); }
 .where-note { margin: 2px 6px 0; color: var(--fg-muted); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
 .where-note[hidden] { display: none; }
-.worktree-chip[aria-pressed="true"] { color: var(--fg); background: color-mix(in srgb, var(--fg) 7%, transparent); }
-.worktree-chip:disabled { cursor: default; opacity: .8; }
-.worktree-chip .icon { width: 14px; height: 14px; }
+/* Список проектов в поповере чипа: как в BB — узкое окно, около семи строк, прокрутка с затуханием; действия внизу. */
+.menu[data-kind="project"] .menu-list { max-height: 296px; overflow-y: auto; overscroll-behavior: contain; mask-image: linear-gradient(to bottom, var(--fg) calc(100% - 12px), transparent); }
+.menu[data-kind="project"] .menu-head { padding: 4px 8px 2px; }
+.menu[data-kind="project"] .menu-list:not(.is-project-list) .menu-head { padding: 6px 10px 4px; }
+.menu[data-kind="project"] .menu-item { min-height: 26px; padding-top: 3px; padding-bottom: 3px; }
+.menu[data-kind="project"] .menu-sep { margin: 4px 0; }
 /* Закрытие задачи и тесты */
 .route-merge { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; }
 .route-merge-note { color: var(--fg-muted); font-size: 11px; line-height: 1.2; }
