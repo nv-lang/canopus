@@ -226,11 +226,24 @@ fn workspace_rpc(endpoint DaemonEndpoint, op str, cwd str, thread str = "") -> J
     body
 }
 
-fn workspace_exchange(endpoint DaemonEndpoint, body JsonObject) Net Time -> Result[JsonObject, str] {
-    ro reply = exchange(endpoint, body)?
+fn workspace_reply(reply JsonObject) -> Result[JsonObject, str] {
     if text(reply, "error") != "" { return Err(text(reply, "message")) }
     if number(reply, "version") != Some(VERSION) { return Err("invalid daemon workspace response") }
     Ok(reply)
+}
+
+fn workspace_exchange(endpoint DaemonEndpoint, body JsonObject) Net Time -> Result[JsonObject, str] {
+    workspace_reply(exchange(endpoint, body)?)
+}
+
+// A daemon built before task 361 does not know the folder listing verb and routes the request to an
+// agent operation, which refuses the empty session and owner that workspace requests carry by design.
+// The listing is the only workspace verb of that task, so the pair is its exact signature.
+export fn folder_listing_reply(reply JsonObject) -> Result[JsonObject, str] {
+    if text(reply, "error") == "invalid_identity" && text(reply, "message") == "session and owner are required" {
+        return Err("Обновите демон: эта сборка не поддерживает обзор папок проекта.")
+    }
+    workspace_reply(reply)
 }
 
 export fn daemon_instance_root(endpoint DaemonEndpoint) Net Time -> Result[str, str] {
@@ -248,7 +261,7 @@ export fn daemon_project_checkout(endpoint DaemonEndpoint, cwd str, repository s
 }
 
 export fn daemon_project_folders(endpoint DaemonEndpoint, path str) Net Time -> Result[JsonObject, str] {
-    workspace_exchange(endpoint, workspace_rpc(endpoint, "project_folders", path))
+    folder_listing_reply(exchange(endpoint, workspace_rpc(endpoint, "project_folders", path))?)
 }
 
 export type PreparedWorkspace { path str, checkout str, base str, branch str, commit str }

@@ -1,0 +1,48 @@
+module canopus.daemon
+
+import std.encoding.json.{JsonObject, JsonValue}
+
+fn daemon_error(code str, message str) -> JsonObject {
+    mut reply = JsonObject.new()
+    put(reply, "version", JsonValue.int(1))
+    put(reply, "error", JsonValue.str(code))
+    put(reply, "message", JsonValue.str(message))
+    reply
+}
+
+fn refusal(reply JsonObject) -> str {
+    mut reason = ""
+    match folder_listing_reply(reply) {
+        Err(text) => { reason = text }
+        Ok(value) => { reason = "" }
+    }
+    reason
+}
+
+test "folder listing: a daemon without the verb is named as outdated" {
+    ro reason = refusal(daemon_error("invalid_identity", "session and owner are required"))
+    assert(reason == "Обновите демон: эта сборка не поддерживает обзор папок проекта.")
+}
+
+test "folder listing: other identity and workspace refusions keep their own reason" {
+    ro direct = refusal(daemon_error("invalid_identity", "invalid direct agent thread"))
+    assert(direct == "invalid direct agent thread")
+    ro other = refusal(daemon_error("invalid_identity", "session exists"))
+    assert(other == "session exists")
+    ro busy = refusal(daemon_error("workspace_busy", "Демон выполняет другую операцию с рабочим деревом. Повторите запрос."))
+    assert(busy == "Демон выполняет другую операцию с рабочим деревом. Повторите запрос.")
+}
+
+test "folder listing: a current daemon reply passes through" {
+    mut listing = JsonObject.new()
+    put(listing, "version", JsonValue.int(1))
+    put(listing, "path", JsonValue.str("/work"))
+    mut passed = ""
+    match folder_listing_reply(listing) {
+        Err(reason) => { passed = reason }
+        Ok(reply) => { passed = text(reply, "path") }
+    }
+    assert(passed == "/work")
+    ro versionless = refusal(JsonObject.new())
+    assert(versionless == "invalid daemon workspace response")
+}
