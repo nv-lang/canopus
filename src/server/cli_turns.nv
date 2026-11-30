@@ -1,0 +1,510 @@
+// Durable CLI acceptance is serialized by the hub. The accepted user_message carries the
+// public turn ID in its journal request field, including across a crash during dispatch.
+module canopus.server
+
+import canopus.config.{PoolEntry, Preset, load_presets, preset_named, preset_pick_weight, resolve_pool}
+import canopus.daemon.{valid_daemon_id}
+import canopus.storage.{valid_thread_name}
+import std.concurrency.nvchan.{ChanTx}
+import std.crypto.sha256.{Sha256}
+import std.encoding.hex.{Hex}
+import std.encoding.json.{JsonObject, JsonValue}
+import std.fs.{Fs, Path, try_exists, create_dir_all, read_dir, read_text, write_atomic}
+import std.prelude.effects.{real_random}
+
+type CliAccepted { id str, thread str, serial int, record JsonObject }
+
+fn cli_request_dir(state str) -> Path => Path.from_bytes(state.bytes()).join("cli-requests")
+
+fn read_cli_requests(state str) Fs -> Result[[]CliAccepted, str] {
+    ro dir = cli_request_dir(state)
+    mut rows = []CliAccepted.new()
+    if !try_exists(dir).map_err(|_| "cannot inspect the CLI request store")? { return Ok(rows) }
+    for entry in read_dir(dir).map_err(|_| "cannot read the CLI request store")? {
+        ro name = entry.name_str() ?? ""
+        if !name.ends_with(".json") { continue }
+        ro data = read_text(dir.join(name)).map_err(|_| "cannot read a CLI request")?
+        ro record = jobject(data).ok_or("invalid saved CLI request")?
+        ro id = jtext(record, "id")
+        ro thread = jtext(record, "thread_id")
+        ro serial = jint(record, "serial")
+        if name != "${id}.json" || !id.starts_with("turn_") || !valid_thread_name(thread) || serial <= 0 {
+            return Err("invalid saved CLI request identity")
+        }
+        rows.push(CliAccepted { id, thread, serial, record })
+    }
+    rows.sort_by(|a, b| a.serial - b.serial)
+    Ok(rows)
+}
+
+fn pending_cli_requests(state str, rows []CliAccepted) Fs -> Result[[]str, str] {
+    mut pending = []str.new()
+    ro dir = cli_request_dir(state)
+    for row in rows {
+        if !try_exists(dir.join("${row.id}.done")).map_err(|_| "cannot inspect CLI dispatch state")? { pending.push(row.id) }
+    }
+    Ok(pending)
+}
+
+fn cli_answer(reply ChanTx[str], status int, text str, data JsonValue, code str = "") -> () {
+    mut response = JsonObject.new()
+    if status == 200 {
+        js(response, "text", text)
+        jput(response, "data", data)
+    } else {
+        js(response, "error", text)
+        js(response, "code", code)
+        if !data.is_null() { jput(response, "details", data) }
+    }
+    ro sent = reply.try_send("http:${status}:${JsonValue.object(response).to_str()}")
+}
+
+fn cli_problem(reply ChanTx[str], status int, code str, text str) -> () {
+    cli_answer(reply, status, text, JsonValue.null(), code: code)
+}
+
+fn cli_ids(thread str, turn str) -> JsonObject {
+    mut object = JsonObject.new()
+    js(object, "thread_id", thread)
+    jput(object, "turn_id", if turn == "" { JsonValue.null() } else { JsonValue.str(turn) })
+    object
+}
+
+fn cli_fingerprint(input JsonObject, command str) -> str {
+    mut fields = JsonObject.new()
+    js(fields, "command", command)
+    for key in ["id", "caller", "agent", "pool", "title", "text", "daemon", "project", "folder", "parent_thread", "new_environment", "base_branch", "environment"] {
+        match input.get(key) {
+            Some(value) => jput(fields, key, value)
+            None => ()
+        }
+    }
+    Sha256.hash_str(JsonValue.object(fields).to_str().bytes())
+}
+
+fn cli_request_id(command str, caller str, thread str, key str) -> str {
+    if key == "" {
+        // D454: only the secure random source supplies opaque IDs for native commands.
+        ro random = with Random = real_random() { Hex.encode(Random.bytes(24)) }
+        return "turn_${random}"
+    }
+    ro identity = JsonValue.array([JsonValue.str(command), JsonValue.str(caller), JsonValue.str(thread), JsonValue.str(key)])
+    "turn_${Sha256.hash_str(identity.to_str().bytes())}"
+}
+
+fn Hub @cli_start_source(input JsonObject) Fs -> Result[PoolEntry, str] {
+    if @settings.agents.len() == 0 { return Err("no agent is configured") }
+    ro selector = jtext(input, "agent")
+    ro pool_id = jtext(input, "pool")
+    ro preset = preset_named(load_presets(@settings.layout, @settings.route_reviewer_order)?, @settings.preset)
+    ro pick = match preset { Some(p) => preset_pick_weight(p, "dev", ""), None => None }
+    mut family = @settings.agents[0].id
+    match pick {
+        Some(p) => if @settings.agent(p.family).is_some() { family = p.family }
+        None => ()
+    }
+    mut model = ""
+    mut effort = ""
+    if selector == "" && pool_id == "" {
+        match pick {
+            Some(p) => {
+                if p.pool != "" {
+                    return @cli_pool(preset, p.pool, p.level)
+                }
+                if @settings.agent(p.family).is_some() { family = p.family; model = p.model; effort = p.effort }
+            }
+            None => ()
+        }
+        return Ok(PoolEntry { family, model, effort, active: true })
+    }
+    if pool_id != "" {
+        ro level = match pick { Some(p) => if p.pool == pool_id { p.level } else { "" }, None => "" }
+        return @cli_pool(preset, pool_id, level)
+    }
+
+    ro hash = selector.find("#") ?? selector.byte_len()
+    ro source = selector[..hash]
+    if hash != selector.byte_len() {
+        effort = selector[hash + 1..]
+        if effort == "" || effort.contains("#") { return Err("invalid agent effort") }
+    }
+    ro slash = source.find("/") ?? source.byte_len()
+    mut explicit_family = false
+    if slash < source.byte_len() {
+        family = source[..slash]
+        model = source[slash + 1..]
+        if family == "" || model == "" { return Err("invalid agent/model selector") }
+        explicit_family = true
+    } else if @settings.agent(source).is_some() {
+        family = source
+        explicit_family = true
+    } else { model = source }
+    if @settings.agent(family).is_none() { return Err("unknown agent: ${family}") }
+    if model != "" {
+        mut matches = []PoolEntry.new()
+        mut names = []str.new()
+        for candidate in @available_sources("") {
+            if explicit_family && candidate.family != family { continue }
+            if candidate.model == model || (!model.contains("/") && candidate.model.ends_with("/${model}")) {
+                matches.push(candidate)
+                names.push("${candidate.family}/${candidate.model}")
+            }
+        }
+        if matches.len() > 1 { return Err("ambiguous model: ${joined(names, ", ")}") }
+        if matches.len() == 1 {
+            family = matches[0].family
+            model = matches[0].model
+        } else {
+            if !explicit_family || !model.contains("/") {
+                return Err("unknown model: ${model}; use the agent and full model ID, or refresh the agent catalog")
+            }
+            if @catalog.get(family).is_some() { return Err("unknown model: ${family}/${model}") }
+        }
+    }
+    if effort != "" {
+        ro catalog = jchild(@catalog, family) ?? JsonObject.new()
+        if catalog.contains("efforts") {
+            mut found = false
+            for entry in jlist(catalog, "efforts") {
+                if jtext(entry.object() ?? JsonObject.new(), "id") == effort { found = true }
+            }
+            if !found { return Err("effort ${effort} is unavailable for ${family}") }
+        }
+    }
+    Ok(PoolEntry { family, model, effort, active: true })
+}
+
+fn Hub @cli_pool(preset Option[Preset], id str, preferred str) -> Result[PoolEntry, str] {
+    ro pools = preset.ok_or("no execution pools are configured")?.pools
+    ro random = with Random = real_random() { Random.bytes(4) }
+    mut ticket = 0
+    for byte in random { ticket = ticket * 256 + byte as int }
+    if preferred != "" { return resolve_pool(pools, id, preferred, @available_sources(""), ticket) }
+    for level in ["medium", "light", "heavy"] {
+        ro selected = resolve_pool(pools, id, level, @available_sources(""), ticket)
+        if selected.is_ok() { return selected }
+    }
+    Err("pool ${id} has no available model in the active preset")
+}
+
+fn cli_creation(input JsonObject, source PoolEntry) -> JsonObject {
+    mut create = JsonObject.new()
+    js(create, "agent", source.family)
+    for pair in [("title", "name"), ("daemon", "daemon_id"), ("project", "project_id"),
+        ("folder", "folder"), ("parent_thread", "parent"), ("base_branch", "source_branch"),
+        ("environment", "environment_path")] {
+        ro value = jtext(input, pair.0)
+        if value != "" { js(create, pair.1, value) }
+    }
+    ro mode = if jtext(input, "environment") != "" { "reuse" } else { jtext(input, "new_environment") }
+    if mode != "" {
+        js(create, "environment_mode", mode)
+        jput(create, "worktree", JsonValue.bool(mode == "worktree"))
+        jput(create, "workspace_explicit", JsonValue.bool(true))
+    }
+    if source.model != "" || source.effort != "" {
+        mut chosen = JsonObject.new()
+        js(chosen, "family", source.family)
+        js(chosen, "model", source.model)
+        js(chosen, "effort", source.effort)
+        jput(create, "source", JsonValue.object(chosen))
+    }
+    create
+}
+
+fn Hub mut @cli_accept(input JsonObject, reply ChanTx[str], command str) Fs Proc Detach Time -> () {
+    ro caller = jtext(input, "caller")
+    ro target = jtext(input, "id")
+    ro key = jtext(input, "request_id")
+    ro prompt = jtext(input, "text")
+    if key.byte_len() > 256 || (input.contains("request_id") && key.trim_ascii() == "") {
+        cli_problem(reply, 400, "invalid_arguments", "request ID must contain 1 to 256 bytes")
+        return
+    }
+    if command == "thread tell" && (!valid_thread_name(target) || prompt.trim_ascii() == "") {
+        cli_problem(reply, 400, "invalid_arguments", "thread tell requires a thread and a message")
+        return
+    }
+    if input.contains("text") && prompt.trim_ascii() == "" {
+        cli_problem(reply, 400, "invalid_arguments", "the prompt must not be empty")
+        return
+    }
+    ro id = cli_request_id(command, caller, target, key)
+    ro fingerprint = cli_fingerprint(input, command)
+    for saved in @cli_requests {
+        if saved.id != id { continue }
+        if fingerprint != jtext(saved.record, "fingerprint") {
+            cli_problem(reply, 400, "request_id_conflict", "this request ID already has different arguments")
+        } else { cli_accepted_reply(reply, command, saved.thread, if jtext(saved.record, "text") == "" { "" } else { id }) }
+        return
+    }
+    mut record = JsonObject.new()
+    mut thread = target
+    if command == "thread spawn" {
+        ro daemon = jtext(input, "daemon")
+        if daemon != "" && !valid_daemon_id(daemon) {
+            cli_problem(reply, 400, "invalid_arguments", "invalid target daemon ID")
+            return
+        }
+        if input.contains("agent") && input.contains("pool") {
+            cli_problem(reply, 400, "invalid_arguments", "--agent and --pool are mutually exclusive")
+            return
+        }
+        ro parent = jtext(input, "parent_thread")
+        if parent != "" && @find(parent) < 0 {
+            if @restoring.get(parent).is_some() {
+                @start_restore(parent)
+                cli_problem(reply, 503, "thread_restoring", "parent thread is being restored")
+            } else { cli_problem(reply, 404, "thread_not_found", "parent thread not found: ${parent}") }
+            return
+        }
+        ro mode = jtext(input, "new_environment")
+        if (mode != "" && !["checkout", "worktree"].contains(mode)) ||
+            (mode != "" && jtext(input, "environment") != "") ||
+            (jtext(input, "base_branch") != "" && mode != "worktree") {
+            cli_problem(reply, 400, "invalid_arguments", "invalid environment selection")
+            return
+        }
+        ro selected = match @cli_start_source(input) {
+            Ok(value) => value
+            Err(reason) => { cli_problem(reply, 400, "invalid_agent_selector", reason); return }
+        }
+        thread = "thr_${id[5..]}"
+        jput(record, "create", JsonValue.object(cli_creation(input, selected)))
+    } else if @find(target) < 0 {
+        if @restoring.get(target).is_some() {
+            @start_restore(target)
+            cli_problem(reply, 503, "thread_restoring", "thread is being restored; retry with the same request ID")
+        } else { cli_problem(reply, 404, "thread_not_found", "thread not found: ${target}") }
+        return
+    }
+    js(record, "id", id)
+    js(record, "thread_id", thread)
+    js(record, "fingerprint", fingerprint)
+    js(record, "caller", caller)
+    js(record, "text", prompt)
+    ro serial = if @cli_requests.len() == 0 { 1 } else { @cli_requests[@cli_requests.len() - 1].serial + 1 }
+    ji(record, "serial", serial)
+    ro dir = cli_request_dir(@settings.layout.state)
+    if create_dir_all(dir).is_err() || write_atomic(dir.join("${id}.json"), JsonValue.object(record).to_str().bytes()).is_err() {
+        cli_problem(reply, 503, "request_store_unavailable", "could not save the request")
+        return
+    }
+    @cli_requests.push(CliAccepted { id, thread, serial, record })
+    @cli_pending.push(id)
+    if command == "thread spawn" { @create(-1, thread, jchild(record, "create").unwrap()) }
+    cli_accepted_reply(reply, command, thread, if prompt == "" { "" } else { id })
+}
+
+fn cli_accepted_reply(reply ChanTx[str], command str, thread str, turn str) -> () {
+    cli_answer(reply, 200, if command == "thread spawn" || turn == "" { thread } else { turn },
+        JsonValue.object(cli_ids(thread, turn)))
+}
+
+fn Hub mut @cli_pump_requests() Fs Proc Detach Time -> () {
+    mut pending = []str.new()
+    mut blocked = []str.new()
+    for id in @cli_pending {
+        ro request = @cli_request(id)
+        if request.is_none() { continue }
+        ro saved = request.unwrap()
+        if blocked.contains(saved.thread) || !@cli_pump_request(saved) {
+            pending.push(id)
+            if !blocked.contains(saved.thread) { blocked.push(saved.thread) }
+        } else if write_atomic(cli_request_dir(@settings.layout.state).join("${id}.done"), []u8.new()).is_err() {
+            @say_log("could not save dispatch completion for ${id}")
+        }
+    }
+    @cli_pending = pending
+}
+
+fn Hub @cli_request(id str) -> Option[CliAccepted] {
+    for request in @cli_requests {
+        if request.id == id { return Some(request) }
+    }
+    None
+}
+
+fn Hub mut @cli_pump_request(saved CliAccepted) Fs Proc Detach Time -> bool {
+    ro trace = saved.thread
+    mut at = @find(trace)
+    if at < 0 {
+        if @restoring.get(trace).is_some() { @start_restore(trace); return false }
+        match jchild(saved.record, "create") {
+            Some(input) => @create(-1, trace, input)
+            None => return true
+        }
+        at = @find(trace)
+        if at < 0 { return true }
+    }
+    ro s = @threads[at]
+    ro text = jtext(saved.record, "text")
+    if text == "" || s.dispatch.cli_turns.get(saved.id).is_some() || s.dispatch.cli_failed.get(saved.id).is_some() { return true }
+    if s.setup_waiting || s.rt.wip_prep > 0 || s.auth.id != "" || @migration_pending(trace) || @has_running_handoff(trace) || !@takes_message_at(at) { return false }
+    if s.workspace_state != "" || s.setup_blocked {
+        @cli_record_failure(at, saved.id, "the thread is not available for prompts")
+        return true
+    }
+    ro notes = @out.len()
+    ro source Option[JsonObject] = None
+    @say_with_source(trace, text, []JsonValue.new(), source, cli_turn: saved.id)
+    if @threads[at].dispatch.cli_turns.get(saved.id).is_some() { return true }
+    if @threads[at].rt.wip_prep > 0 { return false }
+    mut reason = "the hub did not start the prompt"
+    for outgoing in @out[notes..] {
+        ro event = jobject(outgoing.text) ?? JsonObject.new()
+        if jtext(event, "trace") == trace && jtext(event, "kind") == "error" {
+            reason = jtext(jchild(event, "input") ?? JsonObject.new(), "message")
+            break
+        }
+    }
+    @cli_record_failure(at, saved.id, reason)
+    true
+}
+
+fn Hub mut @cli_record_failure(at int, turn str, reason str) Time -> () {
+    mut input = JsonObject.new()
+    js(input, "turn_id", turn)
+    js(input, "message", reason)
+    @thread_record(at, "cli_turn_failed", input)
+}
+
+fn cli_observed_turn(s Dialog, requested str) -> JsonObject {
+    mut turn = requested
+    mut native = jtext(s.dispatch.cli_turns, requested)
+    if turn == "" {
+        mut cursor = s.lines.len()
+        while cursor > 0 {
+            cursor -= 1
+            ro event = jobject(s.lines[cursor]) ?? JsonObject.new()
+            if ["agent_done", "agent_refused", "cancel"].contains(jtext(event, "kind")) {
+                native = jtext(jchild(event, "input") ?? JsonObject.new(), "turn")
+                if native == "" { continue }
+                turn = native
+                for (id, value) in s.dispatch.cli_turns {
+                    if (value.str() ?? "") == native { turn = id; break }
+                }
+                break
+            }
+        }
+    }
+    mut result = cli_ids(s.id, turn)
+    ro failure = jtext(s.dispatch.cli_failed, turn)
+    if failure != "" {
+        js(result, "turn_status", "failed")
+        js(result, "reason", failure)
+        return result
+    }
+    if native == "" && requested.starts_with("input-") { native = requested }
+    if native == "" { return result }
+    consume output = StringBuilder.new()
+    mut status = ""
+    for line in s.lines {
+        ro event = jobject(line) ?? JsonObject.new()
+        ro input = jchild(event, "input") ?? JsonObject.new()
+        if jtext(input, "turn") != native { continue }
+        match jtext(event, "kind") {
+            "agent_chunk" => output.append(jtext(input, "text"))
+            "agent_done" => { status = "completed" }
+            "agent_refused" => { status = "failed"; js(result, "reason", jtext(input, "reason")) }
+            "cancel" => { status = "cancelled" }
+            _ => ()
+        }
+    }
+    ro text = output.into_str()
+    if status != "" {
+        js(result, "turn_status", status)
+        js(result, "output", text)
+    }
+    result
+}
+
+fn Hub mut @cli_observe(input JsonObject, reply ChanTx[str], command str) Detach Time -> () {
+    ro thread = jtext(input, "id")
+    ro turn = jtext(input, "turn")
+    ro at = @find(thread)
+    if at < 0 {
+        if @restoring.get(thread).is_some() {
+            @start_restore(thread)
+            cli_problem(reply, 503, "thread_restoring", "thread is being restored")
+        } else { cli_problem(reply, 404, "thread_not_found", "thread not found: ${thread}") }
+        return
+    }
+    ro s = @threads[at]
+    if command == "thread wait" && turn == "" {
+        ro event = jtext(input, "event")
+        ro wanted = jtext(input, "status")
+        mut matched = event == "" && s.list_status == (if wanted == "" { "idle" } else { wanted })
+        if event != "" {
+            for line in s.lines { if line_field(line, "kind") == event { matched = true; break } }
+        }
+        if !matched { cli_problem(reply, 425, "thread_pending", "thread has not reached the requested state"); return }
+        mut data = JsonObject.new()
+        js(data, "thread_id", thread)
+        js(data, "thread_status", s.list_status)
+        if event != "" { js(data, "event", event) }
+        cli_answer(reply, 200, s.list_status, JsonValue.object(data))
+        return
+    }
+    if turn != "" && turn.starts_with("turn_") {
+        ro request = @cli_request(turn)
+        if request.is_none() || request.unwrap().thread != thread || jtext(request.unwrap().record, "text") == "" {
+            cli_problem(reply, 404, "turn_not_found", "turn not found in this thread: ${turn}")
+            return
+        }
+    }
+    ro result = cli_observed_turn(s, turn)
+    ro status = jtext(result, "turn_status")
+    if status == "" {
+        if turn == "" || !turn.starts_with("turn_") { cli_problem(reply, 404, "turn_not_found", "no matching completed turn") }
+        else { cli_answer(reply, 425, "the turn is still pending", JsonValue.object(cli_ids(thread, turn)), code: "turn_pending") }
+        return
+    }
+    ro id = jtext(result, "turn_id")
+    mut data = cli_ids(thread, id)
+    js(data, "turn_status", status)
+    if command == "thread wait" {
+        cli_answer(reply, 200, "${id} ${status}", JsonValue.object(data))
+        return
+    }
+    ro output = jtext(result, "output")
+    js(data, "output", output)
+    if status == "completed" { cli_answer(reply, 200, output, JsonValue.object(data)); return }
+    ro reason = jtext(result, "reason")
+    cli_answer(reply, 409, if reason != "" { reason } else { "turn ${status}" },
+        JsonValue.object(data), code: if status == "cancelled" { "turn_cancelled" } else { "turn_failed" })
+}
+
+fn Hub mut @cli_thread(input JsonObject, reply ChanTx[str]) Fs Proc Detach Time -> () {
+    ro command = jtext(input, "command")
+    ro caller = jtext(input, "caller")
+    ro thread = jtext(input, "id")
+    if caller != "" {
+        ro at = @find(caller)
+        if at < 0 && @restoring.get(caller).is_some() {
+            @start_restore(caller)
+            cli_problem(reply, 503, "thread_restoring", "caller thread is being restored")
+            return
+        }
+        ro access = if command == "thread spawn" {
+            at >= 0 && jtext(input, "parent_thread") == caller && @work_allowed(at, "execute")
+        } else if caller == thread { true }
+        else if command == "thread wait" || command == "thread output" {
+            match @cli_request(jtext(input, "turn")) {
+                Some(accepted) => accepted.thread == thread && jtext(accepted.record, "caller") == caller
+                None => false
+            }
+        } else { false }
+        if at < 0 || @tool_profile_for(caller) == "" || !access {
+            cli_problem(reply, 403, "refused", "the caller role cannot perform this operation")
+            return
+        }
+    }
+    match command {
+        "thread spawn" => @cli_accept(input, reply, command)
+        "thread tell" => @cli_accept(input, reply, command)
+        "thread wait" => @cli_observe(input, reply, command)
+        "thread output" => @cli_observe(input, reply, command)
+        _ => cli_problem(reply, 400, "invalid_arguments", "unknown thread operation")
+    }
+}

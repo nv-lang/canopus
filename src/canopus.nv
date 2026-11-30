@@ -6,18 +6,18 @@ import canopus.server.front.{run_front_with_metadata, front_settings_selected, F
 import canopus.model_metadata.{MetadataInput, static_hook, default_opencode_program}
 import canopus.config.{split_cli_args, canopus_home, layout_in, find_project_dir, work_dir_now, config_list, config_get, config_set, doctor, command_layers, effective_entries, plan_migration, plan_text, run_migration, ConfigLayout, ConfigSelection, claim_instance, retired_env_problem, select_config, layout_for_config, existing_threads_layout, CliArgs}
 import std.os.{args, exit_process}
-import std.io.{stderr}
+import std.io.{stderr, stdin}
 import std.time.{Time}
-import canopus.daemon.{DaemonHttps, run_local_daemon, enroll_direct_daemon, hub_local_daemon_id, managed_daemon_key}
+import canopus.daemon.{DaemonHttps, run_local_daemon, enroll_direct_daemon, hub_local_daemon_id, managed_daemon_key, DAEMON_CLI_LIMIT}
 import canopus.relay.{run_relay}
 import canopus.daemon_https.{real_daemon_https}
 import canopus.daemon_cli_http.{run_direct_daemon, run_managed_daemon}
 import canopus.acp.{LEGACY_DAEMON_ID}
-import std.fs.{Path}
+import std.fs.{Path, read}
 import http.{Http}
 import http.transport.{real_http}
 
-import canopus.cli.{Invocation, CliOutput, cli_output, cli_json, cli_path, cli_help, cli_invocation, cli_completion, cli_text, cli_flag, cli_int, remote_tool, remote_daemons, remote_command, remote_stop_daemon}
+import canopus.cli.{Invocation, CliOutput, cli_output, cli_json, cli_path, cli_help, cli_invocation, cli_completion, cli_text, cli_flag, cli_int, cli_turn_command, remote_tool, remote_daemons, remote_command, remote_stop_daemon}
 import canopus.server.{git_run}
 import std.encoding.json.{JsonObject, JsonValue}
 
@@ -145,7 +145,95 @@ fn cmd_daemon(cli CliArgs, call Invocation) Os Fs Proc Net Time Detach Io Random
     }
 }
 
-fn execute(cli CliArgs, call Invocation, daemon str, json bool) Os Fs Proc Net Time Detach Io Random -> CliOutput {
+fn cli_prompt(path str) Fs Io -> Result[str, str] {
+    if path != "-" {
+        ro bytes = read(Path.from_bytes(path.bytes())).map_err(|_| "cannot read prompt file: ${path}")?
+        if bytes.len() > DAEMON_CLI_LIMIT { return Err("prompt exceeds the CLI data limit") }
+        return bytes.to_str().map_err(|_| "the prompt file must be UTF-8")
+    }
+    mut console = stdin()
+    mut bytes = []u8.new()
+    mut buffer = []u8.new()
+    buffer.resize(8192, 0 as u8)
+    while true {
+        ro count = console.read(buffer).map_err(|_| "cannot read the prompt from stdin")?
+        if count == 0 { break }
+        if bytes.len() + count > DAEMON_CLI_LIMIT { return Err("prompt exceeds the CLI data limit") }
+        bytes.append(buffer[..count])
+    }
+    bytes.to_str().map_err(|_| "stdin must be UTF-8")
+}
+
+fn cli_duration(raw str) -> Result[int, str] {
+    if raw == "" { return Ok(1200000) }
+    mut suffix = 0
+    mut factor = 1000
+    if raw.ends_with("ms") { suffix = 2; factor = 1 }
+    else if raw.ends_with("s") { suffix = 1 }
+    else if raw.ends_with("m") { suffix = 1; factor = 60000 }
+    else if raw.ends_with("h") { suffix = 1; factor = 3600000 }
+    ro count = raw[..raw.byte_len() - suffix].to_int().map_err(|_| "invalid timeout: ${raw}")?
+    if count <= 0 || count > 86400000 / factor { return Err("timeout must be positive and at most 24h") }
+    Ok(count * factor)
+}
+
+fn execute_turn(call Invocation, gateway str) Fs Os Proc Net Time Detach Io -> CliOutput {
+    ro path = call.command.path
+    ro ask = path == "thread ask"
+    ro wait = ask || path == "thread wait"
+    ro timeout = match cli_duration(cli_text(call.arguments, "timeout")) {
+        Ok(ms) => ms
+        Err(reason) => return cli_output(2, reason)
+    }
+    mut request = JsonObject.new()
+    ro op = request.insert("op", JsonValue.str("thread"))
+    ro command = request.insert("command", JsonValue.str(if ask { "thread spawn" } else { path }))
+    if call.caller != "" {
+        ro caller = request.insert("caller", JsonValue.str(call.caller))
+    }
+    for (key, value) in call.arguments {
+        if key == "timeout" { continue }
+        if key == "prompt_file" || key == "message_file" {
+            ro text = match cli_prompt(value.str() ?? "") {
+                Ok(text) => text
+                Err(reason) => return cli_output(2, reason)
+            }
+            ro field = request.insert("text", JsonValue.str(text))
+        } else {
+            ro field = request.insert(if key == "prompt" || key == "message" { "text" } else { key }, value)
+        }
+    }
+    if ask {
+        ro accepted = remote_command(gateway, request)
+        if accepted.code != 0 { return accepted }
+        ro data = accepted.data.object() ?? JsonObject.new()
+        request = JsonObject.new()
+        ro wait_op = request.insert("op", JsonValue.str("thread"))
+        ro wait_command = request.insert("command", JsonValue.str("thread output"))
+        if call.caller != "" { ro caller = request.insert("caller", JsonValue.str(call.caller)) }
+        ro thread = request.insert("id", JsonValue.str(cli_text(data, "thread_id")))
+        ro turn = request.insert("turn", JsonValue.str(cli_text(data, "turn_id")))
+    }
+    ro deadline = Time.now().unix_millis() + timeout
+    while true {
+        ro observed = remote_command(gateway, request, timeout_ms: if wait { 5000 } else { 0 })
+        if !wait || !["turn_pending", "thread_pending", "thread_restoring"].contains(observed.error_code) { return observed }
+        ro remaining = deadline - Time.now().unix_millis()
+        if remaining <= 0 {
+            mut details = JsonObject.new()
+            ro thread = details.insert("thread_id", JsonValue.str(cli_text(request, "id")))
+            ro turn = cli_text(request, "turn")
+            if turn != "" { ro turn_field = details.insert("turn_id", JsonValue.str(turn)) }
+            return cli_output(3, "the requested result did not arrive before the timeout",
+                data: JsonValue.object(details), error_code: if turn == "" { "thread_wait_timeout" } else { "turn_wait_timeout" },
+                hint: if turn == "" { "" } else { "Retry wait with the same turn_id" })
+        }
+        (if remaining < 250 { remaining } else { 250 }).to_millis().sleep()
+    }
+    cli_output(3, "the requested result did not arrive before the timeout")
+}
+
+fn execute(cli CliArgs, call Invocation, daemon str) Os Fs Proc Net Time Detach Io Random -> CliOutput {
     ro path = call.command.path
     if path == "daemon start" || path == "daemon enroll" { return cmd_daemon(cli, call) }
     if path == "relay start" {
@@ -174,15 +262,7 @@ fn execute(cli CliArgs, call Invocation, daemon str, json bool) Os Fs Proc Net T
         }
     }
     if path == "daemon list" { return remote_daemons(daemon) }
-    if path == "thread spawn" || path == "thread tell" || path == "thread ask" {
-        mut request = JsonObject.new()
-        for (key, value) in call.arguments { ro field = request.insert(key, value) }
-        ro op = request.insert("op", JsonValue.str("thread"))
-        ro command = request.insert("command", JsonValue.str(path))
-        ro stream = !json && path != "thread spawn"
-        ro streaming = request.insert("stream", JsonValue.bool(stream))
-        return remote_command(daemon, request, stream: stream)
-    }
+    if cli_turn_command(path) { return execute_turn(call, daemon) }
     if call.command.tool == "" {
         ro selected = match config_selection(cli) {
             Ok(value) => value
@@ -235,6 +315,11 @@ fn main() Os Fs Proc Net Time Detach Io Random -> () {
     ro cli = split_cli_args(argv)
     mut words = []str.new()
     mut json = false
+    for word in cli.rest[1..] {
+        if word == "--" { break }
+        if word == "--json" { json = true; break }
+    }
+    mut seen_json = false
     mut literal = false
     mut help = false
     mut via = ""
@@ -256,8 +341,8 @@ fn main() Os Fs Proc Net Time Detach Io Random -> () {
             continue
         }
         if !literal && word == "--json" {
-            if json { return finish(cli_output(2, "duplicate option --json"), true) }
-            json = true
+            if seen_json { return finish(cli_output(2, "duplicate option --json"), true) }
+            seen_json = true
             continue
         }
         if !literal && (word == "-h" || word == "--help") { help = true; continue }
@@ -288,5 +373,5 @@ fn main() Os Fs Proc Net Time Detach Io Random -> () {
     }
     ro old_env = retired_env_problem()
     if old_env != "" { return finish(cli_output(2, old_env), json) }
-    finish(execute(cli, call, via, json), json)
+    finish(execute(cli, call, via), json)
 }

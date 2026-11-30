@@ -10,7 +10,6 @@ module canopus.server.front
 
 import canopus.server.{HubCommand, Outgoing, ServerSettings, run_hub_loop}
 import canopus.config.{ConfigLayout, presets_reply, work_dir_now}
-import canopus.ask.{AskArgs, AskSink, ask_run}
 import canopus.projects.{projects_load, project_daemon_sources, normalize_folder_path}
 import canopus.daemon.{DaemonAdminRequest, DaemonAdminReply, DaemonCliHandler, run_daemon_admin, serve_enrollment, daemon_ingress, daemon_dispatch_key, daemon_relay, run_relay_client, hub_local_daemon_id, daemon_service_running, valid_daemon_id}
 import canopus.model_metadata.{MetadataHook, model_metadata_reply, read_metadata_snapshot}
@@ -399,6 +398,10 @@ fn cli_dispatch(input JsonObject, hub ChanTx[HubCommand], timeout_ms int) -> Dae
             ro kind = line[..sep]
             ro body = if sep < line.byte_len() { line[sep + 1..] } else { "" }
             if kind == "data" { return cli_reply(200, body) }
+            if kind == "http" {
+                ro split = body.find(":") ?? 0
+                return cli_reply(body[..split].to_int() ?? 500, body[split + 1..])
+            }
             mut result = JsonObject.new()
             ro text_set = result.insert("text", JsonValue.str(body))
             ro status = match kind {
@@ -448,55 +451,6 @@ fn cli_project_root(daemon str, path str, settings FrontSettings, hub_root str) 
     ""
 }
 
-fn cli_thread_event(events ChanTx[DaemonAdminReply], key str, value str) -> () {
-    mut event = JsonObject.new()
-    ro field = event.insert(key, JsonValue.str(value))
-    ro sent = events.send(cli_reply(206, JsonValue.object(event).to_str()))
-}
-
-fn cli_thread(input JsonObject, settings FrontSettings, events ChanTx[DaemonAdminReply]) -> DaemonAdminReply {
-    ro command = cli_field(input, "command")
-    for field in ["agent", "model", "id", "name", "text", "daemon"] {
-        if input.contains(field) && (input.get(field) ?? JsonValue.null()).str().is_none() {
-            return cli_reply(400, api_error_json("invalid_arguments", "${field} must be text"))
-        }
-    }
-    ro target = cli_field(input, "daemon")
-    if input.contains("daemon") && (command != "thread spawn" || !valid_daemon_id(target)) {
-        return cli_reply(400, api_error_json("invalid_arguments", "thread spawn --daemon requires a valid target daemon ID"))
-    }
-    ro args = AskArgs { daemon: target, agent: cli_field(input, "agent"), model: cli_field(input, "model"), thread: cli_field(input, "id"), name: cli_field(input, "name"), text: cli_field(input, "text") }
-    if !["thread tell", "thread spawn", "thread ask"].contains(command) ||
-        (command == "thread tell" && (args.thread == "" || args.agent != "")) ||
-        (command != "thread tell" && (args.thread != "" || args.agent == "")) ||
-        (command != "thread spawn" && args.text.trim_ascii() == "") ||
-        (command == "thread spawn" && args.text != "") {
-        return cli_reply(400, api_error_json("invalid_arguments", "invalid thread command arguments"))
-    }
-    if args.agent != "" {
-        mut known = false
-        for agent in settings.agents { if agent.id == args.agent { known = true } }
-        if !known { return cli_reply(403, api_error_json("unknown_agent", "unknown agent: ${args.agent}")) }
-    }
-    ro stream = (input.get("stream") ?? JsonValue.null()).bool() ?? false
-    ro sink = AskSink {
-        emit: fn(chunk str) -> () { if stream { cli_thread_event(events, "chunk", chunk) } },
-        note: fn(note str) -> () { if stream { cli_thread_event(events, "note", note) } }
-    }
-    // D454: this effect-free callback runs the existing native panel client inside the hub process.
-    ro outcome = with Net = real_net() { ask_run(settings.port, args, sink, collect: !stream) }
-    if outcome.code != 0 {
-        ro status = if outcome.code == 3 { 503 } else if outcome.code == 4 { 403 } else { 409 }
-        return cli_reply(status, api_error_json("thread_call_failed", outcome.reason))
-    }
-    mut data = JsonObject.new()
-    ro thread = data.insert("thread", JsonValue.str(outcome.thread))
-    mut result = JsonObject.new()
-    ro value = result.insert("data", JsonValue.object(data))
-    ro message = result.insert("text", JsonValue.str(if args.text == "" { outcome.thread } else { outcome.text }))
-    cli_reply(200, JsonValue.object(result).to_str())
-}
-
 fn daemon_cli_handler(hub ChanTx[HubCommand], admin ChanTx[DaemonAdminRequest], settings FrontSettings, hub_root str, timeout_ms int) -> DaemonCliHandler {
     DaemonCliHandler { run: fn(daemon str, raw JsonObject, events ChanTx[DaemonAdminReply]) -> DaemonAdminReply {
         mut input = JsonObject.new()
@@ -510,7 +464,20 @@ fn daemon_cli_handler(hub ChanTx[HubCommand], admin ChanTx[DaemonAdminRequest], 
             ro result = supervised(timeout: 3000.to_millis()) { reply.rx.recv() }
             return result ?? cli_reply(503, api_error_json("daemon_admin_unavailable", "daemon management did not reply"))
         }
-        if op == "thread" { return cli_thread(input, settings, events) }
+        if op == "thread" {
+            ro command = cli_field(input, "command")
+            ro keys = if command == "thread spawn" { ["op", "command", "caller", "agent", "pool", "title", "text", "request_id", "daemon", "project", "folder", "parent_thread", "new_environment", "base_branch", "environment"] }
+                else if command == "thread tell" { ["op", "command", "caller", "id", "text", "request_id"] }
+                else if command == "thread wait" { ["op", "command", "caller", "id", "turn", "status", "event"] }
+                else if command == "thread output" { ["op", "command", "caller", "id", "turn"] }
+                else { return cli_reply(400, api_error_json("invalid_arguments", "unknown thread command")) }
+            for (key, value) in input {
+                if !keys.contains(key) || value.str().is_none() {
+                    return cli_reply(400, api_error_json("invalid_arguments", "unexpected thread argument: ${key}"))
+                }
+            }
+            return cli_dispatch(input, hub, 5000)
+        }
         if op != "tool" { return cli_reply(400, api_error_json("invalid_request", "unknown CLI operation")) }
         ro args = (input.get("arguments") ?? JsonValue.null()).object()
         for key in ["caller", "project_root"] {

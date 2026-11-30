@@ -283,10 +283,12 @@ def run(binary):
         assert current["managed"] and current["birth"] > 0 and marker == lock.stat().st_ino
         print("stale registry and concurrent startup: one new daemon", flush=True)
 
-        output = command(binary, env, "thread", "spawn", "--agent", "fixture", "--name", "thread-a", "--json")
-        thread = json.loads(output)["result"]["data"]["thread"]
+        output = command(binary, env, "thread", "spawn", "--agent", "fixture", "--title", "thread-a", "--json")
+        thread = json.loads(output)["thread_id"]
         assert "thread-a" in command(binary, env, "thread", "list", "--json")
-        assert "managed-fixture-result" in command(binary, env, "thread", "tell", thread, "first turn", "--json")
+        first_turn = json.loads(command(binary, env, "thread", "tell", thread, "first turn", "--json"))["turn_id"]
+        command(binary, env, "thread", "wait", thread, "--turn", first_turn, "--timeout", "20s")
+        assert "managed-fixture-result" in command(binary, env, "thread", "output", thread, "--turn", first_turn)
         pending = subprocess.Popen([binary, "thread", "tell", thread, "restart-probe", "--json"], env=env,
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         stack.callback(stop_process, pending)
@@ -309,12 +311,13 @@ def run(binary):
 
         other = hb.launch(stack, "second")
         hb.ready(other, "second")
-        command(binary, env, "--via", b, "thread", "spawn", "--agent", "fixture", "--name", "thread-b", "--json")
+        command(binary, env, "--via", b, "thread", "spawn", "--agent", "fixture", "--title", "thread-b", "--json")
         both = command(binary, env, "thread", "list", expected=None)
         assert a in both and b in both and "--via" in both
         old = command(binary, env, "--daemon", a, "thread", "list", expected=None)
         assert "unknown" in old.lower(), old
         command(binary, env, "--via", a, "thread", "tell", thread, "gateway-probe", "--json")
+        wait_for(lambda: (ha.root / "gateways.json").exists(), 25)
         default, override, absent = json.loads((ha.root / "gateways.json").read_text())
         assert default["code"] == 0 and "thread-a" in default["output"] and "thread-b" not in default["output"], default
         assert override["code"] == 0 and "thread-b" in override["output"] and "thread-a" not in override["output"], override
@@ -334,10 +337,13 @@ def run(binary):
                 wait_for(lambda: any(row["id"] == b and row["status"] == "online"
                                      for row in json.loads(ha.api("daemons"))["machines"]), 20)
                 spawned = command(binary, env, "--via", a, "thread", "spawn", "--daemon", b,
-                                  "--agent", "fixture", "--name", "remote-target", "--json")
-                target = json.loads(spawned)["result"]["data"]["thread"]
-                assert "managed-fixture-result" in command(binary, env, "--via", a, "thread", "tell",
-                                                           target, "target probe", "--json")
+                                  "--agent", "fixture", "--title", "remote-target", "--json")
+                target = json.loads(spawned)["thread_id"]
+                turn = json.loads(command(binary, env, "--via", a, "thread", "tell",
+                                          target, "target probe", "--json"))["turn_id"]
+                command(binary, env, "--via", a, "thread", "wait", target, "--turn", turn, "--timeout", "20s")
+                assert "managed-fixture-result" in command(binary, env, "--via", a, "thread", "output",
+                                                           target, "--turn", turn, "--json")
                 placement = json.loads((remote / "prompts.jsonl").read_text().splitlines()[-1])
                 assert placement["daemon"] == b and placement["parent"] == worker.pid, placement
                 ha.api("daemons/revoke", dict(id=b))

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { createServer as createHttpsServer } from "node:https";
@@ -17,13 +17,11 @@ const fixture = fileURLToPath(new URL("../../acp/testdata/fake_agent.mjs", impor
 const dir = await mkdtemp(join(tmpdir(), "canopus-ask-test-"));
 const config = join(dir, "config.json");
 const hubLog = join(dir, "hub.log");
-const streamMarker = join(dir, "agent-streaming");
-const streamAck = join(dir, "cli-saw-stream");
 const agents = [{
     id: "fixture",
     label: "Test agent",
     program: process.execPath,
-    args: [fixture, "--live", "--user-echo", "--ask", `--stream-marker=${streamMarker}`, `--stream-ack=${streamAck}`],
+    args: [fixture, "--live", "--user-echo", "--ask"],
     ask: "mcp",
 }, {
     id: "restricted",
@@ -168,10 +166,9 @@ async function expectCommand(code, args, diagnosis, cwd) {
 async function jsonCommand(code, ...args) {
     const result = await expectCommand(code, ["--json", ...args]);
     const body = JSON.parse(result.stdout);
-    assert.equal(body.version, 1);
-    assert.equal(body.ok, code === 0);
+    if (code !== 0) assert.equal(body.ok, false);
     assert.equal(result.stderr, "");
-    return code === 0 ? body.result : body.error;
+    return code === 0 ? body : body.error;
 }
 
 // util-linux script allocates a PTY so the human paths also run as terminal commands.
@@ -264,11 +261,11 @@ try {
     await expectCommand(2, ["task", "show", "abc"], /expects integer/);
     assert.equal((await jsonCommand(2, "thread", "tell", "abc")).code, "invalid_arguments");
     const firstAttempt = Date.now();
-    await expectCommand(3, ["thread", "ask", "--agent", "fixture", "hello"], /No live local Canopus daemon.*daemon start/);
+    await expectCommand(3, ["thread", "ask", "--agent", "fixture", "--prompt", "hello"], /No live local Canopus daemon.*daemon start/);
     assert.ok(Date.now() - firstAttempt < 5000, "a closed loopback port must fail promptly");
     assert.match((await expectCommand(0, ["--help"])).stdout, /thread/);
     assert.match((await expectCommand(0, ["thread", "--help"])).stdout, /tell/);
-    assert.match((await expectCommand(0, ["thread", "letter", "--help"])).stdout, /send/);
+    assert.match((await expectCommand(0, ["thread", "message", "--help"])).stdout, /send/);
     const catalog = JSON.parse((await expectCommand(0, ["completion", "list"])).stdout);
     assert.equal(catalog.version, 1);
     assert.equal(new Set(catalog.commands.map(({ path }) => path)).size, catalog.commands.length);
@@ -338,19 +335,19 @@ try {
     assert.ok([404, 405].includes(direct.status), `hub serves /api/cli: HTTP ${direct.status}`);
     const first = await startDaemon(port, origin, cert, "first");
     const second = await startDaemon(port, origin, cert, "second");
-    const ambiguity = await expectCommand(3, ["thread", "list"], /Select one with --daemon/);
+    const ambiguity = await expectCommand(3, ["thread", "list"], /--via/);
     assert.match(ambiguity.stderr, /first/);
     assert.match(ambiguity.stderr, /second/);
-    await expectCommand(0, ["--daemon", "first", "thread", "list"]);
+    await expectCommand(0, ["--via", "first", "thread", "list"]);
     assert.deepEqual(exchanges.at(-1), { id: "first", op: "tool", tool: "list_sessions", command: undefined });
-    await expectCommand(0, ["thread", "list", "--daemon=second"]);
+    await expectCommand(0, ["thread", "list", "--via=second"]);
     assert.deepEqual(exchanges.at(-1), { id: "second", op: "tool", tool: "list_sessions", command: undefined });
     second.child.kill();
     await second.exit;
     await expectCommand(0, ["thread", "list"]);
     assert.equal(exchanges.at(-1).id, "first");
     assert.ok(existsSync(second.record), "abrupt stop must exercise a stale record");
-    await expectCommand(3, ["--daemon", "second", "thread", "list"], /second is not running/);
+    await expectCommand(3, ["--via", "second", "thread", "list"], /second is not running/);
     const forged = JSON.parse(await readFile(first.record, "utf8"));
     const beforeBrowser = exchanges.length;
     const rejected = await fetch(`http://127.0.0.1:${forged.port}/api/cli`, {
@@ -361,69 +358,76 @@ try {
     assert.equal(rejected.status, 403);
     assert.equal(exchanges.length, beforeBrowser);
     await writeFile(stale, JSON.stringify({ ...forged, id: "stale", generation: "a".repeat(48) }));
-    await expectCommand(3, ["--daemon", "stale", "thread", "list"], /stale is not running/);
+    await expectCommand(3, ["--via", "stale", "thread", "list"], /stale is not running/);
     await expectCommand(0, ["thread", "list"]);
-    await Promise.all(Array.from({ length: 4 }, () => expectCommand(0, ["--daemon", "first", "thread", "list"])));
+    await Promise.all(Array.from({ length: 4 }, () => expectCommand(0, ["--via", "first", "thread", "list"])));
     console.log("PASS live hub without daemon, no hub CLI endpoint, stale/wrong identity, and two-instance selection");
 
-    const missing = await expectCommand(4, ["thread", "tell", "missing-328", "hello"], /not_found:.*missing-328/);
+    const missing = await expectCommand(4, ["thread", "tell", "missing-328", "hello"], /not found:.*missing-328/);
     assert.equal(missing.stdout, "");
-    await expectCommand(4, ["thread", "spawn", "--agent", "missing-agent"], /агент|unknown agent/i);
-    const spawned = await jsonCommand(0, "thread", "spawn", "--agent", "fixture", "--name", "CLI probe");
-    const thread = spawned.data.thread;
-    assert.match(thread, /^ask-[0-9a-f]+$/);
-    const restricted = (await jsonCommand(0, "thread", "spawn", "--agent", "restricted")).data.thread;
+    await expectCommand(2, ["thread", "spawn", "--agent", "missing-agent"], /unknown model|unknown agent/i);
+    const spawned = await jsonCommand(0, "thread", "spawn", "--agent", "fixture", "--title", "CLI probe");
+    const thread = spawned.thread_id;
+    assert.equal(spawned.turn_id, null);
+    assert.match(thread, /^thr_[0-9a-f]+$/);
+    const restricted = (await jsonCommand(0, "thread", "spawn", "--agent", "restricted")).thread_id;
     const humanList = await expectCommand(0, ["thread", "list"]);
     assert.match(humanList.stdout, /CLI probe/);
-    const rows = (await jsonCommand(0, "thread", "list")).data;
-    assert.ok(rows.some(row => row.id === thread && row.name === "CLI probe" && row.role === "worker"));
+    const rows = await jsonCommand(0, "thread", "list");
+    assert.ok(rows.some(row => row.thread_id === thread && row.name === "CLI probe" && row.role === "worker"));
     assert.ok(rows.every(row => row.agent !== "missing-agent"));
-    const created = await jsonCommand(0, "thread", "ask", "--agent", "fixture", "--model", "fake-model-b", "mode");
-    assert.match(created.text, /model: fake-model-b /);
-    assert.notEqual(created.data.thread, thread);
-    assert.ok((await jsonCommand(0, "thread", "list")).data.some(row => row.id === created.data.thread));
-    const resumed = await expectCommand(0, ["thread", "tell", thread, "--model", "fake-model", "mode"]);
-    assert.match(resumed.stdout, /model: fake-model /);
-    const echoed = await jsonCommand(0, "thread", "tell", thread, "повтор CLI");
-    assert.match(echoed.text, /повтор CLI/);
-    assert.deepEqual(exchanges.at(-1), { id: "first", op: "thread", tool: undefined, command: "thread tell" });
-    const refused = await expectCommand(5, ["thread", "tell", thread, "refuse"], /ModelRefused/);
-    assert.equal(refused.stdout, "");
+    const created = await jsonCommand(0, "thread", "ask", "--agent", "fixture", "--prompt", "mode", "--timeout", "15s");
+    assert.match(created.output, /model: fake-model /);
+    assert.notEqual(created.thread_id, thread);
+    assert.ok((await jsonCommand(0, "thread", "list")).some(row => row.thread_id === created.thread_id));
+    async function prompt(target, text, resultCode = 0) {
+        const accepted = await jsonCommand(0, "thread", "tell", target, text);
+        assert.deepEqual(exchanges.at(-1), { id: "first", op: "thread", tool: undefined, command: "thread tell" });
+        await jsonCommand(0, "thread", "wait", target, "--turn", accepted.turn_id, "--timeout", "15s");
+        return jsonCommand(resultCode, "thread", "output", target, "--turn", accepted.turn_id);
+    }
+    const echoed = await prompt(thread, "повтор CLI");
+    assert.match(echoed.output, /повтор CLI/);
+    const refused = await prompt(thread, "refuse", 5);
+    assert.equal(refused.code, "turn_failed");
+    assert.equal(refused.details.turn_status, "failed");
     console.log("PASS spawn, listing, persisted asks, prompts by thread ID and turn failure");
 
     const role = await jsonCommand(0, "thread", "role", "--from-thread", thread, "--role", "worker");
-    const overMcp = await jsonCommand(0, "thread", "tell", thread, 'ctl role {"role":"worker","__names":true}');
-    const advertised = /ctl role: ([^|]+) \|/u.exec(overMcp.text)?.[1].trim().split(",");
+    const overMcp = await prompt(thread, 'ctl role {"role":"worker","__names":true}');
+    const advertised = /ctl role: ([^|]+) \|/u.exec(overMcp.output)?.[1].trim().split(",");
     assert.deepEqual(new Set(advertised), new Set(catalog.commands.flatMap(command => command.tool ? [command.tool] : [])));
-    assert.ok(overMcp.text.includes(role.text));
+    assert.ok(overMcp.output.includes(role));
     const denied = await jsonCommand(4, "thread", "role", "--from-thread", thread, "--role", "executor");
-    const deniedMcp = await jsonCommand(0, "thread", "tell", thread, 'ctl role {"role":"executor"}');
-    assert.ok(deniedMcp.text.includes(`ERR ${denied.message}`));
+    const deniedMcp = await prompt(thread, 'ctl role {"role":"executor"}');
+    assert.ok(deniedMcp.output.includes(`ERR ${denied.message}`));
     const profileDenied = await jsonCommand(4, "thread", "question", "ask", "--from-thread", restricted, "--title", "?");
-    const profileMcp = await jsonCommand(0, "thread", "tell", restricted, 'ctl ask_user_question {"title":"?"}');
-    assert.ok(profileMcp.text.includes(`ERR ${profileDenied.message}`));
-    const invalid = await jsonCommand(2, "thread", "wait", "--from-thread", thread, "--seconds", "zero");
+    const profileMcp = await prompt(restricted, 'ctl ask_user_question {"title":"?"}');
+    assert.ok(profileMcp.output.includes(`ERR ${profileDenied.message}`));
+    const invalid = await jsonCommand(2, "thread", "work", "wait", "children", "--from-thread", thread, "--seconds", "zero");
     assert.equal(invalid.code, "invalid_arguments");
-    assert.match((await jsonCommand(0, "thread", "tell", thread, 'ctl wait_event {"seconds":"zero"}')).text, /ERR.*expects integer/);
-    await jsonCommand(0, "thread", "letter", "send", restricted, "CLI service letter", "--wake=false", "--from-thread", thread);
-    assert.match((await jsonCommand(0, "thread", "inbox", "--from-thread", restricted)).text, /CLI service letter/);
+    assert.match((await prompt(thread, 'ctl wait_event {"seconds":"zero"}')).output, /ERR.*expects integer/);
+    await jsonCommand(0, "thread", "message", "send", restricted, "CLI service letter", "--wake=false", "--from-thread", thread);
+    assert.match((await jsonCommand(0, "thread", "inbox", "--from-thread", restricted)), /CLI service letter/);
     console.log(`PASS registry parity for ${advertised.length} tools, MCP/CLI role and profile checks, type validation`);
 
     const task = await expectCommand(0, ["task", "show", "345"], undefined, repo);
     assert.match(task.stdout, /345-daemon-workspaces/);
     assert.deepEqual(exchanges.at(-1), { id: "first", op: "tool", tool: "task", command: undefined });
     const machineTask = await expectCommand(0, ["--json", "task", "show", "345"], undefined, repo);
-    assert.equal(JSON.parse(machineTask.stdout).result.data.number, "345");
+    assert.equal(JSON.parse(machineTask.stdout).task_number, "345");
     const doctor = await expectCommand(0, ["doctor"]);
     const machineDoctor = await jsonCommand(0, "doctor");
-    assert.equal(machineDoctor.data.errors, 0);
-    assert.equal(machineDoctor.text.trim(), doctor.stdout.trim());
+    assert.equal(machineDoctor.errors, 0);
+    assert.match(doctor.stdout, /result: ok/);
     await jsonCommand(0, "config", "set", "voice.language", "ru");
-    assert.match((await jsonCommand(0, "config", "get", "voice.language")).text, /ru/);
-    assert.match((await jsonCommand(0, "config", "list")).text, /voice/);
+    assert.match((await jsonCommand(0, "config", "get", "voice.language")), /ru/);
+    assert.match((await jsonCommand(0, "config", "list")), /voice/);
     if (process.platform === "linux") {
         assert.match(await terminalCommand(dir, "thread", "list"), /CLI probe/);
-        assert.match(await terminalCommand(dir, "thread", "tell", thread, "PTY prompt"), /PTY prompt/);
+        const ttyTurn = (await terminalCommand(dir, "thread", "tell", thread, "PTY prompt")).trim();
+        assert.match(await terminalCommand(dir, "thread", "wait", thread, "--turn", ttyTurn), /completed/);
+        assert.match(await terminalCommand(dir, "thread", "output", thread, "--turn", ttyTurn), /PTY prompt/);
         assert.match(await terminalCommand(repo, "task", "show", "345"), /345-daemon-workspaces/);
         assert.match(await terminalCommand(dir, "doctor"), /result: ok/);
         console.log("PASS list, tell, task show and doctor from a terminal");
@@ -432,11 +436,11 @@ try {
     await mkdir(legacy);
     await writeFile(join(legacy, "last_dir.txt"), "C:/work");
     const dry = await jsonCommand(0, "config", "migrate", "--from", legacy, "--dry-run");
-    assert.match(dry.text, /last_dir\.txt/);
+    assert.match(dry, /last_dir\.txt/);
     assert.ok(existsSync(join(legacy, "last_dir.txt")));
-    assert.equal((await jsonCommand(0, "config", "migrate", "--from", legacy)).data.failed, 0);
+    assert.equal((await jsonCommand(0, "config", "migrate", "--from", legacy)).failed, 0);
     assert.ok(existsSync(join(dir, "state", "last_dir.txt")));
-    assert.ok((await jsonCommand(0, "daemon", "list")).data.machines.some(row => row.id === "first" && row.status === "online"));
+    assert.ok((await jsonCommand(0, "daemon", "list")).machines.some(row => row.id === "first" && row.status === "online"));
     assert.match((await expectCommand(0, ["daemon", "list"])).stdout, /first/);
     await expectCommand(2, ["daemon", "start", "--port", "65536", "--key-file", "unused"]);
     const key = join(dir, "daemon.key");
@@ -452,18 +456,10 @@ try {
     }
     console.log("PASS hub and daemon startup, daemon list, task 345, config, migration and doctor");
 
-    let streamed = false;
-    const answer = await run(["thread", "tell", thread, "burst"], (_chunk, child) => {
-        if (!streamed && child.exitCode === null && existsSync(streamMarker)) {
-            streamed = true;
-            writeFileSync(streamAck, "first chunk received");
-        }
-    });
-    assert.equal(answer.code, 0, JSON.stringify(answer));
-    assert.ok(streamed, "stdout must arrive while the agent is still producing its answer");
-    assert.ok(answer.stdout.startsWith("b0;") && answer.stdout.endsWith("b255;"));
+    const burst = await prompt(thread, "burst");
+    assert.ok(burst.output.startsWith("b0;") && burst.output.endsWith("b255;"));
     await checkWebFeed(port, thread);
-    console.log("PASS streamed stdout and shared web feed");
+    console.log("PASS exact output and shared web feed");
 
     // The previous release stored the same journal and ACP trace under data/sessions.
     hub.kill();
@@ -485,7 +481,7 @@ try {
     hubExit = once(hub, "close").catch(() => {});
     await waitForHub(port, hub);
     await waitForDaemon(port, "first", first);
-    assert.ok((await jsonCommand(0, "thread", "list")).data.some(row => row.id === thread));
+    assert.ok((await jsonCommand(0, "thread", "list")).some(row => row.thread_id === thread));
     await checkWebFeed(port, thread, "browser after restart");
     const restored = readTrace((await readFile(trace, "utf8")).slice(before.length));
     assert.ok(restored.some(row => row.method === "session/prompt" && row.params?.sessionId === "sess_fake_1"));

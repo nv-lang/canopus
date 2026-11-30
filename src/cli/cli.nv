@@ -9,6 +9,11 @@ export type Invocation { command CliCommand, arguments JsonObject, caller str }
 fn uses_daemon(command CliCommand) -> bool =>
     command.tool != "" || command.path.starts_with("thread ") || command.path == "daemon list"
 
+export fn cli_turn_command(path str) -> bool =>
+    ["thread spawn", "thread ask", "thread tell", "thread wait", "thread output"].contains(path)
+
+fn takes_caller(command CliCommand) -> bool => command.tool != "" || cli_turn_command(command.path)
+
 fn starts_command(path str, prefix str) -> bool => prefix == "" || path.starts_with("${prefix} ")
 
 export fn cli_help(commands []CliCommand, path str) -> str {
@@ -18,7 +23,7 @@ export fn cli_help(commands []CliCommand, path str) -> str {
         mut options = ""
         for p in command.parameters {
             if p.positional {
-                usage = "${usage} <${p.name}>"
+                usage = if p.required { "${usage} <${p.name}>" } else { "${usage} [<${p.name}>]" }
                 if p.description != "" { options = "${options}  <${p.name}>  ${p.description}\n" }
             }
             else {
@@ -27,7 +32,7 @@ export fn cli_help(commands []CliCommand, path str) -> str {
                 options = "${options}  ${flag}${values}${if p.required { " (required)" } else { "" }}  ${p.description}\n"
             }
         }
-        if command.tool != "" { options = "${options}  --from-thread <id>  Use the caller's role and tool profile\n" }
+        if takes_caller(command) { options = "${options}  --from-thread <id>  Use the caller's role and tool profile\n" }
         if uses_daemon(command) { options = "${options}  --via <id>     Select a local gateway (then CANOPUS_DAEMON_ID, then the only live daemon)\n" }
         return "${usage} [options]\n\n${command.summary}\n\nOptions:\n${options}  --config <file>\n  --json\n  -h, --help"
     }
@@ -69,7 +74,7 @@ export fn cli_completion(commands []CliCommand) -> JsonValue {
             parameters.push(JsonValue.object(o))
         }
         ro params_set = row.insert("parameters", JsonValue.array(parameters))
-        ro flags = if command.tool == "" { ["--help", "--json", "--config"] } else { ["--help", "--json", "--config", "--from-thread"] }
+        ro flags = if !takes_caller(command) { ["--help", "--json", "--config"] } else { ["--help", "--json", "--config", "--from-thread"] }
         mut common = []JsonValue.new()
         for flag in flags { common.push(JsonValue.str(flag)) }
         if uses_daemon(command) { common.push(JsonValue.str("--via")) }
@@ -147,10 +152,36 @@ fn parameter_for(parameters []CliParameter, name str) -> Option[CliParameter] {
     None
 }
 
+fn check_turn_arguments(path str, values JsonObject) -> Result[(), str] {
+    if path == "thread spawn" || path == "thread ask" {
+        if values.contains("prompt") && values.contains("prompt_file") { return Err("use either --prompt or --prompt-file") }
+        if path == "thread ask" && !values.contains("prompt") && !values.contains("prompt_file") { return Err("thread ask requires --prompt or --prompt-file") }
+        if values.contains("agent") && values.contains("pool") { return Err("--agent and --pool are mutually exclusive") }
+        if values.contains("environment") && values.contains("new_environment") { return Err("--environment and --new-environment are mutually exclusive") }
+        if values.contains("base_branch") && cli_text(values, "new_environment") != "worktree" { return Err("--base-branch requires --new-environment worktree") }
+    }
+    if path == "thread tell" {
+        if values.contains("message") == values.contains("message_file") { return Err("supply a message or --message-file") }
+    }
+    if path == "thread wait" {
+        mut targets = 0
+        for key in ["turn", "status", "event"] {
+            if values.contains(key) { targets += 1 }
+        }
+        if targets > 1 { return Err("choose one wait target: --turn, --status, or --event") }
+    }
+    for key in values.keys() {
+        if key != "title" && (values.get(key) ?? JsonValue.null()).str() == Some("") {
+            return Err("${key.replace("_", "-")} must not be empty")
+        }
+    }
+    Ok(())
+}
+
 export fn cli_invocation(command CliCommand, words []str) -> Result[Invocation, str] {
     mut params = []CliParameter.new()
     for p in command.parameters { params.push(p) }
-    if command.tool != "" {
+    if takes_caller(command) {
         params.push(CliParameter { name: "from-thread", key: "from_thread", kind: "string", positional: false, required: false, choices: []JsonValue.new(), description: "Use the caller thread’s tool profile" })
     }
     mut positional = []CliParameter.new()
@@ -185,8 +216,15 @@ export fn cli_invocation(command CliCommand, words []str) -> Result[Invocation, 
                 continue
             }
             ro parsed = cli_value(p, raw)?
-            if values.get(p.key).is_some() { return Err("duplicate option ${flag}") }
-            (p.key, parsed)
+            if p.kind == "strings" {
+                mut items = (values.get(p.key) ?? JsonValue.null()).array() ?? []JsonValue.new()
+                if items.len() >= 200 || raw == "" { return Err("${flag} accepts up to 200 nonempty values") }
+                items.push(parsed)
+                (p.key, JsonValue.array(items))
+            } else {
+                if values.get(p.key).is_some() { return Err("duplicate option ${flag}") }
+                (p.key, parsed)
+            }
         } else {
             if position >= positional.len() { return Err("too many positional arguments for ${command.path}") }
             ro p = positional[position]
@@ -198,13 +236,15 @@ export fn cli_invocation(command CliCommand, words []str) -> Result[Invocation, 
     for p in params {
         if p.required && values.get(p.key).is_none() { return Err("required argument: ${if p.positional { p.name } else { "--${p.name}" }}") }
     }
+    if cli_turn_command(command.path) { check_turn_arguments(command.path, values)? }
     if command.action != "" { ro set = values.insert("action", JsonValue.str(command.action)) }
     Ok(Invocation { command, arguments: values, caller })
 }
 
-export type CliOutput { code int, text str, data JsonValue }
+export type CliOutput { code int, text str, data JsonValue, error_code str, hint str }
 
-export fn cli_output(code int, text str, data JsonValue = JsonValue.null()) -> CliOutput => { code, text, data }
+export fn cli_output(code int, text str, data JsonValue = JsonValue.null(), error_code str = "", hint str = "") -> CliOutput =>
+    { code, text, data, error_code, hint }
 
 export fn cli_text(o JsonObject, key str) -> str => (o.get(key) ?? JsonValue.null()).str() ?? ""
 export fn cli_flag(o JsonObject, key str) -> bool => (o.get(key) ?? JsonValue.null()).bool() ?? false
@@ -221,19 +261,17 @@ fn error_name(code int) -> str {
 }
 
 export fn cli_json(output CliOutput) -> str {
-    mut envelope = JsonObject.new()
-    ro version = envelope.insert("version", JsonValue.int(1))
-    ro ok = envelope.insert("ok", JsonValue.bool(output.code == 0))
-    mut body = JsonObject.new()
     if output.code == 0 {
-        ro result = body.insert("text", JsonValue.str(output.text))
-        if !output.data.is_null() { ro data = body.insert("data", output.data) }
-        ro set = envelope.insert("result", JsonValue.object(body))
-    } else {
-        ro name = body.insert("code", JsonValue.str(error_name(output.code)))
-        ro message = body.insert("message", JsonValue.str(output.text))
-        if !output.data.is_null() { ro data = body.insert("data", output.data) }
-        ro set = envelope.insert("error", JsonValue.object(body))
+        return if !output.data.is_null() || output.text == "" { output.data.to_str() }
+            else { JsonValue.str(output.text).to_str() }
     }
+    mut body = JsonObject.new()
+    ro name = body.insert("code", JsonValue.str(if output.error_code == "" { error_name(output.code) } else { output.error_code }))
+    ro message = body.insert("message", JsonValue.str(output.text))
+    if output.hint != "" { ro hint = body.insert("hint", JsonValue.str(output.hint)) }
+    if !output.data.is_null() { ro details = body.insert("details", output.data) }
+    mut envelope = JsonObject.new()
+    ro ok = envelope.insert("ok", JsonValue.bool(false))
+    ro error = envelope.insert("error", JsonValue.object(body))
     JsonValue.object(envelope).to_str()
 }

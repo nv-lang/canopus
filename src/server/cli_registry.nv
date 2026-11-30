@@ -36,9 +36,9 @@ fn cli_task_fields(action str) -> []str {
 fn cli_only_fields(name str, path str, action str, key str) -> bool {
     if name == "task" { return cli_task_fields(action).contains(key) }
     if name == "send_message" {
-        if path == "thread letter status" { return key == "status_id" }
+        if path == "thread message status" { return key == "status_id" }
         if key == "status_id" { return false }
-        return if path == "thread letter reply" { key != "to" } else { key != "reply_to" }
+        return if path == "thread message reply" { key != "to" } else { key != "reply_to" }
     }
     name != "role" || key != "force"
 }
@@ -53,6 +53,14 @@ fn cli_argument_kind(field JsonValue) -> str {
 }
 
 fn cli_tool_parameters(tool McpTool, name str, binding CliBinding) -> []CliParameter {
+    if binding.path == "thread list" {
+        return [
+            cli_param("all", "boolean"), cli_param("project", "string"),
+            cli_param("environment", "string"), cli_param("machine", "string"),
+            cli_param("parent_thread", "string"), cli_parameter("thread", "strings", false, false, [], "Include only this thread ID; repeatable"),
+            cli_param("status", "string")
+        ]
+    }
     ro schema = mget(tool.schema, "inputSchema") ?? JsonValue.null()
     ro fields = (mget(schema, "properties") ?? JsonValue.null()).object() ?? JsonObject.new()
     ro required = (mget(schema, "required") ?? JsonValue.null()).array() ?? []JsonValue.new()
@@ -71,6 +79,26 @@ fn cli_tool_parameters(tool McpTool, name str, binding CliBinding) -> []CliParam
     out
 }
 
+fn cli_start_parameters(ask bool) -> []CliParameter {
+    mut parameters = [
+        cli_parameter("agent", "string", false, false, [], "Agent selector [agent/][model][#effort]"),
+        cli_parameter("pool", "string", false, false, [], "Execution pool ID, mutually exclusive with --agent"),
+        cli_param("title", "string"),
+        cli_param("prompt", "string"),
+        cli_parameter("prompt_file", "string", false, false, [], "Read prompt from a file, or - for stdin"),
+        cli_parameter("request_id", "string", false, false, [], "Stable client key for retrying this request"),
+        cli_parameter("daemon", "string", false, false, [], "Run the thread agent on this daemon"),
+        cli_param("project", "string"),
+        cli_param("folder", "string"),
+        cli_param("parent_thread", "string"),
+        cli_parameter("new_environment", "string", false, false, [JsonValue.str("checkout"), JsonValue.str("worktree")], "Prepare a new environment"),
+        cli_param("base_branch", "string"),
+        cli_param("environment", "string")
+    ]
+    if ask { parameters.push(cli_parameter("timeout", "string", false, false, [], "Wait duration, for example 5m")) }
+    parameters
+}
+
 export fn cli_commands() -> []CliCommand {
     mut commands = [
         local_cli("hub start", "Start the hub and web panel in the foreground", []),
@@ -85,16 +113,21 @@ export fn cli_commands() -> []CliCommand {
         local_cli("daemon stop", "Stop the user daemon started by the hub", [cli_param("id", "string")]),
         local_cli("daemon list", "List registered daemons", []),
         local_cli("relay start", "Start the daemon relay in the foreground with --config <file>", []),
-        local_cli("thread spawn", "Create a durable thread and return its ID", [
-            cli_param("agent", "string", required: true), cli_param("model", "string"), cli_param("name", "string"),
-            cli_parameter("daemon", "string", false, false, [], "Run the thread agent on this daemon")
+        local_cli("thread spawn", "Create a durable thread and optionally queue its first prompt", cli_start_parameters(false)),
+        local_cli("thread ask", "Create a durable thread and return the output of its first prompt", cli_start_parameters(true)),
+        local_cli("thread tell", "Queue a prompt on an existing thread and return its turn ID", [
+            cli_param("id", "string", positional: true, required: true),
+            cli_param("message", "string", positional: true),
+            cli_parameter("message_file", "string", false, false, [], "Read the message from a file, or - for stdin"),
+            cli_parameter("request_id", "string", false, false, [], "Stable client key for retrying this request")
         ]),
-        local_cli("thread tell", "Send a prompt to an existing thread and wait for its answer", [
-            cli_param("id", "string", positional: true, required: true), cli_param("text", "string", positional: true, required: true), cli_param("model", "string")
+        local_cli("thread wait", "Wait for a specific turn, a thread status, or a journal event", [
+            cli_param("id", "string", positional: true, required: true),
+            cli_param("turn", "string"), cli_param("status", "string"), cli_param("event", "string"),
+            cli_parameter("timeout", "string", false, false, [], "Wait duration, for example 5m")
         ]),
-        local_cli("thread ask", "Create a durable thread, send a prompt, and wait for its answer", [
-            cli_param("text", "string", positional: true, required: true), cli_param("agent", "string", required: true),
-            cli_param("model", "string"), cli_param("name", "string")
+        local_cli("thread output", "Read the final output of a specific or the latest terminal turn", [
+            cli_param("id", "string", positional: true, required: true), cli_param("turn", "string")
         ]),
         local_cli("config list", "List effective settings", [cli_param("show_origin", "boolean")]),
         local_cli("config get", "Read an effective setting", [cli_param("key", "string", positional: true, required: true), cli_param("show_origin", "boolean")]),

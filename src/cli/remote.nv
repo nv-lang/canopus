@@ -174,14 +174,14 @@ fn stream_reply(row DaemonCliInstance, body str) Net Time Io -> Result[DaemonHtt
     Err("the local daemon ended the stream without a result")
 }
 
-export fn remote_command(id str, request JsonObject, raw bool = false, stream bool = false) Fs Os Time Proc Net Detach Io -> CliOutput {
+export fn remote_command(id str, request JsonObject, raw bool = false, stream bool = false, timeout_ms int = 0) Fs Os Time Proc Net Detach Io -> CliOutput {
     if id != "" && !valid_daemon_id(id) { return cli_output(2, "invalid --via ID") }
     ro selected = match select_daemon(id) {
         Ok(row) => row
         Err(reason) => return cli_output(3, reason)
     }
     ro payload = JsonValue.object(request).to_str()
-    ro timeout = DAEMON_CLI_TIMEOUT_MS + 5000
+    ro timeout = if timeout_ms > 0 { timeout_ms } else { DAEMON_CLI_TIMEOUT_MS + 5000 }
     ro response = if stream {
         supervised(timeout: timeout.to_millis(), on_timeout: |_| Err("timeout waiting for the local daemon")) {
             stream_reply(selected, payload)
@@ -200,8 +200,17 @@ export fn remote_command(id str, request JsonObject, raw bool = false, stream bo
     }
     ro message = cli_text(reply.body, "text")
     ro reason = if message != "" { message } else { cli_text(reply.body, "error") }
-    ro code = if reply.status == 400 { 2 } else if reply.status == 403 || reply.status == 422 { 4 } else if reply.status == 409 { 5 } else { 3 }
-    cli_output(code, if reason != "" { reason } else { "daemon CLI response HTTP ${reply.status}" })
+    ro code = match reply.status {
+        400 => 2
+        403 => 4
+        404 => 4
+        422 => 4
+        409 => 5
+        _ => 3
+    }
+    cli_output(code, if reason != "" { reason } else { "daemon CLI response HTTP ${reply.status}" },
+        data: reply.body.get("details") ?? JsonValue.null(), error_code: cli_text(reply.body, "code"),
+        hint: cli_text(reply.body, "hint"))
 }
 
 export fn remote_tool(id str, call Invocation, project_root str) Fs Os Time Proc Net Detach Io -> CliOutput {

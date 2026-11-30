@@ -181,17 +181,17 @@ def main(binary, caddy):
                 kind, "env", f"HOME={isolated_home(kind)}", binary, "--via", kind, "--json", *args,
             ), cwd=root / f"work-{kind}", timeout=40, capture_output=True, text=True)
             assert call.returncode == 0, (call.returncode, call.stdout, call.stderr)
-            result = json.loads(call.stdout)
-            assert result["ok"], result
-            return result["result"]
+            return json.loads(call.stdout)
 
         for kind in sockets:
             trace = f"network-{kind}"
-            assert any(row["id"] == trace for row in cli(kind, "thread", "list")["data"])
+            assert any(row["thread_id"] == trace for row in cli(kind, "thread", "list"))
             prompt = f"CLI prompt via {kind}"
-            assert "daemon-echo" in cli(kind, "thread", "tell", trace, prompt)["text"]
+            turn = cli(kind, "thread", "tell", trace, prompt)["turn_id"]
+            assert cli(kind, "thread", "wait", trace, "--turn", turn, "--timeout", "20s")["turn_status"] == "completed"
+            assert "daemon-echo" in cli(kind, "thread", "output", trace, "--turn", turn)["output"]
             assert prompt in (root / f"work-{kind}" / "agent-prompts").read_text()
-            assert "345-daemon-workspaces" in cli(kind, "task", "show", "345")["text"]
+            assert "345-daemon-workspaces" in cli(kind, "task", "show", "345")["directory"]
 
         api("/api/daemons/revoke", dict(id="wg"))
         wait_for(lambda: online() == {"local", "plain"})

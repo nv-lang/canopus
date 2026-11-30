@@ -6,38 +6,69 @@ import std.concurrency.nvchan.{ChanTx}
 
 fn cli_thread_row(id str, input JsonObject, role str, restoring bool) -> JsonValue {
     mut row = JsonObject.new()
-    js(row, "id", id)
+    js(row, "thread_id", id)
     js(row, "name", jtext(input, "name"))
     js(row, "agent", jtext(input, "agent"))
-    js(row, "project", jtext(input, "project_id"))
-    js(row, "status", if restoring { "restoring" } else { jtext(input, "list_status") })
+    for pair in [("project_id", "project_id"), ("parent", "parent_thread_id"), ("daemon_id", "daemon_id"), ("workspace_cwd", "environment")] {
+        ro value = jtext(input, pair.0)
+        jput(row, pair.1, if value == "" { JsonValue.null() } else { JsonValue.str(value) })
+    }
+    js(row, "thread_status", if restoring { "restoring" } else { jtext(input, "list_status") })
     if role != "" { js(row, "role", role) }
     ro task = jtext(input, "task_number")
-    if task != "" { js(row, "task", task) }
+    jput(row, "task_number", if task == "" { JsonValue.null() } else { JsonValue.str(task) })
     JsonValue.object(row)
 }
 
-fn Hub @cli_thread_rows() -> JsonValue {
+fn cli_thread_matches(row JsonValue, args JsonObject, project Option[str]) -> bool {
+    ro value = row.object() ?? JsonObject.new()
+    if project.is_some() && jtext(value, "project_id") != project.unwrap() { return false }
+    for pair in [("project", "project_id"), ("environment", "environment"), ("machine", "daemon_id"),
+        ("parent_thread", "parent_thread_id"), ("status", "thread_status")] {
+        ro wanted = jtext(args, pair.0)
+        if wanted != "" && jtext(value, pair.1) != wanted { return false }
+    }
+    ro only = jlist(args, "thread")
+    if only.len() == 0 { return true }
+    for id in only { if (id.str() ?? "") == jtext(value, "thread_id") { return true } }
+    false
+}
+
+fn Hub @cli_thread_rows(args JsonObject, caller int) -> []JsonValue {
     mut rows = []JsonValue.new()
+    ro project = if caller >= 0 && !jflag(args, "all") { Some(@threads[caller].project_id) } else { None }
     mut at = 0
     for entry in @threads {
         ro event = jobject(thread_index_entry(entry, @index_tasks, @index_states)) ?? JsonObject.new()
-        rows.push(cli_thread_row(entry.id, jchild(event, "input") ?? JsonObject.new(), @ctl_role(at), false))
+        ro row = cli_thread_row(entry.id, jchild(event, "input") ?? JsonObject.new(), @ctl_role(at), false)
+        if cli_thread_matches(row, args, project) { rows.push(row) }
         at += 1
     }
     for id in @restoring.keys() {
         ro event = (@restoring.get(id) ?? JsonValue.null()).object() ?? JsonObject.new()
-        rows.push(cli_thread_row(id, jchild(event, "input") ?? JsonObject.new(), "", true))
+        ro row = cli_thread_row(id, jchild(event, "input") ?? JsonObject.new(), "", true)
+        if cli_thread_matches(row, args, project) { rows.push(row) }
     }
-    JsonValue.array(rows)
+    rows
 }
 
-fn Hub @cli_list_text(args JsonObject) -> str {
-    ro loaded = @ctl_list(-1, args).text
-    mut restoring = []str.new()
-    for id in @restoring.keys() { restoring.push("  ${id} — восстанавливается") }
-    if restoring.len() == 0 { return loaded }
-    "${joined(restoring, "\n")}\n${loaded}"
+fn Hub @cli_list(args JsonObject, caller int, reply ChanTx[str]) -> () {
+    for (key, value) in args {
+        ro valid = if key == "all" { value.bool().is_some() }
+            else if key == "thread" {
+                ro ids = value.array() ?? []JsonValue.new()
+                ids.len() > 0 && ids.len() <= 200
+            }
+            else { ["project", "environment", "machine", "parent_thread", "status"].contains(key) && value.str().is_some() }
+        if !valid { cli_problem(reply, 400, "invalid_arguments", "invalid thread list filter: ${key}"); return }
+    }
+    ro rows = @cli_thread_rows(args, caller)
+    mut lines = []str.new()
+    for row in rows {
+        ro value = row.object() ?? JsonObject.new()
+        lines.push("${jtext(value, "thread_id")}  ${jtext(value, "thread_status")}  ${jtext(value, "name")}")
+    }
+    send_cli_result(reply, ctl_ok(joined(lines, "\n")), data: JsonValue.array(rows))
 }
 
 fn cli_task_from_files(root str, number str) -> CtlRes {
@@ -59,9 +90,9 @@ fn Hub @cli_task_data(number int) -> JsonValue {
     for entry in @threads {
         if !ctl_same_number(entry.rt.number, "${number}") { continue }
         mut row = JsonObject.new()
-        jput(row, "number", JsonValue.str(entry.rt.number))
+        jput(row, "task_number", JsonValue.str(entry.rt.number))
         jput(row, "title", JsonValue.str(entry.rt.title))
-        jput(row, "thread", JsonValue.str(entry.id))
+        jput(row, "thread_id", JsonValue.str(entry.id))
         jput(row, "directory", JsonValue.str(entry.rt.task_dir))
         jput(row, "branch", JsonValue.str(entry.rt.branch))
         return JsonValue.object(row)
@@ -79,7 +110,7 @@ fn send_cli_result(reply ChanTx[str], result CtlRes, data JsonValue = JsonValue.
 
 fn Hub mut @cli_owner(tool str, args JsonObject, input JsonObject, reply ChanTx[str]) Proc Time -> () {
     if tool == "list_sessions" {
-        send_cli_result(reply, ctl_ok(@cli_list_text(args)), data: @cli_thread_rows())
+        @cli_list(args, -1, reply)
         return
     }
     if tool == "task" && jtext(args, "action") == "show" {
@@ -91,8 +122,13 @@ fn Hub mut @cli_owner(tool str, args JsonObject, input JsonObject, reply ChanTx[
             send_cli_result(reply, result, data: @cli_task_data(n))
         } else {
             mut data = JsonObject.new()
-            jput(data, "number", JsonValue.str(number))
-            send_cli_result(reply, cli_task_from_files(jtext(input, "project_root"), number), data: JsonValue.object(data))
+            jput(data, "task_number", JsonValue.str(number))
+            ro file = cli_task_from_files(jtext(input, "project_root"), number)
+            if file.kind == "ok" {
+                ro end = file.text.find("\n") ?? file.text.byte_len()
+                js(data, "directory", file.text[..end])
+            }
+            send_cli_result(reply, file, data: JsonValue.object(data))
         }
         return
     }
@@ -110,8 +146,9 @@ fn Hub mut @cli_call(input JsonObject, deadline int, ticket ChanTx[int], reply C
     @serial += 1
     ro call_id = 0 - @serial
     if now_millis() >= deadline || !ticket.try_send(call_id) { return }
+    if jtext(input, "op") == "thread" { @cli_thread(input, reply); return }
     if caller == "" {
-        if tool == "list_sessions" || (tool == "task" && ["show", "list"].contains(jtext(args, "action"))) {
+        if tool == "task" && ["show", "list"].contains(jtext(args, "action")) {
             ro call = prepare_tool_call(tool, JsonValue.object(args), "all")
             if call.kind == "denied" || call.kind == "invalid" {
                 ro sent = reply.send("${call.kind}:${call.text}")
@@ -129,6 +166,12 @@ fn Hub mut @cli_call(input JsonObject, deadline int, ticket ChanTx[int], reply C
     ro profile = @tool_profile_for(caller)
     if profile == "" {
         ro sent = reply.send("denied:unknown caller thread ${caller}")
+        return
+    }
+    if tool == "list_sessions" {
+        ro access = prepare_tool_call(tool, JsonValue.object(JsonObject.new()), profile)
+        if access.kind == "denied" { cli_problem(reply, 403, "refused", access.text); return }
+        @cli_list(args, @find(caller), reply)
         return
     }
     ro call = prepare_tool_call(tool, JsonValue.object(args), profile)

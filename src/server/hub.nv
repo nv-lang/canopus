@@ -102,6 +102,8 @@ type Dialog {
 // The dispatch facts are projected from accepted inputs during live delivery and journal replay.
 type DispatchHistory {
     receipts JsonObject,
+    cli_turns JsonObject,
+    cli_failed JsonObject,
     source Option[JsonObject],
     pinned Option[JsonObject],
     selected Option[JsonObject],
@@ -115,7 +117,7 @@ type DispatchHistory {
 }
 
 fn dispatch_history_new() -> DispatchHistory {
-    DispatchHistory { receipts: JsonObject.new(), source: None, pinned: None, selected: None, role: "dev", weight: "", has_messages: false, provider_failure: "", provider_turn: "", provider_attempts: 0, provider_pause: "" }
+    DispatchHistory { receipts: JsonObject.new(), cli_turns: JsonObject.new(), cli_failed: JsonObject.new(), source: None, pinned: None, selected: None, role: "dev", weight: "", has_messages: false, provider_failure: "", provider_turn: "", provider_attempts: 0, provider_pause: "" }
 }
 
 fn DispatchHistory mut @accept(e Incoming) -> () {
@@ -137,6 +139,11 @@ fn DispatchHistory mut @accept(e Incoming) -> () {
     if e.name == "user_message" {
         @provider_failure = ""
         @has_messages = true
+        ro cli_turn = e.request ?? ""
+        if cli_turn.starts_with("turn_") { js(@cli_turns, cli_turn, e.id) }
+    } else if e.name == "cli_turn_failed" {
+        ro failure = jobject(e.input) ?? JsonObject.new()
+        js(@cli_failed, jtext(failure, "turn_id"), jtext(failure, "message"))
     } else if e.name == "message_delivery" {
         match jobject(e.input) {
             Some(receipt) => {
@@ -281,6 +288,8 @@ type WorkspaceSetupDone { plan WorkspaceSetupPlan, result Result[PreparedWorkspa
 type RestoreCommand { conn int, trace str, text str }
 
 export type Hub {
+    cli_requests []CliAccepted,
+    cli_pending []str,
     handoffs []ContextHandoff,
     interrupts []TurnInterrupt,
     model_probes []ModelProbe,
@@ -1605,7 +1614,10 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool) Proc
     ro checks = Chan[TaskCheckResult].new(1)
     ro route_git = Chan[RouteGitResult].new(1)
     ro index_metadata = Chan[ThreadIndexMetadata].new(1)
+    ro cli_requests = read_cli_requests(settings.layout.state)?
+    ro cli_pending = pending_cli_requests(settings.layout.state, cli_requests)?
     mut hub = Hub {
+        cli_requests, cli_pending,
         preparation_fixtures: []PreparationFixture.new(),
         handoffs: []ContextHandoff.new(), interrupts: []TurnInterrupt.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, threads: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, orphan_swept_at: 0, orphan_running: false, orphan_tx: orphan_jobs.tx, orphan_rx: orphan_jobs.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, ctl_delivered: JsonObject.new(), ctl_retry: JsonObject.new(), catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, check_pending: false, check_tx: checks.tx, check_rx: checks.rx, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), workspace_lifecycle_rx: workspace_lifecycle.rx, workspace_lifecycle_tx: workspace_lifecycle.tx, setup_rx: setup_chan.rx, setup_tx: setup_chan.tx, setup_messages: []RestoreCommand.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
     }
@@ -2406,7 +2418,7 @@ fn Hub mut @say(trace str, text str, items []JsonValue) Proc Detach Time -> () {
     @say_with_source(trace, text, items, source)
 }
 
-fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Option[JsonObject], context str = "") Proc Detach Time -> () {
+fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Option[JsonObject], context str = "", cli_turn str = "") Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 {
         @say_log("a message to an unknown session: ${trace}")
@@ -2451,7 +2463,7 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
     if @threads[at].rt.wip_prep > 0 {
         if source.is_some() {
             @tell_error(0, trace, pending.engine.step_number(), "", "Дождитесь готовности рабочей папки перед сменой агента.")
-        } else { @wip_hold(trace, text, items) }
+        } else if cli_turn == "" { @wip_hold(trace, text, items) }
         return
     }
     if @work_allowed(at, "execute") && !@workspace_agent_ready(at) {
@@ -2503,7 +2515,8 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
     ro prelude = if prelude0.byte_len() > 0 { "${reminder}\n\n${prelude0}" } else { reminder }
     // task 192.11: the request of this turn for the page "Запрос"
     @req_commit(at, "", req_owner_parts(if native_command { text[1..] } else { text }, prepared.files), native_command: native_command)
-    ro message = Incoming.signal("user_message", text)
+    ro message = Incoming.incoming(EventKind.Input, "user_message",
+        if cli_turn == "" { None } else { Some(cli_turn) }, text)
     match staged {
         Some(mut job) => {
             job.client.set_prelude(prelude, native_command: native_command)
@@ -4204,6 +4217,7 @@ fn Hub @prioritize_agent_start() Time -> bool {
 export fn Hub mut @pump(agent_budget_ms int = 0) Fs Proc Detach Time -> int {
     ro pumped_at = now_millis()
     @poll_workspace_setup()
+    @cli_pump_requests()
     @poll_worktree_lifecycle()
     @mcp_poll()
     @poll_context_handoffs()
