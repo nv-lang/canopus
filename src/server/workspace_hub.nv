@@ -102,7 +102,7 @@ fn Hub @managed_worktree_problem(s Dialog) -> str {
         for folder in project.folders {
             if workspace_contains(s.workspace_cwd, folder.path) { return "Рабочая папка зарегистрирована как общая папка проекта." }
         }
-        ro sources = match project_daemon_sources(project, @settings.layout.home) {
+        ro sources = match project_daemon_sources(project, @settings.layout.home, data_dir: @settings.layout.data) {
             Ok(value) => value
             Err(reason) => return "Не удалось проверить зарегистрированную рабочую папку проекта."
         }

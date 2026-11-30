@@ -515,6 +515,12 @@ export function createView(doc, refs, deps) {
                 closeGroupMenu();
               })),
             menuAction(t('projects.edit'), 'i-pencil', () => { closeGroupMenu(); projectsUi.openEditor(group.id); }),
+            project && projectsApi?.saveCheckout && daemonMachines().some(machine => machine.id !== 'local')
+              ? menuAction('Checkout на демонах', 'i-folder', () => {
+                closeGroupMenu();
+                projectsUi.editCheckout(project, '', daemonMachines().filter(machine => machine.id !== 'local'));
+              })
+              : false,
             menuAction(t('projects.delete'), 'i-trash', () => { closeGroupMenu(); if (project) projectsUi.removeProject(project); }, true)));
         }
       }
@@ -1335,7 +1341,9 @@ export function createView(doc, refs, deps) {
       menuSearch.hidden = true;
       menu.dataset.side = 'left';
       const rows = daemonMachines().flatMap(machine => {
-        const unavailable = !hasMachineSource(daemonProject, machine.id);
+        const missingSource = !hasMachineSource(daemonProject, machine.id);
+        const offline = machine.status === 'offline' || machine.status === 'revoked';
+        const unavailable = missingSource;
         const remoteWithoutGit = machine.id === selectedDaemon && remoteGit?.isRepo === false;
         const treeSupported = machine.id === 'local' ? daemonProject?.folders
           .some(folder => folder.path === currentThread?.folder && folder.repo !== false)
@@ -1344,7 +1352,7 @@ export function createView(doc, refs, deps) {
           machine.id, ' · ', daemonStatus(machine.status));
         const choices = (daemonProject ? [false, true] : [false]).map(worktree => {
           const disabled = unavailable || (worktree && !treeSupported);
-          const reason = unavailable ? missingMachineSource
+          const reason = missingSource ? missingMachineSource
             : disabled ? (machine.id === 'local' || remoteWithoutGit ? 'В выбранной папке нет Git'
               : currentRoute === 'planning' ? 'Рабочее дерево недоступно в режиме подготовки'
               : 'Рабочие деревья на этом демоне пока недоступны') : '';
@@ -1361,13 +1369,27 @@ export function createView(doc, refs, deps) {
             },
           });
         });
+        if (daemonProject && machine.id !== 'local' && projectsApi?.saveCheckout) {
+          choices.push(menuRow({ name: missingSource ? 'Подключить checkout' : 'Изменить checkout',
+            disabled: offline,
+            description: daemonProject.daemonSources?.[machine.id],
+            onPick: () => { closeMenu(); daemonButton.focus(); projectsUi.editCheckout(daemonProject, machine.id); } }));
+        }
         return [heading, ...choices];
       });
-      if (remoteGit?.worktrees?.length) {
-        rows.push(h(doc, 'div', { class: 'menu-head', text: 'Использовать существующую среду' }));
-        for (const path of remoteGit.worktrees) {
-          rows.push(menuRow({ name: path, checked: currentThread?.environmentPath === path,
-            onPick: () => { closeMenu(); handlers.onDraftEnvironmentPath(currentTrace, selectedDaemon, path); } }));
+      const inventory = remoteGit?.worktreeInventory ?? remoteGit?.worktrees?.map(path => ({ path }));
+      if (inventory?.length) {
+        rows.push(h(doc, 'div', { class: 'menu-head', text: 'Рабочие деревья · ' + selectedDaemon }));
+        for (const tree of inventory) {
+          const disabled = tree.available === false;
+          const threads = Object.values(current.model?.sessions || {}).filter(thread =>
+            !thread.draft && thread.projectId === daemonProject?.id && thread.daemonId === selectedDaemon &&
+            thread.workspaceCwd === tree.path);
+          const description = [tree.branch || tree.commit?.slice(0, 12),
+            disabled ? 'Папка недоступна' : tree.dirty ? 'Есть изменения' : '',
+            tree.locked ? 'Защищено Git' : '', ...threads.map(thread => thread.name)].filter(Boolean).join(' · ');
+          rows.push(menuRow({ name: tree.path, checked: currentThread?.environmentPath === tree.path, disabled, description,
+            onPick: () => { closeMenu(); handlers.onDraftEnvironmentPath(currentTrace, selectedDaemon, tree.path); } }));
         }
       }
       menuList.append(...rows);

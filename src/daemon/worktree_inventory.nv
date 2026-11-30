@@ -1,0 +1,67 @@
+module canopus.daemon
+
+import std.encoding.json.{JsonObject, JsonValue}
+import std.fs.{Fs, Path, canonicalize}
+
+// Git reports all registered worktrees, including ones outside the current instance root.
+fn workspace_inventory(checkout str) Fs Proc Time -> Result[[]JsonValue, str] {
+    ro output = project_git_command(checkout, ["worktree", "list", "--porcelain", "-z"])?
+    mut inventory = []JsonValue.new()
+    mut path = ""
+    mut branch = ""
+    mut head = ""
+    mut locked = false
+    mut prunable = false
+    for field in workspace_fields(output, "\0") {
+        if field == "" {
+            if path != "" {
+                mut item = JsonObject.new()
+                put(item, "path", JsonValue.str(path))
+                put(item, "branch", JsonValue.str(branch))
+                put(item, "commit", JsonValue.str(head))
+                put(item, "locked", JsonValue.bool(locked))
+                mut available = false
+                if !prunable {
+                    match project_git_command(path, ["status", "--porcelain", "--untracked-files=normal"]) {
+                        Ok(changes) => {
+                            available = true
+                            put(item, "dirty", JsonValue.bool(changes != ""))
+                        }
+                        Err(_) => ()
+                    }
+                }
+                put(item, "available", JsonValue.bool(available))
+                inventory.push(JsonValue.object(item))
+            }
+            path = ""
+            branch = ""
+            head = ""
+            locked = false
+            prunable = false
+        } else if field.starts_with("worktree ") {
+            ro registered = field[9..]
+            ro actual = workspace_canonical_path(registered) ?? registered
+            if actual != checkout && !actual.contains("/.canopus-restore-") && !actual.contains("/.canopus-close-") {
+                path = actual
+            }
+        } else if field.starts_with("branch refs/heads/") {
+            branch = field[18..]
+        } else if field.starts_with("HEAD ") {
+            head = field[5..]
+        } else if field == "locked" || field.starts_with("locked ") {
+            locked = true
+        } else if field == "prunable" || field.starts_with("prunable ") {
+            prunable = true
+        }
+    }
+    Ok(inventory)
+}
+
+fn workspace_canonical_path(path str) Fs -> Result[str, str] {
+    ro actual = canonicalize(Path.from_bytes(path.bytes())).map_err(|_| "Не удалось определить фактический путь на демоне.")?
+    ro value = actual.to_str().ok_or("Путь использует неподдерживаемую кодировку.")?
+    if !value.starts_with("\\\\") && !(value.byte_len() >= 3 && value[1..2] == ":") { return Ok(value) }
+    ro normalized = value.replace("\\", "/")
+    if normalized.starts_with("//?/UNC/") { return Ok("//${normalized[8..]}") }
+    Ok(if normalized.starts_with("//?/") { normalized[4..] } else { normalized })
+}

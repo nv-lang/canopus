@@ -1995,7 +1995,7 @@ fn Hub @project_machine_cwd(project_id str, daemon_id str) -> Result[str, str] {
         Ok(value) => value
         Err(f) => return Err(f.message)
     }
-    ro sources = project_daemon_sources(project, @settings.layout.home)?
+    ro sources = project_daemon_sources(project, @settings.layout.home, data_dir: @settings.layout.data)?
     ro cwd = (sources.get(daemon_id) ?? JsonValue.str("")).str() ?? ""
     if cwd == "" { return Err("Для проекта нет рабочей папки на машине ${daemon_id}.") }
     Ok(cwd)
@@ -2011,7 +2011,7 @@ fn Hub @new_thread_daemon(project_id str, wanted str, parent Option[str]) -> Res
             Ok(value) => value
             Err(f) => return Err(f.message)
         }
-        ro sources = project_daemon_sources(project, @settings.layout.home)?
+        ro sources = project_daemon_sources(project, @settings.layout.home, data_dir: @settings.layout.data)?
         ro preferred = project_default_daemon(project, @settings.layout.home)?
         mut eligible = []str.new()
         for daemon in ids {

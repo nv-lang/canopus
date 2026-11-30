@@ -391,3 +391,34 @@ test('«Изменить проект»: «Папка деревьев» под 
   s.doc.dispatchEvent(key('Escape'));
   await again;
 });
+
+test('checkout: причина отказа сохраняется в окне вместе с введёнными значениями', async () => {
+  const requests = [];
+  const s = setup(api => ({
+    ...api,
+    async saveCheckout(...args) {
+      requests.push(args);
+      return requests.length === 1
+        ? { ok: false, error: 'Папка уже существует' }
+        : { ok: true, body: { path: '/srv/repos/site' } };
+    },
+  }));
+  const done = s.ui.editCheckout({ id: 'site01', name: 'Site', daemonSources: {} }, 'daemon-2');
+  const path = s.q('input[name="path"]');
+  const repository = s.q('input[name="repository"]');
+  await s.type(path, '/srv/repos/site');
+  await s.type(repository, 'https://example.com/site.git');
+  await s.submit(s.q('form'));
+  assert.equal(s.textOf(s.q('.field-error')), 'Папка уже существует');
+  assert.equal(path.value, '/srv/repos/site');
+  assert.equal(repository.value, 'https://example.com/site.git');
+  assert.equal(s.log.changed, 0);
+  await s.type(repository, '');
+  await s.submit(s.q('form'));
+  assert.equal(await done, '/srv/repos/site');
+  assert.deepEqual(requests, [
+    ['site01', 'daemon-2', '/srv/repos/site', 'https://example.com/site.git'],
+    ['site01', 'daemon-2', '/srv/repos/site', ''],
+  ]);
+  assert.equal(s.log.changed, 1);
+});

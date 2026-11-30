@@ -1,0 +1,41 @@
+module canopus.projects
+
+import std.encoding.json.{JsonObject, JsonValue}
+import std.fs.{Fs, Path, create_dir_all, read_dir, read_text, try_exists, write_atomic}
+
+fn checkout_records(root str, project str) -> Path =>
+    Path.from_bytes(root.bytes()).join("daemon-checkouts").join(project)
+
+fn checkout_id(id str) -> bool {
+    if id == "" || id.byte_len() > 64 { return false }
+    for byte in id.bytes() {
+        ro code = byte as int
+        if !((code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code == 45 || code == 95) { return false }
+    }
+    true
+}
+
+export fn project_checkout_save(root str, project str, daemon str, path str) Fs -> Result[(), str] {
+    if !valid_project_id(project) || !checkout_id(daemon) { return Err("Неверный идентификатор проекта или демона.") }
+    ro actual = normalize_folder_path(path)?
+    ro dir = checkout_records(root, project)
+    create_dir_all(dir).map_err(|_| "Не удалось создать каталог привязок checkout.")?
+    write_atomic(dir.join("daemon-${daemon}.path"), actual.bytes()).map_err(|_| "Не удалось сохранить привязку checkout.")
+}
+
+fn project_checkout_overlay(root str, project str, mut sources JsonObject) Fs -> Result[JsonObject, str] {
+    if root == "" { return Ok(sources) }
+    if !valid_project_id(project) { return Err("Неверный идентификатор проекта.") }
+    ro dir = checkout_records(root, project)
+    if !try_exists(dir).map_err(|_| "Не удалось проверить каталог привязок checkout.")? { return Ok(sources) }
+    ro entries = read_dir(dir).map_err(|_| "Не удалось прочитать каталог привязок checkout.")?
+    for entry in entries {
+        ro name = entry.name_str() ?? ""
+        if !name.starts_with("daemon-") || !name.ends_with(".path") { continue }
+        ro id = name[7..name.byte_len() - 5]
+        if !checkout_id(id) { continue }
+        ro value = read_text(dir.join(name)).map_err(|_| "Не удалось прочитать привязку checkout для демона ${id}.")?
+        jput(sources, id, JsonValue.str(normalize_folder_path(value)?))
+    }
+    Ok(sources)
+}

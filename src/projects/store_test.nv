@@ -318,3 +318,23 @@ test "projects: the list says whether a folder is a git repository (task 192.6)"
     ro text = projects_list_json([Project { id: "aaaaaa", name: "x", folders: [Folder { path: "/definitely/not/there/at/all", branch: "", worktree: false }], env: "", worktrees_dir: "" }])
     assert(text.contains("\"repo\":false"))
 }
+
+test "checkout bindings follow the project and daemon pair and keep the legacy local checkout" {
+    ro root = fresh_root("daemon-checkouts")
+    ro first = Project { id: "repo01", name: "First", folders: [Folder { path: "/work/first", branch: "", worktree: false }], env: "", worktrees_dir: "" }
+    ro second = Project { id: "repo02", name: "Second", folders: []Folder.new(), env: "", worktrees_dir: "" }
+    with Fs = real_fs() {
+        assert(project_checkout_save(root, first.id, "daemon-1", "/work/copy-a").is_ok())
+        assert(project_checkout_save(root, first.id, "daemon-2", "/work/copy-b").is_ok())
+        assert(project_checkout_save(root, second.id, "daemon-1", "C:/work/second").is_ok())
+        assert(project_checkout_save(root, second.id, "../outside", "/work/other").is_err())
+    }
+    ro primary = project_daemon_sources(first, "", data_dir: root).unwrap()
+    ro secondary = project_daemon_sources(second, "", data_dir: root).unwrap()
+    assert(primary.get("local").unwrap().str() == Some("/work/first"))
+    assert(primary.get("daemon-1").unwrap().str() == Some("/work/copy-a"))
+    assert(primary.get("daemon-2").unwrap().str() == Some("/work/copy-b"))
+    assert(secondary.get("daemon-1").unwrap().str() == Some("C:/work/second"))
+    assert(secondary.get("daemon-2").is_none())
+    with Fs = real_fs() { ro removed = remove_dir_all(Path.from_bytes(root.bytes())) }
+}

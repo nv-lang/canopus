@@ -1,0 +1,41 @@
+module canopus.daemon
+
+import canopus.process.{acquire_workspace_lock, release_workspace_lock}
+import std.encoding.json.{JsonObject}
+import std.os.{Os, real_os}
+import std.crypto.sha256.{Sha256}
+import std.fs.{Fs}
+
+fn repository_lock_path(path str) Fs Proc Time -> Result[str, str] {
+    match project_git_command(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]) {
+        Ok(common) => workspace_canonical_path(common.trim_ascii())
+        // Legacy bindings may point to a plain directory.
+        Err(_) => Ok("")
+    }
+}
+
+type AgentWorkspaceLock { file str, shared bool }
+
+fn agent_workspace_lock(path str) Fs Proc Time -> Result[AgentWorkspaceLock, str] {
+    if path == "" { return Ok(AgentWorkspaceLock { file: "", shared: false }) }
+    ro repository = repository_lock_path(path)?
+    if repository == "" { return Ok(AgentWorkspaceLock { file: "", shared: false }) }
+    ro directory = project_git_command(path, ["rev-parse", "--absolute-git-dir"])?
+    ro meta = workspace_canonical_path(directory.trim_ascii())?
+    if meta == repository { return Ok(AgentWorkspaceLock { file: "${repository}/canopus-agent-checkout.lock", shared: false }) }
+    ro anchor = "/worktrees/"
+    ro relative = meta.strip_prefix("${repository}${anchor}").ok_or("Git вернул неожиданный каталог рабочего дерева.")?
+    if relative == "" || relative.contains("/") { return Err("Git вернул неожиданный каталог рабочего дерева.") }
+    ro key = Sha256.hash_str(relative.bytes())
+    // Existing worktrees keep their reuse semantics. Cleanup cannot race any agent in them.
+    Ok(AgentWorkspaceLock { file: "${repository}/canopus-agent-${key}.lock", shared: true })
+}
+
+fn with_worktree_inactive(verb str, body JsonObject) Fs Proc Time -> Result[JsonObject, str] {
+    ro workspace = agent_workspace_lock(text(body, "tree"))?
+    ro lease = acquire_workspace_lock(workspace.file, "В рабочем дереве работает агент другого экземпляра демона.")?
+    // D454: the lifecycle work area comes from the daemon's actual temporary directory.
+    ro result = if verb == "project_worktree_remove" { worktree_remove(body) } else { with Os = real_os() { worktree_lifecycle(body) } }
+    release_workspace_lock(lease)
+    result
+}

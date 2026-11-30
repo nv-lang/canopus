@@ -92,7 +92,7 @@ fn wip_tar(tree str, scratch Path, create bool) Proc Time -> Result[str, str] {
 }
 
 fn wip_registered(cwd str, tree str) Fs Proc Time -> Result[(), str] {
-    if !workspace_has(project_worktrees(cwd, internal: true)?, tree) { return Err("Рабочее дерево не принадлежит проекту.") }
+    if !workspace_has(project_worktrees(cwd, internal: true)?, workspace_canonical_path(tree)?) { return Err("Рабочее дерево не принадлежит проекту.") }
     ro path = Path.from_bytes(tree.bytes())
     ro meta = symlink_metadata(path).map_err(|_| "Папка рабочего дерева недоступна.")?
     if !meta.is_dir() { return Err("Путь рабочего дерева заменён.") }
@@ -106,12 +106,17 @@ fn wip_registered(cwd str, tree str) Fs Proc Time -> Result[(), str] {
     Ok(())
 }
 
+fn workspace_git_operation_active(tree str) Fs Proc Time -> Result[bool, str] {
+    for name in ["index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "rebase-apply", "rebase-merge", "sequencer", "BISECT_START"] {
+        if wip_exists(wip_git_path(tree, name)?)? { return Ok(true) }
+    }
+    Ok(false)
+}
+
 fn wip_save(cwd str, tree str, closing_tree str, archive_ref str, token str, scratch Path) Fs Proc Time -> Result[str, str] {
     wip_registered(cwd, tree)?
-    for name in ["index.lock", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "rebase-apply", "rebase-merge", "sequencer", "BISECT_START"] {
-        if wip_exists(wip_git_path(tree, name)?)? {
-            return Err("Завершите текущую операцию Git в рабочем дереве и повторите закрытие.")
-        }
+    if workspace_git_operation_active(tree)? {
+        return Err("Завершите текущую операцию Git в рабочем дереве и повторите закрытие.")
     }
     for name in ["config.worktree", "info/sparse-checkout"] {
         if wip_exists(wip_git_path(tree, name)?)? {
@@ -159,7 +164,7 @@ fn wip_save(cwd str, tree str, closing_tree str, archive_ref str, token str, scr
 fn wip_finish_close(cwd str, closing_tree str, commit str) Fs Proc Time -> Result[str, str] {
     ro path = Path.from_bytes(closing_tree.bytes())
     ro still_present = wip_exists(path)?
-    ro registered = workspace_has(project_worktrees(cwd, internal: true)?, closing_tree)
+    ro registered = workspace_has(project_worktrees(cwd, internal: true)?, workspace_canonical_path(closing_tree) ?? closing_tree)
     if !registered && !still_present { return Ok(commit) }
 
     // A previous removal may have deleted the linked .git file before failing.

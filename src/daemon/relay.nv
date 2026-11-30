@@ -238,6 +238,15 @@ export fn daemon_instance_root(endpoint DaemonEndpoint) Net Time -> Result[str, 
     normalize_folder_path(text(reply, "worktree_root"))
 }
 
+export fn daemon_project_checkout(endpoint DaemonEndpoint, cwd str, repository str = "") Net Time -> Result[str, str] {
+    mut body = workspace_rpc(endpoint, "project_checkout", cwd)
+    if repository != "" { put(body, "repository", JsonValue.str(repository)) }
+    ro reply = workspace_exchange(endpoint, body)?
+    ro path = text(reply, "path")
+    if path == "" { return Err("Демон не вернул путь checkout.") }
+    Ok(path)
+}
+
 export type PreparedWorkspace { path str, checkout str, base str, branch str, commit str }
 
 export fn daemon_prepare_workspace(endpoint DaemonEndpoint, cwd str, mode str, choice str, thread str) Net Time -> Result[PreparedWorkspace, str] {

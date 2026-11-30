@@ -46,6 +46,82 @@ def wait_until(check, timeout=8):
     raise AssertionError("timed out waiting for daemon or agent")
 
 
+def daemon_address(proc):
+    with selectors.DefaultSelector() as selector:
+        selector.register(proc.stdout, selectors.EVENT_READ)
+        assert selector.select(15), "daemon did not announce its port"
+        address = proc.stdout.readline().decode().strip().split()[-1]
+    host, port = address.rsplit(":", 1)
+    assert host == "127.0.0.1", address
+    return host, int(port)
+
+
+def daemon_call(address, token, op, /, **fields):
+    msg = dict(op=op, version=1, key=token, session="test-agent", owner="hub-one")
+    msg.update(fields)
+    with socket.create_connection(address, timeout=8) as sock:
+        sock.sendall(json.dumps(msg).encode() + b"\n")
+        with sock.makefile("rb") as response:
+            return json.loads(response.readline())
+
+
+def git_head(path):
+    return subprocess.check_output(["git", "-C", str(path), "rev-parse", "HEAD"], text=True).strip()
+
+
+def probe_worktree_cleanup(call, checkout, head):
+    def new_tree(session):
+        reply = call("project_workspace", mode="worktree", session=session, cwd=str(checkout))
+        return Path(reply["path"])
+
+    def remove(session, path):
+        return call("project_worktree_remove", session=session, cwd=str(checkout), tree=str(path), base=head)
+
+    clean = new_tree("workspace-clean")
+    assert remove("workspace-clean", clean).get("version") == 1 and not clean.exists()
+    dirty = new_tree("workspace-dirty")
+    (dirty / "changed.txt").write_text("keep me")
+    refused = remove("workspace-dirty", dirty)
+    assert "незакоммиченные изменения" in refused.get("message", "") and dirty.is_dir(), refused
+    ahead = new_tree("workspace-ahead")
+    subprocess.run(["git", "-C", str(ahead), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                    "commit", "--allow-empty", "-m", "unpublished"], check=True, capture_output=True)
+    refused = remove("workspace-ahead", ahead)
+    assert "неопубликованные коммиты" in refused.get("message", "") and ahead.is_dir(), refused
+
+
+def probe_shared_checkout(binary, key_file, key, call, checkout, alias, tree):
+    with subprocess.Popen(
+        [binary, "daemon", "start", "--port", "0", "--key-file", str(key_file)],
+        stdout=subprocess.PIPE,
+        start_new_session=True,
+    ) as other:
+        try:
+            address = daemon_address(other)
+            launch = dict(program=sys.executable, args=["-c", "import sys; sys.stdin.read()"])
+            first = call("start", session="shared-checkout", cwd=str(checkout), **launch)
+            assert first.get("pid"), first
+            collision = daemon_call(address, key, "start", cwd=str(alias), **launch)
+            assert "уже использует другой агент" in collision.get("message", ""), collision
+            isolated = daemon_call(address, key, "start", session="isolated-tree", cwd=str(tree), **launch)
+            assert isolated.get("pid"), isolated
+            active = call("project_worktree_remove", session="workspace-fixture", cwd=str(checkout),
+                          tree=str(tree), base=git_head(checkout))
+            assert "работает агент" in active.get("message", "") and tree.is_dir(), active
+            call("stop", session="shared-checkout", instance=first["instance"])
+
+            def retry():
+                result = daemon_call(address, key, "start", cwd=str(alias), **launch)
+                return result if result.get("pid") else None
+
+            released = wait_until(retry)
+            daemon_call(address, key, "stop", instance=released["instance"])
+            daemon_call(address, key, "stop", session="isolated-tree", instance=isolated["instance"])
+        finally:
+            other.terminate()
+            other.wait(timeout=5)
+
+
 def probe(binary, root):
     key = secrets.token_hex(32)
     key_file = root / "key"
@@ -59,20 +135,10 @@ def probe(binary, root):
         instance = None
         owner = "hub-one"
         try:
-            with selectors.DefaultSelector() as selector:
-                selector.register(daemon.stdout, selectors.EVENT_READ)
-                assert selector.select(15), "daemon did not announce its port"
-                address = daemon.stdout.readline().decode().strip().split()[-1]
-            host, port = address.rsplit(":", 1)
-            assert host == "127.0.0.1", address
+            address = daemon_address(daemon)
 
             def call(op, **fields):
-                msg = dict(op=op, version=1, key=key, session="test-agent", owner="hub-one")
-                msg.update(fields)
-                with socket.create_connection((host, int(port)), timeout=8) as sock:
-                    sock.sendall(json.dumps(msg).encode() + b"\n")
-                    with sock.makefile("rb") as response:
-                        return json.loads(response.readline())
+                return daemon_call(address, key, op, **fields)
 
             assert call("start", key="invalid")["error"] == "unauthorized"
             assert call("start", version=2)["error"] == "wrong_version"
@@ -83,10 +149,20 @@ def probe(binary, root):
             subprocess.run(["git", "init", "-b", "fixture", str(checkout)], check=True, capture_output=True)
             subprocess.run(["git", "-C", str(checkout), "-c", "user.name=Test", "-c", "user.email=test@example.com",
                             "commit", "--allow-empty", "-m", "fixture"], check=True, capture_output=True)
+            alias = root / "checkout-alias"
+            alias.symlink_to(checkout, target_is_directory=True)
+            assert call("project_checkout", cwd=str(alias))["path"] == str(checkout.resolve())
+            child = checkout / "child"
+            child.mkdir()
+            assert call("project_checkout", cwd=str(child))["error"] == "workspace_failed"
+            clone = root / "clone"
+            assert call("project_checkout", cwd=str(clone), repository=str(checkout))["path"] == str(clone.resolve())
+            refused = call("project_checkout", cwd=str(clone), repository=str(checkout))
+            assert "уже существует" in refused["message"], refused
             actual = call("project_git", cwd=str(checkout))
             assert actual["path"] == str(checkout) and actual["is_repo"], actual
             assert actual["branch"] == "fixture" and "refs/heads/fixture" in actual["sources"], actual
-            head = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+            head = git_head(checkout)
             selected = call("project_workspace", mode="checkout", cwd=str(checkout))
             assert selected["branch"] == "fixture" and selected["commit"] == head, selected
             prepared = call("project_workspace", mode="worktree", choice="refs/heads/fixture",
@@ -98,9 +174,18 @@ def probe(binary, root):
                         session="workspace-fixture", cwd=str(checkout))["path"] == str(tree)
             assert call("project_workspace", mode="reuse", choice=str(tree), cwd=str(checkout))["path"] == str(tree)
             (tree / "new-file.txt").write_text("workspace change\n")
+            old_tree = root / "old worktree"
+            subprocess.run(["git", "-C", str(checkout), "worktree", "add", "-b", "old-branch", str(old_tree)],
+                           check=True, capture_output=True)
+            inventory = {item["path"]: item for item in call("project_git", cwd=str(checkout))["worktree_inventory"]}
+            assert set(inventory) == {str(tree), str(old_tree)}, inventory
+            assert inventory[str(tree)]["dirty"] and inventory[str(tree)]["commit"] == head, inventory
+            assert inventory[str(old_tree)]["branch"] == "old-branch" and not inventory[str(old_tree)]["dirty"], inventory
             patch = call("project_diff", cwd=str(tree))
             assert "+workspace change" in patch["patch"], patch
             assert not (checkout / "new-file.txt").exists()
+            probe_shared_checkout(binary, key_file, key, call, checkout, alias, tree)
+            probe_worktree_cleanup(call, checkout, head)
             started = call(
                 "start",
                 program=sys.executable,
