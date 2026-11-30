@@ -1,0 +1,74 @@
+module canopus.server
+
+import std.encoding.json.{JsonValue, JsonObject}
+
+fn Dialog @lifecycle_owner() -> str => jtext(@creation_input(), "lifecycle_owner")
+
+fn Hub @active_lifecycle_owner(id str) -> bool {
+    ro at = @find(id)
+    at >= 0 && !@threads[at].archived && !@threads[at].setup_blocked
+}
+
+// Owners always exist before their dependents can be added. Walking this list in
+// reverse gives a child-before-owner schedule even after restoring the journal.
+fn Hub @lifecycle_tree(root str) -> []str {
+    mut ids = [root]
+    mut cursor = 0
+    while cursor < ids.len() {
+        ro owner = ids[cursor]
+        for s in @threads {
+            if s.lifecycle_owner() == owner && !ids.contains(s.id) { ids.push(s.id) }
+        }
+        cursor += 1
+    }
+    ids
+}
+
+fn Hub mut @archive_thread(conn int, trace str, archived bool) Proc Detach Time -> () {
+    ro at = @find(trace)
+    if at < 0 { return }
+    ro s = @threads[at]
+    if !archived && s.lifecycle_owner() != "" && !@active_lifecycle_owner(s.lifecycle_owner()) {
+        @tell_error(conn, trace, s.engine.step_number(), "", "Сначала восстановите владельца жизненного цикла.")
+        return
+    }
+    ro ids = if archived { @lifecycle_tree(trace) } else { [trace] }
+    // A worktree or daemon may still be starting. Let it settle before changing
+    // the set of writable threads so that an archive cannot start an agent.
+    for id in ids {
+        ro child = @threads[@find(id)]
+        if archived && !child.archived && (child.setup_stage != "" || child.workspace_busy || @migration_pending(id)) {
+            @tell_error(conn, trace, s.engine.step_number(), "", "Дождитесь завершения подготовки потоков перед архивированием.")
+            return
+        }
+    }
+    mut data = JsonObject.new()
+    jput(data, "archived", JsonValue.bool(archived))
+    mut index = ids.len()
+    while index > 0 {
+        index -= 1
+        ro id = ids[index]
+        ro child_at = @find(id)
+        if @threads[child_at].archived != archived {
+            if archived { @cancel(id, source: "archive") }
+            @thread_record(child_at, "session_archive_state", data)
+        }
+    }
+}
+
+fn Hub mut @delete_owned_threads(conn int, trace str, branch str) Proc Detach Time -> () {
+    if @find(trace) < 0 { return }
+    if @settings.store == "pg" {
+        @delete(conn, trace, branch)
+        return
+    }
+    ro ids = @lifecycle_tree(trace)
+    mut index = ids.len()
+    while index > 0 {
+        index -= 1
+        ro id = ids[index]
+        // The root's drop confirmation refers to its own Git work only.
+        @delete(conn, id, if id == trace { branch } else { "" })
+        if @find(id) >= 0 { return }
+    }
+}

@@ -102,9 +102,9 @@ try {
   const origin = `http://127.0.0.1:${port}`;
   await waited(async () => (await fetch(origin).catch(() => null))?.ok);
   const projects = new Map();
-  for (const name of ['Local library', 'Continuation library', 'Clone library', 'Attach library', 'Offline library']) {
+  for (const name of ['Local library', 'Continuation library', 'Owned library', 'Clone library', 'Attach library', 'Offline library']) {
     await gitRemote('git', ['clone', remote, folder(name)], { timeout: 10000 });
-    if (name === 'Local library' || name === 'Continuation library') {
+    if (['Local library', 'Continuation library', 'Owned library'].includes(name)) {
       mkdirSync(folder(name + '/.canopus'));
       json(name + '/.canopus/config.json', { daemon_sources: { [managed]: folder(name) }, default_daemon: managed });
     }
@@ -134,12 +134,16 @@ try {
   }
   async function assertPrompt(checkout, text) {
     const log = path.join(checkout, 'agent-prompts');
-    await waited(() => {
-      try { return readFileSync(log, 'utf8').includes(text); } catch (error) {
-        if (error.code === 'ENOENT') return false;
-        throw error;
-      }
-    });
+    try {
+      await waited(() => {
+        try { return readFileSync(log, 'utf8').includes(text); } catch (error) {
+          if (error.code === 'ENOENT') return false;
+          throw error;
+        }
+      });
+    } catch (error) {
+      throw new Error(`Missing prompt ${text} in ${checkout}. ${await page.locator('body').innerText()}`, { cause: error });
+    }
     assert.equal(readFileSync(log, 'utf8').split(text).length - 1, 1);
   }
 
@@ -161,6 +165,32 @@ try {
   await assertPrompt(folder('Continuation library'), '361 Chromium local prompt');
   await page.getByRole('button', { name: /Продолжение 361 Chromium local prompt/ }).click();
   await sourceRow.locator('.session-glyph[data-state=idle]').waitFor();
+
+  async function threadAction(row, name) {
+    await row.click({ button: 'right' });
+    await page.getByRole('menuitem', { name, exact: true }).click();
+  }
+  await threadAction(sourceRow, 'Новый поток с владельцем жизненного цикла');
+  await page.getByRole('option', { name: /Owned library/ }).click();
+  await prompt.fill('361 Chromium owned prompt');
+  await send();
+  await assertPrompt(folder('Owned library'), '361 Chromium owned prompt');
+  const ownedRow = page.locator('.session-item').filter({ hasText: '361 Chromium owned prompt' });
+  const continuationRow = page.locator('.session-item').filter({ hasText: '361 Chromium continuation prompt' });
+  await ownedRow.locator('.session-glyph[data-state=idle]').waitFor();
+  await page.getByRole('button', { name: /Владелец жизненного цикла · 361 Chromium local prompt/ }).waitFor();
+  await threadAction(sourceRow, 'Архивировать поток');
+  const archive = page.getByRole('region', { name: 'Архив', exact: true });
+  await archive.locator(sourceRow).waitFor();
+  await archive.locator(ownedRow).waitFor();
+  assert.equal(await archive.locator(continuationRow).count(), 0);
+  await threadAction(ownedRow, 'Восстановить из архива');
+  const refusal = 'Сначала восстановите владельца жизненного цикла.';
+  await page.locator('.delivery-error').filter({ hasText: refusal }).locator('.delivery-head').click();
+  await page.getByText(refusal, { exact: true }).waitFor();
+  await threadAction(sourceRow, 'Восстановить из архива');
+  await threadAction(ownedRow, 'Восстановить из архива');
+  await archive.waitFor({ state: 'hidden' });
 
   await draft('Clone library', '361 Chromium clone prompt');
   await chooseRemote();
@@ -189,6 +219,8 @@ try {
   await dialog.getByText('Подключить существующую папку', { exact: true }).click();
   await dialog.getByRole('button', { name: 'Обзор папок' }).click();
   const pathBox = page.locator('#picker-path');
+  await pathBox.waitFor();
+  await page.locator('.picker-note').filter({ hasText: 'Загрузка…' }).waitFor({ state: 'hidden' });
   await pathBox.fill(root);
   await pathBox.press('Enter');
   await page.getByRole('button', { name: 'attached checkout', exact: true }).click();
@@ -223,7 +255,7 @@ try {
   await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
   assert.equal(await prompt.inputValue(), '361 offline draft');
   assert.deepEqual(errors, []);
-  console.log('Chromium: local launch, continuation, clone, cancel, reload, remote access denied, retry, remote browse, offline daemon and original prompts');
+  console.log('Chromium: local launch, continuation, lifecycle archive and recovery, clone, cancel, reload, remote access denied, retry, remote browse, offline daemon and original prompts');
 } finally {
   await browser?.close();
   spawnSync(binary, ['--config', folder('config.json'), 'daemon', 'stop', '--id', managed],

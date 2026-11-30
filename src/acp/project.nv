@@ -702,7 +702,7 @@ fn refusal_input(reason str, turn str) -> Option[PageInput] {
 fn page_input_of(e Incoming, turn str) -> Option[PageInput] {
     match e.kind {
         EventKind.Input => {
-            if ["message_delivery", "letter_received", "file_diff", "next_suggestion", "agent_auth_result", "session_setup", "session_first_request", "session_workspace_prepared", "session_worktree_state"].contains(e.name) {
+            if ["message_delivery", "letter_received", "file_diff", "next_suggestion", "agent_auth_result", "session_setup", "session_first_request", "session_workspace_prepared", "session_worktree_state", "session_archive_state"].contains(e.name) {
                 ro value = object_input(e)?
                 return page_input(e.name, value)
             }

@@ -33,7 +33,7 @@ export const KINDS = Object.freeze([
   // задача 192.12: набор «роль → семья, модель, усилие», выбранный для сессии
   'session_preset',
   // задача 192: место сессии в списке проекта (и проект, если её перенесли) и удаление сессии (его шлёт сервер, в журнале его нет)
-  'session_placed', 'session_deleted', 'session_migrated',
+  'session_placed', 'session_deleted', 'session_migrated', 'session_archive_state',
   // задача 192t: выбранное владельцем значение больше недоступно у агента — строка в ленте
   'setting_dropped',
   'setting_chosen',
@@ -265,6 +265,7 @@ function apply(session, event) {
       const added = [...notes, ...exts];
       return { ...session, route: routeState.route, routeState, routeStep: event.step, messages: added.length ? [...session.messages, ...added] : session.messages };
     }
+    case 'session_archive_state': return { ...session, archived: input.archived === true };
     case 'session_renamed': {
       // владелец переименовал сессию в заголовке (задача 192): последнее имя журнала и есть имя
       const name = str(input.name).trim();
@@ -751,6 +752,8 @@ export function reduce(model, event) {
       parent: str(event.input.parent),
       sourceThread: str(event.input.source_thread),
       originKind: str(event.input.origin_kind),
+      lifecycleOwner: str(event.input.lifecycle_owner),
+      archived: event.input.archived === true,
       pinned: event.input.pinned === true,
       rank: Number.isFinite(event.input.rank) ? event.input.rank : undefined,
       usage: null,
@@ -847,10 +850,10 @@ export function splitBlocks(text) {
 // ---- черновик новой сессии (задача 192): живёт только на странице, на сервер уходит с первым сообщением ----
 
 /** Добавить в модель черновик: обычная сессия без событий, помеченная draft; id станет настоящим id сессии при отправке. */
-export function addDraft(model, { id, agent, daemonId = '', projectId = '', project = '', folder = '', branch = '', parent = '', sourceThread = '', originKind = '', worktree = false, now }) {
+export function addDraft(model, { id, agent, daemonId = '', projectId = '', project = '', folder = '', branch = '', parent = '', sourceThread = '', originKind = '', lifecycleOwner = '', worktree = false, now }) {
   const next = reduce(model, {
     id: `draft-${id}`, trace: id, step: 0, kind: 'session_created', time: now,
-    input: { name: '', agent, daemon_id: daemonId, project, project_id: projectId, folder, branch, parent, source_thread: sourceThread, origin_kind: originKind },
+    input: { name: '', agent, daemon_id: daemonId, project, project_id: projectId, folder, branch, parent, source_thread: sourceThread, origin_kind: originKind, lifecycle_owner: lifecycleOwner },
   });
   const session = next.sessions[id];
   if (!session) return model;

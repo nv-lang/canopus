@@ -295,6 +295,7 @@ export function createView(doc, refs, deps) {
     projects: () => projectsList,
     confirm: (text, words = {}) => projectsUi.confirm({ title: t('session.delete_title'), text, ok: words.ok || t('session.delete_ok'), cancel: words.cancel || t('session.delete_cancel') }),
     descendants: (id) => descendantsOf(threadList(current.model), id),
+    lifecycleDependents: (id) => descendantsOf(threadList(current.model).map(s => ({ ...s, parent: s.lifecycleOwner })), id),
     linkFor: (id) => {
       const loc = win && win.location;
       return `${loc ? loc.origin + loc.pathname : ''}#s=${encodeURIComponent(id)}`;
@@ -479,7 +480,7 @@ export function createView(doc, refs, deps) {
     const isProject = Boolean(group) && group.id !== '';
     // В проектах порядок хранит сервер, внутри разделов — настройки боковой панели.
     const gctx = {
-      key: sectionId || `${group?.id}|${title}`, ids: rows.map(r => r.session.id), draggable: true,
+      key: sectionId || `${group?.id}|${title}`, ids: rows.map(r => r.session.id), draggable: sectionId !== 'archive',
       reorder: sectionId ? ids => { sectionRows.set(sectionId, ids); refreshSidebar(); } : undefined,
     };
     const toggle = h(doc, 'button', { type: 'button', class: 'sidebar-section-toggle group-toggle' },
@@ -613,7 +614,9 @@ export function createView(doc, refs, deps) {
     projectGroups.hidden = !query.trim() && collapsedGroups.has('projects');
     projectsToggle.setAttribute('aria-expanded', String(!projectGroups.hidden));
     projectsList = ui.projects ?? null;
-    const all = threadList(model).filter((x) => !x.draft);
+    const visible = threadList(model).filter((x) => !x.draft);
+    const archived = filterThreads(visible.filter(s => s.archived), query).map(session => ({ session, depth: 0, kids: 0 }));
+    const all = visible.filter(s => !s.archived);
     const working = new Set(all.filter(s => s.state === 'answering').map(s => s.id));
     for (const id of workAnimationStarts.keys()) if (!working.has(id)) workAnimationStarts.delete(id);
     for (const id of working) if (!workAnimationStarts.has(id)) workAnimationStarts.set(id, now());
@@ -637,10 +640,10 @@ export function createView(doc, refs, deps) {
       return rows.sort((a, b) => (order.get(a.session.id) ?? Infinity) - (order.get(b.session.id) ?? Infinity));
     };
     const rowSig = (r) => [branchGlyph(r.session, r.hidden, { now: now(), silentMin: ui.silentMin ?? SILENT_DEFAULT_MIN }), r.depth, r.kids, r.collapsed, r.session.parent, r.session.id, r.session.name, r.session.daemonId, r.session.state, r.session.updatedAt, ui.unviewedMail?.[r.session.id]?.length || 0, r.session.rank, r.session.projectId, (sidebarTask(r.session) || {}).number, ui.unread ? ui.unread[r.session.id] : undefined, Boolean(r.session.pendingQuestion), r.session.waitingReason, r.session.routeState?.task?.state, r.session.indexTaskState, r.session.taskDetails?.status, (mergeLabel(r.session.routeState?.task) || {}).text, (() => { const a = attention(r.session, { now: now(), silentMin: ui.silentMin ?? SILENT_DEFAULT_MIN, unread: Boolean(ui.unread && ui.unread[r.session.id] === true), acked: (ui.acked || {})[r.session.id] || '' }); return `${a.state}:${a.blink}:${a.minutes}`; })()];
-    const sig = JSON.stringify([loading?.sessions.phase, ui.selected, activeProject, query, groupMenu, [...placedRows].map(([id, rows]) => [id, rows.map(rowSig)]), [...expandedGroups], sideKit.sig(), groups.pinned.map(rowSig), groups.projects.map((p) => [p.project, p.id, p.rows.map(rowSig)])]);
-    const shown = groups.pinned.length + groups.projects.length + placedRows.size;
-    listEmpty.hidden = Boolean(loading && (loading.projects.phase !== 'ready' || loading.sessions.phase !== 'ready')) || all.length > 0 || (projectsList !== null && projectsList.length > 0);
-    notFound.hidden = Boolean(loading && (loading.sessions.phase !== 'ready' || loading.projects.phase !== 'ready')) || !(all.length > 0 && shown === 0);
+    const sig = JSON.stringify([loading?.sessions.phase, ui.selected, activeProject, query, archived.map(rowSig), groupMenu, [...placedRows].map(([id, rows]) => [id, rows.map(rowSig)]), [...expandedGroups], sideKit.sig(), groups.pinned.map(rowSig), groups.projects.map((p) => [p.project, p.id, p.rows.map(rowSig)])]);
+    const shown = groups.pinned.length + groups.projects.length + placedRows.size + archived.length;
+    listEmpty.hidden = Boolean(loading && (loading.projects.phase !== 'ready' || loading.sessions.phase !== 'ready')) || visible.length > 0 || (projectsList !== null && projectsList.length > 0);
+    notFound.hidden = Boolean(loading && (loading.sessions.phase !== 'ready' || loading.projects.phase !== 'ready')) || !(visible.length > 0 && shown === 0);
     if (sig === listSig) return;
     if (sideKit.isDragging()) { sideKit.deferRender(); return; } // пока тащат, список не пересобирается
     listSig = sig;
@@ -664,7 +667,8 @@ export function createView(doc, refs, deps) {
         sideKit.sectionDnd(section, head, id, reorderSection, moveThreadToSection);
         sections[id] = section;
       }
-      groupsBox.replaceChildren(...sectionOrder.map(id => sections[id]).filter(Boolean));
+      const archive = archived.length ? groupNode('Архив', archived, ui, pins, null, 'archive') : null;
+      groupsBox.replaceChildren(...sectionOrder.map(id => sections[id]).filter(Boolean), ...(archive ? [archive] : []));
     });
     sideKit.afterRender(groupsBox);
   }
@@ -693,7 +697,7 @@ export function createView(doc, refs, deps) {
   const crumbSep = h(doc, 'span', { class: 'title-sep', 'aria-hidden': 'true', text: '›', hidden: true });
   crumb.addEventListener('click', () => { if (crumb.dataset.parent) handlers.onSelect(crumb.dataset.parent); });
   const continuationLink = h(doc, 'button', { type: 'button', class: 'title-parent', hidden: true });
-  continuationLink.addEventListener('click', () => { if (!current.session?.draft && current.session?.sourceThread) handlers.onSelect(current.session.sourceThread); });
+  continuationLink.addEventListener('click', () => { const origin = current.session?.sourceThread || current.session?.lifecycleOwner; if (!current.session?.draft && origin) handlers.onSelect(origin); });
   const title = h(doc, 'h2', { class: 'title' }, crumb, crumbSep, taskNo, titleText, titleInput);
   title.append(continuationLink);
   let renaming = false;
@@ -1442,7 +1446,7 @@ export function createView(doc, refs, deps) {
       const family = familyFilter.hidden ? '' : familyFilter.value;
       const query = menuQuery.trim().toLocaleLowerCase();
       const rows = [];
-      if (!query && !currentThread?.draft && handlers.onContinueThread) {
+      if (!query && !currentThread?.draft && !currentThread?.archived && handlers.onContinueThread) {
         rows.push(menuRow({ name: 'Продолжить в новом потоке', onPick: () => { closeMenu(); handlers.onContinueThread(currentTrace); } }));
       }
       const sourceInfo = presets() || {};
@@ -2135,7 +2139,7 @@ export function createView(doc, refs, deps) {
   function syncSend() {
     const can = canSend(input.value, attach.items(), uploading);
     const restoring = current.ui?.historyPending?.has(currentTrace);
-    const unavailable = Boolean(current.session?.workspaceState) || current.ui?.restoreQueued?.has(currentTrace) || (restoring
+    const unavailable = Boolean(current.session?.workspaceState || current.session?.archived) || current.ui?.restoreQueued?.has(currentTrace) || (restoring
       && (!current.ui.historyPreview?.has(currentTrace) || attach.items().length > 0));
     sendButton.hidden = !isHubCommand(input.value) && current.session && isBusy(current.session.state) && (urgentLabel.hidden || !urgentInput.checked);
     sendButton.disabled = !can || recordingNow || unavailable;
@@ -3018,12 +3022,12 @@ export function createView(doc, refs, deps) {
       closeMenu();
       remindUnmerged(session);
     }
-    title.hidden = Boolean(session.draft && !session.sourceThread);
+    title.hidden = Boolean(session.draft && !session.sourceThread && !session.lifecycleOwner);
     titleText.hidden = Boolean(session.draft);
-    continuationLink.hidden = !session.sourceThread;
-    continuationLink.disabled = session.draft || !model.sessions[session.sourceThread];
-    continuationLink.textContent = session.sourceThread
-      ? 'Продолжение ' + (model.sessions[session.sourceThread]?.name || session.sourceThread) : '';
+    const origin = session.sourceThread || session.lifecycleOwner;
+    continuationLink.hidden = !origin;
+    continuationLink.disabled = session.draft || !model.sessions[origin];
+    continuationLink.textContent = origin ? (session.sourceThread ? 'Продолжение ' : 'Владелец жизненного цикла · ') + (model.sessions[origin]?.name || origin) : '';
     headMenu.hidden = Boolean(session.draft);
     headCtx = session.draft ? null : { session, pinned: effectivePins(threadList(model).filter((x) => !x.draft), ui.pins).has(session.id), unread: Boolean(ui.unread && ui.unread[session.id] === true) };
     syncHeadMenu();

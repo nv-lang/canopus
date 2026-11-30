@@ -13,7 +13,7 @@ const httpStatus = value => Number(/(?:HTTP\s*|status[=: ]+)([45]\d\d)\b/i.exec(
 /** Backend errors are untrusted. Do not expose arbitrary payloads, URLs, headers or tokens. */
 export function safeError(value) {
   const text = String(value ?? '').slice(0, 16384);
-  if (/^(Исходный поток недоступен|Дождитесь завершения хода в исходном потоке|В исходном потоке ещё нет разговора|История исходного потока превышает предел передачи|Не удалось подготовить историю продолжения|Не удалось сохранить историю продолжения|История продолжения недоступна)\.$/.test(text)) return text;
+  if (/^(Исходный поток недоступен|Дождитесь завершения хода в исходном потоке|В исходном потоке ещё нет разговора|История исходного потока превышает предел передачи|Не удалось подготовить историю продолжения|Не удалось сохранить историю продолжения|История продолжения недоступна|Владелец жизненного цикла недоступен|Сначала восстановите владельца жизненного цикла|Дождитесь завершения подготовки потоков перед архивированием|Восстановите поток из архива, чтобы продолжить)\.$/.test(text)) return text;
   // Only a bounded, known diagnostic vocabulary is allowed out of provider errors.
   // Unknown details are deliberately withheld rather than relying on a token blacklist.
   const rules = [

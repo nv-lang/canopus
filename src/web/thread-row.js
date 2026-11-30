@@ -57,9 +57,11 @@ export function createSideKit(doc, deps) {
     render();
     // у сессии есть дочерние (задача 192.3): владельца спрашивают про них, они не остаются сиротами молча
     const kids = typeof deps.descendants === 'function' ? deps.descendants(session.id) : [];
-    const text = kids.length > 0
+    const dependents = deps.lifecycleDependents?.(session.id) || [];
+    const baseText = kids.length > 0
       ? t('session.delete_with_kids', { name: session.name, n: kids.length, names: kids.map((k) => `«${k.name}»`).join(', ') })
       : t('session.delete_confirm', { name: session.name });
+    const text = dependents.length ? `${baseText}\nЗависимые потоки тоже будут удалены. ${dependents.map(s => `«${s.name}»`).join(', ')}.` : baseText;
     const words = kids.length > 0 ? { ok: t('session.delete_kids_ok'), cancel: t('session.delete_cancel') } : undefined;
     (words ? confirm(text, words) : confirm(text)).then((yes) => {
       if (!yes) return;
@@ -107,8 +109,12 @@ export function createSideKit(doc, deps) {
         label: ctx.unread ? t('session.menu_read') : t('session.menu_unread'), iconId: 'i-dot',
         onPick: () => { menu = null; render(); handlers.onUnread(session.id, !ctx.unread); },
       }),
-      ...(handlers.onNewChild ? [menuRow({ label: t('session.menu_new_child'), iconId: 'i-plus', onPick: () => { closeMenu(); handlers.onNewChild(session.id); } })] : []),
-      ...(handlers.onContinueThread ? [menuRow({ label: 'Продолжить в новом потоке', iconId: 'i-plus', onPick: () => { closeMenu(); handlers.onContinueThread(session.id); } })] : []),
+      ...(!session.archived && handlers.onNewOwnedThread ? [menuRow({
+        label: 'Новый поток с владельцем жизненного цикла', iconId: 'i-plus',
+        onPick: () => { closeMenu(); handlers.onNewOwnedThread(session.id); },
+      })] : []),
+      ...(!session.archived && handlers.onNewChild ? [menuRow({ label: t('session.menu_new_child'), iconId: 'i-plus', onPick: () => { closeMenu(); handlers.onNewChild(session.id); } })] : []),
+      ...(!session.archived && handlers.onContinueThread ? [menuRow({ label: 'Продолжить в новом потоке', iconId: 'i-plus', onPick: () => { closeMenu(); handlers.onContinueThread(session.id); } })] : []),
       menuRow({ label: t('session.menu_rename'), iconId: 'i-pencil', onPick: () => { if (ctx.rename) { menu = null; render(); ctx.rename(); } else startRename(session); } }),
       separator(),
       menuRow({
@@ -120,6 +126,10 @@ export function createSideKit(doc, deps) {
       ...(session.workspaceBase && !session.workspaceState && handlers.onWorktreeLifecycle ? [menuRow({
         label: t('session.worktree_close'), iconId: 'i-folder',
         onPick: () => { closeMenu(); handlers.onWorktreeLifecycle(session.id, 'close'); },
+      })] : []),
+      ...(handlers.onArchiveThread ? [menuRow({
+        label: session.archived ? 'Восстановить из архива' : 'Архивировать поток', iconId: 'i-folder',
+        onPick: () => { closeMenu(); handlers.onArchiveThread(session.id, !session.archived); },
       })] : []),
       ...(!session.workspaceState ? [menuRow({ label: t('session.menu_delete'), iconId: 'i-trash', danger: true, onPick: () => askDelete(session) })] : []));
   }

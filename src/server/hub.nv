@@ -58,6 +58,7 @@ type Dialog {
     agent str,
     daemon_id str,
     daemon_moves int,
+    archived bool,
     workspace_cwd str,
     workspace_checkout str,
     workspace_base str,
@@ -533,6 +534,9 @@ fn history_of(pg bool, root str, mut world PgWorld, id str, engine Engine[AlulaM
 // The page line of an accepted event, None - the page has no kind for it. `s.turn` follows the user messages.
 fn line_of(mut s Dialog, e Incoming) -> Option[str] {
     s.dispatch.accept(e)
+    if e.kind == EventKind.Input && e.name == "session_archive_state" {
+        s.archived = jflag(jobject(e.input) ?? JsonObject.new(), "archived")
+    }
     ctl_project_receipt(s.letter_receipts, e)
     if e.kind == EventKind.Input && e.name == "session_setup" {
         ro setup = jobject(e.input) ?? JsonObject.new()
@@ -602,7 +606,7 @@ fn line_of(mut s Dialog, e Incoming) -> Option[str] {
 }
 
 // Task 192.3: the session may be a child of another session (`parent` is the id of the epic, `parent_kind` "epic"; the old journals also hold "subtask"); the page nests it under the parent.
-fn meta_text_child(name str, agent str, folder str, project str, project_id str, parent str, parent_kind str, daemon_id str, continuation str = "") -> str {
+fn meta_text_child(name str, agent str, folder str, project str, project_id str, parent str, parent_kind str, daemon_id str, continuation str = "", lifecycle_owner str = "") -> str {
     mut o = JsonObject.new()
     jput(o, "name", JsonValue.str(name))
     jput(o, "agent", JsonValue.str(agent))
@@ -615,6 +619,7 @@ fn meta_text_child(name str, agent str, folder str, project str, project_id str,
         jput(o, "parent", JsonValue.str(parent))
         jput(o, "parent_kind", JsonValue.str(parent_kind))
     }
+    if lifecycle_owner != "" { js(o, "lifecycle_owner", lifecycle_owner) }
     if continuation != "" {
         js(o, "source_thread", continuation)
         js(o, "origin_kind", "handoff")
@@ -975,7 +980,7 @@ fn Dialog @creation_input() -> JsonObject {
 fn thread_index_entry(s Dialog, task_indexes JsonObject, task_states JsonObject) -> str {
     mut input = JsonObject.new()
     ro created = s.creation_input()
-    for key in ["project", "parent", "parent_kind", "source_thread", "origin_kind"] {
+    for key in ["project", "parent", "parent_kind", "source_thread", "origin_kind", "lifecycle_owner"] {
         match created.get(key) {
             Some(value) => jput(input, key, value)
             None => ()
@@ -983,6 +988,7 @@ fn thread_index_entry(s Dialog, task_indexes JsonObject, task_states JsonObject)
     }
     jput(input, "name", JsonValue.str(s.name))
     jput(input, "agent", JsonValue.str(s.agent))
+    if s.archived { jput(input, "archived", JsonValue.bool(true)) }
     if s.daemon_id != "" { js(input, "daemon_id", s.daemon_id) }
     if s.workspace_cwd != "" { js(input, "workspace_cwd", s.workspace_cwd) }
     if s.workspace_base != "" { js(input, "workspace_base", s.workspace_base) }
@@ -1484,6 +1490,7 @@ fn Hub @execution_problem(at int) Proc Detach Time -> str {
 
 // Make sure the session has a live agent: start one if there is none or the old one is gone.
 fn Hub mut @ensure_client(at int, recovering bool = false) Proc Detach Time -> str {
+    if @threads[at].archived { return "Восстановите поток из архива, чтобы продолжить." }
     if @threads[at].setup_blocked { return "Инициализация потока завершилась ошибкой." }
     ro problem = @execution_problem(at)
     if problem.byte_len() > 0 { return problem }
@@ -1798,7 +1805,7 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
         None => @say_log("the session ${id} cannot be resumed: no usable snapshot")
         Some(restored) => {
             ro engine = restored.engine
-            mut s = Dialog { id, name: id, agent: "", daemon_id: "", daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder: "", project_id: "", has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
+            mut s = Dialog { id, name: id, agent: "", daemon_id: "", daemon_moves: 0, archived: false, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder: "", project_id: "", has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
             mut tail_start = restored.events.len()
             mut tail_count = 0
             while tail_start > 0 && tail_count < MACHINE_JOURNAL_LINES {
@@ -2069,7 +2076,7 @@ fn Hub mut @cs_make_thread(cid str, name str, agent str, folder str, project_id 
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, cid)
     ro engine = begin_thread_engine(pg, root, world, @machine, cid)
-    mut s = Dialog { id: cid, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
+    mut s = Dialog { id: cid, name, agent, daemon_id, daemon_moves: 0, archived: false, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
     accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, "", project_id, parent, pkind, daemon_id)))
     @add_thread(s)
     ro at = @threads.len() - 1
@@ -2113,6 +2120,11 @@ fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> ()
     }
     if @find(trace) >= 0 { return }
     ro continuation = jtext(input, "continuation_from")
+    ro lifecycle_owner = jtext(input, "lifecycle_owner")
+    if lifecycle_owner != "" && !@active_lifecycle_owner(lifecycle_owner) {
+        @tell_coded_error(conn, trace, 0, "", "lifecycle_owner_unavailable", "Владелец жизненного цикла недоступен.", client_id: jtext(input, "creation_client"))
+        return
+    }
     ro parent = jtext(input, "parent")
     ro parent_at = @find(parent)
     if parent != "" && parent_at < 0 {
@@ -2136,7 +2148,7 @@ fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> ()
             }
         }
     }
-    ro at = @register_thread(trace, name, agent, folder, project, project_id, daemon_id, parent, continuation: continuation)
+    ro at = @register_thread(trace, name, agent, folder, project, project_id, daemon_id, parent, continuation: continuation, lifecycle_owner: lifecycle_owner)
     @setup_event(at, "directory", started: began)
     if @settings.agent(agent).is_none() {
         @setup_event(at, "agent", status: "blocked", reason: "Выбранный агент не настроен.")
@@ -2364,13 +2376,13 @@ fn Hub mut @finish_create(at int, conn int, input JsonObject, tree bool) Proc De
     }
 }
 
-fn Hub mut @register_thread(trace str, name str, agent str, folder str, project str, project_id str, daemon_id str, parent str, continuation str = "") Time -> int {
+fn Hub mut @register_thread(trace str, name str, agent str, folder str, project str, project_id str, daemon_id str, parent str, continuation str = "", lifecycle_owner str = "") Time -> int {
     ro pg = @settings.store == "pg"
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, trace)
     ro engine = begin_thread_engine(pg, root, world, @machine, trace)
-    mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
-    accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, parent, if parent == "" { "" } else { "session" }, daemon_id, continuation: continuation)))
+    mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, archived: false, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
+    accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, parent, if parent == "" { "" } else { "session" }, daemon_id, continuation: continuation, lifecycle_owner: lifecycle_owner)))
     @add_thread(s)
     ro at = @threads.len() - 1
     @drain(at)
@@ -2534,6 +2546,10 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
         return
     }
     if text.byte_len() == 0 && items.len() == 0 { return }
+    if @threads[at].archived {
+        @tell_error(0, trace, @threads[at].engine.step_number(), "", "Восстановите поток из архива, чтобы продолжить.")
+        return
+    }
     @remember_first_request(at, text, items)
     if @threads[at].setup_blocked {
         @tell_error(0, trace, @threads[at].engine.step_number(), "", "Инициализация потока завершилась ошибкой.")
@@ -3990,7 +4006,7 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         return
     }
     // These commands compute ordering across the entire project.
-    if (kind == "session_reorder" || kind == "session_move" || kind == "session_worktree_lifecycle") && @restoring.keys().len() > 0 {
+    if (kind == "session_reorder" || kind == "session_move" || kind == "session_worktree_lifecycle" || kind == "session_archive" || kind == "session_delete") && @restoring.keys().len() > 0 {
         @restore_commands.push(RestoreCommand { conn, trace: "", text })
         return
     }
@@ -4005,7 +4021,7 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         return
     }
     if kind == "session_created" {
-        for field in ["parent", "continuation_from"] {
+        for field in ["parent", "continuation_from", "lifecycle_owner"] {
             ro dependency = jtext(input, field)
             if dependency != "" && @restoring.get(dependency).is_some() {
                 @restore_commands.push(RestoreCommand { conn, trace: dependency, text })
@@ -4111,8 +4127,10 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         @start_context_handoff(trace, input)
     } else if kind == "session_source" {
         @set_source(trace, input)
+    } else if kind == "session_archive" {
+        @archive_thread(conn, trace, jflag(input, "archived"))
     } else if kind == "session_delete" {
-        @delete(conn, trace, jtext(input, "branch"))
+        @delete_owned_threads(conn, trace, jtext(input, "branch"))
     } else if kind == "session_reorder" {
         @reorder(jlist(input, "ids"))
     } else if kind == "session_move" {

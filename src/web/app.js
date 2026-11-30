@@ -217,6 +217,7 @@ function applyThreadIndex(entries, refreshHistory = true) {
       const { name, agent, folder, project_id, rank, task_number, task_title, task_state, list_status, list_wait_key, waiting_reason } = event.input;
       model = { ...model, sessions: { ...model.sessions, [event.trace]: {
         ...previous, name, agent, folder, projectId: project_id, rank,
+        archived: event.input.archived === true,
         workspaceBase: event.input.workspace_base || '', workspaceState: event.input.workspace_state || '',
         indexTaskNumber: task_number || '', indexTaskTitle: task_title || '', indexTaskState: task_state || '',
         ...(ui.historyPending.has(event.trace) ? { indexStatus: list_status, indexWaitKey: list_wait_key, waitingReason: waiting_reason || '' } : {}),
@@ -364,7 +365,7 @@ function send(kind, trace, step, input) {
 function savedThread(trace) {
   const s = model.sessions[trace];
   return s ? { id: trace, agent: s.agent, projectId: s.projectId, project: s.project, folder: s.folder, branch: s.branch,
-    daemonId: s.daemonId, parent: s.parent || '', sourceThread: s.sourceThread || '', originKind: s.originKind || '',
+    daemonId: s.daemonId, parent: s.parent || '', sourceThread: s.sourceThread || '', originKind: s.originKind || '', lifecycleOwner: s.lifecycleOwner || '',
     route: normalizeRoute(s.route), worktree: s.worktree === true, sourceBranch: s.sourceBranch || '', environmentPath: s.environmentPath || '', source: s.source || null, preset: s.preset || '', approvals: s.approvals || {}, createdAt: s.createdAt } : null;
 }
 function sendMessage(trace, text, images = [], reserved = null, urgent = false, asText = false) {
@@ -691,6 +692,14 @@ const handlers = {
   onUnread(trace, on) { ui.unread = { ...ui.unread, [trace]: on }; saveUnread(ui.unread); render(); },
   onMoveThread(trace, projectId) { send('session_move', trace, nextStep(model, trace), { project_id: projectId }); },
   onWorktreeLifecycle(trace, action) { send('session_worktree_lifecycle', trace, nextStep(model, trace), { action }); },
+  onArchiveThread(trace, archived) { send('session_archive', trace, nextStep(model, trace), { archived }); },
+  onNewOwnedThread(trace) {
+    const owner = model.sessions[trace];
+    if (!owner || owner.draft || owner.archived) return;
+    handlers.onNewToggle(true, owner.projectId);
+    model = patchDraft(model, ui.selected, { lifecycleOwner: trace, daemonId: owner.daemonId || '' });
+    render();
+  },
   onDeleteThread(trace, branch = '') { send('session_delete', trace, nextStep(model, trace), branch ? { branch } : {}); },
   onReorderThreads(ids) { if (ids.length > 0) send('session_reorder', ids[0], nextStep(model, ids[0]), { ids }); },
   // порядок проектов: страница показывает его сразу, сервер запоминает для всех страниц
@@ -892,6 +901,10 @@ const handlers = {
       const treeOk = !(folderInfo && folderInfo.repo === false); // папка не git: сессия создаётся без дерева
       const input = { name: nameFromText(text) || t('sessions.new_name_placeholder'), agent: draft.agent, route: normalizeRoute(draft.route), worktree: draft.worktree !== false && treeOk };
       if (draft.parent) input.parent = draft.parent;
+      if (draft.lifecycleOwner) {
+        input.lifecycle_owner = draft.lifecycleOwner;
+        input.creation_client = reserved.id;
+      }
       if (draft.originKind === 'handoff' && draft.sourceThread) {
         input.continuation_from = draft.sourceThread;
         input.creation_client = reserved.id;

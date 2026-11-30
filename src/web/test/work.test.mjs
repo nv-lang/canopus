@@ -55,6 +55,7 @@ test('виды событий ленты и состояния сессии', ()
     'question_request',
     'question_resolved',
     'route_state',
+    'session_archive_state',
     'session_created',
     'session_deleted',
     'session_first_request',
