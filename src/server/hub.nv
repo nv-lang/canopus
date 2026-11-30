@@ -292,6 +292,8 @@ type RestoreCommand { conn int, trace str, text str }
 
 export type Hub {
     plugin_commands []RegisteredPluginCommand,
+    plugin_actions_rx ChanRx[PluginThreadAction],
+    plugin_actions_tx ChanTx[PluginThreadAction],
     plugin_failures []str,
     cli_requests []CliAccepted,
     cli_pending []str,
@@ -607,7 +609,7 @@ fn line_of(mut s Dialog, e Incoming) -> Option[str] {
 }
 
 // Task 192.3: the session may be a child of another session (`parent` is the id of the epic, `parent_kind` "epic"; the old journals also hold "subtask"); the page nests it under the parent.
-fn meta_text_child(name str, agent str, folder str, project str, project_id str, parent str, parent_kind str, daemon_id str, continuation str = "", lifecycle_owner str = "", fork_from str = "", source_seq_end int = 0, side_chat Option[JsonObject] = None) -> str {
+fn meta_text_child(name str, agent str, folder str, project str, project_id str, parent str, parent_kind str, daemon_id str, continuation str = "", lifecycle_owner str = "", fork_from str = "", source_seq_end int = 0, side_chat Option[JsonObject] = None, plugin_origin Option[JsonObject] = None) -> str {
     mut o = JsonObject.new()
     jput(o, "name", JsonValue.str(name))
     jput(o, "agent", JsonValue.str(agent))
@@ -622,6 +624,13 @@ fn meta_text_child(name str, agent str, folder str, project str, project_id str,
     }
     if lifecycle_owner != "" { js(o, "lifecycle_owner", lifecycle_owner) }
     match side_chat { Some(meta) => jput(o, "side_chat", JsonValue.object(meta)), None => () }
+    match plugin_origin {
+        Some(meta) => {
+            js(o, "origin_plugin", jtext(meta, "origin_plugin"))
+            js(o, "origin_plugin_command", jtext(meta, "origin_plugin_command"))
+        }
+        None => ()
+    }
     if continuation != "" || fork_from != "" {
         js(o, "source_thread", if fork_from == "" { continuation } else { fork_from })
         js(o, "origin_kind", if fork_from == "" { "handoff" } else { "fork" })
@@ -983,7 +992,7 @@ fn Dialog @creation_input() -> JsonObject {
 fn thread_index_entry(s Dialog, task_indexes JsonObject, task_states JsonObject) -> str {
     mut input = JsonObject.new()
     ro created = s.creation_input()
-    for key in ["project", "parent", "parent_kind", "source_thread", "origin_kind", "lifecycle_owner", "source_seq_end", "side_chat"] {
+    for key in ["project", "parent", "parent_kind", "source_thread", "origin_kind", "lifecycle_owner", "source_seq_end", "side_chat", "origin_plugin", "origin_plugin_command"] {
         match created.get(key) {
             Some(value) => jput(input, key, value)
             None => ()
@@ -1644,8 +1653,9 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool) Proc
     ro cli_requests = read_cli_requests(settings.layout.state)?
     ro cli_pending = pending_cli_requests(settings.layout.state, cli_requests)?
     ro plugins = load_external_commands(settings.layout.config)
+    ro plugin_actions = Chan[PluginThreadAction].new(32)
     mut hub = Hub {
-        plugin_commands: plugins.0, plugin_failures: plugins.1,
+        plugin_commands: plugins.0, plugin_failures: plugins.1, plugin_actions_rx: plugin_actions.rx, plugin_actions_tx: plugin_actions.tx,
         cli_requests, cli_pending,
         preparation_fixtures: []PreparationFixture.new(),
         handoffs: []ContextHandoff.new(), interrupts: []TurnInterrupt.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, threads: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, orphan_swept_at: 0, side_chat_swept_at: 0, orphan_running: false, orphan_tx: orphan_jobs.tx, orphan_rx: orphan_jobs.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, ctl_delivered: JsonObject.new(), ctl_retry: JsonObject.new(), catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, check_pending: false, check_tx: checks.tx, check_rx: checks.rx, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), workspace_lifecycle_rx: workspace_lifecycle.rx, workspace_lifecycle_tx: workspace_lifecycle.tx, setup_rx: setup_chan.rx, setup_tx: setup_chan.tx, setup_messages: []RestoreCommand.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
@@ -2174,7 +2184,8 @@ fn Hub mut @create(conn int, trace str, input JsonObject, side_chat Option[JsonO
             }
         }
     }
-    ro at = @register_thread(trace, name, agent, folder, project, project_id, daemon_id, parent, continuation: continuation, lifecycle_owner: lifecycle_owner, fork_from: fork_from, source_seq_end: source_seq_end, side_chat: side_chat)
+    ro plugin_origin = if conn == -1 && jtext(input, "origin_plugin") != "" { Some(input) } else { None }
+    ro at = @register_thread(trace, name, agent, folder, project, project_id, daemon_id, parent, continuation: continuation, lifecycle_owner: lifecycle_owner, fork_from: fork_from, source_seq_end: source_seq_end, side_chat: side_chat, plugin_origin: plugin_origin)
     @setup_event(at, "directory", started: began)
     if @settings.agent(agent).is_none() {
         @setup_event(at, "agent", status: "blocked", reason: "Выбранный агент не настроен.")
@@ -2414,13 +2425,13 @@ fn Hub mut @finish_create(at int, conn int, input JsonObject, tree bool) Proc De
     }
 }
 
-fn Hub mut @register_thread(trace str, name str, agent str, folder str, project str, project_id str, daemon_id str, parent str, continuation str = "", lifecycle_owner str = "", fork_from str = "", source_seq_end int = 0, side_chat Option[JsonObject] = None) Time -> int {
+fn Hub mut @register_thread(trace str, name str, agent str, folder str, project str, project_id str, daemon_id str, parent str, continuation str = "", lifecycle_owner str = "", fork_from str = "", source_seq_end int = 0, side_chat Option[JsonObject] = None, plugin_origin Option[JsonObject] = None) Time -> int {
     ro pg = @settings.store == "pg"
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, trace)
     ro engine = begin_thread_engine(pg, root, world, @machine, trace)
     mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, archived: false, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
-    accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, parent, if parent == "" { "" } else { "session" }, daemon_id, continuation: continuation, lifecycle_owner: lifecycle_owner, fork_from: fork_from, source_seq_end: source_seq_end, side_chat: side_chat)))
+    accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, parent, if parent == "" { "" } else { "session" }, daemon_id, continuation: continuation, lifecycle_owner: lifecycle_owner, fork_from: fork_from, source_seq_end: source_seq_end, side_chat: side_chat, plugin_origin: plugin_origin)))
     @add_thread(s)
     ro at = @threads.len() - 1
     @drain(at)
@@ -4434,6 +4445,7 @@ export fn Hub mut @pump(agent_budget_ms int = 0) Fs Proc Detach Time -> int {
     @cli_pump_requests()
     @poll_worktree_lifecycle()
     @mcp_poll()
+    @pump_plugin_thread_actions()
     @poll_context_handoffs()
     @poll_model_probes()
     mut made = 0

@@ -1,12 +1,13 @@
 module canopus.server
 
 import canopus.daemon.{ExternalPlugin, external_plugins, invoke_external_plugin, daemon_external_plugin, daemon_endpoint, DaemonEndpoint, plugin_name, PLUGIN_LIMIT}
-import std.concurrency.nvchan.{ChanTx}
+import std.concurrency.nvchan.{Chan, ChanTx}
 import std.encoding.json.{JsonObject, JsonValue}
 import std.fs.{Fs, real_fs}
 import std.net.{real_net}
 
 type RegisteredPluginCommand { plugin ExternalPlugin, id str, cli CliCommand, schema JsonValue }
+type PluginThreadAction { tool str, msg McpMsg, daemon str, project str, workspace str, workspace_token str, action JsonObject }
 
 fn plugin_argument(value JsonValue) -> Result[CliParameter, str] {
     ro input = value.object().ok_or("plugin argument must be an object")?
@@ -76,8 +77,19 @@ fn describe_external_plugin(plugin ExternalPlugin, commands []RegisteredPluginCo
             }
             grants.push(grant)
         }
+        mut thread_actions = []str.new()
+        if command.contains("thread_actions") {
+            ro declared = (command.get("thread_actions") ?? JsonValue.null()).array().ok_or("thread_actions must be an array")?
+            for value in declared {
+                ro action = value.str() ?? ""
+                if !plugin.thread_actions.contains(action) || thread_actions.contains(action) {
+                    return Err("unapproved or duplicate thread action for ${id}: ${action}")
+                }
+                thread_actions.push(action)
+            }
+        }
         ro allowed = ExternalPlugin { id: plugin.id, program: plugin.program, digest: plugin.digest, profiles: plugin.profiles,
-            timeout_ms: plugin.timeout_ms, grants }
+            timeout_ms: plugin.timeout_ms, grants, thread_actions }
         mut input_schema = JsonObject.new()
         js(input_schema, "type", "object")
         jput(input_schema, "properties", JsonValue.object(properties))
@@ -168,23 +180,42 @@ fn Hub mut @plugin_invoke(msg McpMsg) Proc Detach Time -> () {
         ro id = entry.id
         ro plugin = entry.plugin
         ro thread = s.id
-        ro project = s.project_id
+        ro caller_project = s.project_id
+        ro message = msg
         ro tree = s.workspace_cwd
+        ro token = s.workspace_token
+        ro daemon_id = s.daemon_id
+        ro hub_actions = @plugin_actions_tx
         detach {
             // D454: perform the remote invocation on the resolved daemon.
             ro result = with Net = real_net() {
-                run_external_command(target, tree, project, thread, plugin, id, args)
+                run_external_command(target, tree, caller_project, thread, plugin, id, args)
             }
             match result {
                 Ok(value) => {
-                    if msg.call < 0 { cli_answer(msg.reply, 200, if value.is_null() { "" } else { value.to_str() }, value) }
-                    else { ro sent = msg.reply.send("ok:${value.to_str()}") }
+                    ro envelope = value.object() ?? JsonObject.new()
+                    if envelope.contains("thread_action") {
+                        match jchild(envelope, "thread_action") {
+                            Some(requested_action) => {
+                                if envelope.keys().len() != 1 {
+                                    plugin_action_error(message, 400, "plugin_thread_invalid", "thread_action must be the only result field")
+                                } else {
+                                    ro request = PluginThreadAction { tool: name, msg: message, daemon: daemon_id,
+                                        project: caller_project, workspace: tree, workspace_token: token, action: requested_action }
+                                    if !hub_actions.try_send(request) {
+                                        plugin_action_error(message, 503, "plugin_thread_busy", "plugin thread action queue is full")
+                                    }
+                                }
+                            }
+                            None => plugin_action_error(message, 400, "plugin_thread_invalid", "thread_action must be an object")
+                        }
+                    } else { plugin_action_result(message, value) }
                 }
                 Err(reason) => {
                     ro split = reason.find(":") ?? 0
                     ro code = if reason.starts_with("plugin_") && split > 0 { reason[..split] } else { "plugin_failed" }
-                    if msg.call < 0 { cli_problem(msg.reply, if code == "plugin_timeout" { 504 } else { 422 }, code, reason) }
-                    else { ro sent = msg.reply.send("err:${reason}") }
+                    if message.call < 0 { cli_problem(message.reply, if code == "plugin_timeout" { 504 } else { 422 }, code, reason) }
+                    else { ro sent = message.reply.send("err:${reason}") }
                 }
             }
         }
@@ -216,4 +247,107 @@ fn run_external_command(endpoint DaemonEndpoint, tree str, project str, thread s
     ro result = jchild(response, "plugin_output").ok_or("the daemon omitted the external command response")?
     if result.contains("error") { return Err(jtext(result, "error")) }
     result.get("result").ok_or("external command omitted the result")
+}
+
+fn plugin_action_result(msg McpMsg, value JsonValue) -> () {
+    if msg.call < 0 { cli_answer(msg.reply, 200, if value.is_null() { "" } else { value.to_str() }, value) }
+    else { ro sent = msg.reply.try_send("ok:${value.to_str()}") }
+}
+
+fn plugin_action_error(msg McpMsg, status int, code str, reason str) -> () {
+    if msg.call < 0 { cli_problem(msg.reply, status, code, reason) }
+    else { ro sent = msg.reply.try_send("err:${reason}") }
+}
+
+fn Hub mut @pump_plugin_thread_actions() Fs Proc Detach Time -> () {
+    for index in 0..8 {
+        ro item = @plugin_actions_rx.try_recv() ?? return
+        @plugin_create(item)
+    }
+}
+
+fn Hub mut @plugin_create(item PluginThreadAction) Fs Proc Detach Time -> () {
+    ro at = @find(item.msg.thread)
+    if at < 0 {
+        plugin_action_error(item.msg, 403, "plugin_thread_denied", "the invoking thread is unavailable")
+        return
+    }
+    ro source = @threads[at]
+    ro profile = @tool_profile_for(source.id)
+    if source.archived || source.workspace_state != "" || source.workspace_busy || @migration_pending(source.id) ||
+        source.workspace_base == "" || source.workspace_cwd != item.workspace || source.workspace_token != item.workspace_token ||
+        source.project_id != item.project || source.daemon_id != item.daemon || !@work_allowed(at, "execute") {
+        plugin_action_error(item.msg, 403, "plugin_thread_denied", "the invoking worktree is no longer available")
+        return
+    }
+    ro operation = jtext(item.action, "operation")
+    ro placement = jtext(item.action, "environment")
+    ro valid = plugin_thread_action_problem(item.action, operation, placement)
+    if valid != "" {
+        plugin_action_error(item.msg, 400, "plugin_thread_invalid", valid)
+        return
+    }
+    for entry in @plugin_commands {
+        if entry.cli.tool != item.tool { continue }
+        if !plugin_access(entry, profile) || !entry.plugin.thread_actions.contains(operation) ||
+            (placement == "new-worktree" && (!entry.plugin.thread_actions.contains("new-worktree") || !@work_allowed(at, "tree"))) {
+            plugin_action_error(item.msg, 403, "plugin_thread_denied", "the registered command does not have this thread action")
+            return
+        }
+        mut request = JsonObject.new()
+        js(request, "command", "thread spawn")
+        js(request, "caller", source.id)
+        js(request, "origin_plugin", entry.plugin.id)
+        js(request, "origin_plugin_command", entry.id)
+        js(request, "plugin_route", source.rt.route)
+        js(request, "plugin_preset", source.preset)
+        js(request, "request_id", jtext(item.action, "request_id"))
+        if operation == "spawn" {
+            js(request, "parent_thread", source.id)
+            js(request, "agent", source.agent)
+        } else {
+            js(request, "fork_from", source.id)
+            match item.action.get("source_seq_end") { Some(seq) => jput(request, "source_seq_end", seq), None => () }
+        }
+        if jflag(item.action, "own_lifecycle") { js(request, "lifecycle_owner_thread", source.id) }
+        js(request, "project", source.project_id)
+        js(request, "daemon", source.daemon_id)
+        js(request, "folder", source.folder)
+        if placement == "new-worktree" { js(request, "new_environment", "worktree") }
+        else { js(request, "environment", source.workspace_cwd) }
+        if item.action.contains("title") { js(request, "title", jtext(item.action, "title")) }
+        if item.action.contains("prompt") { js(request, "text", jtext(item.action, "prompt")) }
+        ro result = Chan[str].new(1)
+        @cli_thread(request, result.tx)
+        ro response = result.rx.try_recv() ?? ""
+        if response == "" {
+            plugin_action_error(item.msg, 503, "plugin_thread_busy", "thread creation did not acknowledge the request")
+        } else if item.msg.call < 0 {
+            ro sent = item.msg.reply.try_send(response)
+        } else {
+            ro data = jobject(response[9..]) ?? JsonObject.new()
+            if response.starts_with("http:200:") { plugin_action_result(item.msg, data.get("data") ?? JsonValue.null()) }
+            else { plugin_action_error(item.msg, 409, "plugin_thread_failed", jtext(data, "error")) }
+        }
+        return
+    }
+    plugin_action_error(item.msg, 403, "plugin_thread_denied", "unknown external command")
+}
+
+fn plugin_thread_action_problem(action JsonObject, operation str, placement str) -> str {
+    if !["spawn", "fork"].contains(operation) { return "unknown thread operation" }
+    if !["", "reuse", "new-worktree"].contains(placement) { return "unknown worktree placement" }
+    ro key = jtext(action, "request_id")
+    if key.trim_ascii() == "" || key.byte_len() > 128 { return "a stable request_id of at most 128 bytes is required" }
+    for (field, value) in action {
+        if field == "source_seq_end" {
+            ro seq = value.int() ?? 0
+            if operation != "fork" || seq <= 0 || seq > 2147483647 { return "invalid history sequence" }
+        } else if field == "own_lifecycle" {
+            if value.bool().is_none() { return "own_lifecycle must be a boolean" }
+        } else if !["operation", "environment", "request_id", "title", "prompt"].contains(field) || value.str().is_none() {
+            return "invalid thread action argument: ${field}"
+        }
+    }
+    ""
 }

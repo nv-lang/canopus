@@ -12,7 +12,7 @@ extern "C" fn canopus_plugin_read_stdout(workspace *u8, workspace_len int, path 
 
 export const PLUGIN_LIMIT = 256 * 1024
 
-export type ExternalPlugin { id str, program str, digest str, grants []str, profiles []str, timeout_ms int }
+export type ExternalPlugin { id str, program str, digest str, grants []str, thread_actions []str, profiles []str, timeout_ms int }
 
 export fn plugin_worker(program str, workspace str, describe bool) -> int {
     ro file = program.bytes()
@@ -65,8 +65,9 @@ export fn external_plugins(root str) Fs -> Result[[]ExternalPlugin, str] {
             return Err("invalid executable, SHA-256 or timeout for ${id}")
         }
         ro grants = plugin_strings(row.get("grants") ?? JsonValue.array([]JsonValue.new()), ["read-file", "direct-read"] )?
+        ro thread_actions = plugin_strings(row.get("thread_actions") ?? JsonValue.array([]JsonValue.new()), ["spawn", "fork", "new-worktree"])?
         ro profiles = plugin_strings(row.get("profiles") ?? JsonValue.array([]JsonValue.new()), ["all", "task", "list", "asklist"])?
-        entries.push(ExternalPlugin { id, program, digest, grants, profiles, timeout_ms })
+        entries.push(ExternalPlugin { id, program, digest, grants, thread_actions, profiles, timeout_ms })
         seen.push(id)
     }
     Ok(entries)
@@ -209,7 +210,7 @@ fn external_plugin_reply(body JsonObject, state str, thread str) Fs Proc Time ->
             if !plugin.grants.contains(grant) { return Err("the daemon did not grant ${grant} to this plugin") }
             permitted.push(grant)
         }
-        ro selected = ExternalPlugin { id: plugin.id, program: plugin.program, digest: plugin.digest, grants: permitted,
+        ro selected = ExternalPlugin { id: plugin.id, program: plugin.program, digest: plugin.digest, grants: permitted, thread_actions: []str.new(),
             profiles: plugin.profiles, timeout_ms: if deadline < plugin.timeout_ms { deadline } else { plugin.timeout_ms } }
         ro body = invoke_external_plugin(selected, payload, tree: actual)?
         mut response = JsonObject.new()

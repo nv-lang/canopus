@@ -73,12 +73,13 @@ fn cli_ids(thread str, turn str) -> JsonObject {
 fn cli_fingerprint(input JsonObject, command str) -> str {
     mut fields = JsonObject.new()
     js(fields, "command", command)
-    for key in ["id", "caller", "agent", "pool", "title", "text", "daemon", "project", "folder", "parent_thread", "new_environment", "base_branch", "environment"] {
+    for key in ["id", "caller", "agent", "pool", "title", "text", "daemon", "project", "folder", "parent_thread", "lifecycle_owner_thread", "fork_from", "source_seq_end", "new_environment", "base_branch", "environment", "origin_plugin", "origin_plugin_command", "plugin_route", "plugin_preset"] {
         match input.get(key) {
             Some(value) => jput(fields, key, value)
             None => ()
         }
     }
+    if input.contains("fork_from") && !input.contains("source_seq_end") { js(fields, "fork_boundary", "tip") }
     Sha256.hash_str(JsonValue.object(fields).to_str().bytes())
 }
 
@@ -191,10 +192,17 @@ fn cli_creation(input JsonObject, source PoolEntry) -> JsonObject {
     mut create = JsonObject.new()
     js(create, "agent", source.family)
     for pair in [("title", "name"), ("daemon", "daemon_id"), ("project", "project_id"),
-        ("folder", "folder"), ("parent_thread", "parent"), ("base_branch", "source_branch"),
+        ("folder", "folder"), ("parent_thread", "parent"), ("lifecycle_owner_thread", "lifecycle_owner"),
+        ("base_branch", "source_branch"),
         ("environment", "environment_path")] {
         ro value = jtext(input, pair.0)
         if value != "" { js(create, pair.1, value) }
+    }
+    if jtext(input, "origin_plugin") != "" {
+        js(create, "origin_plugin", jtext(input, "origin_plugin"))
+        js(create, "origin_plugin_command", jtext(input, "origin_plugin_command"))
+        js(create, "route", jtext(input, "plugin_route"))
+        js(create, "preset", jtext(input, "plugin_preset"))
     }
     ro mode = if jtext(input, "environment") != "" { "reuse" } else { jtext(input, "new_environment") }
     if mode != "" {
@@ -210,6 +218,32 @@ fn cli_creation(input JsonObject, source PoolEntry) -> JsonObject {
         jput(create, "source", JsonValue.object(chosen))
     }
     create
+}
+
+fn Hub @cli_prepare_fork(input JsonObject, origin Dialog, target str) -> Result[JsonObject, str] {
+    if input.contains("agent") || input.contains("pool") {
+        return Err("the fork uses the source agent")
+    }
+    mut launch = JsonObject.new()
+    for (key, value) in input { jput(launch, key, value) }
+    for pair in [("daemon", origin.daemon_id), ("project", origin.project_id), ("folder", origin.folder)] {
+        if !launch.contains(pair.0) && pair.1 != "" { js(launch, pair.0, pair.1) }
+    }
+    if !launch.contains("environment") && !launch.contains("new_environment") {
+        if origin.workspace_base != "" {
+            js(launch, "environment", origin.workspace_cwd)
+        } else if origin.workspace_checkout != "" {
+            js(launch, "new_environment", "checkout")
+        }
+    }
+    ro agent = PoolEntry { family: origin.agent, model: "", effort: "", active: true }
+    mut creation = cli_creation(launch, agent)
+    js(creation, "fork_from", origin.id)
+    jput(creation, "fork_snapshot", JsonValue.bool(true))
+    jput(creation, "workspace_explicit", JsonValue.bool(true))
+    ro sequence = @save_fork(target, origin.id, input)?
+    ji(creation, "source_seq_end", sequence)
+    Ok(creation)
 }
 
 fn Hub mut @cli_accept(input JsonObject, reply ChanTx[str], command str) Fs Proc Detach Time -> () {
@@ -229,7 +263,9 @@ fn Hub mut @cli_accept(input JsonObject, reply ChanTx[str], command str) Fs Proc
         cli_problem(reply, 400, "invalid_arguments", "the prompt must not be empty")
         return
     }
-    ro id = cli_request_id(command, caller, target, key)
+    ro origin = jtext(input, "origin_plugin")
+    ro scope = if origin == "" { command } else { "plugin:${origin}:${jtext(input, "origin_plugin_command")}:${command}" }
+    ro id = cli_request_id(scope, caller, target, key)
     ro fingerprint = cli_fingerprint(input, command)
     for saved in @cli_requests {
         if saved.id != id { continue }
@@ -258,6 +294,22 @@ fn Hub mut @cli_accept(input JsonObject, reply ChanTx[str], command str) Fs Proc
             } else { cli_problem(reply, 404, "thread_not_found", "parent thread not found: ${parent}") }
             return
         }
+        ro owner = jtext(input, "lifecycle_owner_thread")
+        if input.contains("lifecycle_owner_thread") {
+            if !valid_thread_name(owner) {
+                cli_problem(reply, 400, "invalid_arguments", "invalid lifecycle owner ID")
+                return
+            }
+            if @restoring.get(owner).is_some() {
+                @start_restore(owner)
+                cli_problem(reply, 503, "thread_restoring", "lifecycle owner is being restored; retry with the same request ID")
+                return
+            }
+            if !@active_lifecycle_owner(owner) {
+                cli_problem(reply, 409, "lifecycle_owner_unavailable", "the lifecycle owner must be an active thread")
+                return
+            }
+        }
         ro mode = jtext(input, "new_environment")
         if (mode != "" && !["checkout", "worktree"].contains(mode)) ||
             (mode != "" && jtext(input, "environment") != "") ||
@@ -265,12 +317,40 @@ fn Hub mut @cli_accept(input JsonObject, reply ChanTx[str], command str) Fs Proc
             cli_problem(reply, 400, "invalid_arguments", "invalid environment selection")
             return
         }
-        ro selected = match @cli_start_source(input) {
-            Ok(value) => value
-            Err(reason) => { cli_problem(reply, 400, "invalid_agent_selector", reason); return }
-        }
         thread = "thr_${id[5..]}"
-        jput(record, "create", JsonValue.object(cli_creation(input, selected)))
+        ro fork_from = jtext(input, "fork_from")
+        mut creation = JsonObject.new()
+        if input.contains("fork_from") {
+            if !valid_thread_name(fork_from) {
+                cli_problem(reply, 400, "invalid_arguments", "invalid fork source ID")
+                return
+            }
+            if @restoring.get(fork_from).is_some() {
+                @start_restore(fork_from)
+                cli_problem(reply, 503, "thread_restoring", "the fork source is being restored; retry with the same request ID")
+                return
+            }
+            ro origin = @find(fork_from)
+            if origin < 0 {
+                cli_problem(reply, 404, "thread_not_found", "fork source not found")
+                return
+            }
+            match @cli_prepare_fork(input, @threads[origin], thread) {
+                Ok(value) => { creation = value }
+                Err(reason) => { cli_problem(reply, 409, "fork_unavailable", reason); return }
+            }
+        } else {
+            if input.contains("source_seq_end") {
+                cli_problem(reply, 400, "invalid_arguments", "source sequence requires a fork")
+                return
+            }
+            ro selected = match @cli_start_source(input) {
+                Ok(value) => value
+                Err(reason) => { cli_problem(reply, 400, "invalid_agent_selector", reason); return }
+            }
+            creation = cli_creation(input, selected)
+        }
+        jput(record, "create", JsonValue.object(creation))
     } else if @find(target) < 0 {
         if @restoring.get(target).is_some() {
             @start_restore(target)
@@ -331,7 +411,13 @@ fn Hub mut @cli_pump_request(saved CliAccepted) Fs Proc Detach Time -> bool {
     if at < 0 {
         if @restoring.get(trace).is_some() { @start_restore(trace); return false }
         match jchild(saved.record, "create") {
-            Some(input) => @create(-1, trace, input)
+            Some(input) => {
+                for field in ["lifecycle_owner", "fork_from"] {
+                    ro dependency = jtext(input, field)
+                    if dependency != "" && @restoring.get(dependency).is_some() { @start_restore(dependency); return false }
+                }
+                @create(-1, trace, input)
+            }
             None => return true
         }
         at = @find(trace)
@@ -487,7 +573,11 @@ fn Hub mut @cli_thread(input JsonObject, reply ChanTx[str]) Fs Proc Detach Time 
             return
         }
         ro access = if command == "thread spawn" {
-            at >= 0 && jtext(input, "parent_thread") == caller && @work_allowed(at, "execute")
+            ro owner = jtext(input, "lifecycle_owner_thread")
+            ro parent = jtext(input, "parent_thread")
+            ro fork_from = jtext(input, "fork_from")
+            ro source_access = if fork_from == "" { parent == caller } else { fork_from == caller && (parent == "" || parent == caller) }
+            at >= 0 && source_access && (owner == "" || owner == caller) && @work_allowed(at, "execute")
         } else if caller == thread { true }
         else if command == "thread wait" || command == "thread output" {
             match @cli_request(jtext(input, "turn")) {

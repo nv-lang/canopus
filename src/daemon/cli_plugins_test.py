@@ -35,7 +35,15 @@ int main(int argc, char **argv) {
             printf("{\"id\":\"read\",\"description\":\"Read the worktree fixture\",\"grants\":[\"%s\"]},"
                    "{\"id\":\"escape\",\"description\":\"Try a link outside\",\"grants\":[\"%s\"]},"
                    "{\"id\":\"slow\",\"description\":\"Fixture timeout\"},"
-                   "{\"id\":\"crash\",\"description\":\"Fixture process failure\"}]}\n", grant, grant);
+                   "{\"id\":\"crash\",\"description\":\"Fixture process failure\"}", grant, grant);
+            if (!strcmp(name, "probe") || !strcmp(name, "unapproved")) {
+                printf(",{\"id\":\"spawn\",\"description\":\"Create a related flow\",\"thread_actions\":[\"spawn\"],\"arguments\":[{\"name\":\"variant\",\"type\":\"string\"}]},"
+                       "{\"id\":\"fork\",\"description\":\"Fork in a new tree\",\"thread_actions\":[\"fork\",\"new-worktree\"]},"
+                       "{\"id\":\"denied\",\"description\":\"A command without a creation grant\"},"
+                       "{\"id\":\"denied-tree\",\"description\":\"A fork without a new tree grant\",\"thread_actions\":[\"fork\"]},"
+                       "{\"id\":\"forged\",\"description\":\"A command with a bogus action identity\",\"thread_actions\":[\"spawn\"]}");
+            }
+            puts("]}");
         }
         return 0;
     }
@@ -53,6 +61,19 @@ int main(int argc, char **argv) {
         for (;;) { }
     }
     if (strstr(data, "\"command\":\"crash\"")) return 7;
+    if (strstr(data, "\"command\":\"spawn\"") || strstr(data, "\"command\":\"denied\"")) {
+        const char *prompt = strstr(data, "\"variant\":\"changed\"") ? "different prompt" : "plugin spawn fixture";
+        printf("{\"result\":{\"thread_action\":{\"operation\":\"spawn\",\"request_id\":\"stable-spawn\",\"own_lifecycle\":true,\"prompt\":\"%s\"}}}\n", prompt);
+        return 0;
+    }
+    if (strstr(data, "\"command\":\"fork\"") || strstr(data, "\"command\":\"denied-tree\"")) {
+        puts("{\"result\":{\"thread_action\":{\"operation\":\"fork\",\"request_id\":\"stable-fork\",\"environment\":\"new-worktree\",\"prompt\":\"plugin fork fixture\"}}}");
+        return 0;
+    }
+    if (strstr(data, "\"command\":\"forged\"")) {
+        puts("{\"result\":{\"thread_action\":{\"operation\":\"spawn\",\"request_id\":\"forged\",\"origin_plugin\":\"unapproved\"}}}");
+        return 0;
+    }
     if (strstr(data, "\"command\":\"escape\"")) {
         puts("{\"request\":{\"operation\":\"read-file\",\"path\":\"escape-link\"}}");
     } else if (strstr(data, "\"operations\"")) {
@@ -87,16 +108,24 @@ def agent(root):
         print(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)), flush=True)
 
 
-def grant(root, executables):
+def grant(root, executables, thread_actions=False, event_adapter=None):
     rows = []
     for executable in executables:
         rows.append(dict(id=executable.name, program=str(executable), sha256=sha256(executable.read_bytes()).hexdigest(),
                          profiles=["all", "asklist"], grants=["direct-read"] if executable.name == "direct" else ["read-file"],
                          timeout_ms=1500))
+        if thread_actions and executable.name == "probe":
+            rows[-1]["thread_actions"] = ["spawn", "fork", "new-worktree"]
+    if event_adapter:
+        row = dict(id="thread-events", program=str(event_adapter), sha256=sha256(event_adapter.read_bytes()).hexdigest(),
+                   profiles=["all", "asklist"], grants=[], timeout_ms=1500)
+        if thread_actions:
+            row["thread_actions"] = ["spawn", "fork", "new-worktree"]
+        rows.append(row)
     (root / "external-plugins.json").write_text(json.dumps(dict(version=1, plugins=rows)))
 
 
-def run(binary):
+def run(binary, event_adapter=None):
     with tempfile.TemporaryDirectory(prefix="canopus-360-") as scratch, ExitStack() as stack:
         root = Path(scratch)
         plugin_source = root / "probe.c"
@@ -118,7 +147,7 @@ def run(binary):
         config["agents"][0]["args"] = agent_args
         config["agents"].append(dict(id="limited", label="Limited", program=sys.executable, args=agent_args, ask="off"))
         hub.config.write_text(json.dumps(config))
-        grant(hub.root, executables[:3])
+        grant(hub.root, executables[:3], thread_actions=True, event_adapter=event_adapter)
         stack.callback(stop_daemon, binary, env, instance)
         server = hub.launch(stack, "first")
         hub.ready(server, "first")
@@ -145,7 +174,7 @@ def run(binary):
         remote_config = json.loads(remote_config_file.read_text())
         remote_config["agents"] = config["agents"]
         remote_config_file.write_text(json.dumps(remote_config))
-        grant(remote, executables[:2])
+        grant(remote, executables[:2], event_adapter=event_adapter)
         log = stack.enter_context((remote / "worker.log").open("wb"))
         worker = subprocess.Popen([binary, "daemon", "start", "--instance", remote], env=env, stdout=log, stderr=log)
         stack.callback(stop_process, worker)
@@ -176,18 +205,52 @@ def run(binary):
         (tree / "escape-link").symlink_to(root / "credentials")
         (root / "credentials").write_text("fixture outside tree")
 
-        def invoke(name, expected=0):
-            return cli("plugin", "probe", name, "--from-thread", thread, expected=expected)
+        def invoke(name, expected=0, arguments=()):
+            return cli("plugin", "probe", name, "--from-thread", thread, *arguments, expected=expected)
 
         assert invoke("read") == {"fixture": "remote-only"}
         assert cli("plugin", "direct", "read", "--from-thread", thread) == {"fixture": "remote-only"}
         assert invoke("escape", 4)["ok"] is False
         assert invoke("crash", 4)["error"]["code"] == "plugin_process_failed"
         assert invoke("slow", 3)["error"]["code"] == "plugin_timeout"
+
+        assert invoke("denied", 4)["error"]["code"] == "plugin_thread_denied"
+        assert invoke("denied-tree", 4)["error"]["code"] == "plugin_thread_denied"
+        forged = subprocess.run([binary, "--via", instance, "plugin", "probe", "forged", "--from-thread", thread, "--json"],
+                                env=env, text=True, capture_output=True, timeout=30)
+        assert forged.returncode != 0 and json.loads(forged.stdout)["error"]["code"] == "plugin_thread_invalid"
+        missing = subprocess.run([binary, "--via", instance, "plugin", "unapproved", "spawn", "--from-thread", thread, "--json"],
+                                 env=env, text=True, capture_output=True, timeout=30)
+        assert missing.returncode != 0 and json.loads(missing.stdout)["ok"] is False
+        send("user_message", trace=thread, text="Existing worktree context for a plugin fork")
+        events.until(lambda line: '"kind":"agent_done"' in line and f'"trace":"{thread}"' in line, timeout=30)
+
+        def creation(kind, request):
+            saved = invoke(request)
+            assert saved == invoke(request)
+            target = saved["thread_id"]
+            created, _ = events.until(lambda line: '"kind":"session_created"' in line and f'"trace":"{target}"' in line, timeout=30)
+            meta = json.loads(created)["input"]
+            assert meta["origin_plugin"] == "probe" and meta["origin_plugin_command"] == request
+            if kind == "spawn":
+                assert meta["parent"] == thread and meta["lifecycle_owner"] == thread
+            else:
+                assert meta["source_thread"] == thread and meta["origin_kind"] == "fork"
+            prepared, _ = events.until(lambda line: '"kind":"session_workspace_prepared"' in line and f'"trace":"{target}"' in line, timeout=30)
+            path = Path(json.loads(prepared)["input"]["path"])
+            assert (path == tree if kind == "spawn" else path != tree and path.is_dir()), path
+            waited = cli("thread", "wait", target, "--turn", saved["turn_id"], "--timeout", "20s")
+            assert waited["turn_status"] == "completed"
+            return saved
+
+        endpoints = {}
+
         def mcp(thread_id, method, params=None):
-            marker = root / f"{thread_id}.mcp.json"
-            wait_for(lambda: marker.exists() and marker.stat().st_size > 0, 15)
-            endpoint = json.loads(marker.read_text())
+            if thread_id not in endpoints:
+                marker = root / f"{thread_id}.mcp.json"
+                wait_for(lambda: marker.exists() and marker.stat().st_size > 0, 15)
+                endpoints[thread_id] = json.loads(marker.read_text())
+            endpoint = endpoints[thread_id]
             headers = {row["name"]: row["value"] for row in endpoint["headers"]}
             headers["Content-Type"] = "application/json"
             payload = dict(jsonrpc="2.0", id=1, method=method)
@@ -199,7 +262,16 @@ def run(binary):
 
         assert "plugin_probe_read" in {tool["name"] for tool in mcp(thread, "tools/list")["tools"]}
         tool_result = mcp(thread, "tools/call", dict(name="plugin_probe_read", arguments={}))
+        assert not tool_result.get("isError"), tool_result
         assert json.loads(tool_result["content"][0]["text"]) == {"fixture": "remote-only"}
+
+        spawned = creation("spawn", "spawn")
+        conflict = invoke("spawn", 2, ("--variant", "changed"))
+        assert conflict["error"]["code"] == "request_id_conflict"
+        creation("fork", "fork")
+        tool_spawn = mcp(thread, "tools/call", dict(name="plugin_probe_spawn", arguments={}))
+        assert not tool_spawn.get("isError"), tool_spawn
+        assert json.loads(tool_spawn["content"][0]["text"]) == spawned
 
         limited = "plugin-limited"
         send("session_created", trace=limited, name=limited, agent="limited", daemon_id=remote_id, project_id=project,
@@ -207,11 +279,15 @@ def run(binary):
         events.until(lambda line: '"kind":"session_workspace_prepared"' in line and f'"trace":"{limited}"' in line, timeout=30)
         assert all(not tool["name"].startswith("plugin_") for tool in mcp(limited, "tools/list")["tools"])
         assert cli("plugin", "probe", "read", "--from-thread", limited, expected=4)["ok"] is False
-        print("approved plugin, collision, MCP profiles, correct worktree daemon, boundary, crash and timeout passed")
+        print("approved plugin, collision, MCP profiles, correct worktree daemon, boundary, crash, timeout and granted thread actions passed")
+        if event_adapter:
+            from thread_event_adapters_test import probe
+            probe(binary, instance, env, root, thread, tree, project, remote_id, events, send, cli, spawned["thread_id"])
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "--agent":
         agent(Path(sys.argv[2]))
     else:
-        run(Path(sys.argv[1]).resolve())
+        adapter = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
+        run(Path(sys.argv[1]).resolve(), adapter)
