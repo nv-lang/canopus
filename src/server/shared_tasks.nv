@@ -31,9 +31,10 @@ export fn shared_task_call(action str, root str, input str, home str) Proc -> Sh
 
 // Explicit legacy/test ServerSettings have a flat data root, not an implicitly selected user instance.
 fn Hub @task_store_home() -> str => if @settings.layout.home.byte_len() > 0 { @settings.layout.home } else { @settings.data_dir }
-fn Hub @shared_task_reserve(root str, title str) Proc -> ShellOut {
+fn Hub @shared_task_reserve(root str, title str, assignment Option[JsonObject] = None) Proc -> ShellOut {
     mut o = JsonObject.new()
     js(o, "title", title)
+    match assignment { Some(a) => jput(o, "assignment", JsonValue.object(a)), None => () }
     shared_task_call("reserve", root, JsonValue.object(o).to_str(), @task_store_home())
 }
 

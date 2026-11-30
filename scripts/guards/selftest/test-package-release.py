@@ -42,7 +42,7 @@ def tree_files(lib_hash=None, executable=True):
              'scripts/task-store.mjs': "// fixture shared adapter\n",
              'opencode-plugin/shared-task-store.ts': "// fixture shared adapter\n",
              'opencode-plugin/shared-task-config.ts': "// fixture shared adapter\n", 'opencode-plugin/shared-task-snapshot.ts': "// fixture snapshot adapter\n",
-             'opencode-plugin/task-numbers.ts': "// fixture shared adapter\n",
+             'opencode-plugin/task-assignment.ts': "// fixture task assignment\n", 'opencode-plugin/task-numbers.ts': "// fixture shared adapter\n",
              "machines/product/dialog.alula.json": json.dumps(tree),
              "machines/product/dialog.alula.md": "# Машина: Диалог\n\n- alula_version: 0.28\n",
              "machines/product/work-mode.alula.json": json.dumps({"alula_version": "0.28"}),
@@ -85,7 +85,7 @@ def main():
         assert proc.returncode == 0, proc.out + proc.err
         listed = sorted(os.path.relpath(os.path.join(b, n), kit).replace("\\", "/")
                         for b, _, names in os.walk(kit) for n in names)
-        assert listed == sorted([*['kimi-preparation.mjs', 'kimi-preparation.md', 'preparation-research.mjs', 'start.ps1', 'scripts/native-acp-catalog.mjs', 'scripts/zai-acp.mjs', 'scripts/acp-silence.mjs', 'scripts/hub-processes.ps1', 'scripts/zcode-acp/package.json', 'scripts/zcode-acp/package-lock.json', 'scripts/task-store.mjs', 'opencode-plugin/shared-task-store.ts', 'opencode-plugin/shared-task-config.ts', 'opencode-plugin/shared-task-snapshot.ts', 'opencode-plugin/task-numbers.ts'], "canopus.exe", "machines/product/dialog.alula.json",
+        assert listed == sorted([*['kimi-preparation.mjs', 'kimi-preparation.md', 'preparation-research.mjs', 'start.ps1', 'scripts/native-acp-catalog.mjs', 'scripts/zai-acp.mjs', 'scripts/acp-silence.mjs', 'scripts/hub-processes.ps1', 'scripts/zcode-acp/package.json', 'scripts/zcode-acp/package-lock.json', 'scripts/task-store.mjs', 'opencode-plugin/shared-task-store.ts', 'opencode-plugin/shared-task-config.ts', 'opencode-plugin/shared-task-snapshot.ts', 'opencode-plugin/task-numbers.ts', 'opencode-plugin/task-assignment.ts'], "canopus.exe", "machines/product/dialog.alula.json",
                           "machines/product/dialog.alula.md", "machines/product/family-approval.alula.json",
                           "machines/product/family-approval.alula.md", "machines/product/journal.md",
                            "machines/product/libs/call_cancel.alula.md", "machines/product/work-mode.alula.json",

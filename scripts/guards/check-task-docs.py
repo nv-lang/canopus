@@ -682,7 +682,7 @@ def check_parent_line(path, text, source, by_path, rep):
         rep.add(path, 1, "parent-missing", "строка «%s: %s»: в docs/tasks нет папки задачи %s (%s)" % (m.group(1), m.group(2), m.group(2), CHILDREN_RULE))
         return
     for folder in sorted(folders):
-        table = by_path.get(folder + "/children.md") or by_path.get(folder + "/input/children.md")
+        table = by_path.get(folder + "/input/children.md") or by_path.get(folder + "/children.md")
         data = source.read(table) if table is not None and table.mode != "160000" else None
         if data is None:
             continue

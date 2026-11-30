@@ -408,6 +408,7 @@ export type RouteSession {
     task_id str,
     number str,
     task_dir str,
+    canonical_docs bool,
     task_shown str,
     branch str,
     worktree str,
@@ -508,7 +509,7 @@ export type RouteSession {
 export fn route_session_new() -> RouteSession => {
     check: task_check_new(), continue_turn: "", continue_count: 0, continue_reason: "",
     run_source: None, route: "interactive", told: false, states: []str.new(), running: false, current: -1, awaiting: false, reviewing: false,
-    task_open: false, task_closed: false, by_crew: false, task_id: "", number: "", task_dir: "", task_shown: "", branch: "", worktree: "", title: "",
+    task_open: false, task_closed: false, by_crew: false, task_id: "", number: "", task_dir: "", canonical_docs: false, task_shown: "", branch: "", worktree: "", title: "",
     messages: 0, subs: []SubRec.new(), merged_into: 0, force: "", last_state: "", last_check: 0, cwd_now: "", base: "", tstate: "active", tnote: "", unmerged: 0, unmerged_at: 0,
     job: "", attempt: 0, use_tree: true, source_branch: "", workspace_explicit: false, workspace_failed: false, workspace_late_tree: "", workspace_late_base: "", result_repo: "", result_label: "", repo_dir: "", result_common: "", result_url: "", result_remote: "", result_ref: "", active_at: 0, extra: task_extra_none(), testing: false, dirty: false, ci_at: 0, diff: []DiffRec.new(), ov_n: 0, ov_with: 0, ov_files: []str.new(), ov_until: 0, asked: []int.new(), conflict_files: []str.new(),
     props: []Proposal.new(), prop_serial: 0, dismissed: []str.new(), last_msg: "", last_imgs: []str.new(), last_names: []str.new(), kicks: []str.new(), kick_ns: []int.new(), focus: 0, recent: []str.new(), marker_turn: "",
@@ -554,6 +555,19 @@ fn RouteSession @sub_at(n int) -> int {
 
 /// The name of the file of the message of the owner: a child session has its own `message.md`, an old task `message.N.md` for the subtask N.
 export fn RouteSession @msg_file(n int) -> str => if @kind == "child" { "message.md" } else { "message.${n}.md" }
+
+// Older journal entries can point to the task root or to the former task/ input directory.
+fn RouteSession @message_path(n int) -> str {
+    ro original = "${@task_dir}/${@msg_file(n)}"
+    if @kind != "child" { return original }
+    ro root = task_artifact_dir(@task_dir)
+    ro canonical = "${root}/input/message.md"
+    if @canonical_docs || path_there(canonical) { return canonical }
+    if path_there(original) { return original }
+    ro legacy = "${root}/task/message.md"
+    if path_there(legacy) { return legacy }
+    "${root}/message.md"
+}
 
 /// The name of the file of the progress boxes: `progress.md` of a child session, `progress.N.md` of an old task.
 // Persisted task_dir identifies the owner's input folder.
@@ -628,6 +642,7 @@ fn RouteSession mut @reset_task() -> () {
     @task_id = ""
     @number = ""
     @task_dir = ""
+    @canonical_docs = false
     @task_shown = ""
     @branch = ""
     @worktree = ""
@@ -790,6 +805,7 @@ export fn RouteSession mut @apply(name str, text str) -> () {
         @task_id = jtext(o, "id")
         @number = jtext(o, "number")
         @task_dir = jtext(o, "dir")
+        @canonical_docs = rj_int(o, "canonical_docs") == 1
         @task_shown = jtext(o, "shown")
         @branch = jtext(o, "branch")
         @worktree = jtext(o, "worktree")

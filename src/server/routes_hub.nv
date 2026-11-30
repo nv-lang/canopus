@@ -130,8 +130,9 @@ fn Hub mut @task_details_get(conn int, trace str) Time -> () {
         number = task_number_text(jnumber(indexed, "n"))
     }
     if dir != "" && number != "" {
-        ro state = jobject(read_file("${task_artifact_dir(dir)}/state.json") ?? "") ?? JsonObject.new()
-        ro message = read_file("${dir}/input/message.md") ?? (read_file("${dir}/task/message.md") ?? (read_file("${dir}/message.md") ?? (read_file("${dir}/${message_name}") ?? "")))
+        ro root = task_artifact_dir(dir)
+        ro state = jobject(read_file("${root}/state.json") ?? "") ?? JsonObject.new()
+        ro message = read_file("${root}/input/message.md") ?? (read_file("${root}/task/message.md") ?? (read_file("${root}/message.md") ?? (read_file("${dir}/${message_name}") ?? "")))
         ro progress = read_file("${task_artifact_dir(dir)}/progress.md") ?? (read_file("${task_artifact_dir(dir)}/${progress_name}") ?? "")
         jput(input, "number", JsonValue.str(number))
         jput(input, "status", JsonValue.str(jtext(state, "status")))
@@ -252,7 +253,7 @@ fn Hub mut @route_task_close(trace str) Proc Detach Time -> () {
     if at < 0 { return }
     ro s = @sessions[at]
     if !s.rt.task_open || s.rt.task_closed { return }
-    if !@task_check_gate(at) { return }
+    if !@route_documents_allow(at, ROUTE_DELIVERY_STAGE) || !@task_check_gate(at) { return }
     @rt_state(at, "done", "закрыта владельцем из UI")
     @route_broadcast(at, false)
 }
@@ -477,7 +478,7 @@ fn Hub mut @route_on_message(at int, text str) Proc Detach Time -> str {
     // A mode without steps keeps no journal of messages: a later message neither adds a subtask nor writes `message.N.md` (the agent recognises real work, task 192).
     if prog.total == 0 && s.rt.force == "" { return "" }
     if subtask_extends(s.rt.force, last > 0, prog.total, prog.done, marked) {
-        ro appended = append_file("${s.rt.task_dir}/${s.rt.msg_file(last)}", message_addition_text(text, now_millis()))
+        ro appended = append_file(s.rt.message_path(last), message_addition_text(text, now_millis()))
         mut o = JsonObject.new()
         ji(o, "n", last)
         @rt_task_op(at, "extend", o)
@@ -542,7 +543,7 @@ fn Hub mut @route_message_prelude(at int) Proc -> str {
 // The note about a planned task and its pictures ("" when there is nothing to say).
 fn Hub @route_files_hint_of(s Dialog) -> str {
     if !s.rt.task_open || s.rt.last_sub() == 0 { return "" }
-    ro msg = read_file("${s.rt.task_dir}/${s.rt.msg_file(s.rt.last_sub())}") ?? ""
+    ro msg = read_file(s.rt.message_path(s.rt.last_sub())) ?? ""
     route_files_hint(s.rt.task_shown, s.rt.pn(s.rt.last_sub()), msg.contains("## Задание"), dir_there("${s.rt.task_dir}/images"))
 }
 
@@ -565,7 +566,7 @@ fn Hub mut @route_save_images(at int, files []AcpImage) Proc -> () {
         }
     }
     if lines.len() > 0 {
-        ro done = append_file("${s.rt.task_dir}/${s.rt.msg_file(s.rt.last_sub())}", "\n${joined(lines, "\n")}\n")
+        ro done = append_file(s.rt.message_path(s.rt.last_sub()), "\n${joined(lines, "\n")}\n")
     }
 }
 
@@ -719,6 +720,9 @@ fn Hub mut @route_run(trace str, source Option[JsonObject]) Proc Detach Time -> 
         @tell_error(0, trace, s.engine.step_number(), "", "сначала подтвердите создание задачи")
         return
     }
+    mut next = 1
+    while next <= doc.steps.len() && s.rt.step_state(next) != "pending" { next += 1 }
+    if !@route_documents_allow(at, next) { return }
     if s.dispatch.provider_attempts > 0 || s.dispatch.provider_pause != "" {
         @provider_record(at, "reset", "", "", 0, "")
     }
@@ -924,6 +928,35 @@ fn Hub mut @route_agent_turn(at int, label str, prelude str, source Option[JsonO
     ""
 }
 
+const ROUTE_DELIVERY_STAGE = 9
+
+// Stage numbers follow the built-in fast and full routes. A stage needs the
+// documents produced by earlier stages, including when a user skips a step.
+fn route_missing_document(rt RouteSession, stage int) -> str {
+    if !rt.canonical_docs { return "" }
+    ro dir = task_artifact_dir(rt.task_dir)
+    mut required = ["input/message.md", "log.md"]
+    if rt.route == "fast" || rt.route == "full" {
+        if stage >= 2 { required.push("spec.md") }
+        if rt.route == "full" && stage >= 3 { required.push("plan.md") }
+        ro review_stage = if rt.route == "full" { 6 } else { 5 }
+        if stage >= (if rt.route == "full" { 5 } else { 4 }) { required.push("result.md") }
+        if stage > review_stage { required.push("review-1.md") }
+    }
+    for file in required {
+        if read_file("${dir}/${file}").is_none() { return file }
+    }
+    ""
+}
+
+fn Hub mut @route_documents_allow(at int, stage int) Time -> bool {
+    ro s = @sessions[at]
+    ro missing = route_missing_document(s.rt, stage)
+    if missing == "" { return true }
+    @tell_error(0, s.id, s.engine.step_number(), "", "Переход остановлен: отсутствует обязательный документ ${missing}")
+    false
+}
+
 fn Hub mut @route_next_step(at int) Proc Detach Time -> () {
     ro s = @sessions[at]
     ro doc = @route_doc(s.rt.route)
@@ -937,6 +970,7 @@ fn Hub mut @route_next_step(at int) Proc Detach Time -> () {
         @route_run_finished(at)
         return
     }
+    if !@route_documents_allow(at, next + 1) { @route_stop(at); return }
     ro step = doc.steps[next]
     if step.kind == "independent" {
         @route_start_review(at, next, step)
@@ -944,7 +978,10 @@ fn Hub mut @route_next_step(at int) Proc Detach Time -> () {
     }
     if !@takes_message_at(at) { return }
     ro n = s.rt.last_sub()
-    ro prompt = route_fill(step.prompt, s.rt.pn(n), s.rt.task_shown)
+    mut prompt = route_fill(step.prompt, s.rt.pn(n), s.rt.task_shown)
+    if s.rt.canonical_docs && ((s.rt.route == "full" && next == 3) || (s.rt.route == "fast" && next == 2)) {
+        prompt = "${prompt}\nЗапиши результат реализации в ${task_artifact_dir(s.rt.task_dir)}/result.md."
+    }
     ro prelude = route_prelude(doc, !s.rt.told, s.rt.task_shown, s.rt.pn(n), prompt)
     @rt_step(at, next + 1, "running")
     ro reason = @route_agent_turn(at, "Шаг режима: ${step.title}", prelude, source: s.rt.run_source)
@@ -965,6 +1002,7 @@ fn Hub mut @route_next_step(at int) Proc Detach Time -> () {
 fn Hub mut @route_step_finished(at int, index int) Proc Detach Time -> () {
     ro s = @sessions[at]
     ro doc = @route_doc(s.rt.route)
+    if !@route_documents_allow(at, index + 2) { @route_stop(at); return }
     if index >= 0 && index < doc.steps.len() && doc.steps[index].kind == "self" && doc.steps[index].prompt.contains("ТЕСТЫ: ЗЕЛЁНЫЕ") {
         // the step of the tests: what the agent said about them is the record of the last run
         @route_tests_record(at, tests_verdict(answer_of(s.lines, s.turn)), "шаг «${doc.steps[index].title}»")
@@ -982,6 +1020,7 @@ fn Hub mut @route_step_finished(at int, index int) Proc Detach Time -> () {
 
 // All steps passed: a task with a tree is ready to be published (the card of the page), a task without one is closed.
 fn Hub mut @route_run_finished(at int) Proc Detach Time -> () {
+    if !@route_documents_allow(at, ROUTE_DELIVERY_STAGE) { @route_stop(at); return }
     mut s = @sessions[at]
     s.rt.running = false
     s.rt.current = -1
@@ -1187,11 +1226,16 @@ fn Hub mut @route_start_review(at int, index int, step RouteStep) Proc Detach Ti
             jput(selection, "weight", JsonValue.str(@assignment_weight(s)))
             accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("review_selection", JsonValue.object(selection).to_str()))
             ro n = s.rt.last_sub()
-            ro message = read_file("${s.rt.task_dir}/${s.rt.msg_file(n)}") ?? "(файл постановки не найден)"
+            ro message = read_file(s.rt.message_path(n)) ?? "(файл постановки не найден)"
             ro status = git_run(cwd, ["status", "--short"])
             ro diff = git_run(cwd, ["diff", "HEAD"])
             ro answer = answer_of(s.lines, s.turn)
-            ro prompt = review_prompt(route_fill(step.prompt, n, s.rt.task_shown), message, cut_text(if status.ok { status.text } else { "(папка не репозиторий git)" }, 4000), cut_text(if diff.ok { diff.text } else { "" }, 60000), cut_text(answer, 20000))
+            mut instruction = route_fill(step.prompt, s.rt.pn(n), s.rt.task_shown)
+            if s.rt.canonical_docs {
+                ro review_no = route_review_number(s.rt.task_dir)
+                instruction = "${instruction}\nНачни отчёт строкой «Заход ${review_no}: существенных K, поверхностных M, проб P» с фактическими числами. Вердикт укажи следующей строкой. Хаб сохранит отчёт в review-${review_no}.md."
+            }
+            ro prompt = review_prompt(instruction, message, cut_text(if status.ok { status.text } else { "(папка не репозиторий git)" }, 4000), cut_text(if diff.ok { diff.text } else { "" }, 60000), cut_text(answer, 20000))
             mut clients = []AcpClient.new()
             clients.push(configured)
             @reviews.push(Review { session: s.id, step: index, family, title: step.title, clients, sent: false, text: "", failed: "", started_at: now_millis(), prompt, purpose: "review", selection: JsonValue.object(selection).to_str() })
@@ -1270,6 +1314,12 @@ fn Hub mut @route_review_poll(i int) Proc Detach Time -> bool {
     over
 }
 
+fn route_review_number(dir str) -> int {
+    mut n = 1
+    while path_there("${task_artifact_dir(dir)}/review-${n}.md") { n += 1 }
+    n
+}
+
 fn Hub mut @route_review_finish(i int) Proc Detach Time -> () {
     mut r = @reviews[i]
     mut rest = []Review.new()
@@ -1300,6 +1350,17 @@ fn Hub mut @route_review_finish(i int) Proc Detach Time -> () {
         @tell_error(0, r.session, @sessions[at].engine.step_number(), "", r.failed)
         @route_stop(at)
         return
+    }
+    ro rt = @sessions[at].rt
+    if rt.canonical_docs {
+        ro n = route_review_number(rt.task_dir)
+        ro file = "review-${n}.md"
+        ro text = r.text.trim_ascii()
+        if !text.starts_with("Заход ${n}: существенных ") || !write_file("${task_artifact_dir(rt.task_dir)}/${file}", "${text}\n") {
+            @tell_error(0, r.session, @sessions[at].engine.step_number(), "", "Переход остановлен: отсутствует отчёт ${file} в требуемом формате")
+            @route_stop(at)
+            return
+        }
     }
     mut o = JsonObject.new()
     js(o, "family", r.family)
@@ -1558,6 +1619,7 @@ fn Hub mut @route_subtask_done(trace str, n int) Proc Detach Time -> () {
         @tell_error(0, trace, s.engine.step_number(), "", "«Готово и влить» пока не выполнено: агент этой сессии ещё работает. Дождитесь конца хода и нажмите снова.")
         return
     }
+    if !@route_documents_allow(at, ROUTE_DELIVERY_STAGE) { return }
     if tree.byte_len() == 0 {
         mut o = JsonObject.new()
         ji(o, "n", n)
@@ -1793,7 +1855,7 @@ fn Hub mut @route_merge(trace str) Proc Detach Time -> () {
         ro merged = @cs_merge(at)
         return
     }
-    if !@task_check_gate(at) { return }
+    if !@route_documents_allow(at, ROUTE_DELIVERY_STAGE) || !@task_check_gate(at) { return }
     // task 192.5: an epic goes to main at any moment; the children not merged yet are only named in the card ("не слиты: ..., останутся отдельно"), they never hold it
     // what the agent changed and did not commit goes into one commit (nothing changed - nothing to commit)
     ro auto = tk_autocommit(s.rt.worktree, s.rt.number, task_slug_of(s.rt.task_id))

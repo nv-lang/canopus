@@ -96,7 +96,7 @@ fn Hub @cs_rows(parent_id str, progress bool) -> []ChildRow {
     if pat >= 0 && @sessions[pat].rt.task_open && @sessions[pat].rt.task_dir.byte_len() > 0 {
         mut top = 0
         for r in rows { if r.k > top { top = r.k } }
-        for old in children_parse(read_file("${task_artifact_dir(@sessions[pat].rt.task_dir)}/children.md") ?? "") {
+        for old in children_parse(cs_children_text(@sessions[pat].rt.task_dir)) {
             mut live = false
             for r in rows { if r.number == old.number { live = true } }
             if !live {
@@ -151,15 +151,25 @@ fn Hub @cs_view(at int, base str) -> str {
 
 // ----- the table in the folder of the parent -----
 
+fn cs_children_path(dir str) -> str {
+    ro root = task_artifact_dir(dir)
+    if dir.replace("\\", "/").ends_with("/task") { return "${root}/children.md" }
+    "${root}/input/children.md"
+}
+
+fn cs_children_text(dir str) -> str {
+    read_file(cs_children_path(dir)) ?? (read_file("${task_artifact_dir(dir)}/children.md") ?? "")
+}
+
 // The table `children.md` is written when it changed (the hub keeps it; a hand may edit it, the rows are read back).
 fn Hub mut @cs_sync(at int) Proc Detach Time -> () {
     ro s = @sessions[at]
     if !s.rt.task_open || s.rt.task_dir.byte_len() == 0 { return }
     if @cs_kids(s.id).len() == 0 { return }
     ro text = children_table_text(s.rt.number, @cs_rows(s.id, false))
-    if text == s.rt.tbl { return }
-    ro wrote = write_file("${task_artifact_dir(s.rt.task_dir)}/children.md", text)
-    if !wrote { @say_log("the table of the children cannot be written in ${s.rt.task_dir}") }
+    if text == s.rt.tbl && path_there(cs_children_path(s.rt.task_dir)) { return }
+    ro wrote = write_file(cs_children_path(s.rt.task_dir), text)
+    if !wrote { @say_log("the table of the children cannot be written in ${s.rt.task_dir}"); return }
     mut me = @sessions[at]
     me.rt.tbl = text
     @sessions[at] = me
@@ -187,13 +197,13 @@ fn Hub mut @cs_make_epic(at int) Proc Detach Time -> () {
         ji(mark, "on", 1)
         @rt_task_op(at, "epic", mark)
     }
-    if s.rt.task_open && s.rt.task_dir.byte_len() > 0 && @cs_kids(s.id).len() == 0 && !path_there("${task_artifact_dir(s.rt.task_dir)}/children.md") {
+    if s.rt.task_open && s.rt.task_dir.byte_len() > 0 && @cs_kids(s.id).len() == 0 && cs_children_text(s.rt.task_dir) == "" {
         ro text = children_table_text(s.rt.number, []ChildRow.new())
-        ro wrote = write_file("${task_artifact_dir(s.rt.task_dir)}/children.md", text)
+        ro wrote = write_file(cs_children_path(s.rt.task_dir), text)
         mut me = @sessions[at]
         me.rt.tbl = text
         @sessions[at] = me
-        if !wrote { @say_log("the table of the children cannot be written in ${s.rt.task_dir}") }
+        if !wrote { @say_log("the table of the children cannot be written in ${s.rt.task_dir}"); return }
     }
 }
 
@@ -274,16 +284,9 @@ fn Hub mut @cs_spawn(at int, p Proposal, how str, queued bool) Proc Detach Time 
         Err(reason) => { @tell_error(0, cur.id, cur.engine.step_number(), "", "задача не создана: ${reason}"); return }
     }
     // any open task becomes an epic with its first child: the mark and the table of the children
-    if pat >= 0 { @cs_make_epic(pat) }
     ro par = if pat >= 0 { @sessions[pat] } else { cur }
     ro parent_no = if pat >= 0 { par.rt.number } else { "" }
     ro parent_slug = if pat < 0 { "" } else if par.rt.kind == "child" { task_slug(par.rt.title) } else { task_slug_of(par.rt.task_id) }
-    ro reserved = @shared_task_reserve(@route_repo_dir(cur.id), p.title)
-    if !reserved.ok { @say_log(reserved.text); return }
-    ro allocation = match jobject(reserved.text) { Some(o) => o, None => return }
-    ro number = task_number_text(jint(allocation, "n"))
-    ro folder = jtext(allocation, "id")
-    ro slug = task_slug_of(folder)
     mut k = 0
     if pat >= 0 {
         for row in @cs_rows(par.id, false) { if row.k > k { k = row.k } }
@@ -297,6 +300,17 @@ fn Hub mut @cs_spawn(at int, p Proposal, how str, queued bool) Proc Detach Time 
         Ok(t) => t
         Err(e) => { @tell_error(0, cur.id, cur.engine.step_number(), "", "задача не создана: репозиторий результата ${e}"); return }
     }
+    mut assignment = JsonObject.new()
+    js(assignment, "summary", p.summary)
+    js(assignment, "source", p.source)
+    js(assignment, "epic", parent_no)
+    js(assignment, "base", if pat >= 0 && par.rt.branch != "" { par.rt.branch } else { "main" })
+    ro reserved = @shared_task_reserve(@route_repo_dir(cur.id), p.title, assignment: Some(assignment))
+    if !reserved.ok { @tell_error(0, cur.id, cur.engine.step_number(), "", "задача не создана: ${reserved.text}"); return }
+    ro allocation = match jobject(reserved.text) { Some(o) => o, None => return }
+    ro number = task_number_text(jint(allocation, "n"))
+    ro folder = jtext(allocation, "id")
+    ro slug = task_slug_of(folder)
     ro base = target.dir
     mut tree = TkTree { ok: false, branch: "", worktree: "", base: "", text: "" }
     if tk_is_repo(base) && cur.rt.use_tree {
@@ -353,11 +367,11 @@ fn Hub mut @cs_spawn(at int, p Proposal, how str, queued bool) Proc Detach Time 
     js(o, "waits_sib", sib)
     ji(o, "waits_k", sib_no)
     ji(o, "queued", if queued { 1 } else { 0 })
+    ji(o, "canonical_docs", 1)
     @rt_task_op(cat, "open", o)
     ro doc = @route_doc(route)
-    ro wrote = write_file("${dir}/message.md", child_message_text(ptype, parent_no, p.title, p.summary, p.source, now_millis()))
     ro made_progress = write_file("${task_artifact_dir(dir)}/progress.md", progress_template(1, doc.steps))
-    if !wrote || !made_progress { @say_log("the files of the task ${folder} cannot be written in ${dir}") }
+    if !made_progress { @say_log("the files of the task ${folder} cannot be written in ${dir}") }
     mut files = []AcpImage.new()
     mut j = 0
     while j < p.images.len() {
@@ -377,6 +391,7 @@ fn Hub mut @cs_spawn(at int, p Proposal, how str, queued bool) Proc Detach Time 
         if !@ct_has_steps(c) { @ct_kick(cat, 1, child_note(number, p.title, shown, ptype, parent_no, @cs_target_text(c))) }
     }
     if pat >= 0 {
+        @cs_make_epic(pat)
         @cs_sync(pat)
         @route_broadcast(pat, true)
     }
@@ -401,7 +416,7 @@ fn Hub mut @cs_extend(at int, p Proposal, k int) Proc Detach Time -> bool {
     ro found = @cs_find_number(k)
     if found < 0 { return false }
     ro c = @sessions[found]
-    ro added = append_file("${c.rt.task_dir}/${c.rt.msg_file(c.rt.last_sub())}", canopus_addition_text(p.summary, p.source, now_millis()))
+    ro added = append_file(c.rt.message_path(c.rt.last_sub()), canopus_addition_text(p.summary, p.source, now_millis()))
     if c.rt.tstate != "active" { @rt_state(found, "active", "") }
     @ct_drop(at, p.id, false)
     @ct_note(at, "▸ задача ${c.rt.number} «${c.rt.title}» дополнена")
@@ -575,7 +590,7 @@ fn Hub mut @cs_merged(cat int) Proc Detach Time -> () {
 /// true - the merge is done or the resolving has started, false - it did not start (the owner was told why).
 fn Hub mut @cs_merge(cat int) Proc Detach Time -> bool {
     ro s = @sessions[cat]
-    if !@task_check_gate(cat) { return false }
+    if !@route_documents_allow(cat, ROUTE_DELIVERY_STAGE) || !@task_check_gate(cat) { return false }
     if !tk_same_repo(s.rt.ptree, s.rt.worktree) { @cs_fail(cat, "репозитории дерева эпика и дочерней задачи различаются"); return false }
     match @route_bound_main(s) {
         Ok(dir) => ()

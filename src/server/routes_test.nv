@@ -115,6 +115,35 @@ fn rt_repo_file(name str) -> str {
     }
 }
 
+test "task documents: legacy cards read the root message and new routes require stage documents" {
+    ro root = rk_root("task-documents")
+    assert(write_file("${root}/message.md", "Родитель: 007\n\n# Задание: Старое\n"))
+    mut rt = route_session_new()
+    rt.apply("route_task", "{\"op\":\"open\",\"kind\":\"child\"}")
+    rt.task_dir = "${root}/input"
+    assert((read_file(rt.message_path(1)) ?? "").starts_with("Родитель: 007"))
+    assert(route_missing_document(rt, ROUTE_DELIVERY_STAGE) == "")
+
+    rt.apply("route_task", "{\"op\":\"open\",\"kind\":\"child\",\"canonical_docs\":1}")
+    rt.task_dir = "${root}/input"
+    rt.route = "full"
+    assert(route_missing_document(rt, 1) == "input/message.md")
+    assert(write_file(rt.message_path(1), "Эпик: 007\n"))
+    assert(route_missing_document(rt, 1) == "log.md")
+    assert(write_file("${root}/log.md", "Начальный журнал\n"))
+    assert(route_missing_document(rt, 1) == "")
+    assert(route_missing_document(rt, 2) == "spec.md")
+    assert(write_file("${root}/spec.md", "Постановка\n"))
+    assert(route_missing_document(rt, 3) == "plan.md")
+    rt.route = "fast"
+    assert(route_missing_document(rt, 3) == "")
+    assert(route_missing_document(rt, 4) == "result.md")
+    assert(write_file("${root}/result.md", "Результат\n"))
+    assert(route_missing_document(rt, 6) == "review-1.md")
+    rt.route = "interactive"
+    assert(route_missing_document(rt, ROUTE_DELIVERY_STAGE) == "")
+}
+
 test "routes: the prompt gets the number of the subtask and the folder of the task" {
     assert(route_fill("файл {task}/message.{N}.md, подзадача {N}", 3, "docs/tasks/007-x/input") == "файл docs/tasks/007-x/input/message.3.md, подзадача 3")
 }

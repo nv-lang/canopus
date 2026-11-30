@@ -12,7 +12,7 @@ try {
  fs.writeFileSync(selected.file,JSON.stringify({project_settings:[{project:"sample",root:repo}]}))
  fs.mkdirSync(path.join(repo,".canopus/plugin"),{recursive:true});fs.writeFileSync(path.join(repo,".canopus/plugin/config.json"),JSON.stringify({tasks_dir:"docs/tasks"}))
  const packageRoot=path.join(tmp,"package")
- for(const file of ["scripts/task-store.mjs","opencode-plugin/shared-task-store.ts","opencode-plugin/shared-task-config.ts","opencode-plugin/shared-task-snapshot.ts","opencode-plugin/task-numbers.ts"]){
+ for(const file of ["scripts/task-store.mjs","opencode-plugin/shared-task-store.ts","opencode-plugin/shared-task-config.ts","opencode-plugin/shared-task-snapshot.ts","opencode-plugin/task-numbers.ts","opencode-plugin/task-assignment.ts"]){
   const dest=path.join(packageRoot,file);fs.mkdirSync(path.dirname(dest),{recursive:true});fs.copyFileSync(path.resolve(import.meta.dirname,"../..",file),dest)
  }
  const cli=path.join(packageRoot,"scripts/task-store.mjs")
@@ -34,6 +34,17 @@ try {
  const statement=path.join(r.dir,"message.md")
  fs.writeFileSync(statement,"Owner input\n")
  assert.deepEqual(fs.readdirSync(r.dir),["message.md"],"Application task creation keeps state out of the owner input directory")
+ const child=run("reserve",{title:"Child task",assignment:{summary:"Implement the child",source:"Do the child work",epic:String(r.n).padStart(3,"0"),base:"task/shared-task"}})
+ assert.equal(child.status,0,child.stderr)
+ const cr=JSON.parse(child.stdout), childRoot=path.dirname(cr.file)
+ const {messageFaults}=await import("../task-folders.ts")
+ const childMessage=fs.readFileSync(path.join(childRoot,"input/message.md"),"utf8")
+ assert.match(childMessage,/^Эпик: 001\n/)
+ assert.match(childMessage,/Implement the child/)
+ assert.deepEqual(messageFaults(childMessage),[])
+ assert.match(fs.readFileSync(path.join(childRoot,"log.md"),"utf8"),/input\/message\.md/)
+ assert.equal(fs.existsSync(path.join(childRoot,"message.md")),false)
+ assert.equal(fs.existsSync(cr.file),false,"Preparing the documents does not open a task")
  const acceptedEvidence=fs.readFileSync(evidence)
  fs.writeFileSync(evidence,JSON.stringify({session:"s",name:"route_note",text:"not persisted yet",step:2}))
  assert.match(JSON.parse(run("read",{n:r.n}).stdout).execution_block,/persistence is pending/)

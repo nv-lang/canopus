@@ -12,10 +12,8 @@ import path from "node:path"
 import { GATE_ANSWER } from "./gate-stop.ts"
 import { finalOf, isOverstated, keywordOf, parseJournal, stopKind, STOP_KINDS, type Line } from "./progress.ts"
 
-const pad2 = (n: number) => String(n).padStart(2, "0")
-export const hhmm = (d: Date = new Date()) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
-// Дата и время местные, как в Каноне: `ГГГГ-ММ-ДД ЧЧ:ММ` (поле строки progress.log) и ISO с местным поясом `2026-10-09T04:12:00+03:00` (usage.log).
-export const ymdhm = (d: Date = new Date()) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${hhmm(d)}`
+import { ymdhm, pad2, hhmm } from "./task-assignment.ts"
+export { ymdhm, hhmm } from "./task-assignment.ts"
 export function isoLocal(d: Date): string {
   const off = -d.getTimezoneOffset()
   const sign = off < 0 ? "-" : "+"

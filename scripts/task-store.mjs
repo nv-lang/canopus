@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 288: application adapter to the same record API used by the plugin. No agent transport.
 import fs from "node:fs"
+import {templateMessage,firstLogLine,ymdhm} from "../opencode-plugin/task-assignment.ts"
 import {createHash} from "node:crypto"
 import path from "node:path"
 import os from "node:os"
@@ -48,7 +49,7 @@ else if(action === "snapshot"){
  console.log(JSON.stringify(snapshotTaskDocuments(tasks.taskFile(project,t.n),t,{stage:input.stage!==false,withdraw:typeof input.withdraw==="string"?input.withdraw:undefined})))
 }
 else if (action === "reserve") {
-  // Reserves only an empty numbered directory; it is NOT a task and grants no execution authority.
+  // Reserves a numbered directory, optionally with draft documents. Only the accepted journal event opens a task.
   
   const {usedNumbers}=await import("../opencode-plugin/task-numbers.ts")
   const root=tasks.taskStorageRoot(project)
@@ -57,7 +58,26 @@ else if (action === "reserve") {
     const n=Math.max(0,...used,...taskEntries(root).map(r=>r.n))+1
     const slug=tasks.slugify(input.title)
     const file=recordFile(root,n,slug)
-    fs.mkdirSync(statementDir(file),{recursive:true})
+    const folder=path.dirname(file)
+    const dir=path.join(folder,"input")
+    fs.mkdirSync(folder)
+    try {
+      fs.mkdirSync(dir)
+      if(input.assignment){
+        const {summary,source,epic,base}=input.assignment
+        const now=new Date()
+        const title=input.title.replace(/[\r\n]+/g," ").trim()
+        const message=templateMessage({
+          title,goal:summary||title,author_role:"оркестратор хаба",
+          owner_words:source?.trim() ? `Владелец, ${ymdhm(now).slice(0,10)}, исходное сообщение сессии:\n\n${source.trim().replace(/^/gm,"> ")}` : undefined,
+        },now,{via:"карточки задачи"})
+        fs.writeFileSync(path.join(dir,"message.md"),(epic ? `Эпик: ${epic}\n\n` : "")+message,{flag:"wx"})
+        fs.writeFileSync(path.join(folder,"log.md"),firstLogLine({title},"постановка из подтверждённой карточки",base,now),{flag:"wx"})
+      }
+    } catch (error) {
+      fs.rmSync(folder,{recursive:true,force:true})
+      throw error
+    }
     return {n,id:path.basename(path.dirname(file)),dir:statementDir(file),file}
   })
   console.log(JSON.stringify(result))
