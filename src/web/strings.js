@@ -119,6 +119,7 @@ export const S = Object.freeze({
   'daemon.copied': 'Скопировано.',
   'daemon.copy_manually': 'Скопируйте выделенный текст.',
   'daemon.update_hub': 'Обновление через хаб',
+  'daemon.update_hub_binary': 'Бинарник хаба',
   'daemon.update_manual': 'Обновление вручную',
   'daemon.update_target': 'Целевая версия {version}',
   'daemon.update_apply': 'Обновить',

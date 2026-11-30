@@ -1,7 +1,7 @@
 // The native HTTP adapter is installed only by the executable's outbound daemon.
 module canopus.daemon_cli_http
 
-import canopus.daemon.{DaemonAdminReply, DaemonCliInstance, DaemonCliRequest, DaemonHttps, DirectDaemon, DAEMON_CLI_LIMIT, DAEMON_CLI_MAX_PENDING, DAEMON_CLI_TIMEOUT_MS, admin_error, daemon_cli_frame, daemon_cli_instance_json, daemon_cli_instances_dir, open_direct_daemon}
+import canopus.daemon.{DaemonAdminReply, DaemonCliInstance, DaemonCliRequest, DaemonHttps, DirectDaemon, DAEMON_CLI_LIMIT, DAEMON_CLI_MAX_PENDING, DAEMON_CLI_TIMEOUT_MS, admin_error, daemon_cli_frame, daemon_cli_instance_json, daemon_cli_instances_dir, daemon_user_registry, daemon_process_birth, daemon_service_running, managed_daemon_root, managed_daemon_stop_authorized, open_direct_daemon}
 import canopus.process.{acquire_workspace_lock, release_workspace_lock}
 import http.{HeaderMap}
 import polaris.{Router, ServerRequest, ServerResponse, stream_body}
@@ -12,6 +12,7 @@ import std.encoding.hex.{Hex}
 import std.encoding.json.{Json, JsonValue}
 import std.fs.{Fs, Path, create_dir_all, remove_file, write_atomic}
 import std.net.{TcpListener}
+import std.os.{pid}
 
 fn cli_http_reply(answer DaemonAdminReply) -> ServerResponse {
     mut response = ServerResponse.text(answer.status, answer.body)
@@ -54,7 +55,7 @@ fn cli_stream(reply ChanRx[DaemonAdminReply], deadline int) -> ServerResponse {
     }))
 }
 
-fn cli_forward_route(row DaemonCliInstance, inbox ChanTx[DaemonCliRequest]) -> fn(ServerRequest) -> ServerResponse {
+fn cli_forward_route(row DaemonCliInstance, inbox ChanTx[DaemonCliRequest], stop ChanTx[int], key str) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         if !cli_native(req, row) || (req.header("X-Canopus-Daemon-Generation") ?? "") != row.generation {
             return cli_http_reply(admin_error(403, "wrong_instance", "local daemon identity changed; select it again"))
@@ -69,6 +70,14 @@ fn cli_forward_route(row DaemonCliInstance, inbox ChanTx[DaemonCliRequest]) -> f
         }
         ro input = value.object() ?? return cli_http_reply(admin_error(400, "invalid_body", "expected a JSON object"))
         ro op = (input.get("op") ?? JsonValue.null()).str() ?? ""
+        if op == "managed_stop" {
+            ro supplied = (input.get("key") ?? JsonValue.null()).str() ?? ""
+            if !managed_daemon_stop_authorized(key, supplied) {
+                return cli_http_reply(admin_error(403, "not_managed", "managed daemon stop requires the local identity key"))
+            }
+            ro signalled = stop.try_send(1)
+            return cli_http_reply(DaemonAdminReply { status: 200, body: "{}" })
+        }
         ro stream = op == "thread" && ((input.get("stream") ?? JsonValue.null()).bool() ?? false)
         ro reply = Chan[DaemonAdminReply].new(if stream { 64 } else { 1 })
         ro deadline = Time.now().unix_millis() + DAEMON_CLI_TIMEOUT_MS
@@ -81,10 +90,10 @@ fn cli_forward_route(row DaemonCliInstance, inbox ChanTx[DaemonCliRequest]) -> f
     }
 }
 
-fn cli_listener_router(row DaemonCliInstance, inbox ChanTx[DaemonCliRequest]) -> Result[Router, str] {
+fn cli_listener_router(row DaemonCliInstance, inbox ChanTx[DaemonCliRequest], stop ChanTx[int], key str) -> Result[Router, str] {
     mut router = Router.new()
     ro identity = router.get("/api/cli/identity", cli_identity_route(row)).map_err(|_| "cannot register daemon identity route")?
-    ro forward = router.post("/api/cli", cli_forward_route(row, inbox)).map_err(|_| "cannot register daemon CLI route")?
+    ro forward = router.post("/api/cli", cli_forward_route(row, inbox, stop, key)).map_err(|_| "cannot register daemon CLI route")?
     Ok(router)
 }
 
@@ -99,26 +108,47 @@ fn run_cli_listener(consume listener TcpListener, router Router) Net Time Detach
 
 export fn run_direct_daemon(root str) Fs Os Net Time Random Proc Io Detach DaemonHttps -> Result[(), str] {
     ro daemon = open_direct_daemon(root)?
-    ro registry = daemon_cli_instances_dir()
+    run_registered_daemon(daemon, daemon_cli_instances_dir())
+}
+
+export fn run_managed_daemon(id str) Fs Os Net Time Random Proc Io Detach DaemonHttps -> Result[(), str] {
+    ro root = managed_daemon_root(id)?
+    ro daemon = open_direct_daemon(root.display(), managed: true)?
+    if daemon.id != id { return Err("managed daemon ID does not match its directory") }
+    run_registered_daemon(daemon, daemon_user_registry())
+}
+
+fn run_registered_daemon(daemon DirectDaemon, registry Path) Fs Os Net Time Random Proc Io Detach DaemonHttps -> Result[(), str] {
     create_dir_all(registry).map_err(|_| "cannot create daemon instance registry")?
     ro lease = acquire_workspace_lock(registry.join("${daemon.id}.lock").display(), "daemon ${daemon.id} is already running on this machine")?
-    ro result = serve_direct_daemon(daemon, registry)
+    ro result = if daemon.managed_key == "" { serve_direct_daemon(daemon, registry) }
+        else { serve_managed_daemon(daemon, registry) }
     release_workspace_lock(lease)
     result
 }
 
+fn serve_managed_daemon(daemon DirectDaemon, registry Path) Fs Os Net Time Random Proc Io Detach DaemonHttps -> Result[(), str] {
+    if daemon_service_running(daemon.id)? { return Err("an installed SCM service owns this daemon ID") }
+    serve_direct_daemon(daemon, registry)
+}
+
 fn serve_direct_daemon(daemon DirectDaemon, registry Path) Fs Os Net Time Random Proc Io Detach DaemonHttps -> Result[(), str] {
     consume listener = TcpListener.bind("127.0.0.1:0").map_err(|_| "cannot bind the local daemon CLI listener")?
+    ro process = pid()
+    ro birth = daemon_process_birth(process)
+    ro managed = daemon.managed_key != ""
+    if managed && birth <= 0 { listener.close(); return Err("cannot identify the managed daemon process") }
     ro identity = DaemonCliInstance {
         id: daemon.id, port: listener.local_port(), started_at: Time.now().unix_millis(),
-        generation: Hex.encode(Random.bytes(24))
+        generation: Hex.encode(Random.bytes(24)), pid: if birth > 0 { process } else { 0 }, birth, managed
     }
     ro cli = Chan[DaemonCliRequest].new(DAEMON_CLI_MAX_PENDING)
-    ro router = cli_listener_router(identity, cli.tx)?
+    ro stop = Chan[int].new(1)
+    ro router = cli_listener_router(identity, cli.tx, stop.tx, daemon.managed_key)?
     ro record = registry.join("${daemon.id}.json")
     write_atomic(record, JsonValue.object(daemon_cli_instance_json(identity)).to_str().bytes()).map_err(|_| "cannot publish the local daemon instance")?
     detach consume listener { run_cli_listener(listener, router) }
-    ro result = daemon.run(cli.rx)
+    ro result = daemon.run(cli.rx, stop: if managed { Some(stop.rx) } else { None })
     ro removed = remove_file(record)
     result
 }

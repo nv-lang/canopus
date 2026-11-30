@@ -175,34 +175,40 @@ export fn enroll_direct_daemon(root str, origin str, id str, token_file str) Fs 
     write_private(marker, "${id}\n")
 }
 
-fn daemon_direct_link(root str, row JsonObject, inbox ChanTx[DaemonRequest], instance DaemonInstance, cli ChanRx[DaemonCliRequest]) Fs Os Net Time Io Random DaemonHttps -> Result[(), str] {
+fn daemon_direct_link(root str, row JsonObject, inbox ChanTx[DaemonRequest], instance DaemonInstance, cli ChanRx[DaemonCliRequest], stop Option[ChanRx[int]]) Fs Os Net Time Io Random DaemonHttps -> Result[(), str] {
     ro id = text(row, "id")
     ro origin = text(row, "hub")
     ro key = text(row, "key")
-    ro parsed = direct_origin(origin)?
-    ro ca = daemon_ca(root)?
+    ro local_state = text(row, "local_state")
+    ro ca = if local_state == "" {
+        ro parsed = direct_origin(origin)?
+        daemon_ca(root)?
+    } else { []u8.new() }
     if !valid_daemon_id(id) || !fixed_hex(key, 64) { return Err("invalid daemon instance identity") }
     ro candidate_bin = env("CANOPUS_DAEMON_UPDATE_BIN") ?? ""
     ro platform = env("CANOPUS_DAEMON_UPDATE_PLATFORM") ?? ""
-    ro bin = if ["windows", "linux"].contains(platform) && Path.from_bytes(candidate_bin.bytes()).is_absolute() { candidate_bin } else { "" }
+    ro bin = if local_state == "" && ["windows", "linux"].contains(platform) && Path.from_bytes(candidate_bin.bytes()).is_absolute() { candidate_bin } else { "" }
     ro trial_id = env("CANOPUS_DAEMON_UPDATE_TRIAL") ?? ""
     mut outgoing = direct_body(id, key, "exchange")
     mut delay = 100
     mut last_error = "connecting"
     mut pending = []DaemonCliPending.new()
     while true {
+        match stop {
+            Some(signal) => if signal.try_recv().is_some() { halt_direct_agents(inbox); return Ok(()) }
+            None => ()
+        }
         instance_capabilities(outgoing, instance)
         ro trial = if bin != "" && fixed_hex(trial_id, 48) &&
             (try_exists(update_path(bin, "update-trial")) ?? false) { trial_id } else { "" }
         daemon_update_report(bin, platform, trial, outgoing)
         cli_send(outgoing, cli, pending)
-        match direct_post(origin, outgoing, ca) {
+        ro response = if local_state == "" { direct_post(origin, outgoing, ca) } else { managed_daemon_post(local_state, outgoing) }
+        match response {
             Ok(response) => {
                 ro code = text(response, "code")
                 if code == "daemon_revoked" || code == "wrong_version" || code == "unauthorized" {
-                    mut stop = JsonObject.new()
-                    put(stop, "op", JsonValue.str("direct_halt"))
-                    ro stopped = supervised(timeout: 5.to_seconds()) { accept_request(stop, inbox) }
+                    halt_direct_agents(inbox)
                     direct_log("canopus daemon ${id}: ${text(response, "error")}")
                     return Ok(())
                 }
@@ -221,9 +227,7 @@ fn daemon_direct_link(root str, row JsonObject, inbox ChanTx[DaemonRequest], ins
                 cli_receive(response, pending)
                 match daemon_update_receive(bin, platform, trial, response) {
                     Ok(restart) => if restart {
-                        mut stop = JsonObject.new()
-                        put(stop, "op", JsonValue.str("direct_halt"))
-                        ro stopped = supervised(timeout: 5.to_seconds()) { accept_request(stop, inbox) }
+                        halt_direct_agents(inbox)
                         return Ok(())
                     }
                     Err(reason) => direct_log("canopus daemon update: ${reason}")
@@ -257,17 +261,25 @@ fn daemon_direct_link(root str, row JsonObject, inbox ChanTx[DaemonRequest], ins
     Ok(())
 }
 
-export type DirectDaemon { id str, priv root str, priv row JsonObject, priv instance DaemonInstance }
+fn halt_direct_agents(inbox ChanTx[DaemonRequest]) Time -> () {
+    mut stop = JsonObject.new()
+    put(stop, "op", JsonValue.str("direct_halt"))
+    ro stopped = supervised(timeout: 5.to_seconds()) { accept_request(stop, inbox) }
+}
 
-export fn open_direct_daemon(root str) Fs Proc Time -> Result[DirectDaemon, str] {
+export type DirectDaemon { id str, managed_key str, priv root str, priv row JsonObject, priv instance DaemonInstance }
+
+export fn open_direct_daemon(root str, managed bool = false) Fs Proc Time -> Result[DirectDaemon, str] {
     ro row = json_file(direct_file(root))?
     ro id = text(row, "id")
     if !valid_daemon_id(id) || !fixed_hex(text(row, "key"), 64) { return Err("invalid daemon instance identity") }
-    ro instance = instance_settings(root)?
-    Ok(DirectDaemon { id, root, row, instance })
+    ro local_state = text(row, "local_state")
+    if managed != (local_state != "") { return Err("daemon identity requires its original launch mode") }
+    ro instance = instance_settings(root, managed: managed)?
+    Ok(DirectDaemon { id, root, row, instance, managed_key: if managed { text(row, "key") } else { "" } })
 }
 
-export fn DirectDaemon @run(cli ChanRx[DaemonCliRequest]) Fs Os Net Time Random Proc Io Detach DaemonHttps -> Result[(), str] {
+export fn DirectDaemon @run(cli ChanRx[DaemonCliRequest], stop Option[ChanRx[int]] = None) Fs Os Net Time Random Proc Io Detach DaemonHttps -> Result[(), str] {
     ro root = @root
     ro id = @id
     ro key = text(@row, "key")
@@ -277,7 +289,7 @@ export fn DirectDaemon @run(cli ChanRx[DaemonCliRequest]) Fs Os Net Time Random 
     ro tx = inbox.tx
     direct_log("canopus daemon ${id}: connecting")
     detach { drive(rx, key, id, direct_file(root), direct_root: root, instance: Some(instance)) }
-    daemon_direct_link(root, @row, tx, instance, cli)
+    daemon_direct_link(root, @row, tx, instance, cli, stop)
 }
 
 type DirectWork { id str, command_id str, body JsonObject, reply ChanTx[DaemonAdminReply], expires int }
@@ -363,7 +375,7 @@ fn secure_equal(left str, right str) -> bool {
     changed == 0
 }
 
-fn direct_ingress(state_dir str, artifacts str, input JsonObject, mut health JsonObject, mut broker DirectBroker, mut cli_calls []HubDaemonCliCall, cli_handler Option[DaemonCliHandler]) Fs Time Random Detach -> DaemonAdminReply {
+fn direct_ingress(state_dir str, artifacts str, input JsonObject, mut health JsonObject, mut broker DirectBroker, mut cli_calls []HubDaemonCliCall, cli_handler Option[DaemonCliHandler], local bool = false) Fs Time Random Detach -> DaemonAdminReply {
     ro id = text(input, "id")
     ro key = text(input, "key")
     if !valid_daemon_id(id) || !fixed_hex(key, 64) { return admin_error(403, "unauthorized", "invalid daemon identity") }
@@ -372,7 +384,7 @@ fn direct_ingress(state_dir str, artifacts str, input JsonObject, mut health Jso
         Ok(None) => return admin_error(403, "unauthorized", "invalid daemon identity")
         Err(reason) => return storage_error(reason)
     }
-    if text(row, "transport") != "direct" { return admin_error(403, "unauthorized", "invalid daemon identity") }
+    if text(row, "transport") != "direct" || managed_enrollment(row) != local { return admin_error(403, "unauthorized", "invalid daemon identity") }
     ro phase = text(row, "phase")
     if phase == "revoked" { return admin_error(403, "daemon_revoked", "daemon ${id} was revoked") }
     ro op = text(input, "op")
@@ -426,18 +438,18 @@ fn direct_ingress(state_dir str, artifacts str, input JsonObject, mut health Jso
     put(observed, "worktree_root", JsonValue.str(root))
     ro platform = text(input, "update_platform")
     ro managed = number(input, "update_supervisor") == Some(UPDATE_SUPERVISOR)
-    put(observed, "update_mode", JsonValue.str(if managed { "hub" } else { "manual" }))
+    put(observed, "update_mode", JsonValue.str(if local { "hub-binary" } else if managed { "hub" } else { "manual" }))
     put(observed, "platform", JsonValue.str(platform))
     put(observed, "agents", JsonValue.array(agents))
     put(health, id, JsonValue.object(observed))
     ro reply = direct_reply(id, input, broker)
     if reply.status != 200 { return reply }
     mut response = parse_object(reply.body) ?? JsonObject.new()
-    match hub_update_exchange(state_dir, artifacts, id, input, response) {
-        Ok(blocked) => if blocked {
-            return admin_ok(response_without_work(response))
+    if !local {
+        match hub_update_exchange(state_dir, artifacts, id, input, response) {
+            Ok(blocked) => if blocked { return admin_ok(response_without_work(response)) }
+            Err(reason) => return storage_error(reason)
         }
-        Err(reason) => return storage_error(reason)
     }
     cli_exchange(id, input, response, cli_calls, cli_handler)
     admin_ok(response)
@@ -479,7 +491,7 @@ fn direct_local_request(request DaemonAdminRequest, state_dir str, health JsonOb
         ro observed = (health.get(id) ?? JsonValue.null()).object() ?? JsonObject.new()
         ro reason = if text(observed, "status") == "refused" { text(observed, "reason") }
             else if now_ms() - (number(observed, "last_contact") ?? 0) > 15000 { "daemon instance catalog is offline" }
-            else if verb == "start" && !catalog_allows(observed, text(command, "agent")) { "agent is unavailable on the selected daemon" }
+            else if verb == "start" && !managed_enrollment(row) && !catalog_allows(observed, text(command, "agent")) { "agent is unavailable on the selected daemon" }
             else { "" }
         if reason != "" {
             ro sent = request.reply.try_send(DaemonAdminReply { status: 200, body: error("agent_unavailable", reason) })
@@ -549,6 +561,9 @@ fn direct_machine_row(state str, artifacts str, id str, row JsonObject, probe Js
     put(info, "status", JsonValue.str(status))
     put(info, "worktree_root", JsonValue.str(text(probe, "worktree_root")))
     put(info, "update_mode", JsonValue.str(text(probe, "update_mode")))
+    if managed_enrollment(row) {
+        put(info, "update_mode", JsonValue.str("hub-binary"))
+    }
     match update_release(artifacts, text(row, "platform")) {
         Some(release) => put(info, "target_build", JsonValue.str(text(release, "version")))
         None => ()

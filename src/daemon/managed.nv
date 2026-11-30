@@ -1,0 +1,151 @@
+// The hub-managed daemon has a stable identity and journal in the user's home.
+// The hub only publishes the address of its current authenticated loopback listener.
+module canopus.daemon
+
+import canopus.config.{canopus_home}
+import std.concurrency.nvchan.{Chan, ChanTx}
+import std.crypto.hmac.{HmacSha256}
+import std.net.{SocketAddr, TcpStream}
+import std.encoding.hex.{Hex}
+import std.encoding.json.{JsonObject, JsonValue}
+import std.fs.{Fs, Path, create_dir_all, try_exists}
+import std.prelude.effects.{Random}
+
+extern "C" fn canopus_daemon_process_birth(pid int) -> int
+extern "C" fn canopus_daemon_service_status(id *u8, length int) -> int
+extern "C" fn canopus_daemon_spawn(id *u8, length int, log *u8, log_length int) -> int
+
+export fn daemon_process_birth(pid int) -> int => unsafe { canopus_daemon_process_birth(pid) }
+
+export fn daemon_service_running(id str) -> Result[bool, str] {
+    ro bytes = id.bytes()
+    ro status = unsafe { canopus_daemon_service_status(bytes.ptr(), bytes.len()) }
+    if status == 0 || status == 4 { return Ok(status == 4) }
+    ro reason = match status {
+        1 => "stopped"
+        2 => "starting"
+        3 => "stopping"
+        5 => "continuing"
+        6 => "pausing"
+        7 => "paused"
+        _ => if status < 0 { "SCM query failed (Windows error ${0 - status})" } else { "unknown service state ${status}" }
+    }
+    Err("CanopusDaemon_${id}: ${reason}. Check the service in Windows SCM")
+}
+
+export fn hub_local_daemon_id(home str) Fs -> Result[str, str] {
+    ro file = Path.from_bytes("${home}/local-daemon.json".bytes())
+    if !try_exists(file).map_err(|_| "cannot inspect local-daemon.json")? { return Ok("local") }
+    ro row = json_file(file).map_err(|_| "cannot read local-daemon.json")?
+    ro id = text(row, "id")
+    if !valid_daemon_id(id) { return Err("local-daemon.json requires a valid daemon id") }
+    Ok(id)
+}
+
+export fn managed_daemon_root(id str) Os -> Result[Path, str] {
+    if !valid_daemon_id(id) { return Err("invalid managed daemon ID") }
+    ro home = Path.from_bytes(canopus_home("").bytes())
+    if !home.is_absolute() { return Err("cannot locate the user home for the local daemon") }
+    Ok(home.join("managed-daemons").join(id))
+}
+
+export fn prepare_managed_daemon(root Path, id str, state str, cwd str, instance JsonObject) Fs Random -> Result[(), str] {
+    for target in static_daemon_targets(state)? {
+        if target.id == id { return Err("daemon ${id} already uses a static endpoint; select another local ID in local-daemon.json") }
+    }
+    ro file = root.join("identity.json")
+    ro identity = if try_exists(file).map_err(|_| "cannot inspect the managed daemon identity")? {
+        json_file(file)?
+    } else {
+        mut row = direct_body(id, Hex.encode(Random.bytes(32)), "")
+        put(row, "local_state", JsonValue.str(state))
+        row
+    }
+    ro key = text(identity, "key")
+    if text(identity, "id") != id || text(identity, "local_state") != state || !fixed_hex(key, 64) {
+        return Err("local daemon ${id} belongs to another hub state directory; select a distinct ID in local-daemon.json")
+    }
+    match enrollment_read(state, id)? {
+        Some(prior) => if !managed_enrollment(prior) || text(prior, "key") != key || text(prior, "phase") != "active" {
+            return Err("daemon ${id} already has an enrollment; use its installed instance or select another local ID in local-daemon.json")
+        }
+        None => ()
+    }
+    create_dir_all(root.join("worktrees")).map_err(|_| "cannot create the local daemon worktree directory")?
+    write_private(file, JsonValue.object(identity).to_str())?
+    write_private(root.join("instance.json"), JsonValue.object(instance).to_str())?
+
+    mut row = JsonObject.new()
+    put(row, "transport", JsonValue.str("direct"))
+    put(row, "phase", JsonValue.str("active"))
+    put(row, "managed_local", JsonValue.bool(true))
+    put(row, "key", JsonValue.str(key))
+    put(row, "cwd", JsonValue.str(cwd))
+    enrollment_save(state, id, row)
+}
+
+fn managed_enrollment(row JsonObject) -> bool =>
+    (row.get("managed_local") ?? JsonValue.null()).bool() ?? false
+
+export fn managed_daemon_key(id str) Fs Os -> Result[str, str] {
+    ro row = json_file(managed_daemon_root(id)?.join("identity.json")).map_err(|_| "no hub-managed daemon identity for ${id}")?
+    ro key = text(row, "key")
+    if text(row, "id") == id && fixed_hex(key, 64) { Ok(key) } else { Err("invalid local daemon identity") }
+}
+
+export fn spawn_managed_daemon(id str, root Path) -> Result[(), str] {
+    ro bytes = id.bytes()
+    ro log = root.join("daemon.log").display().bytes()
+    ro result = unsafe { canopus_daemon_spawn(bytes.ptr(), bytes.len(), log.ptr(), log.len()) }
+    if result < 0 { return Err("cannot start local daemon ${id} (OS error ${0 - result})") }
+    Ok(())
+}
+
+fn local_proof(key str, direction str, nonce str) -> str =>
+    HmacSha256.compute_str(key.bytes(), "canopus-local-daemon:${direction}:${nonce}".bytes())
+
+fn managed_daemon_post(state str, body JsonObject) Fs Net Time Random -> Result[JsonObject, str] {
+    ro settings = json_file(Path.from_bytes("${state}/daemon-local-dispatch.json".bytes()))?
+    ro port = number(settings, "port") ?? 0
+    ro dispatch_key = text(settings, "key")
+    if port < 1 || port > 65535 || !fixed_hex(dispatch_key, 64) { return Err("local hub endpoint is unavailable") }
+    ro address = daemon_address("127.0.0.1", port)?
+    ro nonce = Hex.encode(Random.bytes(24))
+    supervised(timeout: SOCKET_MS.to_millis(), on_timeout: |_| Err("local hub exchange timed out")) {
+        connect_managed_exchange(address, nonce, dispatch_key, body)
+    }
+}
+
+fn connect_managed_exchange(address SocketAddr, nonce str, key str, body JsonObject) Net -> Result[JsonObject, str] {
+    consume socket = TcpStream.connect(address).map_err(|_| "cannot connect to the local hub")?
+    ro answer = local_exchange(socket, nonce, key, body)
+    socket.close()
+    answer
+}
+
+fn local_exchange(mut socket TcpStream, nonce str, key str, body JsonObject) Net -> Result[JsonObject, str] {
+    ro client = local_proof(key, "client", nonce)
+    socket.write_all("{\"op\":\"local_hello\",\"nonce\":\"${nonce}\",\"proof\":\"${client}\"}\n".bytes()).map_err(|_| "cannot contact the local hub")?
+    ro proof = read_daemon_message(socket, limit: ENROLL_WIRE_LIMIT).ok_or("missing local hub proof")?
+    if !secure_equal(text(proof, "proof"), local_proof(key, "hub", nonce)) { return Err("local hub identity changed") }
+    socket.write_all("${JsonValue.object(body).to_str()}\n".bytes()).map_err(|_| "cannot send local daemon exchange")?
+    read_daemon_message(socket, limit: DIRECT_LIMIT).ok_or("local hub closed the exchange without a reply")
+}
+
+fn serve_managed_exchange(mut socket TcpStream, hello JsonObject, admin ChanTx[DaemonAdminRequest], key str) Net -> () {
+    ro nonce = text(hello, "nonce")
+    if !fixed_hex(nonce, 48) || !secure_equal(text(hello, "proof"), local_proof(key, "client", nonce)) { return }
+    ro sent = socket.write_all("{\"proof\":\"${local_proof(key, "hub", nonce)}\"}\n".bytes())
+    if sent.is_err() { return }
+    ro input = read_daemon_message(socket, limit: DIRECT_LIMIT) ?? return
+    if text(input, "op") != "exchange" { return }
+    ro reply = Chan[DaemonAdminReply].new(1)
+    if !admin.try_send(DaemonAdminRequest { op: "local_exchange", input, reply: reply.tx }) { return }
+    match reply.rx.recv() {
+        Some(answer) => { ro written = socket.write_all("${answer.body}\n".bytes()) }
+        None => ()
+    }
+}
+
+export fn managed_daemon_stop_authorized(key str, supplied str) -> bool =>
+    key != "" && secure_equal(key, supplied)

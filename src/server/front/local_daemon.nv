@@ -1,0 +1,95 @@
+module canopus.server.front
+
+import canopus.cli.{daemon_live}
+import canopus.config.{work_dir_now}
+import canopus.daemon.{DaemonCliInstance, daemon_cli_instances, daemon_endpoint, daemon_instance_root, daemon_service_running, daemon_user_registry, managed_daemon_root, prepare_managed_daemon, spawn_managed_daemon}
+import canopus.process.{acquire_workspace_lock, release_workspace_lock}
+import canopus.server.{ServerSettings}
+import std.encoding.json.{JsonObject, JsonValue}
+import std.fs.{Fs, Path, canonicalize, create_dir_all}
+import std.prelude.effects.{real_random}
+
+fn hub_daemon_record(id str) Fs Os Proc Net Time Detach -> Result[Option[DaemonCliInstance], str] {
+    mut found Option[DaemonCliInstance] = None
+    for candidate in daemon_cli_instances()? {
+        if candidate.id != id || !daemon_live(candidate) { continue }
+        if found.is_some() { return Err("multiple live daemons claim local ID ${id}") }
+        found = Some(candidate)
+    }
+    Ok(found)
+}
+
+fn hub_daemon_launch(id str, state str, settings ServerSettings, root Path) Fs Os Proc Net Time Detach -> Result[(), str] {
+    ro service = daemon_service_running(id)?
+    ro record = hub_daemon_record(id)?
+    if record.is_none() && !service {
+        ro registry = daemon_user_registry()
+        create_dir_all(registry).map_err(|_| "cannot create the local daemon registry")?
+        // Never unlink a lock file. Kernel ownership serializes both old and new binaries.
+        ro busy = "daemon ${id} is starting or holds a live process lock"
+        match acquire_workspace_lock(registry.join("${id}.lock").display(), busy) {
+            Ok(lease) => {
+                release_workspace_lock(lease)
+                ro cwd = if settings.workdir == "" { work_dir_now() } else { settings.workdir }
+                mut instance = JsonObject.new()
+                ro worktrees = instance.insert("worktree_root", JsonValue.str(root.join("worktrees").display()))
+                mut agents = []JsonValue.new()
+                for spec in settings.agents {
+                    mut row = JsonObject.new()
+                    ro name = row.insert("id", JsonValue.str(spec.id))
+                    ro label = row.insert("label", JsonValue.str(spec.label))
+                    ro program = row.insert("program", JsonValue.str(spec.program))
+                    mut args = []JsonValue.new()
+                    for word in spec.args { args.push(JsonValue.str(word)) }
+                    ro options = row.insert("args", JsonValue.array(args))
+                    agents.push(JsonValue.object(row))
+                }
+                ro catalog = instance.insert("agents", JsonValue.array(agents))
+                with Random = real_random() { prepare_managed_daemon(root, id, state, cwd, instance) }?
+                if !daemon_service_running(id)? { spawn_managed_daemon(id, root)? }
+            }
+            Err(reason) => if reason != busy { return Err(reason) }
+        }
+    }
+    wait_hub_daemon(id, state, service)
+}
+
+fn wait_hub_daemon(id str, state str, service bool) Fs Os Proc Net Time Detach -> Result[(), str] {
+    ro deadline = Time.now().unix_millis() + 12000
+    mut reason = "no live CLI registry record (a live process may still own the startup lock)"
+    while Time.now().unix_millis() < deadline {
+        match hub_daemon_record(id)? {
+            Some(row) => {
+                if service && row.managed { return Err("CanopusDaemon_${id} owns the ID, but the live registry entry is a user daemon") }
+                match daemon_endpoint(state, id)? {
+                    Some(endpoint) => {
+                        match supervised(timeout: 1500.to_millis(), on_timeout: |_| Err("hub exchange timed out")) {
+                            daemon_instance_root(endpoint)
+                        } {
+                            Ok(_) => return Ok(())
+                            Err(error) => { reason = error }
+                        }
+                    }
+                    None => return Err("local daemon ${id} is live but has no matching enrollment in this hub")
+                }
+            }
+            None => ()
+        }
+        100.to_millis().sleep()
+    }
+    if service { return Err("CanopusDaemon_${id} is running in SCM but unavailable to this hub: ${reason}") }
+    Err("local daemon ${id} is unavailable: ${reason}. See managed-daemons/${id}/daemon.log in the Canopus user directory")
+}
+
+fn ensure_hub_daemon(id str, settings ServerSettings) Fs Os Proc Net Time Detach -> Result[(), str] {
+    ro state = Path.from_bytes(settings.layout.state.bytes())
+    ro canonical = canonicalize(state).map_err(|_| "cannot locate the hub state directory")?
+    // A running or unavailable SCM service must be handled without starting a user process.
+    if daemon_service_running(id)? { return wait_hub_daemon(id, canonical.display(), true) }
+    ro root = managed_daemon_root(id)?
+    create_dir_all(root).map_err(|_| "cannot create the user daemon directory")?
+    ro lease = acquire_workspace_lock(root.join("launch.lock").display(), "another hub is starting daemon ${id}")?
+    ro result = hub_daemon_launch(id, canonical.display(), settings, root)
+    release_workspace_lock(lease)
+    result
+}

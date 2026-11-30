@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 from direct_test import certificates, configure_instance, quiet
-from enroll_test import open_page
+from enroll_test import hub_test_env, open_page, stop_test_daemon
 from hub_test import Lines, wait_for
 
 
@@ -78,7 +78,10 @@ def main(binary, caddy):
             "args": [str(Path(__file__).with_name("hub_test.py").resolve()), "--agent"], "ask": "off",
         }])))
         (root / "daemon-ingress.json").write_text(json.dumps(dict(port=ingress, artifacts=str(root))))
-        front = spawn("hub", binary, "hub", "start", "--config", str(root / "config.json"), stderr=subprocess.PIPE)
+        front_env = hub_test_env(root)
+        front = spawn("hub", "env", f"HOME={front_env['HOME']}", binary, "hub", "start", "--config",
+                      str(root / "config.json"), stderr=subprocess.PIPE)
+        stack.callback(stop_test_daemon, binary, front_env, "local", ns_run("hub", "env", f"HOME={front_env['HOME']}"))
         Lines(front.stderr).until(lambda line: "listening on http" in line)
         caddyfile = root / "Caddyfile"
         caddyfile.write_text(f"""{{
@@ -142,7 +145,7 @@ def main(binary, caddy):
         def online():
             return {row["id"] for row in api("/api/daemons")["machines"] if row["status"] == "online"}
 
-        wait_for(lambda: online() == set(sockets), timeout=20)
+        wait_for(lambda: online() == {"local", *sockets}, timeout=20)
         for kind in sockets:
             work = root / f"work-{kind}"
             binding = api(f"/api/projects/{project}/daemons/{kind}/checkout", dict(path=str(work)), method="PUT")
@@ -175,7 +178,7 @@ def main(binary, caddy):
 
         def cli(kind, *args):
             call = subprocess.run(ns_run(
-                kind, "env", f"HOME={isolated_home(kind)}", binary, "--daemon", kind, "--json", *args,
+                kind, "env", f"HOME={isolated_home(kind)}", binary, "--via", kind, "--json", *args,
             ), cwd=root / f"work-{kind}", timeout=40, capture_output=True, text=True)
             assert call.returncode == 0, (call.returncode, call.stdout, call.stderr)
             result = json.loads(call.stdout)
@@ -191,7 +194,7 @@ def main(binary, caddy):
             assert "345-daemon-workspaces" in cli(kind, "task", "show", "345")["text"]
 
         api("/api/daemons/revoke", dict(id="wg"))
-        wait_for(lambda: online() == {"plain"})
+        wait_for(lambda: online() == {"local", "plain"})
         send("user_message", trace="network-plain", turn="after-revoke", text="other daemon still works")
         started = event("agent_chunk", "network-plain")["input"]
         assert event("agent_done", "network-plain")["input"]["turn"] == started["turn"]

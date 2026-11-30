@@ -11,7 +11,7 @@ import std.fs.{Fs, Path, canonicalize, metadata, read_text, try_exists}
 import std.os.{Command, Os, env, real_os}
 
 type InstanceAgent { id str, label str, program str, args []str, available bool }
-type DaemonInstance { worktree_root str, agents []InstanceAgent, env []EnvEntry, project_env []str }
+type DaemonInstance { worktree_root str, agents []InstanceAgent, env []EnvEntry, project_env []str, managed bool }
 
 fn instance_strings(row JsonObject, field str, fallback []str) -> Result[[]str, str] {
     ro value = match row.get(field) { Some(value) => value, None => return Ok(fallback) }
@@ -30,7 +30,7 @@ fn instance_candidate(id str, label str, program str, args []str, probe []str, c
     InstanceAgent { id, label, program, args, available: result.finished && result.code == 0 }
 }
 
-fn instance_settings(root str) Fs Proc Time -> Result[DaemonInstance, str] {
+fn instance_settings(root str, managed bool = false) Fs Proc Time -> Result[DaemonInstance, str] {
     ro row = json_file(Path.from_bytes("${root}/instance.json".bytes())).map_err(|_e| "cannot read instance.json")?
     ro path = Path.from_bytes(text(row, "worktree_root").bytes())
     if !path.is_absolute() { return Err("instance.json requires an absolute worktree_root") }
@@ -70,10 +70,14 @@ fn instance_settings(root str) Fs Proc Time -> Result[DaemonInstance, str] {
         ro args = instance_strings(agent, "args", []str.new())?
         ro probe = instance_strings(agent, "probe_args", ["--version"])?
         ro executable = resolve_install_program(program, worktree_root, search, INSTANCE_WINDOWS).display()
-        agents.push(instance_candidate(id, label, executable, args, probe, worktree_root, env))
+        if managed {
+            agents.push(InstanceAgent { id, label, program: executable, args, available: true })
+        } else {
+            agents.push(instance_candidate(id, label, executable, args, probe, worktree_root, env))
+        }
     }
     ro project_env = instance_strings(row, "project_env", []str.new())?
-    Ok(DaemonInstance { worktree_root, agents, env, project_env })
+    Ok(DaemonInstance { worktree_root, agents, env, project_env, managed })
 }
 
 #cfg(target_os = "windows")

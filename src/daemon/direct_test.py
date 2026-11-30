@@ -25,7 +25,7 @@ import ssl
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from enroll_test import api, exchange, free_port
+from enroll_test import api, exchange, free_port, hub_test_env, stop_test_daemon
 from hub_test import Lines, daemon_records, wait_for
 
 
@@ -340,8 +340,11 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
             stack.callback(proc.terminate)
             return proc
 
+        front_env = hub_test_env(root, "test-hub")
+        stack.callback(stop_test_daemon, binary, front_env, "test-hub")
+
         def start_front():
-            proc = spawn([binary, "hub", "start", "--config", str(config)], stderr=subprocess.PIPE)
+            proc = spawn([binary, "hub", "start", "--config", str(config)], stderr=subprocess.PIPE, env=front_env)
             Lines(proc.stderr).until(lambda line: "listening on http" in line)
             return proc
 
@@ -352,7 +355,7 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
         legacy = spawn([binary, "daemon", "start", "--port", "0", "--key-file", str(legacy_key)], stdout=subprocess.PIPE)
         message, _ = Lines(legacy.stdout).until(lambda line: "listening on" in line)
         (state / "daemon.json").write_text(json.dumps(dict(port=int(message.rsplit(":", 1)[1]))))
-        assert api(port, "/api/daemons")["daemons"] == ["local"]
+        assert api(port, "/api/daemons")["daemons"] == ["local", "test-hub"]
 
         def start_proxy():
             caddy_env = dict(os.environ, XDG_DATA_HOME=str(root / "proxy-data"), XDG_CONFIG_HOME=str(root / "proxy-config"))
@@ -363,7 +366,7 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
         proxy = start_proxy()
         for path in ("/", "/api/daemons", "/api/projects", "/ws"):
             assert post(origin, ca, path=path, status=404) == b""
-        assert api(port, "/api/daemons")["daemons"] == ["local"]
+        assert api(port, "/api/daemons")["daemons"] == ["local", "test-hub"]
         assert api(ingress, "/api/daemons", status=404)["code"] == "not_found"
         assert post(origin, ca, {"id": "local"}, "/api/daemons/revoke", status=404) == b""
 
@@ -463,7 +466,7 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
             ]
             catalogs[id] = catalog
             assert post(origin, ca, payload(id, command), status=403)["code"] == "invalid_enroll_key"
-        assert set(api(port, "/api/daemons")["daemons"]) == {"local", *instance_ids}
+        assert set(api(port, "/api/daemons")["daemons"]) == {"local", "test-hub", *instance_ids}
 
         if workspace_only:
             def restart_front():

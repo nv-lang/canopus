@@ -30,7 +30,7 @@ export const ASK_FAILED = 5
 const HANDSHAKE_TIMEOUT_MS = 10000
 const READY_TIMEOUT_MS = 30000
 
-export type AskArgs { agent str, model str, thread str, name str, text str }
+export type AskArgs { agent str, model str, thread str, name str, text str, daemon str }
 
 export type AskOutcome { code int, reason str, thread str, text str }
 
@@ -156,10 +156,11 @@ fn envelope(kind str, trace str, input JsonObject) -> str {
     JsonValue.object(o).to_str()
 }
 
-export fn thread_created_msg(trace str, agent str, name str) -> str {
+export fn thread_created_msg(trace str, agent str, name str, daemon str = "") -> str {
     mut input = JsonObject.new()
     ro n = input.insert("name", JsonValue.str(name))
     ro a = input.insert("agent", JsonValue.str(agent))
+    if daemon != "" { ro target = input.insert("daemon_id", JsonValue.str(daemon)) }
     envelope("session_created", trace, input)
 }
 
@@ -432,7 +433,7 @@ fn setup_thread(mut wire AskWire, args AskArgs, thread str) Net Time -> Result[s
     mut agent = args.agent
     mut created = ""
     if args.thread == "" {
-        if !ws_send_text(wire, thread_created_msg(thread, agent, if args.name == "" { thread } else { args.name })) {
+        if !ws_send_text(wire, thread_created_msg(thread, agent, if args.name == "" { thread } else { args.name }, daemon: args.daemon)) {
             return Err(transport_failure(ASK_CONNECT, "cannot send the thread creation request"))
         }
     }

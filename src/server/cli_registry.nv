@@ -82,10 +82,12 @@ export fn cli_commands() -> []CliCommand {
             cli_param("instance", "string", required: true), cli_param("hub", "string", required: true),
             cli_param("id", "string", required: true), cli_param("enroll_key_file", "string", required: true)
         ]),
+        local_cli("daemon stop", "Stop the user daemon started by the hub", [cli_param("id", "string")]),
         local_cli("daemon list", "List registered daemons", []),
         local_cli("relay start", "Start the daemon relay in the foreground with --config <file>", []),
         local_cli("thread spawn", "Create a durable thread and return its ID", [
-            cli_param("agent", "string", required: true), cli_param("model", "string"), cli_param("name", "string")
+            cli_param("agent", "string", required: true), cli_param("model", "string"), cli_param("name", "string"),
+            cli_parameter("daemon", "string", false, false, [], "Run the thread agent on this daemon")
         ]),
         local_cli("thread tell", "Send a prompt to an existing thread and wait for its answer", [
             cli_param("id", "string", positional: true, required: true), cli_param("text", "string", positional: true, required: true), cli_param("model", "string")

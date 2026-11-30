@@ -8,16 +8,16 @@ import canopus.config.{split_cli_args, canopus_home, layout_in, find_project_dir
 import std.os.{args, exit_process}
 import std.io.{stderr}
 import std.time.{Time}
-import canopus.daemon.{DaemonHttps, run_local_daemon, enroll_direct_daemon}
+import canopus.daemon.{DaemonHttps, run_local_daemon, enroll_direct_daemon, hub_local_daemon_id, managed_daemon_key}
 import canopus.relay.{run_relay}
 import canopus.daemon_https.{real_daemon_https}
-import canopus.daemon_cli_http.{run_direct_daemon}
+import canopus.daemon_cli_http.{run_direct_daemon, run_managed_daemon}
 import canopus.acp.{LEGACY_DAEMON_ID}
 import std.fs.{Path}
 import http.{Http}
 import http.transport.{real_http}
 
-import canopus.cli.{Invocation, CliOutput, cli_output, cli_json, cli_path, cli_help, cli_invocation, cli_completion, cli_text, cli_flag, cli_int, remote_tool, remote_daemons, remote_command}
+import canopus.cli.{Invocation, CliOutput, cli_output, cli_json, cli_path, cli_help, cli_invocation, cli_completion, cli_text, cli_flag, cli_int, remote_tool, remote_daemons, remote_command, remote_stop_daemon}
 import canopus.server.{git_run}
 import std.encoding.json.{JsonObject, JsonValue}
 
@@ -155,6 +155,24 @@ fn execute(cli CliArgs, call Invocation, daemon str, json bool) Os Fs Proc Net T
             Err(reason) => cli_output(1, reason)
         }
     }
+    if path == "daemon stop" {
+        ro selected = match config_selection(cli) {
+            Ok(value) => value
+            Err(reason) => return cli_output(2, reason)
+        }
+        ro id = if call.arguments.contains("id") { Ok(cli_text(call.arguments, "id")) } else { hub_local_daemon_id(selected.root) }
+        ro result = match id {
+            Ok(value) => match managed_daemon_key(value) {
+                Ok(key) => remote_stop_daemon(value, key)
+                Err(reason) => Err(reason)
+            }
+            Err(reason) => Err(reason)
+        }
+        return match result {
+            Ok(_) => cli_output(0, "Local daemon stopped")
+            Err(reason) => cli_output(1, reason)
+        }
+    }
     if path == "daemon list" { return remote_daemons(daemon) }
     if path == "thread spawn" || path == "thread tell" || path == "thread ask" {
         mut request = JsonObject.new()
@@ -201,26 +219,39 @@ fn execute(cli CliArgs, call Invocation, daemon str, json bool) Os Fs Proc Net T
 }
 
 fn main() Os Fs Proc Net Time Detach Io Random -> () {
-    ro cli = split_cli_args(args())
+    ro argv = args()
+    if argv.len() == 3 && argv[1] == "__managed-daemon" {
+        ro result = with Http = real_http(), DaemonHttps = real_daemon_https() { run_managed_daemon(argv[2]) }
+        match result {
+            Ok(_) => exit_process(0)
+            Err(reason) => {
+                mut err = stderr()
+                ro written = err.write("canopus: ${reason}\n".bytes())
+                exit_process(1)
+            }
+        }
+        return
+    }
+    ro cli = split_cli_args(argv)
     mut words = []str.new()
     mut json = false
     mut literal = false
     mut help = false
-    mut daemon = ""
-    mut daemon_option = false
+    mut via = ""
+    mut via_option = false
     for word in cli.rest[1..] {
-        if daemon_option {
-            if word == "" || word.starts_with("--") { return finish(cli_output(2, "--daemon needs an instance ID"), json) }
-            daemon = word
-            daemon_option = false
+        if via_option {
+            if word == "" || word.starts_with("--") { return finish(cli_output(2, "--via needs an instance ID"), json) }
+            via = word
+            via_option = false
             continue
         }
-        if !literal && (word == "--daemon" || word.starts_with("--daemon=")) {
-            if daemon != "" { return finish(cli_output(2, "duplicate option --daemon"), json) }
-            if word == "--daemon" { daemon_option = true }
+        if !literal && (word == "--via" || word.starts_with("--via=")) {
+            if via != "" { return finish(cli_output(2, "duplicate option --via"), json) }
+            if word == "--via" { via_option = true }
             else {
-                daemon = word[9..]
-                if daemon == "" { return finish(cli_output(2, "--daemon needs an instance ID"), json) }
+                via = word[6..]
+                if via == "" { return finish(cli_output(2, "--via needs an instance ID"), json) }
             }
             continue
         }
@@ -233,7 +264,7 @@ fn main() Os Fs Proc Net Time Detach Io Random -> () {
         if word == "--" { literal = true }
         words.push(word)
     }
-    if daemon_option { return finish(cli_output(2, "--daemon needs an instance ID"), json) }
+    if via_option { return finish(cli_output(2, "--via needs an instance ID"), json) }
     if cli.error != "" { return finish(cli_output(2, cli.error), json) }
     ro catalog = cli_commands()
     ro path = cli_path(catalog, words)
@@ -257,5 +288,5 @@ fn main() Os Fs Proc Net Time Detach Io Random -> () {
     }
     ro old_env = retired_env_problem()
     if old_env != "" { return finish(cli_output(2, old_env), json) }
-    finish(execute(cli, call, daemon, json), json)
+    finish(execute(cli, call, via, json), json)
 }

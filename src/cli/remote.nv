@@ -1,13 +1,14 @@
 // Native client of the selected daemon's loopback listener.
 module canopus.cli
 
-import canopus.daemon.{DaemonCliInstance, DAEMON_CLI_TIMEOUT_MS, daemon_cli_instances, valid_daemon_id}
+import canopus.daemon.{DaemonCliInstance, DAEMON_CLI_TIMEOUT_MS, daemon_cli_instances, daemon_process_birth, valid_daemon_id}
 import http.{Http, HttpConfig}
 import http.client.{HttpClient, RedirectPolicy}
 import http.transport.{real_http}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.net.{TcpStream}
 import std.io.{stdout, stderr}
+import std.os.{env}
 
 type DaemonHttpReply { status int, body JsonObject }
 
@@ -43,29 +44,45 @@ fn exchange(row DaemonCliInstance, json str, timeout_ms int) Time Proc Net Detac
     }
 }
 
-const START_DAEMON_HINT = "Start an enrolled instance with canopus daemon start --instance <absolute-path>, or start its installed service."
+const START_DAEMON_HINT = "Run canopus hub start for the hub-managed instance. Start an enrolled instance with canopus daemon start --instance <absolute-path>, or start its installed service."
 
-fn daemon_live(row DaemonCliInstance) Time Proc Net Detach -> bool {
+export fn daemon_live(row DaemonCliInstance) Time Proc Net Detach -> bool {
+    if row.pid > 0 {
+        ro birth = daemon_process_birth(row.pid)
+        // A service account can deny the process handle to an ordinary user.
+        if birth != row.birth && (birth >= 0 || row.managed) { return false }
+    }
     match exchange(row, "", 1000) {
         Err(_) => false
         Ok(reply) => reply.status == 200 && cli_text(reply.body, "id") == row.id &&
             cli_int(reply.body, "port", 0) == row.port && cli_int(reply.body, "started_at", 0) == row.started_at &&
-            cli_text(reply.body, "generation") == row.generation
+            cli_text(reply.body, "generation") == row.generation &&
+            cli_int(reply.body, "pid", 0) == row.pid && cli_int(reply.body, "birth", 0) == row.birth &&
+            cli_flag(reply.body, "managed") == row.managed
     }
 }
 
-fn select_daemon(id str) Fs Os Time Proc Net Detach -> Result[DaemonCliInstance, str] {
+fn select_daemon(via str, environment bool = true) Fs Os Time Proc Net Detach -> Result[DaemonCliInstance, str] {
+    ro configured = if environment { env("CANOPUS_DAEMON_ID") } else { None }
+    ro id = if via != "" { via } else { configured ?? "" }
+    ro explicit = via != "" || configured.is_some()
+    if explicit && !valid_daemon_id(id) { return Err("invalid daemon ID from ${if via != "" { "--via" } else { "CANOPUS_DAEMON_ID" }}") }
     ro rows = daemon_cli_instances().map_err(|error| "${error}. ${START_DAEMON_HINT}")?
     mut live = []DaemonCliInstance.new()
     for row in rows {
-        if (id == "" || row.id == id) && daemon_live(row) { live.push(row) }
+        if daemon_live(row) { live.push(row) }
     }
-    if live.len() == 1 { return Ok(live[0]) }
+    mut matches = []DaemonCliInstance.new()
+    for row in live { if !explicit || row.id == id { matches.push(row) } }
+    if matches.len() == 1 { return Ok(matches[0]) }
     if live.len() == 0 {
-        ro selected = if id == "" { "No live local Canopus daemon" } else { "Local daemon ${id} is not running" }
+        ro selected = if explicit { "Local daemon ${id} is not running" } else { "No live local Canopus daemon" }
         return Err("${selected}. ${START_DAEMON_HINT}")
     }
-    mut listing = "Several local Canopus daemons are running. Select one with --daemon <id>:"
+    mut listing = if explicit {
+        if matches.len() == 0 { "Local daemon ${id} is not running." } else { "More than one live process claims daemon ${id}." }
+    } else { "Several local Canopus daemons are running." }
+    listing = "${listing} Select a live gateway with --via <id> or CANOPUS_DAEMON_ID:"
     for row in live { listing = "${listing}\n  ${row.id}  127.0.0.1:${row.port}" }
     Err(listing)
 }
@@ -158,7 +175,7 @@ fn stream_reply(row DaemonCliInstance, body str) Net Time Io -> Result[DaemonHtt
 }
 
 export fn remote_command(id str, request JsonObject, raw bool = false, stream bool = false) Fs Os Time Proc Net Detach Io -> CliOutput {
-    if id != "" && !valid_daemon_id(id) { return cli_output(2, "invalid --daemon ID") }
+    if id != "" && !valid_daemon_id(id) { return cli_output(2, "invalid --via ID") }
     ro selected = match select_daemon(id) {
         Ok(row) => row
         Err(reason) => return cli_output(3, reason)
@@ -214,4 +231,20 @@ export fn remote_daemons(id str) Fs Os Time Proc Net Detach Io -> CliOutput {
         text.append("${cli_text(row, "id")}  ${cli_text(row, "status")}")
     }
     cli_output(0, text.into_str(), data: response.data)
+}
+
+export fn remote_stop_daemon(id str, key str) Fs Os Time Proc Net Detach -> Result[(), str] {
+    ro row = select_daemon(id, environment: false)?
+    if !row.managed { return Err("daemon ${id} is not hub-managed; use its service manager") }
+    mut body = JsonObject.new()
+    ro op = body.insert("op", JsonValue.str("managed_stop"))
+    ro token = body.insert("key", JsonValue.str(key))
+    ro reply = exchange(row, JsonValue.object(body).to_str(), 5000)?
+    if reply.status != 200 { return Err(cli_text(reply.body, "error")) }
+    ro deadline = Time.now().unix_millis() + 12000
+    while Time.now().unix_millis() < deadline {
+        if daemon_process_birth(row.pid) != row.birth { return Ok(()) }
+        50.to_millis().sleep()
+    }
+    Err("daemon ${id} accepted the stop but did not exit within 12 seconds")
 }

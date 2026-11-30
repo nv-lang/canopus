@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
+import os
 from pathlib import Path
 import secrets
 import socket
@@ -72,6 +73,24 @@ def open_page(spawn, port):
     return lines, send
 
 
+def hub_test_env(root, daemon="local"):
+    """Isolate the user registry of a test front from any running owner client."""
+    home = root / "hub-profile"
+    home.mkdir(exist_ok=True)
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+    env.pop("CANOPUS_DAEMON_ID", None)
+    if os.name == "nt":
+        env["PROGRAMDATA"] = str(root / "program-data")
+    if daemon != "local":
+        (root / "local-daemon.json").write_text(json.dumps(dict(id=daemon)))
+    return env
+
+
+def stop_test_daemon(binary, env, daemon="local", prefix=()):
+    subprocess.run([*prefix, binary, "daemon", "stop", "--id", daemon], env=env,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+
+
 def main(binary, host="127.0.0.1"):
     repo = Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory(prefix="canopus-enrollment-") as temp, ExitStack() as stack:
@@ -91,9 +110,11 @@ def main(binary, host="127.0.0.1"):
             stack.callback(proc.terminate)
             return proc
 
-        front = spawn([binary, "hub", "start", "--config", str(config)], cwd=repo, stderr=subprocess.PIPE)
+        front_env = hub_test_env(root)
+        front = spawn([binary, "hub", "start", "--config", str(config)], cwd=repo, stderr=subprocess.PIPE, env=front_env)
+        stack.callback(stop_test_daemon, binary, front_env)
         Lines(front.stderr).until(lambda line: "listening on" in line)
-        assert api(port, "/api/daemons")["daemons"] == []
+        assert api(port, "/api/daemons")["daemons"] == ["local"]
         issue = "/api/daemons/issue"
         good = dict(id="fixture", host=host, port=socket_port, cwd=str(root))
         expiring = dict(id="expiry", host=host, port=free_port(host))
@@ -102,7 +123,7 @@ def main(binary, host="127.0.0.1"):
         enroll_port = first["enroll_port"]
         assert enroll_port != port
         assert request_at + 899_000 <= first["expires_at"] <= request_at + 901_000
-        assert api(port, "/api/daemons")["daemons"] == []
+        assert api(port, "/api/daemons")["daemons"] == ["local"]
         second = api(port, issue, good)
         assert first["enroll_key"] != second["enroll_key"]
         assert redeem(enroll_port, "fixture", first["enroll_key"])["code"] == "invalid_enroll_key"
@@ -127,7 +148,7 @@ def main(binary, host="127.0.0.1"):
         assert sum(reply.get("code") == "invalid_enroll_key" for reply in replies) == 1
         api(port, "/api/daemons/revoke", dict(id="race"))
         inventory = api(port, "/api/daemons")
-        assert inventory["daemons"] == []
+        assert inventory["daemons"] == ["local"]
         retired = next(machine for machine in inventory["machines"] if machine["id"] == "race")
         assert retired["status"] == "revoked" and retired["revocation"] == "pending"
         late_key = next(reply["key"] for reply in replies if "key" in reply)
@@ -154,7 +175,7 @@ def main(binary, host="127.0.0.1"):
 
         def online():
             listing = api(port, "/api/daemons")
-            return listing["daemons"] == ["fixture"] and any(
+            return listing["daemons"] == ["fixture", "local"] and any(
                 machine["id"] == "fixture" and machine["status"] == "online" and machine["last_contact"] > 0
                 for machine in listing["machines"]
             )
@@ -169,7 +190,7 @@ def main(binary, host="127.0.0.1"):
         assert int((root / "agent-parent").read_text()) == daemon.pid
         agent_pid = json.loads((root / "agent-prompts").read_text().splitlines()[0])["pid"]
         api(port, "/api/daemons/revoke", dict(id="fixture"))
-        assert api(port, "/api/daemons")["daemons"] == []
+        assert api(port, "/api/daemons")["daemons"] == ["local"]
         def revoked_turn(line):
             return '"kind":"agent_refused"' in line and '"reason":"daemon_revoked"' in line
         lines.until(revoked_turn, timeout=10)

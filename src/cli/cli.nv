@@ -28,14 +28,16 @@ export fn cli_help(commands []CliCommand, path str) -> str {
             }
         }
         if command.tool != "" { options = "${options}  --from-thread <id>  Use the caller's role and tool profile\n" }
-        if uses_daemon(command) { options = "${options}  --daemon <id>  Select a local daemon instance\n" }
+        if uses_daemon(command) { options = "${options}  --via <id>     Select a local gateway (then CANOPUS_DAEMON_ID, then the only live daemon)\n" }
         return "${usage} [options]\n\n${command.summary}\n\nOptions:\n${options}  --config <file>\n  --json\n  -h, --help"
     }
     ro title = if path == "" { "canopus" } else { "canopus ${path}" }
     mut text = "Usage: ${title} [options] <command>\n\nCommands:\n"
     mut seen = []str.new()
+    mut gateway = false
     for command in commands {
         if !starts_command(command.path, path) { continue }
+        if uses_daemon(command) { gateway = true }
         ro offset = if path == "" { 0 } else { path.byte_len() + 1 }
         ro tail = command.path[offset..]
         ro child = match tail.find(" ") { Some(at) => tail[..at], None => tail }
@@ -44,7 +46,8 @@ export fn cli_help(commands []CliCommand, path str) -> str {
         ro summary = if tail == child { "  ${command.summary}" } else { "" }
         text = "${text}  ${child}${summary}\n"
     }
-    "${text}\nOptions:\n  --config <file>\n  --json\n  -h, --help"
+    ro via = if gateway { "  --via <id>     Select a local gateway\n" } else { "" }
+    "${text}\nOptions:\n${via}  --config <file>\n  --json\n  -h, --help"
 }
 
 export fn cli_completion(commands []CliCommand) -> JsonValue {
@@ -69,7 +72,7 @@ export fn cli_completion(commands []CliCommand) -> JsonValue {
         ro flags = if command.tool == "" { ["--help", "--json", "--config"] } else { ["--help", "--json", "--config", "--from-thread"] }
         mut common = []JsonValue.new()
         for flag in flags { common.push(JsonValue.str(flag)) }
-        if uses_daemon(command) { common.push(JsonValue.str("--daemon")) }
+        if uses_daemon(command) { common.push(JsonValue.str("--via")) }
         ro flags_set = row.insert("options", JsonValue.array(common))
         rows.push(JsonValue.object(row))
     }

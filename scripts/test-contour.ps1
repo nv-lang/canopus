@@ -27,8 +27,16 @@ $sha1 = [System.Security.Cryptography.SHA1]::Create()
 $hash = [System.BitConverter]::ToString($sha1.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($tree.ToLowerInvariant()))).Replace('-', '').Substring(0, 8).ToLowerInvariant()
 $dir = Join-Path $env:TEMP "canopus-contour-$hash"
 $pidFile = Join-Path $dir 'contour.pid'
+$daemonId = "contour-$hash"
 
 if ($Stop) {
+    foreach ($candidate in @('target/canopus.exe', 'target/canopus-contour.exe')) {
+        $binary = Join-Path $tree $candidate
+        if (Test-Path -LiteralPath $binary) {
+            $stopped = Start-Process -FilePath $binary -ArgumentList 'daemon', 'stop', '--id', $daemonId -WindowStyle Hidden -Wait -PassThru
+            if ($stopped.ExitCode -eq 0) { break }
+        }
+    }
     if (-not (Test-Path $pidFile)) { Write-Output "the contour of this tree is not running (no $pidFile)"; exit 0 }
     $pid_ = [int](Get-Content $pidFile)
     $alive = Get-Process -Id $pid_ -ErrorAction SilentlyContinue
@@ -101,7 +109,9 @@ $settings = @{
 }
 $config = Join-Path $dir 'server.json'
 # без BOM: разбор JSON сервера его не принимает
-[System.IO.File]::WriteAllText($config, ($settings | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+$utf8 = New-Object System.Text.UTF8Encoding($false)
+[System.IO.File]::WriteAllText($config, ($settings | ConvertTo-Json -Depth 5), $utf8)
+[System.IO.File]::WriteAllText((Join-Path $dir 'local-daemon.json'), (@{ id = $daemonId } | ConvertTo-Json), $utf8)
 
 # the front is started DETACHED (a hidden window, output to files): started through an agent's pipe, an attached front
 # inherits the pipe's handles and the caller is blocked until the contour stops (the acceptance of 191)

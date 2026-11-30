@@ -11,6 +11,7 @@ const STATUS_LABEL = {
   refused: 'daemon.status_refused',
 };
 
+const UPDATE_MODE = { hub: 'daemon.update_hub', 'hub-binary': 'daemon.update_hub_binary' };
 const UPDATE_LABEL = {
   queued: 'daemon.update_queued',
   downloading: 'daemon.update_downloading',
@@ -145,7 +146,7 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
         h(doc, 'div', {},
           h(doc, 'strong', { text: id }),
           h(doc, 'span', { class: 'muted', text: ` · ${daemonAddress(machine)}` }),
-          h(doc, 'div', { text: [statusText, build && t('daemon.version', { version: build }), updateMode && t(updateMode === 'hub' ? 'daemon.update_hub' : 'daemon.update_manual')].filter(Boolean).join(' · ') }),
+          h(doc, 'div', { text: [statusText, build && t('daemon.version', { version: build }), updateMode && t(UPDATE_MODE[updateMode] || 'daemon.update_manual')].filter(Boolean).join(' · ') }),
           target ? h(doc, 'div', { text: t('daemon.update_target', { version: target }) }) : null,
           operation && UPDATE_LABEL[operation.phase] ? h(doc, 'div', { text: [
             operation.version, t(UPDATE_LABEL[operation.phase]),
@@ -188,7 +189,7 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
         });
         row.append(apply);
       }
-      if (status !== 'revoked') {
+      if (status !== 'revoked' && updateMode !== 'hub-binary') {
         const revoke = h(doc, 'button', { type: 'button', text: t('daemon.revoke') });
         revoke.addEventListener('click', async () => {
           if (pending || !win.confirm(t('daemon.confirm', { id }))) return;

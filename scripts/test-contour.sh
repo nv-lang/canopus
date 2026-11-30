@@ -42,8 +42,14 @@ done
 hash=$(printf '%s' "$tree" | tr 'A-Z' 'a-z' | sha1sum | cut -c1-8)
 dir="${TMPDIR:-/tmp}/canopus-contour-$hash"
 pidfile="$dir/contour.pid"
+daemon_id="contour-$hash"
+exe=""
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) exe=".exe" ;; esac
 
 if [ "$stop" -eq 1 ]; then
+    for front in "$tree/target/canopus$exe" "$tree/target/canopus-contour$exe"; do
+        if [ -x "$front" ] && "$front" daemon stop --id "$daemon_id" >/dev/null 2>&1; then break; fi
+    done
     if [ ! -f "$pidfile" ]; then echo "the contour of this tree is not running (no $pidfile)"; exit 0; fi
     pid=$(cat "$pidfile")
     if kill -0 "$pid" 2>/dev/null; then
@@ -79,8 +85,6 @@ main_copy=$(CDPATH= cd -- "$(git rev-parse --git-common-dir)/.." && pwd)
 if git diff --name-only main...HEAD -- src/ | grep -v '^src/web/' | grep -q .; then build=1; fi
 
 front="$tree/target/canopus"
-exe=""
-case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) exe=".exe" ;; esac
 if [ "$build" -eq 1 ]; then
     echo "building the server of THIS tree..."
     nova build "src/canopus.nv" -o "target/canopus$exe"
@@ -101,14 +105,16 @@ agent="opencode"
 [ -n "$exe" ] && agent="opencode.cmd"
 mkdir -p "$dir"
 config="$dir/server.json"
-python - "$config" "$port" "$agent" <<'EOF'
+python - "$config" "$port" "$agent" "$daemon_id" <<'EOF'
 import json, sys
-path, port, agent = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+from pathlib import Path
+path, port, agent, daemon = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4]
 json.dump({
     "port": port,
     "store": "files",
     "agents": [{"id": "opencode", "label": "OpenCode", "program": agent, "args": ["acp"]}],
 }, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+path.with_name("local-daemon.json").write_text(json.dumps({"id": daemon}), encoding="utf-8")
 EOF
 
 "$front" hub start --config "$config" >"$dir/front.out.log" 2>"$dir/front.err.log" &

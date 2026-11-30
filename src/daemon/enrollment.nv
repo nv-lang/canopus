@@ -386,6 +386,7 @@ fn admin_request(state_dir str, artifacts str, enroll_port int, op str, input Js
     }
     if op == "update" {
         ro record = row ?? return admin_error(404, "not_found", "unknown daemon")
+        if managed_enrollment(record) { return admin_error(409, "hub_managed", "the local daemon uses the hub binary") }
         ro observed = (health.get(id) ?? JsonValue.null()).object() ?? JsonObject.new()
         return hub_update_queue(state_dir, artifacts, id, text(input, "version"), record, observed)
     }
@@ -395,11 +396,14 @@ fn admin_request(state_dir str, artifacts str, enroll_port int, op str, input Js
         Err(reason) => return storage_error(reason)
     }
     if op == "issue" { return issue_enrollment(state_dir, enroll_port, id, input, row, targets, direct_enabled) }
+    if managed_enrollment(row ?? JsonObject.new()) {
+        return admin_error(409, "hub_managed", "use canopus daemon stop for the local daemon")
+    }
     revoke_enrollment(state_dir, id, row, targets)
 }
 
 /// Serialize token redemption and revocation. Network probes run independently of registry writes.
-export fn run_daemon_admin(state_dir str, enroll_port int, requests ChanRx[DaemonAdminRequest], dispatch_key str = "", cli_handler Option[DaemonCliHandler] = None, artifacts str = "") Fs Net Time Random Detach -> () {
+export fn run_daemon_admin(state_dir str, enroll_port int, requests ChanRx[DaemonAdminRequest], dispatch_key str = "", cli_handler Option[DaemonCliHandler] = None, artifacts str = "", direct_enabled bool = false) Fs Net Time Random Detach -> () {
     ro probes = Chan[DaemonProbe].new(256)
     mut health = JsonObject.new()
     mut relay Option[JsonObject] = None
@@ -413,8 +417,8 @@ export fn run_daemon_admin(state_dir str, enroll_port int, requests ChanRx[Daemo
                     if !direct_local_request(request, state_dir, health, broker) {
                         ro sent = request.reply.try_send(admin_error(503, "dispatch_unavailable", "daemon dispatch is unavailable"))
                     }
-                } else if request.op == "direct" {
-                    ro answer = direct_ingress(state_dir, artifacts, request.input, health, broker, cli_calls, cli_handler)
+                } else if request.op == "direct" || request.op == "local_exchange" {
+                    ro answer = direct_ingress(state_dir, artifacts, request.input, health, broker, cli_calls, cli_handler, local: request.op == "local_exchange")
                     direct_wait(request, answer, broker)
                 } else if request.op == "relay" {
                     mut row = JsonObject.new()
@@ -423,7 +427,7 @@ export fn run_daemon_admin(state_dir str, enroll_port int, requests ChanRx[Daemo
                     relay = Some(row)
                     ro sent = request.reply.try_send(admin_ok(JsonObject.new()))
                 } else {
-                    ro answer = admin_request(state_dir, artifacts, enroll_port, request.op, request.input, health, broker.enabled, relay: relay)
+                    ro answer = admin_request(state_dir, artifacts, enroll_port, request.op, request.input, health, direct_enabled, relay: relay)
                     if answer.status == 200 && request.op != "list" { next_probe = 0 }
                     if answer.status == 200 && request.op == "issue" { put(health, text(request.input, "id"), JsonValue.null()) }
                     if answer.status == 200 && request.op == "revoke" {
@@ -466,6 +470,12 @@ fn enroll_connection(consume conn TcpStream, admin ChanTx[DaemonAdminRequest], a
     }
     ro input = body ?? JsonObject.new()
     ro op = text(input, "op")
+    if op == "local_hello" && dispatch_key != "" {
+        supervised(timeout: SOCKET_MS.to_millis()) { serve_managed_exchange(conn, input, admin, dispatch_key) }
+        conn.close()
+        ro released = available.try_send(1)
+        return
+    }
     ro dispatch = op == "dispatch" && dispatch_key != "" && secure_equal(dispatch_key, text(input, "dispatch_key"))
     ro limit = if dispatch {
         request_timeout((input.get("command") ?? JsonValue.null()).object() ?? JsonObject.new()) + 1000

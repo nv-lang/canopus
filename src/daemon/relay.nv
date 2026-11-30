@@ -12,7 +12,7 @@ import std.net.{Net, SocketAddr, TcpStream}
 import std.prelude.effects.{real_random}
 
 type DaemonTarget { id str, address SocketAddr, cwd str, key_path str, direct bool }
-export type DaemonEndpoint { id str, address SocketAddr, key str, cwd str, state_dir str, direct bool }
+export type DaemonEndpoint { id str, address SocketAddr, key str, cwd str, state_dir str, direct bool, hub_managed bool }
 
 const RECONNECT_MS = 60000
 
@@ -119,17 +119,17 @@ export fn daemon_endpoint(state_dir str, pinned str) Fs -> Result[Option[DaemonE
 }
 
 fn read_daemon_key(target DaemonTarget, state_dir str) Fs -> Result[DaemonEndpoint, str] {
-    ro key = if target.key_path == "" {
-        ro row = enrollment_read(state_dir, target.id)?.ok_or("cannot read enrolled daemon key")?
-        text(row, "key")
-    } else {
+    ro row = if target.key_path == "" {
+        enrollment_read(state_dir, target.id)?.ok_or("cannot read enrolled daemon key")?
+    } else { JsonObject.new() }
+    ro key = if target.key_path == "" { text(row, "key") } else {
         match read_text(Path.from_bytes(target.key_path.bytes())) {
             Ok(content) => content.trim()
             Err(e) => return Err("cannot read daemon key")
         }
     }
     if !valid_key(key) { return Err("invalid daemon key") }
-    Ok(DaemonEndpoint { id: target.id, address: target.address, key, cwd: target.cwd, state_dir, direct: target.direct })
+    Ok(DaemonEndpoint { id: target.id, address: target.address, key, cwd: target.cwd, state_dir, direct: target.direct, hub_managed: managed_enrollment(row) })
 }
 
 fn request_for(agent RelayAgent, op str) -> JsonObject {
@@ -511,11 +511,13 @@ export fn connect_daemon(endpoint DaemonEndpoint, agent_id str, program str, arg
     mut body = request_for(agent, "start")
     if endpoint.direct { put(body, "command_id", JsonValue.str(intent.command_id)) }
     if endpoint.direct { put(body, "agent", JsonValue.str(agent_id)) }
-    else { put(body, "program", JsonValue.str(program)) }
+    if !endpoint.direct || endpoint.hub_managed { put(body, "program", JsonValue.str(program)) }
     put(body, "cwd", JsonValue.str(dir))
     if exclusive_checkout { put(body, "exclusive_checkout", JsonValue.bool(true)) }
     mut argv = []JsonValue.new()
-    if !endpoint.direct { for arg in args { argv.push(JsonValue.str(arg)) } }
+    if !endpoint.direct || endpoint.hub_managed {
+        for arg in args { argv.push(JsonValue.str(arg)) }
+    }
     put(body, "args", JsonValue.array(argv))
     mut variables = []JsonValue.new()
     for entry in env {

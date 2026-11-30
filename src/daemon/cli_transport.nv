@@ -12,12 +12,15 @@ export const DAEMON_CLI_LIMIT = 1048576
 export const DAEMON_CLI_MAX_PENDING = 16
 export const DAEMON_CLI_TIMEOUT_MS = 3700000
 
-export type DaemonCliInstance { id str, port int, started_at int, generation str }
+export type DaemonCliInstance { id str, port int, started_at int, generation str, pid int, birth int, managed bool }
 
 export fn daemon_cli_instances_dir() Os -> Path {
     ro root = if INSTANCE_WINDOWS { "${env("ProgramData") ?? "C:/ProgramData"}/CanopusDaemon" } else { canopus_home("") }
     Path.from_bytes(root.bytes()).join("daemon-instances")
 }
+
+export fn daemon_user_registry() Os -> Path =>
+    Path.from_bytes(canopus_home("").bytes()).join("daemon-instances")
 
 export fn daemon_cli_instance_json(row DaemonCliInstance) -> JsonObject {
     mut body = JsonObject.new()
@@ -25,11 +28,21 @@ export fn daemon_cli_instance_json(row DaemonCliInstance) -> JsonObject {
     put(body, "port", JsonValue.int(row.port))
     put(body, "started_at", JsonValue.int(row.started_at))
     put(body, "generation", JsonValue.str(row.generation))
+    if row.pid > 0 {
+        put(body, "pid", JsonValue.int(row.pid))
+        put(body, "birth", JsonValue.int(row.birth))
+        put(body, "managed", JsonValue.bool(row.managed))
+    }
     body
 }
 
 export fn daemon_cli_instances() Fs Os -> Result[[]DaemonCliInstance, str] {
-    ro dir = daemon_cli_instances_dir()
+    mut rows = daemon_cli_instances_at(daemon_cli_instances_dir())?
+    if INSTANCE_WINDOWS { rows.append(daemon_cli_instances_at(daemon_user_registry())?) }
+    Ok(rows)
+}
+
+export fn daemon_cli_instances_at(dir Path) Fs -> Result[[]DaemonCliInstance, str] {
     mut rows = []DaemonCliInstance.new()
     if !try_exists(dir).map_err(|_| "cannot inspect daemon instance registry")? { return Ok(rows) }
     ro entries = read_dir(dir).map_err(|_| "cannot read daemon instance registry")?
@@ -44,7 +57,12 @@ export fn daemon_cli_instances() Fs Os -> Result[[]DaemonCliInstance, str] {
                 ro started_at = number(body, "started_at") ?? 0
                 ro generation = text(body, "generation")
                 if text(body, "id") == id && port > 0 && port <= 65535 && started_at > 0 && fixed_hex(generation, 48) {
-                    rows.push(DaemonCliInstance { id, port, started_at, generation })
+                    ro pid = number(body, "pid") ?? 0
+                    ro birth = number(body, "birth") ?? 0
+                    ro managed = (body.get("managed") ?? JsonValue.null()).bool() ?? false
+                    if (pid > 0 && birth > 0) || (pid == 0 && birth == 0 && !managed) {
+                        rows.push(DaemonCliInstance { id, port, started_at, generation, pid, birth, managed })
+                    }
                 }
             }
             Err(_) => ()

@@ -113,3 +113,12 @@ test('the panel binds an update to the displayed release and shows durable progr
   ui.render([{ ...worker, update: { phase: 'rolled_back', reason: 'new version timed out' } }]);
   assert.match(list.textContent, /Прежняя версия восстановлена.*new version timed out/);
 });
+
+test('the managed daemon displays the hub binary and has no remote lifecycle controls', () => {
+  const doc = createFakeDocument();
+  const ui = createDaemonSettings(doc, {});
+  ui.render([{ id: 'local', status: 'online', update_mode: 'hub-binary', build: '0.3.0' }]);
+  const row = doc.body.querySelector('.daemon-machine');
+  assert.match(row.textContent, /Бинарник хаба/);
+  assert.equal(row.querySelector('button'), null);
+});

@@ -9,6 +9,7 @@ target/
 
 # Codegen leaves a <name>.c beside every <name>.nv it compiles.
 *.c
+!/src/daemon/native/managed_daemon.c
 !/src/daemon/native/workspace_lock.c
 !/src/daemon/native/auth_pty.c
 

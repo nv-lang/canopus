@@ -12,18 +12,19 @@ import canopus.server.{HubCommand, Outgoing, ServerSettings, run_hub_loop}
 import canopus.config.{ConfigLayout, presets_reply, work_dir_now}
 import canopus.ask.{AskArgs, AskSink, ask_run}
 import canopus.projects.{projects_load, project_daemon_sources, normalize_folder_path}
-import canopus.daemon.{DaemonAdminRequest, DaemonAdminReply, DaemonCliHandler, run_daemon_admin, serve_enrollment, daemon_ingress, daemon_dispatch_key, daemon_relay, run_relay_client}
+import canopus.daemon.{DaemonAdminRequest, DaemonAdminReply, DaemonCliHandler, run_daemon_admin, serve_enrollment, daemon_ingress, daemon_dispatch_key, daemon_relay, run_relay_client, hub_local_daemon_id, daemon_service_running, valid_daemon_id}
 import canopus.model_metadata.{MetadataHook, model_metadata_reply, read_metadata_snapshot}
 import http.{HeaderMap}
 import polaris.{Router, MethodRouter, ServerRequest, ServerResponse, StreamBody, WebSocketUpgrade, StatusCode, HttpError}
 import polaris.static.{Static, serve_path}
 import polaris.ws.{Frame, OpCode, frame_len_hint}
 import polaris.net.{ServerPolicy}
-import polaris.serve.{serve_addr}
+import polaris.serve.{serve_router}
+import canopus.process.{acquire_workspace_lock, release_workspace_lock}
 import std.crypto.sha256.{Sha256}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
-import std.fs.{DirFs, File, Path, Fs, real_fs, read_text}
+import std.fs.{DirFs, File, Path, Fs, real_fs, read_text, create_dir_all}
 import canopus.storage.{read_thread_index, thread_file}
 import std.io.{stderr}
 import std.net.{TcpListener, TcpStream, real_net}
@@ -455,12 +456,16 @@ fn cli_thread_event(events ChanTx[DaemonAdminReply], key str, value str) -> () {
 
 fn cli_thread(input JsonObject, settings FrontSettings, events ChanTx[DaemonAdminReply]) -> DaemonAdminReply {
     ro command = cli_field(input, "command")
-    for field in ["agent", "model", "id", "name", "text"] {
+    for field in ["agent", "model", "id", "name", "text", "daemon"] {
         if input.contains(field) && (input.get(field) ?? JsonValue.null()).str().is_none() {
             return cli_reply(400, api_error_json("invalid_arguments", "${field} must be text"))
         }
     }
-    ro args = AskArgs { agent: cli_field(input, "agent"), model: cli_field(input, "model"), thread: cli_field(input, "id"), name: cli_field(input, "name"), text: cli_field(input, "text") }
+    ro target = cli_field(input, "daemon")
+    if input.contains("daemon") && (command != "thread spawn" || !valid_daemon_id(target)) {
+        return cli_reply(400, api_error_json("invalid_arguments", "thread spawn --daemon requires a valid target daemon ID"))
+    }
+    ro args = AskArgs { daemon: target, agent: cli_field(input, "agent"), model: cli_field(input, "model"), thread: cli_field(input, "id"), name: cli_field(input, "name"), text: cli_field(input, "text") }
     if !["thread tell", "thread spawn", "thread ask"].contains(command) ||
         (command == "thread tell" && (args.thread == "" || args.agent != "")) ||
         (command != "thread tell" && (args.thread != "" || args.agent == "")) ||
@@ -990,12 +995,26 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
         exit_process(2)
         return
     }
+    ro id = match hub_local_daemon_id(settings.layout.home) {
+        Ok(value) => value
+        Err(reason) => { log_line(reason); exit_process(2); return }
+    }
+    match daemon_service_running(id) {
+        Ok(_) => ()
+        Err(reason) => { log_line(reason); exit_process(2); return }
+    }
+    ro state = Path.from_bytes(settings.layout.state.bytes())
+    if create_dir_all(state).is_err() { log_line("cannot create hub state directory"); exit_process(2); return }
+    ro lease = match acquire_workspace_lock(state.join("hub.lock").display(), "a hub already owns this state directory") {
+        Ok(value) => value
+        Err(reason) => { log_line(reason); exit_process(2); return }
+    }
+    consume panel = match TcpListener.bind("127.0.0.1:${settings.port}") {
+        Ok(consume listener) => listener
+        Err(e) => { log_line("the server cannot listen on port ${settings.port}: ${e}"); exit_process(2); return }
+    }
     ro commands = Chan[HubCommand].new(4096)
     ro events = Chan[Outgoing].new(4096)
-    detach {
-        ro code = run_hub_loop(hub_settings, commands.rx, events.tx, false)
-        exit_process(code)
-    }
     ro registrations = Chan[Reg].new(256)
     detach { route_loop(events.rx, registrations.rx) }
     ro stt_asks = Chan[SttAsk].new(16)
@@ -1012,7 +1031,7 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
     }
     ro enroll_port = enrollment.local_port()
     ro dispatch_key = match with Random = real_random() {
-        daemon_dispatch_key(settings.layout.state, enroll_port, direct.port > 0)
+        daemon_dispatch_key(settings.layout.state, enroll_port, true)
     } {
         Ok(key) => key
         Err(reason) => { enrollment.close(); log_line(reason); exit_process(2); return }
@@ -1023,7 +1042,7 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
     ro cli_timeout = if hub_settings.ask_timeout_ms > 310000 { hub_settings.ask_timeout_ms } else { 310000 }
     ro cli_handler = daemon_cli_handler(commands.tx, daemon_admin.tx, settings, work_dir_now(), cli_timeout)
     detach {
-        with Random = real_random() { run_daemon_admin(settings.layout.state, enroll_port, daemon_admin.rx, dispatch_key: dispatch_key, cli_handler: Some(cli_handler), artifacts: direct.artifacts) }
+        with Random = real_random() { run_daemon_admin(settings.layout.state, enroll_port, daemon_admin.rx, dispatch_key: dispatch_key, cli_handler: Some(cli_handler), artifacts: direct.artifacts, direct_enabled: direct.port > 0) }
     }
     if direct.port > 0 {
         ro router = match daemon_ingress_router(direct, daemon_admin.tx) {
@@ -1043,6 +1062,14 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
             detach { run_relay_client(link, daemon_admin.tx) }
         }
         None => ()
+    }
+    match ensure_hub_daemon(id, hub_settings) {
+        Ok(_) => log_line("local daemon ${id} is ready")
+        Err(reason) => { log_line(reason); panel.close(); exit_process(2); return }
+    }
+    detach {
+        ro code = run_hub_loop(hub_settings, commands.rx, events.tx, false)
+        exit_process(code)
     }
     ro diff_source = ReviewSource { data: settings.data_dir, state: settings.layout.state, store: hub_settings.store, pg: hub_settings.pg }
     match build_router(settings.web_dir, settings.port, daemon_admin.tx, commands.tx, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, settings.stt_model, stt_asks.tx, stt_mgr.tx, settings.data_dir, settings.max_image_bytes, settings.layout, settings.preset, settings.reviewer_order, meta_source, work_dir_now(), diff_source) {
@@ -1065,13 +1092,8 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
             // `/api/fs/list` failed the first time after a pause. On localhost a new connection is cheap. A WebSocket is not touched (it is an upgrade).
             policy.max_requests_per_conn(1)
             policy.idle_deadline(600.to_seconds())
-            match serve_addr("127.0.0.1:${settings.port}", router, policy) {
-                Ok(done) => ()
-                Err(e) => {
-                    log_line("the server cannot listen on port ${settings.port}: ${e}")
-                    exit_process(2)
-                }
-            }
+            serve_router(panel, router, policy)
         }
     }
+    release_workspace_lock(lease)
 }

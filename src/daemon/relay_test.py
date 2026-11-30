@@ -23,7 +23,7 @@ import tempfile
 import threading
 
 from direct_test import certificates, configure_instance, install, post, quiet
-from enroll_test import api, exchange, free_port, open_page
+from enroll_test import api, exchange, free_port, open_page, hub_test_env, stop_test_daemon
 from hub_test import Lines, daemon_records, wait_for
 
 
@@ -155,7 +155,10 @@ https://:{https} {{
                 return proc
 
             relay = start_relay()
-            front = spawn([binary, "hub", "start", "--config", str(root / "config.json")], stderr=subprocess.PIPE)
+            front_env = hub_test_env(root)
+            front = spawn([binary, "hub", "start", "--config", str(root / "config.json")],
+                          stderr=subprocess.PIPE, env=front_env)
+            stack.callback(stop_test_daemon, binary, front_env)
             Lines(front.stderr).until(lambda line: "listening on http" in line)
             caddy_env = dict(os.environ, XDG_DATA_HOME=str(root / "proxy-data"), XDG_CONFIG_HOME=str(root / "proxy-config"))
             proxy = spawn([caddy, "run", "--config", str(caddyfile)], stderr=subprocess.PIPE, env=caddy_env)
@@ -380,7 +383,10 @@ https://:{https} {{
     }}
 }}
 """)
-        front = spawn("hub", binary, "hub", "start", "--config", str(root / "config.json"), stderr=subprocess.PIPE)
+        front_env = hub_test_env(root)
+        front = spawn("hub", "env", f"HOME={front_env['HOME']}", binary, "hub", "start", "--config",
+                      str(root / "config.json"), stderr=subprocess.PIPE)
+        stack.callback(stop_test_daemon, binary, front_env, "local", ns_run("hub", "env", f"HOME={front_env['HOME']}"))
         Lines(front.stderr).until(lambda line: "listening on http" in line)
         caddy_env = dict(os.environ, XDG_DATA_HOME=str(root / "proxy-data"), XDG_CONFIG_HOME=str(root / "proxy-config"))
         proxy = spawn("hub", "env", f"XDG_DATA_HOME={root / 'proxy-data'}", f"XDG_CONFIG_HOME={root / 'proxy-config'}",
@@ -430,7 +436,7 @@ https://:{https} {{
         def online():
             return {row["id"] for row in api_hub("/api/daemons")["machines"] if row["status"] == "online"}
 
-        wait_for(lambda: online() == {"a", "b"}, timeout=20)
+        wait_for(lambda: online() == {"a", "b", "local"}, timeout=20)
         def spawn_page(command, **kwargs):
             return spawn("hub", shutil.which("node"), *command[1:], **kwargs)
 
@@ -450,7 +456,7 @@ https://:{https} {{
             await_event("agent_done", trace)
 
         api_hub("/api/daemons/revoke", dict(id="b"))
-        wait_for(lambda: online() == {"a"}, timeout=20)
+        wait_for(lambda: online() == {"a", "local"}, timeout=20)
     print("relay across independent namespaces with an inbound-closed hub, selective revoke: OK")
 
 

@@ -209,29 +209,39 @@ fn launch(body JsonObject, thread str, owner str, now int, direct_root str, inst
     mut cwd = text(body, "cwd")
     match instance {
         Some(settings) => {
-            program = ""
-            for candidate in settings.agents {
-                if candidate.id == text(body, "agent") && candidate.available {
-                    program = candidate.program
-                    args = candidate.args
+            if !settings.managed {
+                program = ""
+                for candidate in settings.agents {
+                    if candidate.id == text(body, "agent") && candidate.available {
+                        program = candidate.program
+                        args = candidate.args
+                    }
+                }
+                if program == "" { return Err("agent is unavailable on the selected daemon") }
+                if cwd == "" { cwd = settings.worktree_root }
+                ro project_env = env
+                env = []
+                for pair in settings.env {
+                    mut overridden = false
+                    for project_pair in project_env { if project_pair.key == pair.key && settings.project_env.contains(pair.key) { overridden = true } }
+                    if !overridden { env.push(pair) }
+                }
+                for pair in project_env {
+                    if settings.project_env.contains(pair.key) || ["CANOPUS_AGENT_OF_HUB", "CANOPUS_TURN_DEADLINE_SECONDS"].contains(pair.key) {
+                        env.push(pair)
+                    }
                 }
             }
-            if program == "" { return Err("agent is unavailable on the selected daemon") }
-            if cwd == "" { cwd = settings.worktree_root }
-            ro project_env = env
-            env = []
-            for pair in settings.env {
-                mut overridden = false
-                for project_pair in project_env { if project_pair.key == pair.key && settings.project_env.contains(pair.key) { overridden = true } }
-                if !overridden { env.push(pair) }
-            }
-            for pair in project_env {
-                if settings.project_env.contains(pair.key) || ["CANOPUS_AGENT_OF_HUB", "CANOPUS_TURN_DEADLINE_SECONDS"].contains(pair.key) {
-                    env.push(pair)
+            mut filtered = []EnvEntry.new()
+            for pair in env {
+                ro name = if INSTANCE_WINDOWS { pair.key.to_ascii_upper() } else { pair.key }
+                if !["CANOPUS_DAEMON_ID", "CANOPUS_WORKTREE_ROOT"].contains(name) {
+                    filtered.push(pair)
                 }
             }
-            env.push(EnvEntry { key: "CANOPUS_DAEMON_ID", value: text(body, "daemon_id") })
-            env.push(EnvEntry { key: "CANOPUS_WORKTREE_ROOT", value: settings.worktree_root })
+            filtered.push(EnvEntry { key: "CANOPUS_DAEMON_ID", value: text(body, "daemon_id") })
+            filtered.push(EnvEntry { key: "CANOPUS_WORKTREE_ROOT", value: settings.worktree_root })
+            env = filtered
         }
         None => ()
     }
@@ -259,7 +269,7 @@ fn dispatch(mut agents []DaemonAgent, body JsonObject, now int, direct_root str,
     ro owner = text(body, "owner")
     if verb == "start" {
         match instance {
-            Some(settings) => if !instance_agent_available(settings, text(body, "agent")) {
+            Some(settings) => if !settings.managed && !instance_agent_available(settings, text(body, "agent")) {
                 return error("agent_unavailable", "agent is unavailable on the selected daemon")
             }
             None => ()
