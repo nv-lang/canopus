@@ -4,3 +4,4 @@
 | 352 | дочерняя | Ретранслятор для исходящих подключений демонов | docs/tasks/352-daemon-relay | task/352-daemon-relay | — | ждёт очереди | транспорт хаба, демоны и пульт |
 | 353 | дочерняя | Настройки экземпляра демона и доступные агенты | docs/tasks/353-daemon-instance-agents | task/353-daemon-instance-agents | — | ждёт очереди | конфигурация демона, каталог агентов и пульт |
 | 354 | дочерняя | Checkout, рабочие деревья и выбор среды | docs/tasks/354-checkouts-worktrees | task/354-checkouts-worktrees | — | ждёт очереди | Git, демоны, выбор среды и пульт |
+| 355 | дочерняя | Надёжная доставка писем между потоками | docs/tasks/355-thread-mail-delivery | task/355-thread-mail-delivery | @thread:thr_jqm2ztjhrd | идёт | очередь писем и история потоков |
