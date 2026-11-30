@@ -10,10 +10,6 @@
 # поэтому обрезанный вывод («git commit … | head -1») не превращает отказ в успех.
 trap '' PIPE
 root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "FAIL: предпосылка: хук запущен вне репозитория git"; exit 1; }
-# shellcheck disable=SC1091
-. "$root/scripts/guards/lib/find-python.sh"
-find_python || exit 1
-
 gitdir=$(git rev-parse --git-dir 2>/dev/null)
 buf="$gitdir/guards-precommit-out.$$"
 if ! : > "$buf" 2>/dev/null; then
@@ -22,8 +18,7 @@ fi
 trap 'rm -f "$buf"' EXIT HUP INT TERM
 
 rc=0
-sh "$root/scripts/guards/run-all.sh" --index >> "$buf" 2>&1 || rc=1
-$PYTHON "$root/scripts/guards/guard-secrets.py" --index >> "$buf" 2>&1 || rc=1
+sh "$root/scripts/guards/run-all.sh" --index --with-secrets >> "$buf" 2>&1 || rc=1
 
 cat "$buf" 2>/dev/null || true
 exit "$rc"

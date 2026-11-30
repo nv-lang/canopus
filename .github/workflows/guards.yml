@@ -40,23 +40,22 @@ jobs:
           for f in $(git ls-files 'scripts/*.sh' 'scripts/guards/*.sh' 'scripts/guards/lib/*.sh' 'scripts/githooks/*'); do
             dash -n "$f" || exit 1
           done
-      - name: Guards by mask
-        run: sh scripts/guards/run-all.sh --ci
-      - name: Technical writing in changed documents
-        if: ${{ !github.event.deleted }}
+      - name: Tree, secrets and technical writing guards
         env:
           BEFORE: ${{ github.event.before }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          DELETED: ${{ github.event.deleted }}
         run: |
-          base=${PR_BASE:-$BEFORE}
-          case "$base" in
-            ''|0000000000000000000000000000000000000000) base=$(git merge-base origin/main HEAD) || exit 1 ;;
-          esac
-          python scripts/guards/check-tech-writing.py --ci --base "$base"
-      - name: Secrets guard on the tree
-        run: python scripts/guards/guard-secrets.py --tree
-      - name: Wiring meta-check
-        run: python scripts/guards/check-wiring.py
+          # run-all.sh includes check-wiring.py and guard-secrets.py.
+          set -- --ci --with-secrets
+          if [ "$DELETED" != true ]; then
+            base=${PR_BASE:-$BEFORE}
+            case "$base" in
+              ''|0000000000000000000000000000000000000000) base=$(git merge-base origin/main HEAD) || exit 1 ;;
+            esac
+            set -- "$@" --writing-base "$base"
+          fi
+          sh scripts/guards/run-all.sh "$@"
       - name: Signature and message of every commit of the push
         env:
           EVENT: ${{ github.event_name }}

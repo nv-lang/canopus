@@ -5,7 +5,7 @@
     стража за зелёного, вся маска check-* перестанет что-либо гарантировать.
 Проверяет: счёт вердиктов по четырём видам, красный при FAIL, при отсутствии вердикта, при
     расхождении кода с вердиктом, при «пропущено» в режиме --ci, при пустой маске, передачу
-    аргументов стражам, стражей на sh, поиск интерпретатора.
+    аргументов стражам, один процесс Python, отклонение стражей на sh, поиск интерпретатора.
 Не проверяет: правила конкретных стражей; хук pre-commit (его проверяет test-pre-commit.py).
 Правило: AGENTS.md п.8, контракт вердиктов REQ-35, подключение по маске REQ-24.
 """
@@ -50,9 +50,13 @@ def main():
 
     def legit():
         folder = make_dir("g1", {
-            "check-a.py": py_guard("ок: осмотрено 2 файлов"),
-            "check-b.py": py_guard("судить нечего: индекс пуст"),
-            "check-c.sh": "echo 'ок: осмотрено 1 файлов'\n",
+            "check-a.py": py_guard("ок: осмотрено 2 файлов", extra=
+                                  "import os\nfrom pathlib import Path\n"
+                                  "Path('guard.pid').write_text(str(os.getpid()))"),
+            "check-b.py": py_guard("судить нечего: индекс пуст", extra=
+                                  "import os\nfrom pathlib import Path\n"
+                                  "assert Path('guard.pid').read_text() == str(os.getpid())"),
+            "check-c.py": py_guard("ок: осмотрено 1 файлов"),
             "notes.txt": "не страж\n",
         })
         proc = run_all(folder)
@@ -60,6 +64,11 @@ def main():
         assert "итого: ок 2, судить нечего 1, пропущено 0, FAIL 0" in proc.out, proc.out
         assert "check-a.py -> ок: осмотрено 2 файлов" in proc.out, proc.out
         assert "notes.txt" not in proc.out, "не по маске запущен"
+
+    def shell_guard_is_red():
+        folder = make_dir("shell", {"check-shell.sh": "exit 0\n"})
+        proc = run_all(folder)
+        assert proc.returncode == 1 and "страж должен быть модулем Python" in proc.out, proc.out
 
     def skipped_local_green_ci_red():
         folder = make_dir("g2", {"check-s.py": py_guard("пропущено: нет инструмента")})
@@ -181,7 +190,8 @@ def main():
         proc = selftests_runner({})
         assert proc.returncode == 1 and "FAIL: мишень потеряна" in proc.out, proc.out
 
-    pr.probe("законное", "три стража (два Python, один sh): счёт и код 0", legit)
+    pr.probe("законное", "три стража Python в одном процессе: счёт и код 0", legit)
+    pr.probe("красная", "страж на sh отклоняется", shell_guard_is_red)
     pr.probe("законное", "run-selftests: хороший самотест принят", selftests_good)
     pr.probe("законное", "порядок стражей не зависит от локали", order_independent_of_locale)
     pr.probe("красная", "run-selftests: плохая форма, упавший и молчащий самотесты красные", selftests_bad_shape_and_failures)
