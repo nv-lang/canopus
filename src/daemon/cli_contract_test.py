@@ -89,6 +89,12 @@ def run(binary):
         config = json.loads(hub.config.read_text())
         config["agents"][0]["args"] = [str(Path(__file__).resolve()), "--agent", str(hub.root)]
         hub.config.write_text(json.dumps(config))
+        presets = hub.root / "presets"
+        presets.mkdir()
+        (presets / "default.json").write_text(json.dumps({
+            "roles": {},
+            "pools": {"work": {"medium": [{"family": "fixture", "model": "provider-b/model", "effort": "high"}]}},
+        }))
         stack.callback(stop_daemon, binary, env, instance)
         server = hub.launch(stack, "first")
         hub.ready(server, "first")
@@ -163,6 +169,10 @@ def run(binary):
         assert result["output"] == "provider-b/model#high", result
         result = cli("ask", "--agent", "unique#low", "--prompt", "selection", "--timeout", "15s")
         assert result["output"] == "unique#low", result
+        prompt_file = root / "prompt.txt"
+        prompt_file.write_text("selection", encoding="utf-8")
+        result = cli("ask", "--pool", "work", "--prompt-file", prompt_file, "--timeout", "15s")
+        assert result["output"] == "provider-b/model#high", result
         problem = cli("spawn", "--agent", "fixture/model", code=2)["error"]
         assert "fixture/provider-a/model" in problem["message"] and "fixture/provider-b/model" in problem["message"]
         assert cli("spawn", "--agent", "fixture#unavailable", code=2)["error"]["code"] == "invalid_agent_selector"
