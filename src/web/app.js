@@ -721,6 +721,13 @@ const handlers = {
     const source = model.sessions[trace];
     if (source && !source.draft) handlers.onNewToggle(true, source.projectId, null, source);
   },
+  onForkThread(trace) {
+    const source = model.sessions[trace];
+    if (!source || source.draft || source.archived) return;
+    handlers.onNewToggle(true, source.projectId, null, source);
+    model = patchDraft(model, ui.selected, { originKind: 'fork' });
+    render();
+  },
   onNewToggle(open, projectId = '', parent = null, continuation = null) {
     checkoutChoice = Object.create(null);
     if (open && picked.mode === 'ws') {
@@ -905,8 +912,8 @@ const handlers = {
         input.lifecycle_owner = draft.lifecycleOwner;
         input.creation_client = reserved.id;
       }
-      if (draft.originKind === 'handoff' && draft.sourceThread) {
-        input.continuation_from = draft.sourceThread;
+      if (draft.sourceThread && ['handoff', 'fork'].includes(draft.originKind)) {
+        input[draft.originKind === 'fork' ? 'fork_from' : 'continuation_from'] = draft.sourceThread;
         input.creation_client = reserved.id;
       }
       if (draft.source) input.source = draft.source;
@@ -1249,6 +1256,11 @@ async function start() {
           delete ui.unviewedMail[event.trace];
           saveUnviewedMail();
           ui.interruptPending.delete(event.trace);
+        }
+        if (event.kind === 'session_setup' && event.input?.status === 'ready'
+          && model.sessions[event.trace]?.originKind === 'fork') {
+          ui.historyPending.add(event.trace);
+          if (ui.selected === event.trace) requestHistory(event.trace);
         }
         if (event.kind === 'message_delivery') delivery.receipt(event.input);
         if (event.kind === 'error' && event.input) delivery.error(event);

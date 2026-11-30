@@ -1,0 +1,116 @@
+module canopus.server
+
+import canopus.acp.{AcpSessionOpen, fresh_session_open}
+import canopus.storage.{thread_file, thread_file_made, replace_file}
+import std.encoding.json.{JsonValue, JsonObject}
+import std.fs.{Fs, real_fs, read_text}
+
+const FORK_ORIGIN = "fork-origin"
+const PROVIDER_SESSION = "provider-session"
+const FORK_HISTORY = "fork-history"
+const FORK_HISTORY_LIMIT = 4000000
+
+fn Hub @read_provider_record(trace str, file str) -> JsonObject {
+    ro path = thread_file(@settings.data_dir, trace, file)
+    return match path {
+        Some(value) => jobject(with Fs = real_fs() { read_text(value).ok() } ?? "") ?? JsonObject.new()
+        None => JsonObject.new()
+    }
+}
+
+fn Hub @save_fork(trace str, source str, family str, daemon str, project str, input JsonObject) -> Result[(), str] {
+    ro at = @find(source)
+    if at < 0 || source == trace { return Err("Исходный поток недоступен.") }
+    ro origin = @threads[at]
+    if origin.archived { return Err("Исходный поток недоступен.") }
+    if origin.engine.open_ids().len() > 0 { return Err("Дождитесь завершения хода в исходном потоке.") }
+    if family != origin.agent || daemon != origin.daemon_id || project != origin.project_id {
+        return Err("Копирование доступно для исходного агента, проекта и демона.")
+    }
+    if input.contains("source_seq_end") {
+        return Err("Этот ACP-провайдер копирует только последний завершённый ход.")
+    }
+    ro seed = @read_provider_record(source, PROVIDER_SESSION)
+    if !jflag(seed, "can_fork") || jtext(seed, "family") != family || jtext(seed, "machine") != daemon || jtext(seed, "session") == "" {
+        return Err("Агент не подтвердил возможность копирования этой сессии.")
+    }
+    ro history = fork_history_snapshot(origin.lines, trace)?
+    ro local = thread_file_made(@settings.data_dir, trace, FORK_HISTORY).ok_or("Не удалось сохранить историю копии.")?
+    if !with Fs = real_fs() { replace_file(local, history) } { return Err("Не удалось сохранить историю копии.") }
+    ro path = thread_file_made(@settings.data_dir, trace, FORK_ORIGIN).ok_or("Не удалось сохранить источник копирования.")?
+    if !with Fs = real_fs() { replace_file(path, JsonValue.object(seed).to_str()) } {
+        return Err("Не удалось сохранить источник копирования.")
+    }
+    Ok(())
+}
+
+fn Hub @provider_session_open(s Dialog) -> Result[AcpSessionOpen, str] {
+    ro is_fork = jtext(s.creation_input(), "origin_kind") == "fork"
+    ro record = match thread_file_made(@settings.data_dir, s.id, PROVIDER_SESSION) {
+        Some(value) => value.display()
+        None => {
+            if is_fork { return Err("Не удалось открыть хранилище копии сессии.") }
+            return Ok(fresh_session_open())
+        }
+    }
+    ro prior = @read_provider_record(s.id, PROVIDER_SESSION)
+    if !is_fork { return Ok(AcpSessionOpen { mode: "", source: "", record, family: s.agent, machine: s.daemon_id }) }
+    if jtext(prior, "status") == "pending" {
+        return Err("Исход копирования неизвестен. Повтор остановлен, чтобы избежать второй копии.")
+    }
+    ro existing = jtext(prior, "session")
+    ro seed = @read_provider_record(s.id, FORK_ORIGIN)
+    if jtext(seed, "family") != s.agent || jtext(seed, "machine") != s.daemon_id {
+        return Err("Для копии сессии нужен исходный агент и демон.")
+    }
+    ro source = if existing != "" { existing } else { jtext(seed, "session") }
+    if source == "" { return Err("Источник копирования недоступен.") }
+    Ok(AcpSessionOpen { mode: if existing == "" { "fork" } else { "resume" }, source, record, family: s.agent, machine: s.daemon_id })
+}
+
+
+fn fork_history_snapshot(lines []str, trace str) -> Result[str, str] {
+    mut entries = []str.new()
+    mut size = 0
+    for line in lines {
+        ro event = jobject(line) ?? JsonObject.new()
+        ro kind = jtext(event, "kind")
+        if !["user_message", "agent_chunk", "agent_thought", "agent_done", "agent_refused", "cancel", "tool_call", "tool_call_update"].contains(kind) { continue }
+        mut input = jchild(event, "input") ?? JsonObject.new()
+        for key in ["turn", "id"] {
+            ro value = jtext(input, key)
+            if value != "" { js(input, key, "fork:${value}") }
+        }
+        ro copy = event_line("fork/${trace}/${jtext(event, "id")}", trace, 0, kind, input, jint(event, "time"))
+        size += copy.byte_len() + 1
+        if size > FORK_HISTORY_LIMIT { return Err("История исходного потока превышает предел передачи.") }
+        entries.push(copy)
+    }
+    Ok(entries.join("\n"))
+}
+
+fn Hub @fork_history(s Dialog) -> []str {
+    if jtext(s.creation_input(), "origin_kind") != "fork" ||
+       jtext(@read_provider_record(s.id, PROVIDER_SESSION), "status") != "ready" { return s.lines }
+    ro path = thread_file(@settings.data_dir, s.id, FORK_HISTORY)
+    ro history = match path {
+        Some(file) => with Fs = real_fs() { read_text(file).ok() } ?? ""
+        None => ""
+    }
+    if history == "" || s.lines.len() == 0 { return s.lines }
+    mut lines = []str.new()
+    lines.push(s.lines[0])
+    for prior in history.split("\n") { lines.push(prior) }
+    for line in s.lines[1..s.lines.len()] { lines.push(line) }
+    lines
+}
+
+fn Hub @fork_in_progress(source str) -> bool {
+    for s in @threads {
+        if s.setup_stage != "" {
+            ro input = s.creation_input()
+            if jtext(input, "origin_kind") == "fork" && jtext(input, "source_thread") == source { return true }
+        }
+    }
+    false
+}

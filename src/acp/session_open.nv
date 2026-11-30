@@ -1,0 +1,92 @@
+module canopus.acp
+
+import canopus.storage.{replace_file}
+import std.encoding.json.{JsonValue, JsonObject}
+import std.fs.{Fs, real_fs, Path}
+
+export type AcpSessionOpen { mode str, source str, record str, family str, machine str }
+
+export fn fresh_session_open() -> AcpSessionOpen =>
+    { mode: "", source: "", record: "", family: "", machine: "" }
+
+export fn AcpClient mut @set_session_open(plan AcpSessionOpen) -> () {
+    @session_open = plan
+    @save_checkpoint(@ready.len())
+}
+
+fn AcpClient mut @session_capabilities(initialize JsonValue) -> () {
+    ro agent = field(initialize, "agentCapabilities") ?? JsonValue.null()
+    ro sessions = field(agent, "sessionCapabilities") ?? JsonValue.null()
+    @session_can_fork = (field(sessions, "fork") ?? JsonValue.null()).object().is_some()
+    @session_can_resume = (field(sessions, "resume") ?? JsonValue.null()).object().is_some()
+    @session_can_load = (field(agent, "loadSession") ?? JsonValue.null()).bool() ?? false
+}
+
+fn AcpClient @session_open_method() -> str {
+    if @session_open.mode == "fork" { return "session/fork" }
+    if @session_open.mode == "resume" { return if @session_can_resume { "session/resume" } else { "session/load" } }
+    "session/new"
+}
+
+fn AcpClient @provider_session_record(id str, status str) -> bool {
+    if @session_open.record == "" { return @session_open.mode == "" }
+    mut data = JsonObject.new()
+    put(data, "session", JsonValue.str(id))
+    put(data, "status", JsonValue.str(status))
+    put(data, "family", JsonValue.str(@session_open.family))
+    put(data, "machine", JsonValue.str(@session_open.machine))
+    put(data, "cwd", JsonValue.str(@session_cwd))
+    put(data, "can_fork", JsonValue.bool(@session_can_fork))
+    put(data, "can_resume", JsonValue.bool(@session_can_resume || @session_can_load))
+    with Fs = real_fs() { replace_file(Path.from_bytes(@session_open.record.bytes()), JsonValue.object(data).to_str()) }
+}
+
+fn AcpClient mut @send_session_open(servers JsonValue) -> () {
+    if @session_open.mode == "fork" && !@session_can_fork {
+        @fail_handshake("session/fork is not advertised by this ACP agent")
+        return
+    }
+    if @session_open.mode == "resume" && !@session_can_resume && !@session_can_load {
+        @fail_handshake("this ACP agent cannot reopen the copied session")
+        return
+    }
+    if @session_open.mode == "fork" && !@provider_session_record("", "pending") {
+        @fail_handshake("session/fork could not store its dispatch state")
+        return
+    }
+    if @session_open.mode == "" {
+        // Fresh sessions replace any old provider identity only after they open.
+        // Marking the old record unavailable prevents forking the wrong conversation.
+        ro discarded = @provider_session_record("", "pending")
+    }
+    @phase = "opening"
+    @new_rpc = @next_id()
+    mut params = new_session_params(@session_cwd, servers).object() ?? JsonObject.new()
+    if @session_open.source != "" { put(params, "sessionId", JsonValue.str(@session_open.source)) }
+    @say(rpc_request_line(@new_rpc, @session_open_method(), JsonValue.object(params)))
+}
+
+fn AcpClient mut @accept_session_open(result JsonValue) -> () {
+    ro id = field_text(result, "sessionId") ?? if @session_open.mode == "resume" { @session_open.source } else { "" }
+    if id == "" || (@session_open.mode == "fork" && id == @session_open.source) ||
+        (@session_open.mode == "resume" && id != @session_open.source) {
+        @fail_handshake(if @session_open.mode == "" { "session/new answered without a sessionId" } else { "${@session_open_method()} returned an invalid session ID" })
+        return
+    }
+    ro saved = @provider_session_record(id, "ready")
+    if !saved && @session_open.mode != "" {
+        @fail_handshake("could not save the copied ACP session ID")
+        return
+    }
+    @session = id
+    @phase = "ready"
+    @apply_presets()
+}
+
+fn AcpClient mut @refuse_session_open(why str) -> () {
+    if @session_open.mode == "fork" {
+        // Only a definitive RPC error permits a second fork with the same thread.
+        ro saved = @provider_session_record("", "refused")
+    }
+    @fail_handshake("${@session_open_method()} failed: ${why}")
+}

@@ -20,7 +20,7 @@ module canopus.server
 import alula.engine.{Engine, Incoming, EventKind, Journal, Store, Link, PartyRequest, FailCode, start_engine, resume_engine, decode_snapshot}
 import canopus.product_machines.{find_machines_dir, load_product_machines}
 import alula.machine_run.{AlulaMachine, AlulaState}
-import canopus.acp.{AcpConfig, AcpClient, AcpImage, AcpPreset, AcpQueued, AskSetup, no_ask, open_client_full, daemon_resume, acp_link, page_event, refused_event, daemon_revoked_event, acp_context_overflow, acp_auth_signal, TRACE_LIMIT}
+import canopus.acp.{AcpConfig, AcpClient, AcpImage, AcpPreset, AcpQueued, AskSetup, fresh_session_open, no_ask, open_client_full, daemon_resume, acp_link, page_event, refused_event, daemon_revoked_event, acp_context_overflow, acp_auth_signal, TRACE_LIMIT}
 import canopus.daemon.{daemon_endpoint, daemon_ids, daemon_configured, daemon_revocation, connect_daemon, daemon_instance_root, resume_daemon, daemon_launch_pending, clear_daemon_launch, daemon_prepare_workspace, PreparedWorkspace, DaemonEndpoint, begin_turn_diff}
 import canopus.agent_config.{opencode_env}
 import canopus.process.{ShellRaw}
@@ -606,7 +606,7 @@ fn line_of(mut s Dialog, e Incoming) -> Option[str] {
 }
 
 // Task 192.3: the session may be a child of another session (`parent` is the id of the epic, `parent_kind` "epic"; the old journals also hold "subtask"); the page nests it under the parent.
-fn meta_text_child(name str, agent str, folder str, project str, project_id str, parent str, parent_kind str, daemon_id str, continuation str = "", lifecycle_owner str = "") -> str {
+fn meta_text_child(name str, agent str, folder str, project str, project_id str, parent str, parent_kind str, daemon_id str, continuation str = "", lifecycle_owner str = "", fork_from str = "") -> str {
     mut o = JsonObject.new()
     jput(o, "name", JsonValue.str(name))
     jput(o, "agent", JsonValue.str(agent))
@@ -620,9 +620,9 @@ fn meta_text_child(name str, agent str, folder str, project str, project_id str,
         jput(o, "parent_kind", JsonValue.str(parent_kind))
     }
     if lifecycle_owner != "" { js(o, "lifecycle_owner", lifecycle_owner) }
-    if continuation != "" {
-        js(o, "source_thread", continuation)
-        js(o, "origin_kind", "handoff")
+    if continuation != "" || fork_from != "" {
+        js(o, "source_thread", if fork_from == "" { continuation } else { fork_from })
+        js(o, "origin_kind", if fork_from == "" { "handoff" } else { "fork" })
     }
     JsonValue.object(o).to_str()
 }
@@ -1090,9 +1090,10 @@ fn Hub mut @send_history(conn int, trace str, known JsonObject) Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
     ro s = @threads[at]
-    ro count = s.lines.len()
+    ro lines = @fork_history(s)
+    ro count = lines.len()
     ro known_count = jnumber(known, "count")
-    ro last = if known_count > 0 && known_count <= count { jobject(s.lines[known_count - 1]) ?? JsonObject.new() } else { JsonObject.new() }
+    ro last = if known_count > 0 && known_count <= count { jobject(lines[known_count - 1]) ?? JsonObject.new() } else { JsonObject.new() }
     ro known_last = jtext(known, "last")
     ro matched = known_last.byte_len() > 0 && known_last == jtext(last, "id")
     ro same = if matched && known_count == count { "true" } else { "false" }
@@ -1103,7 +1104,7 @@ fn Hub mut @send_history(conn int, trace str, known JsonObject) Time -> () {
     } else {
         // The writer owns this list of immutable entry strings while the hub can append events.
         mut entries = []str.new(cap: count - from)
-        for i in from..count { entries.push(s.lines[i]) }
+        for i in from..count { entries.push(lines[i]) }
         @out.push(Outgoing { conn, text: prefix, history: Some(entries) })
     }
     @route_line(conn, trace, @route_state_text(at))
@@ -1536,6 +1537,12 @@ fn Hub mut @ensure_client(at int, recovering bool = false) Proc Detach Time -> s
         s.clients[0].close()
         s.clients = []AcpClient.new()
     }
+    ro session_open = if preparation || recovering { fresh_session_open() } else {
+        match @provider_session_open(s) {
+            Ok(value) => value
+            Err(reason) => return reason
+        }
+    }
     @setup_event(at, "agent")
     ro opened = match @open_agent(if preparation { "${s.agent}-preparation" } else { s.agent }, config, @trace_path_of(s), TRACE_LIMIT, if preparation { no_ask() } else { @ask_for(s.agent, s.id) }, if preparation { []EnvEntry.new() } else { @agent_env(s.agent, @env_of(s)) }, recovering: recovering, daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd, exclusive_checkout: s.workspace_base == "" && s.workspace_checkout != "") {
             Ok(client) => {
@@ -1545,6 +1552,7 @@ fn Hub mut @ensure_client(at int, recovering bool = false) Proc Detach Time -> s
                 // the choices of the owner for this family go to every agent started for the session (task 192t)
                 ro resumed = recovering && s.clients[0].managed()
                 if !preparation && !resumed {
+                    s.clients[0].set_session_open(session_open)
                     s.clients[0].set_presets(presets_for(s.chosen, s.agent))
                     if s.daemon_moves > 0 {
                         ro transfer = build_transfer(s.lines, s.agent)
@@ -2120,6 +2128,7 @@ fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> ()
     }
     if @find(trace) >= 0 { return }
     ro continuation = jtext(input, "continuation_from")
+    ro fork_from = jtext(input, "fork_from")
     ro lifecycle_owner = jtext(input, "lifecycle_owner")
     if lifecycle_owner != "" && !@active_lifecycle_owner(lifecycle_owner) {
         @tell_coded_error(conn, trace, 0, "", "lifecycle_owner_unavailable", "Владелец жизненного цикла недоступен.", client_id: jtext(input, "creation_client"))
@@ -2134,11 +2143,22 @@ fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> ()
     }
     mut inherited Option[str] = None
     if parent_at >= 0 { inherited = Some(@threads[parent_at].daemon_id) }
+    ro fork_at = @find(fork_from)
+    if fork_at >= 0 { inherited = Some(@threads[fork_at].daemon_id) }
     ro began = now_millis()
     ro launch = @launch_for(project_id, jtext(input, "folder"))
     ro selected = if launch.is_ok() && @settings.agent(agent).is_some() { @new_thread_daemon(project_id, jtext(input, "daemon_id"), inherited) } else { Ok("") }
     ro folder = match launch { Ok(l) => l.folder, Err(_) => "" }
     ro daemon_id = match selected { Ok(id) => id, Err(_) => "" }
+    if fork_from != "" {
+        match @save_fork(trace, fork_from, agent, daemon_id, project_id, input) {
+            Ok(_) => ()
+            Err(reason) => {
+                @tell_coded_error(conn, trace, 0, "", "fork_unavailable", reason, client_id: jtext(input, "creation_client"))
+                return
+            }
+        }
+    }
     if continuation != "" {
         match @save_continuation(trace, continuation) {
             Ok(_) => ()
@@ -2148,7 +2168,7 @@ fn Hub mut @create(conn int, trace str, input JsonObject) Proc Detach Time -> ()
             }
         }
     }
-    ro at = @register_thread(trace, name, agent, folder, project, project_id, daemon_id, parent, continuation: continuation, lifecycle_owner: lifecycle_owner)
+    ro at = @register_thread(trace, name, agent, folder, project, project_id, daemon_id, parent, continuation: continuation, lifecycle_owner: lifecycle_owner, fork_from: fork_from)
     @setup_event(at, "directory", started: began)
     if @settings.agent(agent).is_none() {
         @setup_event(at, "agent", status: "blocked", reason: "Выбранный агент не настроен.")
@@ -2376,13 +2396,13 @@ fn Hub mut @finish_create(at int, conn int, input JsonObject, tree bool) Proc De
     }
 }
 
-fn Hub mut @register_thread(trace str, name str, agent str, folder str, project str, project_id str, daemon_id str, parent str, continuation str = "", lifecycle_owner str = "") Time -> int {
+fn Hub mut @register_thread(trace str, name str, agent str, folder str, project str, project_id str, daemon_id str, parent str, continuation str = "", lifecycle_owner str = "", fork_from str = "") Time -> int {
     ro pg = @settings.store == "pg"
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, trace)
     ro engine = begin_thread_engine(pg, root, world, @machine, trace)
     mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, archived: false, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
-    accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, parent, if parent == "" { "" } else { "session" }, daemon_id, continuation: continuation, lifecycle_owner: lifecycle_owner)))
+    accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, parent, if parent == "" { "" } else { "session" }, daemon_id, continuation: continuation, lifecycle_owner: lifecycle_owner, fork_from: fork_from)))
     @add_thread(s)
     ro at = @threads.len() - 1
     @drain(at)
@@ -2548,6 +2568,10 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
     if text.byte_len() == 0 && items.len() == 0 { return }
     if @threads[at].archived {
         @tell_error(0, trace, @threads[at].engine.step_number(), "", "Восстановите поток из архива, чтобы продолжить.")
+        return
+    }
+    if @fork_in_progress(trace) {
+        @tell_error(0, trace, @threads[at].engine.step_number(), "", "Дождитесь завершения копирования исходного потока.")
         return
     }
     @remember_first_request(at, text, items)
@@ -4021,7 +4045,7 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         return
     }
     if kind == "session_created" {
-        for field in ["parent", "continuation_from", "lifecycle_owner"] {
+        for field in ["parent", "continuation_from", "lifecycle_owner", "fork_from"] {
             ro dependency = jtext(input, field)
             if dependency != "" && @restoring.get(dependency).is_some() {
                 @restore_commands.push(RestoreCommand { conn, trace: dependency, text })

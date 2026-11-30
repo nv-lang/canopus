@@ -3027,7 +3027,7 @@ export function createView(doc, refs, deps) {
     const origin = session.sourceThread || session.lifecycleOwner;
     continuationLink.hidden = !origin;
     continuationLink.disabled = session.draft || !model.sessions[origin];
-    continuationLink.textContent = origin ? (session.sourceThread ? 'Продолжение ' : 'Владелец жизненного цикла · ') + (model.sessions[origin]?.name || origin) : '';
+    continuationLink.textContent = origin ? (session.originKind === 'fork' ? 'Копия ' : session.sourceThread ? 'Продолжение ' : 'Владелец жизненного цикла · ') + (model.sessions[origin]?.name || origin) : '';
     headMenu.hidden = Boolean(session.draft);
     headCtx = session.draft ? null : { session, pinned: effectivePins(threadList(model).filter((x) => !x.draft), ui.pins).has(session.id), unread: Boolean(ui.unread && ui.unread[session.id] === true) };
     syncHeadMenu();

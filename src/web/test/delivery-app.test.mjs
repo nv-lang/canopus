@@ -196,6 +196,26 @@ test('361: продолжение остаётся отдельным черно
   assert.equal(reopened.handlers.deliveryItems(trace)[0].text, 'Продолжи разговор');
 });
 
+test('361: копия разговора сохраняет происхождение и первый запрос при отказе ACP', async () => {
+  const appState = await app();
+  appState.handlers.onForkThread('s');
+  const trace = appState.getUI().selected;
+  assert.notEqual(trace, 's');
+  assert.equal(appState.getModel().sessions[trace].originKind, 'fork');
+  assert.equal(appState.handlers.onSend(trace, 'Первый запрос в копии'), true);
+  const created = appState.sent.find(event => event.trace === trace && event.kind === 'session_created');
+  const request = appState.sent.find(event => event.trace === trace && event.kind === 'user_message');
+  assert.equal(created.input.fork_from, 's');
+  assert.equal(created.input.parent, undefined);
+  assert.equal(created.input.continuation_from, undefined);
+  const reason = 'Агент не подтвердил возможность копирования этой сессии.';
+  appState.event('error', { code: 'fork_unavailable', message: reason, client_id: request.id }, { trace });
+  const reopened = await app(appState.storage);
+  assert.equal(reopened.getModel().sessions[trace].sourceThread, 's');
+  assert.equal(reopened.handlers.deliveryItems(trace)[0].reason, reason);
+  assert.equal(reopened.handlers.deliveryItems(trace)[0].text, 'Первый запрос в копии');
+});
+
 test('353: a draft can only launch a family available on its selected instance', async () => {
   const appState = await app(memory(), true);
   const worker = { id: 'worker', transport: 'direct', status: 'online', agents: [] };

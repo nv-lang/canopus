@@ -114,6 +114,10 @@ export function createSideKit(doc, deps) {
         onPick: () => { closeMenu(); handlers.onNewOwnedThread(session.id); },
       })] : []),
       ...(!session.archived && handlers.onNewChild ? [menuRow({ label: t('session.menu_new_child'), iconId: 'i-plus', onPick: () => { closeMenu(); handlers.onNewChild(session.id); } })] : []),
+      ...(!session.archived && handlers.onForkThread ? [menuRow({
+        label: 'Копировать разговор в новый поток', iconId: 'i-copy',
+        onPick: () => { closeMenu(); handlers.onForkThread(session.id); },
+      })] : []),
       ...(!session.archived && handlers.onContinueThread ? [menuRow({ label: 'Продолжить в новом потоке', iconId: 'i-plus', onPick: () => { closeMenu(); handlers.onContinueThread(session.id); } })] : []),
       menuRow({ label: t('session.menu_rename'), iconId: 'i-pencil', onPick: () => { if (ctx.rename) { menu = null; render(); ctx.rename(); } else startRename(session); } }),
       separator(),
