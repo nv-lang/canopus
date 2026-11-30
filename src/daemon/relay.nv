@@ -504,7 +504,7 @@ fn daemon_launch(endpoint DaemonEndpoint, inbox str) Fs Random -> Result[DaemonL
     Ok(intent)
 }
 
-export fn connect_daemon(endpoint DaemonEndpoint, agent_id str, program str, args []str, dir str, env []EnvEntry, inbox str = "") Net Time Detach Random -> Result[AgentLink, str] {
+export fn connect_daemon(endpoint DaemonEndpoint, agent_id str, program str, args []str, dir str, env []EnvEntry, inbox str = "", exclusive_checkout bool = false) Net Time Detach Random -> Result[AgentLink, str] {
     // D454: the launch intent and the daemon registry are real instance data.
     ro intent = with Fs = real_fs() { daemon_launch(endpoint, inbox) }?
     mut agent = RelayAgent { endpoint, thread: intent.thread, owner: intent.owner, instance: "" }
@@ -513,6 +513,7 @@ export fn connect_daemon(endpoint DaemonEndpoint, agent_id str, program str, arg
     if endpoint.direct { put(body, "agent", JsonValue.str(agent_id)) }
     else { put(body, "program", JsonValue.str(program)) }
     put(body, "cwd", JsonValue.str(dir))
+    if exclusive_checkout { put(body, "exclusive_checkout", JsonValue.bool(true)) }
     mut argv = []JsonValue.new()
     if !endpoint.direct { for arg in args { argv.push(JsonValue.str(arg)) } }
     put(body, "args", JsonValue.array(argv))

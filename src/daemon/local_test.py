@@ -103,8 +103,10 @@ def probe_shared_checkout(binary, key_file, key, call, checkout, alias, tree):
             assert first.get("pid"), first
             collision = daemon_call(address, key, "start", cwd=str(alias), **launch)
             assert "уже использует другой агент" in collision.get("message", ""), collision
-            isolated = daemon_call(address, key, "start", session="isolated-tree", cwd=str(tree), **launch)
+            isolated = daemon_call(address, key, "start", session="isolated-tree", cwd=str(tree), exclusive_checkout=True, **launch)
             assert isolated.get("pid"), isolated
+            busy_tree = call("start", session="linked-checkout-conflict", cwd=str(tree), **launch)
+            assert "уже использует другой агент" in busy_tree.get("message", ""), busy_tree
             active = call("project_worktree_remove", session="workspace-fixture", cwd=str(checkout),
                           tree=str(tree), base=git_head(checkout))
             assert "работает агент" in active.get("message", "") and tree.is_dir(), active
@@ -152,6 +154,7 @@ def probe(binary, root):
             alias = root / "checkout-alias"
             alias.symlink_to(checkout, target_is_directory=True)
             assert call("project_checkout", cwd=str(alias))["path"] == str(checkout.resolve())
+            assert "абсолютный путь" in call("project_checkout", cwd="C:/work/checkout")["message"]
             child = checkout / "child"
             child.mkdir()
             assert call("project_checkout", cwd=str(child))["error"] == "workspace_failed"
