@@ -303,6 +303,33 @@ export function createView(doc, refs, deps) {
     render: () => { listSig = ''; if (current.ui) renderList(current.model, current.ui); if (typeof syncHeadMenu === 'function') syncHeadMenu(); },
   });
   let listSig = '';
+  // The original rows stay inside their subtree. CSS releases each sticky row
+  // at the end of that subtree, so scrolling never needs to move or clone controls.
+  const stickyRows = [];
+  function measureStickyRows() {
+    const budget = groupsBox.clientHeight - 64; // leave room for scrolling rows
+    const heights = stickyRows.map(({ row }) => row.getBoundingClientRect().height);
+    stickyRows.forEach((entry, index) => {
+      const { row, parent } = entry;
+      const top = parent?.bottom ?? 0;
+      const bottom = top + heights[index];
+      const fits = (!parent || parent.fits) && heights[index] > 0 && bottom <= budget;
+      entry.fits = fits;
+      entry.bottom = bottom;
+      row.classList.toggle('sidebar-sticky', fits);
+      if (fits) row.style.setProperty('--sidebar-sticky-top', `${top}px`);
+    });
+  }
+  const stickyObserver = win?.ResizeObserver ? new win.ResizeObserver(measureStickyRows) : null;
+  function stickyRow(row, parent = null) {
+    const level = parent ? parent.level + 1 : 0;
+    const entry = { row, parent, level };
+    stickyRows.push(entry);
+    row.style.setProperty('--sidebar-sticky-level', String(level));
+    stickyObserver?.observe(row);
+    return entry;
+  }
+
   const foldedParents = new Set(); // родители, чьи дочерние свёрнуты в списке
   const expandedGroups = new Set();
   let activeProject = null; // проект выбранной сессии или черновика ('' - без проекта), null - ничего не выбрано
@@ -377,9 +404,9 @@ export function createView(doc, refs, deps) {
         if (current.ui) renderList(current.model, current.ui);
       });
     }
-    const li = h(doc, 'li', { class: `${cls}${kids > 0 ? ' has-kids' : ''}`, 'data-depth': Math.min(depth, 2) }, fold, item, sideKit.menuFor(s, { pinned, unread }) || false);
+    const row = h(doc, 'div', { class: `${cls}${kids > 0 ? ' has-kids' : ''}`, 'data-depth': Math.min(depth, 2) }, fold, item, sideKit.menuFor(s, { pinned, unread }) || false);
     let titleScroll;
-    li.addEventListener('pointerenter', () => {
+    row.addEventListener('pointerenter', () => {
       if (win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
       const distance = name.scrollWidth - name.clientWidth;
       if (distance <= 1 || !nameText.animate) return;
@@ -391,12 +418,12 @@ export function createView(doc, refs, deps) {
         { transform: `translateX(-${distance}px)` },
       ], { duration: Math.max(1800, distance * 22), fill: 'forwards' });
     });
-    li.addEventListener('pointerleave', () => {
+    row.addEventListener('pointerleave', () => {
       titleScroll?.cancel();
       name.classList.remove('is-scrolling');
     });
-    sideKit.rowDnd(li, { id: s.id, group: gctx.key, ids: gctx.ids, projectId: s.projectId || '', enabled: gctx.draggable, reorder: gctx.reorder });
-    return li;
+    sideKit.rowDnd(row, { id: s.id, group: gctx.key, ids: gctx.ids, projectId: s.projectId || '', enabled: gctx.draggable, reorder: gctx.reorder });
+    return row;
   }
 
   function closeGroupMenu() {
@@ -475,6 +502,31 @@ export function createView(doc, refs, deps) {
     refreshSidebar();
   }
 
+  function threadRows(rows, ui, pins, gctx, header = null) {
+    const list = h(doc, 'ul', { class: 'group-list' });
+    const ancestors = [];
+    for (const [index, data] of rows.entries()) {
+      while (ancestors.length && ancestors.at(-1).data.depth >= data.depth) ancestors.pop();
+      let parent = ancestors.at(-1);
+      if (parent && (parent.data.depth + 1 !== data.depth || parent.data.session.id !== data.session.parent)) {
+        // Manually ordered sections can split a subtree. Keep their row order.
+        ancestors.length = 0;
+        parent = undefined;
+      }
+      const row = threadRow(data, ui, pins, gctx);
+      const item = h(doc, 'li', {}, row);
+      (parent?.children || list).append(item);
+      const next = rows[index + 1];
+      if (next?.depth === data.depth + 1 && next.session.parent === data.session.id) {
+        const children = h(doc, 'ul', { class: 'thread-children' });
+        item.append(children);
+        const sticky = stickyRow(row, parent?.sticky || header);
+        ancestors.push({ data, children, sticky });
+      }
+    }
+    return list;
+  }
+
   /** Группа сессий. group.id пуст — «Без проекта» или проект только по имени (меню «⋯» только у настоящих проектов). */
   function groupNode(title, rows, ui, pins, group = null, sectionId = '') {
     const isProject = Boolean(group) && group.id !== '';
@@ -527,6 +579,7 @@ export function createView(doc, refs, deps) {
       }
       head.append(actions);
     }
+    const header = rows.length > 0 && group ? stickyRow(head) : null;
     const body = rows.length === 0 && current.ui?.loading && current.ui.loading.sessions.phase !== 'ready'
       ? h(doc, 'p', { class: 'group-empty', text: t('loading.sessions') })
       : rows.length === 0
@@ -534,7 +587,7 @@ export function createView(doc, refs, deps) {
       : (() => {
         const expanded = expandedGroups.has(group ? group.id : title);
         const visible = expanded ? rows : rows.slice(0, SIDEBAR_PAGE_SIZE);
-        const list = h(doc, 'ul', { class: 'group-list' }, ...visible.map((r) => threadRow(r, ui, pins, gctx)));
+        const list = threadRows(visible, ui, pins, gctx, header);
         if (rows.length > SIDEBAR_PAGE_SIZE) {
           const label = expanded ? t('sessions.show_less') : t('sessions.show_more', { n: rows.length - SIDEBAR_PAGE_SIZE });
           const more = h(doc, 'button', { type: 'button', class: 'link-btn group-show-more', text: label });
@@ -649,6 +702,9 @@ export function createView(doc, refs, deps) {
     listSig = sig;
     const named = groups.projects.filter((p) => p.project !== '');
     const recent = groups.projects.find((p) => p.project === '');
+    stickyObserver?.disconnect();
+    stickyObserver?.observe(groupsBox);
+    stickyRows.length = 0;
     sideKit.rebuild(() => {
       const sections = { projects: projectsSection };
       sections.pinned = groupNode(t('sessions.pinned'), rowsIn('pinned', groups.pinned), ui, pins, null, 'pinned');
@@ -661,7 +717,7 @@ export function createView(doc, refs, deps) {
         const head = h(doc, 'div', { class: 'projects-head' }, h(doc, 'h3', {}, toggle));
         const rows = rowsIn(id);
         const gctx = { key: id, ids: rows.map(row => row.session.id), draggable: true, reorder: ids => { sectionRows.set(id, ids); refreshSidebar(); } };
-        const body = h(doc, 'div', {}, ...projectNodes(id), rows.length ? h(doc, 'ul', { class: 'group-list' }, ...rows.map(row => threadRow(row, ui, pins, gctx))) : false);
+        const body = h(doc, 'div', {}, ...projectNodes(id), rows.length ? threadRows(rows, ui, pins, gctx) : false);
         const section = h(doc, 'section', { class: 'sidebar-projects-section' }, head, body);
         collapseControl(toggle, body, id);
         sideKit.sectionDnd(section, head, id, reorderSection, moveThreadToSection);
@@ -670,6 +726,7 @@ export function createView(doc, refs, deps) {
       const archive = archived.length ? groupNode('Архив', archived, ui, pins, null, 'archive') : null;
       groupsBox.replaceChildren(...sectionOrder.map(id => sections[id]).filter(Boolean), ...(archive ? [archive] : []));
     });
+    if (stickyObserver) measureStickyRows();
     sideKit.afterRender(groupsBox);
   }
 

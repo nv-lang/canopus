@@ -10,7 +10,7 @@ const server = http.createServer((req, res) => {
   const name = new URL(req.url, 'http://localhost').pathname.slice(1);
   if (!name) {
     res.setHeader('content-type', 'text/html; charset=utf-8');
-    res.end('<!doctype html><html lang="ru"><link rel="stylesheet" href="/app.css"><body><div id="app"><aside id="side"></aside><main id="main"></main><aside id="rail"></aside><footer id="status"></footer><div id="overlay"></div></div></body></html>');
+    res.end('<!doctype html><html lang="ru"><link rel="stylesheet" href="/app.css"><body><div id="app" class="app"><aside class="side-col"><div id="side" class="side"></div></aside><main id="main"></main><aside id="rail"></aside><footer id="status"></footer><div id="overlay"></div></div></body></html>');
     return;
   }
   const file = path.resolve(web, name);
@@ -23,10 +23,11 @@ const browser = await chromium.launch({ executablePath: process.argv[3], headles
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const errors = [];
+  page.setDefaultTimeout(5000);
   page.on('pageerror', e => errors.push(e.stack));
-  const mount = async () => {
+  const mount = async (deep = false) => {
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
-    await page.evaluate(async () => {
+    await page.evaluate(async (deep) => {
       const { createView } = await import('/view.js');
       const { initialModel, reduce } = await import('/state.js');
       let model = initialModel();
@@ -36,12 +37,36 @@ try {
           input: { name: id, agent: 'codex', parent: i === 1 || i === 2 ? 'root' : '', project_id: i < 3 ? 'p' : i < 74 ? 'q' : '',
             waiting_reason: i === 1 ? 'ждёт ответа владельца' : i === 2 ? 'занята другим ходом' : '' } });
       }
+      if (deep) {
+        for (const session of Object.values(model.sessions)) session.rank = 100 + session.createdAt;
+        const add = (id, parent, projectId, rank) => {
+          model = reduce(model, { id: `event-${id}`, trace: id, step: 0, time: rank + 100, kind: 'session_created',
+            input: { name: id, agent: 'codex', parent, project_id: projectId } });
+          model.sessions[id].rank = rank;
+        };
+        add('parent', '', 'p', 0);
+        add('child', 'parent', 'p', 1);
+        add('grandchild', 'child', 'p', 2);
+        add('great-grandchild', 'grandchild', 'p', 3);
+        for (let i = 0; i < 10; i++) add(`leaf-${i}`, 'great-grandchild', 'p', 4 + i);
+        add('next-branch', '', 'p', 14);
+        for (let i = 0; i < 10; i++) add(`next-leaf-${i}`, 'next-branch', 'p', 15 + i);
+        add('another-project', '', 'q', 0);
+        for (let i = 0; i < 10; i++) add(`other-leaf-${i}`, 'another-project', 'q', 1 + i);
+      }
       const refs = Object.fromEntries(['app', 'side', 'main', 'rail', 'status', 'overlay'].map(k => [k, document.getElementById(k)]));
       const ui = { projects: [{ id: 'p', name: 'Первый', folders: [] }, { id: 'q', name: 'Второй', folders: [] }], pins: {}, theme: 'system' };
+      window.calls = [];
       const view = createView(document, refs, { agents: [{ id: 'codex' }], now: () => 100,
-        handlers: { queued: () => 0, queuedItems: () => [], onSelect: id => { location.hash = `s=${id}`; ui.selected = id; view.render(model, ui, { state: 'connected' }); } } });
+        handlers: {
+          queued: () => 0, queuedItems: () => [],
+          onSelect: id => { window.calls.push(['select', id]); location.hash = `s=${id}`; ui.selected = id; view.render(model, ui, { state: 'connected' }); },
+          onNewToggle: (open, id) => window.calls.push(['new', open, id]),
+          onReorderThreads: ids => window.calls.push(['reorder', ids]),
+          onPin: (id, pinned) => window.calls.push(['pin', id, pinned]),
+        } });
       view.render(model, ui, { state: 'connected' });
-    });
+    }, deep);
   };
   await mount();
   assert.equal(await page.locator('.group[data-project="true"]').count(), 2);
@@ -64,8 +89,78 @@ try {
   assert.equal(await page.locator('.session-item').isVisible(), true);
   await page.locator('.search input').fill('');
   assert.equal(await first.locator('.group-list').isVisible(), false);
+  await page.evaluate(() => localStorage.clear());
+  await page.setViewportSize({ width: 1280, height: 500 });
+  await mount(true);
+  await first.locator('.group-show-more').click();
+
+  const row = name => page.locator('.session').filter({
+    has: page.getByText(name, { exact: true }),
+  });
+  const scrollToRow = async (name, inset) => {
+    await row(name).evaluate((element, inset) => {
+      const scrollport = element.closest('.groups');
+      scrollport.scrollTop += element.getBoundingClientRect().top - scrollport.getBoundingClientRect().top - inset;
+    }, inset);
+  };
+  const chain = () => page.locator('.groups').evaluate(scrollport => {
+    const { top } = scrollport.getBoundingClientRect();
+    let nextTop = top;
+    const rows = [...scrollport.querySelectorAll('.sidebar-sticky')].filter(el => el.getBoundingClientRect().height);
+    return rows.filter(el => {
+      const box = el.getBoundingClientRect();
+      if (Math.abs(box.top - nextTop) > 0.6) return false;
+      nextTop = box.bottom;
+      return true;
+    }).map(el => el.querySelector('.session-name-text, .group-toggle > span').textContent);
+  });
+  const ancestors = ['Первый', 'parent', 'child', 'grandchild', 'great-grandchild'];
+  await scrollToRow('leaf-5', 175);
+  assert.deepEqual(await chain(), ancestors);
+  await row('child').evaluate(el => { el.style.minHeight = '51px'; });
+  await page.waitForFunction(() => {
+    const rows = [...document.querySelectorAll('.sidebar-sticky.session')];
+    const byName = name => rows.find(el => el.querySelector('.session-name-text').textContent === name);
+    return Math.abs(byName('grandchild').getBoundingClientRect().top - byName('child').getBoundingClientRect().bottom) < 0.6;
+  });
+  await scrollToRow('leaf-5', 195);
+  assert.deepEqual(await chain(), ancestors);
+  assert.equal(await row('great-grandchild').count(), 1);
+  assert.equal(await row('great-grandchild').locator('.fold-btn').count(), 1);
+  await row('grandchild').locator('.session-item').click({ button: 'right' });
+  assert.equal(await page.locator('.session-menu').count(), 1);
+  await page.locator('.session-menu .menu-item').first().click();
+  await first.locator('.group-actions > button').last().click();
+  await row('child').locator('.session-item').click();
+  assert.deepEqual(await page.evaluate(() => window.calls), [
+    ['pin', 'grandchild', true], ['new', true, 'p'], ['select', 'child'],
+  ]);
+  assert.deepEqual(await chain(), ancestors);
+
+  await row('great-grandchild').dragTo(row('leaf-5'));
+  const calls = await page.evaluate(() => window.calls.filter(([action]) => action === 'reorder'));
+  assert.equal(calls.length, 1);
+  assert.equal(new Set(calls[0][1]).size, calls[0][1].length);
+  await scrollToRow('next-leaf-5', 85);
+  assert.deepEqual(await chain(), ['Первый', 'next-branch']);
+  await scrollToRow('other-leaf-3', 85);
+  assert.deepEqual(await chain(), ['Второй', 'another-project']);
+
+  await page.locator('.groups').evaluate(el => { el.style.maxHeight = '150px'; });
+  await scrollToRow('leaf-5', 85);
+  await page.waitForFunction(() => document.querySelectorAll('.sidebar-sticky.session').length > 0
+    && [...document.querySelectorAll('.sidebar-sticky.session')].every(el => el.style.getPropertyValue('--sidebar-sticky-level') === '1'));
+  assert.deepEqual(await chain(), ['Первый', 'parent']);
+  await row('leaf-5').locator('.session-item').click();
+  assert.match(page.url(), /#s=leaf-5$/);
+  await row('parent').locator('.fold-btn').click();
+  assert.equal(await first.getByText('leaf-5', { exact: true }).count(), 0);
+  await page.locator('.search input').fill('leaf-5');
+  assert.equal(await first.getByText('leaf-5', { exact: true }).count(), 1);
+  await page.locator('.search input').fill('');
+  assert.equal(await first.getByText('leaf-5', { exact: true }).count(), 0);
   assert.deepEqual(errors, []);
-  console.log('PASS: Chromium, 75 threads, project sections, children, persisted folds, search, #s navigation; no page errors');
+  console.log('PASS: Chromium, project sections, persisted folds, search, #s navigation, four sticky ancestors, branch/project handoffs, height budget, unique actions and DnD; no page errors');
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));

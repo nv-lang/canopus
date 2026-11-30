@@ -347,7 +347,7 @@ input, select, textarea {
   padding-left: 8px;
 }
 .group-head h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--fg-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.group-list { list-style: none; margin: 0; padding: 0; }
+.group-list, .thread-children { list-style: none; margin: 0; padding: 0; }
 
 .session {
   display: flex;
@@ -1794,3 +1794,20 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 @media (max-width: 760px) {
   .side-chat-panel { position: absolute; inset: 0 0 0 auto; width: min(100%, 32rem); z-index: 4; }
 }
+
+/* Each sticky row is bounded by the list item that contains its descendants. */
+.groups { isolation: isolate; }
+.groups .sidebar-sticky {
+  position: sticky;
+  top: var(--sidebar-sticky-top);
+  z-index: calc(1000 - var(--sidebar-sticky-level));
+  background-color: var(--side);
+}
+.groups .sidebar-sticky.session:is(:hover, .is-active),
+.group[data-project="true"] .group-head.sidebar-sticky:hover:not(.drop-into) {
+  background: linear-gradient(var(--hover), var(--hover)), var(--side);
+}
+.groups .sidebar-sticky.group-head.drop-into {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--side);
+}
+.groups :is(.session, .group-head):has(> .menu) { z-index: 1001; }
