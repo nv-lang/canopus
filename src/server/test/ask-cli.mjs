@@ -326,6 +326,7 @@ try {
     });
     hubExit = once(hub, "close").catch(() => {});
     await waitForHub(port, hub);
+    await expectCommand(0, ["daemon", "stop", "--id", "local"]);
 
     await expectCommand(3, ["thread", "list"], /No live local Canopus daemon.*daemon start/);
     const direct = await fetch(`http://127.0.0.1:${port}/api/cli`, {
@@ -480,6 +481,7 @@ try {
     });
     hubExit = once(hub, "close").catch(() => {});
     await waitForHub(port, hub);
+    await expectCommand(0, ["daemon", "stop", "--id", "local"]);
     await waitForDaemon(port, "first", first);
     assert.ok((await jsonCommand(0, "thread", "list")).some(row => row.thread_id === thread));
     await checkWebFeed(port, thread, "browser after restart");
@@ -500,6 +502,7 @@ try {
     console.error(await readFile(hubLog, "utf8").catch(() => ""));
     throw error;
 } finally {
+    if (hub?.pid) await run(["daemon", "stop", "--id", "local"]);
     if (hub?.pid && hub.exitCode === null) {
         if (process.platform === "win32") hub.kill();
         else {
