@@ -22,6 +22,17 @@ chmod 700 -- "$root"
 exec 9>"$root/install.lock"
 flock -n 9 || { echo "Installation is already running" >&2; exit 2; }
 [[ ! -f $root/registered ]] || { echo "This daemon instance is already registered" >&2; exit 2; }
+if [[ ! -e $root/instance.json ]]; then
+    mkdir -m 700 -p -- "$root/worktrees"
+    worktree_root=$root/worktrees
+    if [[ $worktree_root =~ [[:cntrl:]] ]]; then
+        echo "The worktree root cannot contain control characters" >&2
+        exit 2
+    fi
+    worktree_root=${worktree_root//\\/\\\\}
+    worktree_root=${worktree_root//\"/\\\"}
+    printf '{"worktree_root":"%s"}\n' "$worktree_root" > "$root/instance.json"
+fi
 
 systemctl --user show-environment >/dev/null
 if [[ $(loginctl show-user "$(id -u)" -p Linger --value) != yes ]]; then

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDaemonSettings } from '../daemon-settings.js';
+import { createDaemonSettings, daemonAgentAllowed } from '../daemon-settings.js';
 import { createFakeDocument, event, settle } from './fake-dom.mjs';
 
 test('the panel issues and copies one install command, then hides it after registration', async () => {
@@ -71,4 +71,22 @@ test('the panel shows a relay refusal and pre-fills the installation origin', as
   ui.render([], { ...relay, status: 'online', reason: '' });
   assert.match(line.textContent, /на связи/);
   assert.equal(address.value, 'https://manual.example.test');
+});
+
+test('the instance catalog keeps availability and compatibility visible', () => {
+  const doc = createFakeDocument();
+  const ui = createDaemonSettings(doc, {});
+  const machine = { id: 'worker', transport: 'direct', status: 'online', build: '0.2.0',
+    update_mode: 'manual', worktree_root: '/srv/worktrees',
+    agents: [{ id: 'first', label: 'First', available: true }, { id: 'second', label: 'Second', available: false }] };
+  ui.render([machine]);
+  const list = doc.body.querySelector('.daemon-list');
+  assert.match(list.textContent, /Обновление вручную.*\/srv\/worktrees.*First.*Second.*недоступен службе/);
+  assert.equal(daemonAgentAllowed(machine, 'first'), true);
+  assert.equal(daemonAgentAllowed(machine, 'second'), false);
+  assert.equal(daemonAgentAllowed(machine, 'unknown'), false);
+  const refused = { ...machine, status: 'refused', agents: [], reason: 'unsupported daemon protocol version' };
+  ui.render([refused]);
+  assert.match(list.textContent, /Подключение отклонено.*unsupported daemon protocol version/);
+  assert.equal(daemonAgentAllowed(refused, 'first'), false);
 });

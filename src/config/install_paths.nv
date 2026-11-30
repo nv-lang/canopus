@@ -16,7 +16,7 @@ fn install_file(path Path) Fs -> bool {
 
 // argv[0] is the invoked name, not necessarily an absolute executable path.
 // OS PATH locates the installation; it is not a Canopus settings override.
-fn resolve_install_program(program str, current str, search str, windows bool) Fs -> Path {
+export fn resolve_install_program(program str, current str, search str, windows bool) Fs -> Path {
     ro base = Path.from_bytes(current.bytes())
     ro raw = Path.from_bytes(program.bytes())
     if raw.is_absolute() { return raw.normalize() }

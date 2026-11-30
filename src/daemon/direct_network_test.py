@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from direct_test import certificates, quiet
+from direct_test import certificates, configure_instance, quiet
 from enroll_test import open_page
 from hub_test import Lines, wait_for
 
@@ -120,7 +120,7 @@ def main(binary, caddy):
             command = registered["install_command"]
             token = command.split("CANOPUS_DAEMON_ENROLL_KEY='", 1)[1].split("'", 1)[0]
             instance = root / kind
-            instance.mkdir(mode=0o700)
+            configure_instance(instance, root / f"trees-{kind}")
             (instance / "hub-ca.pem").write_bytes(ca.read_bytes())
             bootstrap = instance / "enroll.key"
             bootstrap.touch(mode=0o600)

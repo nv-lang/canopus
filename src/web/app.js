@@ -17,7 +17,7 @@ import { createView } from './view.js';
 import { createQueue, isBusy } from './queue.js';
 import { uploadImages, messageInput } from './attachments.js';
 import { chooseMode, createTransport, parseAgentRegistry, loadModelMetadata } from './transport.js';
-import { createDaemonSettings, daemonRequest } from './daemon-settings.js';
+import { createDaemonSettings, daemonAgentAllowed, daemonRequest } from './daemon-settings.js';
 import { createProjectsApi } from './projects-api.js';
 import { environmentDaemon, hasMachineSource, missingMachineSource } from './projects.js';
 import { routeSignal, normalizeRoute, parseRouteState } from './routes.js';
@@ -804,12 +804,17 @@ const handlers = {
         flash(missingMachineSource);
         return false;
       }
+      const daemonId = environmentDaemon(project, ui.daemonMachines, draft.daemonId);
+      const machine = ui.daemonMachines.find(entry => entry.id === daemonId);
+      if (!daemonAgentAllowed(machine, draft.agent)) {
+        flash(machine.reason || 'Выберите агента, доступного на этом демоне.');
+        return false;
+      }
       // Protect the first message before even creating its session (creation may fail too).
       const event = makeEvent('user_message', trace, 0, { text, turn: newId(), images, ...(asText ? { as_text: true } : {}) }, ctx);
       if (!delivery.add(event, savedThread(trace))) { flash(t('delivery.storage')); return false; }
       reserved = { id: event.id, clientTurn: event.input.turn };
       // первое сообщение черновика: сначала создаётся сессия (проект, папка, агент), потом уходит сообщение
-      const daemonId = environmentDaemon(project, ui.daemonMachines, draft.daemonId);
       const remote = Boolean(project && daemonId && daemonId !== 'local');
       const folderInfo = (((ui.projects || []).find((p) => p.id === draft.projectId) || { folders: [] }).folders).find((f) => f.path === draft.folder);
       const treeOk = !(folderInfo && folderInfo.repo === false); // папка не git: сессия создаётся без дерева
@@ -820,7 +825,7 @@ const handlers = {
       input.workspace_explicit = true; // new UI always states the chosen place, unlike old journal defaults
       if (draft.projectId && draft.sourceBranch) input.source_branch = draft.sourceBranch;
       if (draft.preset) input.preset = draft.preset;
-      if (draft.daemonId || remote || (draft.parent && daemonId)) input.daemon_id = daemonId;
+      if (draft.daemonId || machine?.transport === 'direct' || remote || (draft.parent && daemonId)) input.daemon_id = daemonId;
       if (draft.projectId && draft.environmentPath) {
         input.environment_mode = 'reuse';
         input.environment_path = draft.environmentPath;
@@ -857,7 +862,7 @@ const handlers = {
     send('cancel', trace, nextStep(model, trace), open ? { turn: open.turn } : {});
   },
   onSwitchAgent(trace, agent) {
-    if (model.sessions[trace] && model.sessions[trace].draft) { model = patchDraft(model, trace, { agent }); render(); return; }
+    if (model.sessions[trace] && model.sessions[trace].draft) { model = patchDraft(model, trace, { agent, source: null }); render(); return; }
     // Страница не ждёт сервера: сразу показывает значения новой семьи (каталог), а не остатки прежней (задача 192o).
     model = beginSwitch(model, trace, agent);
     render();

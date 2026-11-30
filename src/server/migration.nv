@@ -58,7 +58,7 @@ fn Hub mut @start_migration(at int, target str) Proc Detach Time -> CtlRes {
         Err(reason) => return ctl_err("Демон ${target} недоступен: ${reason}")
         Ok(None) => return ctl_err("Демон ${target} не настроен.")
         Ok(Some(endpoint)) => {
-            if endpoint.cwd == "" && s.project_id == "" {
+            if !endpoint.direct && endpoint.cwd == "" && s.project_id == "" {
                 return ctl_err("Для демона ${target} укажите cwd в настройках демона или выберите проект.")
             }
         }
@@ -72,7 +72,7 @@ fn Hub mut @start_migration(at int, target str) Proc Detach Time -> CtlRes {
         None => return ctl_err("Не удалось открыть inbox потока.")
     }
     ro temporary = acp_config_of(config.program, config.args, config.cwd, "")
-    match @open_agent(temporary, "", 0, @ask_for(s.agent, s.id), @agent_env(s.agent, @env_of(s)), daemon_id: target, project_id: s.project_id) {
+    match @open_agent(s.agent, temporary, "", 0, @ask_for(s.agent, s.id), @agent_env(s.agent, @env_of(s)), daemon_id: target, project_id: s.project_id) {
         Err(reason) => ctl_err("Не удалось запустить агента на демоне ${target}: ${reason}")
         Ok(consume started) => {
             mut client = AcpClient { ...started }

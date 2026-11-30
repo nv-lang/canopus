@@ -74,7 +74,7 @@ fn ok(agent DaemonAgent, frames []JsonValue) -> str {
     put(o, "pid", JsonValue.int(agent.link.pid))
     put(o, "head", JsonValue.int(agent.head))
     put(o, "frames", JsonValue.array(frames))
-    put(o, "stderr", JsonValue.str(if agent.auth_descriptor != "" { "" } else { agent.stderr }))
+    put(o, "stderr", JsonValue.str(if agent.direct_root != "" || agent.auth_descriptor != "" { "" } else { agent.stderr }))
     put(o, "terminal_auth", JsonValue.bool(agent.link.terminal_auth))
     JsonValue.object(o).to_str()
 }
@@ -84,6 +84,7 @@ fn DaemonAgent mut @record(item Inbound) Fs Random -> () {
     if item.kind == "eof" { @eof = true }
     // Keep diagnostics off the replay budget: stderr can be noisy enough to evict active ACP work.
     if item.kind == "stderr" {
+        if @direct_root != "" { return }
         ro bytes = "${@stderr}${item.text}\n".bytes()
         @stderr = if bytes.len() > 4000 { item.text } else { bytes.to_str() ?? "" }
         if @stderr.byte_len() > 4000 { @stderr = "[long stderr line omitted]" }
@@ -189,9 +190,7 @@ fn DaemonAgent mut @command(body JsonObject, owner str, verb str, now int) Fs Pr
     ok(@, []JsonValue.new())
 }
 
-fn launch(body JsonObject, thread str, owner str, now int, direct_root str) Fs Proc Detach Random Time -> Result[DaemonAgent, str] {
-    ro program = text(body, "program")
-    if program.byte_len() == 0 { return Err("program is required") }
+fn launch(body JsonObject, thread str, owner str, now int, direct_root str, instance Option[DaemonInstance]) Fs Proc Detach Random Time -> Result[DaemonAgent, str] {
     mut args = []str.new()
     for item in (body.get("args") ?? JsonValue.null()).array() ?? []JsonValue.new() {
         match item.str() {
@@ -206,9 +205,40 @@ fn launch(body JsonObject, thread str, owner str, now int, direct_root str) Fs P
         if key.byte_len() == 0 { return Err("invalid environment key") }
         env.push(EnvEntry { key, value: text(pair, "value") })
     }
-    match connect_env(program, args, text(body, "cwd"), env, wire: true) {
+    mut program = text(body, "program")
+    mut cwd = text(body, "cwd")
+    match instance {
+        Some(settings) => {
+            program = ""
+            for candidate in settings.agents {
+                if candidate.id == text(body, "agent") && candidate.available {
+                    program = candidate.program
+                    args = candidate.args
+                }
+            }
+            if program == "" { return Err("agent is unavailable on the selected daemon") }
+            if cwd == "" { cwd = settings.worktree_root }
+            ro project_env = env
+            env = []
+            for pair in settings.env {
+                mut overridden = false
+                for project_pair in project_env { if project_pair.key == pair.key && settings.project_env.contains(pair.key) { overridden = true } }
+                if !overridden { env.push(pair) }
+            }
+            for pair in project_env {
+                if settings.project_env.contains(pair.key) || ["CANOPUS_AGENT_OF_HUB", "CANOPUS_TURN_DEADLINE_SECONDS"].contains(pair.key) {
+                    env.push(pair)
+                }
+            }
+            env.push(EnvEntry { key: "CANOPUS_DAEMON_ID", value: text(body, "daemon_id") })
+            env.push(EnvEntry { key: "CANOPUS_WORKTREE_ROOT", value: settings.worktree_root })
+        }
+        None => ()
+    }
+    if program == "" { return Err("program is required") }
+    match connect_env(program, args, cwd, env, wire: true) {
         Ok(link) => {
-            ro agent = DaemonAgent { thread, instance: Hex.encode(Random.bytes(24)), link, owner, touched: now, stopping: false, exited: false, eof: false, stderr: "", head: 0, bytes: 0, frames: []DaemonFrame.new(), direct_root, acked: 0, storage_problem: "", launch: AuthLaunch { program, args, cwd: text(body, "cwd"), env }, auth_descriptor: "", descriptor_seq: 0, auth_terminal: None, auth_attempt: "", auth_deadline: 0 }
+            ro agent = DaemonAgent { thread, instance: Hex.encode(Random.bytes(24)), link, owner, touched: now, stopping: false, exited: false, eof: false, stderr: "", head: 0, bytes: 0, frames: []DaemonFrame.new(), direct_root, acked: 0, storage_problem: "", launch: AuthLaunch { program, args, cwd, env }, auth_descriptor: "", descriptor_seq: 0, auth_terminal: None, auth_attempt: "", auth_deadline: 0 }
             if direct_root != "" {
                 match durable_agent(direct_root, agent, text(body, "command_id")) {
                     Err(reason) => { link.stop(); return Err(reason) }
@@ -217,14 +247,22 @@ fn launch(body JsonObject, thread str, owner str, now int, direct_root str) Fs P
             }
             Ok(agent)
         }
-        Err(reason) => Err(reason)
+        Err(reason) => Err(if direct_root != "" { "cannot start the configured daemon agent" } else { reason })
     }
 }
 
-fn dispatch(mut agents []DaemonAgent, body JsonObject, now int, direct_root str) Fs Proc Detach Random Time -> str {
+fn dispatch(mut agents []DaemonAgent, body JsonObject, now int, direct_root str, instance Option[DaemonInstance]) Fs Proc Detach Random Time -> str {
     ro verb = text(body, "op")
     ro thread = text(body, "session")
     ro owner = text(body, "owner")
+    if verb == "start" {
+        match instance {
+            Some(settings) => if !instance_agent_available(settings, text(body, "agent")) {
+                return error("agent_unavailable", "agent is unavailable on the selected daemon")
+            }
+            None => ()
+        }
+    }
     if thread.byte_len() == 0 || thread.byte_len() > 256 || owner.byte_len() == 0 || owner.byte_len() > 256 {
         return error("invalid_identity", "session and owner are required")
     }
@@ -246,7 +284,7 @@ fn dispatch(mut agents []DaemonAgent, body JsonObject, now int, direct_root str)
     if verb != "start" { return error("no_agent", "daemon has no such agent") }
     if direct_root != "" && !fixed_hex(thread, 48) { return error("invalid_identity", "invalid direct agent thread") }
     if agents.len() >= MAX_AGENTS { return error("agent_limit", "daemon agent limit reached") }
-    match launch(body, thread, owner, now, direct_root) {
+    match launch(body, thread, owner, now, direct_root, instance) {
         Ok(agent) => {
             agents.push(agent)
             ok(agent, []JsonValue.new())
@@ -525,7 +563,7 @@ fn daemon_request_problem(body JsonObject, access DaemonAccess) -> Option[str] {
     None
 }
 
-fn authenticate(mut agents []DaemonAgent, body JsonObject, now int, mut access DaemonAccess, direct_root str) Fs Proc Detach Random Time -> str {
+fn authenticate(mut agents []DaemonAgent, body JsonObject, now int, mut access DaemonAccess, direct_root str, instance Option[DaemonInstance]) Fs Proc Detach Random Time -> str {
     match daemon_request_problem(body, access) {
         Some(problem) => return problem
         None => ()
@@ -542,7 +580,7 @@ fn authenticate(mut agents []DaemonAgent, body JsonObject, now int, mut access D
         for agent in agents { agent.link.stop(); match agent.auth_terminal { Some(terminal) => close_auth_terminal(terminal), None => () } }
         return error("revoked", "daemon ${daemon_id} was revoked")
     }
-    dispatch(agents, body, now, direct_root)
+    dispatch(agents, body, now, direct_root, instance)
 }
 
 fn workspace_contains_path(tree str, raw str) Fs -> bool {
@@ -563,7 +601,7 @@ fn workspace_agent_running(agents []DaemonAgent, tree str) Fs -> bool {
     false
 }
 
-fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file Path, direct_root str = "") Fs Proc Detach Random Time -> () {
+fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file Path, direct_root str = "", instance Option[DaemonInstance] = None) Fs Proc Detach Random Time -> () {
     mut access = DaemonAccess { token: initial_key, daemon_id, key_file }
     mut agents = []DaemonAgent.new()
     ro workspace_jobs = Chan[bool].new(1)
@@ -658,7 +696,7 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                 } else {
                     ro result = if verb == "start" && closing_tree != "" && workspace_contains_path(closing_tree, text(request.body, "cwd")) {
                         daemon_request_problem(request.body, access) ?? error("workspace_busy", "Демон меняет состояние рабочего дерева.")
-                    } else { authenticate(agents, request.body, now, access, direct_root) }
+                    } else { authenticate(agents, request.body, now, access, direct_root, instance) }
                     ro saved = if durable { durable_result(direct_root, request.body, result) } else { result }
                     ro told = request.reply.try_send(saved)
                 }

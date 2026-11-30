@@ -15,7 +15,7 @@ import * as attachments from '../attachments.js';
 import * as routes from '../routes.js';
 import * as crew from '../canopus-task.js';
 import * as delivery from '../delivery.js';
-import { daemonRequest } from '../daemon-settings.js';
+import { daemonAgentAllowed, daemonRequest } from '../daemon-settings.js';
 import { chooseMode, parseAgentRegistry } from '../transport.js';
 
 const memory = () => {
@@ -33,7 +33,7 @@ async function app(storage = memory(), sendResult = true, hash = '#s=s', threadI
   const renderedDelivery = [];
   const context = {
     ...state, ...attention, ...strings, ...queue, ...attachments, ...routes, ...crew, ...delivery, ...loading,
-    chooseMode, parseAgentRegistry, daemonRequest, isHubCommand, environmentDaemon, hasMachineSource, missingMachineSource,
+    chooseMode, parseAgentRegistry, daemonAgentAllowed, daemonRequest, isHubCommand, environmentDaemon, hasMachineSource, missingMachineSource,
     console, URL, URLSearchParams, AbortSignal, Date, Math, Promise,
     crypto: { randomUUID: () => `client-${sent.length}-${Math.random()}` },
     localStorage: storage, sessionStorage: memory(),
@@ -174,6 +174,21 @@ test('340: черновик отправляет выбранную ветку �
   assert.equal(input.environment_mode, 'worktree');
   assert.equal(input.worktree, true);
   assert.equal(input.source_branch, 'refs/heads/selectel-only');
+});
+
+test('353: a draft can only launch a family available on its selected instance', async () => {
+  const appState = await app(memory(), true);
+  const worker = { id: 'worker', transport: 'direct', status: 'online', agents: [] };
+  appState.getUI().daemonMachines = [worker];
+  appState.handlers.onNewToggle(true);
+  const draft = Object.values(appState.getModel().sessions).find(session => session.draft);
+  appState.handlers.onDraftDaemon(draft.id, worker.id);
+  assert.equal(appState.handlers.onSend(draft.id, 'Первое сообщение'), false);
+  assert.equal(appState.sent.some(event => event.kind === 'session_created'), false);
+
+  worker.agents.push({ id: draft.agent, available: true });
+  assert.equal(appState.handlers.onSend(draft.id, 'Первое сообщение'), true);
+  assert.equal(appState.sent.find(event => event.kind === 'session_created').input.daemon_id, worker.id);
 });
 
 test('344: a child of a remote Git session uses the existing worktree flow', async () => {

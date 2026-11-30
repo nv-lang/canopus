@@ -53,6 +53,19 @@ def install(command, env, expected_error=None):
         assert result.returncode == 0, result.stderr
 
 
+def configure_instance(instance, worktree_root, agents=None, project_env=()):
+    instance.mkdir(mode=0o700, parents=True, exist_ok=True)
+    worktree_root.mkdir(mode=0o700, exist_ok=True)
+    if agents is None:
+        agents = [{
+            "id": "fixture", "label": "Fixture", "program": sys.executable,
+            "args": [str(Path(__file__).with_name("hub_test.py").resolve()), "--agent"],
+        }]
+    (instance / "instance.json").write_text(json.dumps(dict(
+        worktree_root=str(worktree_root), agents=agents, project_env=list(project_env),
+    )))
+
+
 def post(origin, ca, fields=None, path="/daemon/v1/exchange", status=200):
     body = None if fields is None else json.dumps(fields).encode()
     request = Request(origin + path, body, {"Content-Type": "application/json"})
@@ -153,7 +166,7 @@ def main(binary, caddy, expiry_only=False):
 
         def payload(id, command, **fields):
             token = re.search(r"'([0-9a-f]{64})'", command).group(1)
-            return dict(id=id, op="register", protocol=1, build="acceptance", key=secrets.token_hex(32),
+            return dict(id=id, op="register", protocol=2, build="acceptance", key=secrets.token_hex(32),
                         enroll_key=token, **fields)
 
         assert "Invoke-WebRequest" in issue("win-probe", platform="windows")["install_command"]
@@ -176,10 +189,33 @@ def main(binary, caddy, expiry_only=False):
         assert post(origin, ca, wrong_version, status=409)["code"] == "wrong_version"
         row = next(row for row in api(port, "/api/daemons")["machines"] if row["id"] == id)
         assert row["status"] == "refused" and row["build"] == "acceptance" and "protocol" in row["reason"]
+        post(origin, ca, dict(wrong_version, protocol=2))
+        assert post(origin, ca, dict(wrong_version, op="exchange", protocol=1), status=409)["code"] == "wrong_version"
+        assert next(row for row in api(port, "/api/daemons")["machines"] if row["id"] == id)["status"] == "refused"
+        api(port, "/api/daemons/revoke", dict(id=id))
 
         instance_ids = ["test351-a-" + secrets.token_hex(4), "test351-b-" + secrets.token_hex(4)]
         work_dirs = {}
         identities = {}
+        catalogs = {}
+        daemon_data = root / "daemon-data/canopus-daemon"
+        provider_secret = secrets.token_hex(32)
+        credentials = root / "provider-credentials"
+        credentials.touch(mode=0o600)
+        credentials.write_text(provider_secret)
+        probe = root / "record-environment.py"
+        probe.write_text(
+            "import json, os, pathlib, sys\n"
+            "credentials, target, fixture = sys.argv[1:]\n"
+            "print(pathlib.Path(credentials).read_text(), file=sys.stderr, flush=True)\n"
+            "names = ('INSTANCE_MARKER', 'PROJECT_MARKER', 'CANOPUS_DAEMON_ID', 'CANOPUS_WORKTREE_ROOT')\n"
+            "target = pathlib.Path(target)\n"
+            "record = target.with_name(f'{target.name}.{os.getpid()}')\n"
+            "record.write_text(json.dumps(dict(uid=os.getuid(), **{name: os.getenv(name) for name in names})))\n"
+            "record.replace(target)\n"
+            "os.execv(sys.executable, [sys.executable, fixture, '--agent'])\n"
+        )
+        fixture = str(Path(__file__).with_name("hub_test.py").resolve())
 
         def cleanup_service(unit):
             subprocess.run(["systemctl", "--user", "disable", "--now", unit], capture_output=True)
@@ -196,15 +232,30 @@ def main(binary, caddy, expiry_only=False):
             work = root / id
             work.mkdir()
             work_dirs[id] = work
-            command = issue(id, work)["install_command"]
+            instance = daemon_data / id
+            worktree_root = work if id == instance_ids[1] else root / f"trees-{id}"
+            agents = [{"id": "fixture", "label": "Fixture", "program": sys.executable,
+                       "args": [str(probe), str(credentials), str(work / "agent-env.json"), fixture]}]
+            if id == instance_ids[1]:
+                agents.append({"id": "auth-fixture", "label": "Auth Fixture", "program": node,
+                               "args": [str(repo / "src/acp/testdata/fake-terminal-auth.mjs"), str(auth_fixture), "success"]})
+            agents.append({"id": "absent", "label": "Absent", "program": str(root / "no-such-executable")})
+            configure_instance(instance, worktree_root, agents, project_env=["PROJECT_MARKER"])
+            (instance / "instance.env").write_text(f"INSTANCE_MARKER={id}\nPROJECT_MARKER=instance\n")
+            command = issue(id, "" if id == instance_ids[1] else work)["install_command"]
             install(command, env)
             wait_for(lambda: machine(id)["status"] == "online", timeout=20)
             identity = root / "daemon-data/canopus-daemon" / id / "identity.json"
             assert identity.stat().st_mode & 0o777 == 0o600
             identities[id] = json.loads(identity.read_text())
             assert identities[id]["id"] == id and machine(id)["build"]
-            quiet("systemctl", "--user", "restart", unit)
-            assert json.loads(identity.read_text()) == identities[id]
+            catalog = machine(id)
+            assert catalog["worktree_root"] == str(worktree_root)
+            assert catalog["update_mode"] == "manual"
+            assert [(a["id"], a["available"]) for a in catalog["agents"]] == [
+                (a["id"], a["id"] != "absent") for a in agents
+            ]
+            catalogs[id] = catalog
             assert post(origin, ca, payload(id, command), status=403)["code"] == "invalid_enroll_key"
         assert set(api(port, "/api/daemons")["daemons"]) == {"local", *instance_ids}
 
@@ -213,6 +264,7 @@ def main(binary, caddy, expiry_only=False):
                 lambda line: json.loads(line).get("kind") == kind and
                 json.loads(line).get("trace") == trace and text in line, timeout=timeout,
             )
+            assert all(provider_secret not in line for line in [*seen, wire])
             return json.loads(wire), [json.loads(line) for line in seen]
 
         def track(lines, send, id, trace, agent="fixture"):
@@ -221,10 +273,38 @@ def main(binary, caddy, expiry_only=False):
             assert event["input"]["daemon_id"] == id
 
         first, second = instance_ids
+        assert identities[first]["key"] != identities[second]["key"]
+        second_pid = subprocess.check_output(
+            ["systemctl", "--user", "show", f"canopus-daemon-{second}.service", "-p", "MainPID", "--value"]
+        )
+        quiet("systemctl", "--user", "restart", f"canopus-daemon-{first}.service")
+        wait_for(lambda: machine(first)["last_contact"] > catalogs[first]["last_contact"])
+        for id in instance_ids:
+            assert json.loads((daemon_data / id / "identity.json").read_text()) == identities[id]
+            current = machine(id)
+            assert current["status"] == "online"
+            assert all(current[key] == catalogs[id][key] for key in ("worktree_root", "agents", "update_mode"))
+        assert subprocess.check_output(
+            ["systemctl", "--user", "show", f"canopus-daemon-{second}.service", "-p", "MainPID", "--value"]
+        ) == second_pid
         lines, send = open_page(spawn, port)
         track(lines, send, "local", "legacy-session")
         send("user_message", trace="legacy-session", turn="legacy-turn", text="legacy transport")
         await_event(lines, "agent_done", "legacy-session")
+        project_dir = work_dirs[first] / ".canopus"
+        project_dir.mkdir()
+        (project_dir / "config.json").write_text(json.dumps({
+            "daemon_sources": {first: str(work_dirs[first])}, "default_daemon": first,
+        }))
+        project = api(port, "/api/projects", dict(name="Fixture project", folders=[dict(path=str(work_dirs[first]))],
+                      env="PROJECT_MARKER=through-hub\n"), status=201)["id"]
+        send("session_created", trace="project-session", name="project-session", agent="fixture",
+             daemon_id=first, project_id=project, folder=str(work_dirs[first]), worktree=False)
+        await_event(lines, "session_created", "project-session")
+        send("user_message", trace="project-session", text="use projected environment")
+        await_event(lines, "agent_done", "project-session")
+        assert json.loads((work_dirs[first] / "agent-env.json").read_text())["PROJECT_MARKER"] == "through-hub"
+        (work_dirs[first] / "agent-prompts").unlink()
         track(lines, send, first, "restart-session")
         send("user_message", trace="restart-session", turn="restart-turn", text="restart-probe")
         await_event(lines, "agent_chunk", "restart-session", "daemon-echo")
@@ -281,9 +361,12 @@ def main(binary, caddy, expiry_only=False):
         dispatch = json.loads((state / "daemon-local-dispatch.json").read_text())
         command = dict(op="start", version=1, daemon_id=first, key=identities[first]["key"],
                        command_id=secrets.token_hex(24), session=secrets.token_hex(24), owner=secrets.token_hex(24),
-                       cwd=str(work_dirs[first]), program=sys.executable,
-                       args=[str(Path(__file__).with_name("hub_test.py").resolve()), "--agent"], env=[])
+                       cwd=str(work_dirs[first]), agent="auth-fixture", program="should-not-be-used",
+                       env=[dict(key="PROJECT_MARKER", value="project")])
         envelope = dict(op="dispatch", dispatch_key=dispatch["key"], command=command)
+        rejected = exchange("127.0.0.1", dispatch["port"], envelope)
+        assert rejected["error"] == "agent_unavailable"
+        command["agent"] = "fixture"
         with socket.create_connection(("127.0.0.1", dispatch["port"]), timeout=5) as pending:
             pending.sendall(json.dumps(envelope).encode() + b"\n")
         receipt = root / "daemon-data/canopus-daemon" / first / "commands" / command["command_id"] / "receipt.json"
@@ -299,7 +382,21 @@ def main(binary, caddy, expiry_only=False):
         assert started == json.loads(launch_result())
         assert started["pid"] > 0 and started["instance"]
         assert exchange("127.0.0.1", dispatch["port"], envelope) == started
-        command["program"] = "does-not-exist"
+        wait_for(lambda: json.loads((work_dirs[first] / "agent-env.json").read_text())["PROJECT_MARKER"] == "project")
+        assert json.loads((work_dirs[first] / "agent-env.json").read_text()) == {
+            "uid": os.getuid(), "INSTANCE_MARKER": first, "PROJECT_MARKER": "project",
+            "CANOPUS_DAEMON_ID": first, "CANOPUS_WORKTREE_ROOT": catalogs[first]["worktree_root"],
+        }
+        assert provider_secret not in json.dumps(api(port, "/api/daemons"))
+        for id in instance_ids:
+            logs = subprocess.check_output(["journalctl", "--user", "-u", f"canopus-daemon-{id}.service", "--no-pager"])
+            assert provider_secret.encode() not in logs
+        for folder in (root / "data/threads", daemon_data / first / "events"):
+            for record in folder.rglob("*"):
+                if record.is_file():
+                    data = record.read_bytes()
+                    assert provider_secret.encode() not in data
+        command["program"] = "different-ignored-program"
         assert exchange("127.0.0.1", dispatch["port"], envelope)["error"] == "command_conflict"
 
         api(port, "/api/daemons/revoke", dict(id=first))

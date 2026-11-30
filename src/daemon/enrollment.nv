@@ -404,7 +404,7 @@ export fn run_daemon_admin(state_dir str, enroll_port int, requests ChanRx[Daemo
         match requests.try_recv() {
             Some(request) => {
                 if request.op == "dispatch" {
-                    if !direct_local_request(request, state_dir, broker) {
+                    if !direct_local_request(request, state_dir, health, broker) {
                         ro sent = request.reply.try_send(admin_error(503, "dispatch_unavailable", "daemon dispatch is unavailable"))
                     }
                 } else if request.op == "direct" {

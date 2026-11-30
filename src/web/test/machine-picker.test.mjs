@@ -122,3 +122,29 @@ test('340: remote branch choices and existing tree come from the selected daemon
   assert.equal(model.sessions.draft.environmentPath, '/srv/tree');
   assert.equal(branches.hidden, true);
 });
+
+test('353: the agent picker uses the selected instance and hub restrictions', () => {
+  const doc = createFakeDocument();
+  const refs = Object.fromEntries(['app', 'side', 'main', 'rail', 'status', 'overlay'].map(key => [key, doc.createElement('div')]));
+  doc.body.append(...Object.values(refs));
+  const model = patchDraft(addDraft(initialModel(), { id: 'draft', agent: 'one', now: 1 }), 'draft', { daemonId: 'worker' });
+  const configured = [{ id: 'one' }, { id: 'two' }];
+  const worker = { id: 'worker', transport: 'direct', status: 'online', agents: [
+    { id: 'one', label: 'First', available: true },
+    { id: 'two', label: 'Second', available: false },
+    { id: 'three', label: 'Third', available: true },
+  ] };
+  const chosen = [];
+  const view = createView(doc, refs, {
+    agents: configured, now: () => 1, daemonMachines: () => [worker],
+    handlers: { queued: () => 0, queuedItems: () => [], onSwitchAgent: (...args) => chosen.push(args) },
+  });
+  view.render(model, { selected: 'draft', pins: {} }, { state: 'connected' });
+  refs.main.querySelector('.agent-picker-button').click();
+  const rows = refs.main.querySelectorAll('[data-kind="agent"] .menu-item');
+  assert.deepEqual(rows.map(row => row.disabled), [false, true, true]);
+  assert.match(rows[1].textContent, /Second.*Недоступен службе/);
+  assert.match(rows[2].textContent, /Third.*не настроен на хабе/);
+  rows[0].click();
+  assert.deepEqual(chosen, [['draft', 'one']]);
+});
