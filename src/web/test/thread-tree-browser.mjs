@@ -65,7 +65,7 @@ try {
   await page.locator('.search input').fill('');
   assert.equal(await first.locator('.group-list').isVisible(), false);
   assert.deepEqual(errors, []);
-  console.log('PASS: Chromium, 75 sessions, project sections, children, persisted folds, search, #s navigation; no page errors');
+  console.log('PASS: Chromium, 75 threads, project sections, children, persisted folds, search, #s navigation; no page errors');
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));

@@ -444,7 +444,7 @@ fn Hub mut @ct_answer(trace str, id int, action str, agent str, mode str, target
     if (way == "child" || way == "extend") && target > 0 {
         ro found = @cs_find_number(target)
         if found < 0 || !@ct_related(at, found) {
-            @ct_note(at, "▸ задача ${target} из другой сессии: её нельзя ${if way == "extend" { "дополнить" } else { "сделать родителем" }} отсюда")
+            @ct_note(at, "▸ задача ${target} из другого потока: её нельзя ${if way == "extend" { "дополнить" } else { "сделать родителем" }} отсюда")
             return
         }
     }

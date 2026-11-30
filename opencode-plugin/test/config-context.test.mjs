@@ -24,9 +24,9 @@ assert.equal(initializePluginConfig({ config: first.file }).file, first.file)
 assert.throws(() => initializePluginConfig({ config: path.join(explicit.root, "second.json") }), /separate process/)
 console.log("config context: default, explicit, shared directory and process isolation checks passed")
 
-assert.deepEqual(takeConfigArgument(["--config", "example.json", "--session", "s", "--approval", "a"]), { config: "example.json", rest: ["--session", "s", "--approval", "a"] })
+assert.deepEqual(takeConfigArgument(["--config", "example.json", "--native-id", "s", "--approval", "a"]), { config: "example.json", rest: ["--native-id", "s", "--approval", "a"] })
 assert.throws(() => takeConfigArgument(["--config=a", "--config=b"]), /only once/)
-assert.throws(() => takeConfigArgument(["--config", "--session", "s"]), /needs a file/)
+assert.throws(() => takeConfigArgument(["--config", "--native-id", "s"]), /needs a file/)
 
 const app = path.join(tmp, "app")
 mkdirSync(path.join(app, "state"), { recursive: true })

@@ -4,7 +4,7 @@ module canopus.canopus
 import canopus.server.{server_settings_selected, cli_commands}
 import canopus.server.front.{run_front_with_metadata, front_settings_selected, FrontSettings}
 import canopus.model_metadata.{MetadataInput, static_hook, default_opencode_program}
-import canopus.config.{split_cli_args, canopus_home, layout_in, find_project_dir, work_dir_now, config_list, config_get, config_set, doctor, command_layers, effective_entries, plan_migration, plan_text, run_migration, ConfigLayout, ConfigSelection, claim_instance, retired_env_problem, select_config, layout_for_config, CliArgs}
+import canopus.config.{split_cli_args, canopus_home, layout_in, find_project_dir, work_dir_now, config_list, config_get, config_set, doctor, command_layers, effective_entries, plan_migration, plan_text, run_migration, ConfigLayout, ConfigSelection, claim_instance, retired_env_problem, select_config, layout_for_config, existing_threads_layout, CliArgs}
 import std.os.{args, exit_process}
 import std.io.{stderr, stdout, real_io}
 import std.time.{Time}
@@ -77,8 +77,8 @@ fn config_selection(cli CliArgs) Os Fs -> Result[ConfigSelection, str] {
 fn layout_now(selected ConfigSelection) Os Fs -> Result[ConfigLayout, str] {
     claim_instance(selected.root, "app")?
     ro project = find_project_dir(work_dir_now(), selected.root)
-    if selected.file == "" { return Ok(layout_in(selected.root, project)) }
-    Ok(layout_for_config(selected, project))
+    if selected.file == "" { return Ok(existing_threads_layout(layout_in(selected.root, project))) }
+    Ok(existing_threads_layout(layout_for_config(selected, project)))
 }
 
 fn output_text(result Result[str, str]) -> CliOutput {

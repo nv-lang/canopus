@@ -39,13 +39,13 @@ fn Hub @jr_file_reason(at int, file str, name str) -> str {
     ro f = file.trim_ascii().replace("\\", "/")
     if f.byte_len() == 0 { return "" }
     ro s = @threads[at]
-    if f.contains("..") { return "файл вне папки задачи этой сессии (путь с «..»): журналы пишутся только в папку своей задачи, имя файла фиксировано — ${name}" }
+    if f.contains("..") { return "файл вне папки задачи этого потока (путь с «..»): журналы пишутся только в папку своей задачи, имя файла фиксировано — ${name}" }
     if jr_last_name(f) != name { return "писать можно только в файл с именем ${name}" }
     if f == name { return "" }
     ro dir = task_artifact_dir(s.rt.task_dir)
     ro shown = s.rt.task_shown.replace("\\", "/")
     if f == "${dir}/${name}" || f == "${shown}/${name}" || f == "docs/tasks/${s.rt.task_id}/${name}" || f == "docs/tasks/${s.rt.task_id}/input/${name}" { return "" }
-    "файл вне папки задачи этой сессии (${shown}): журналы пишутся только в папку своей задачи — чужая задача и любой другой путь отклоняются"
+    "файл вне папки задачи этого потока (${shown}): журналы пишутся только в папку своей задачи — чужая задача и любой другой путь отклоняются"
 }
 
 // An integer argument: -1 - not given, -2 - given and not a whole number from 0.
@@ -98,7 +98,7 @@ fn Hub mut @jr_mark_box(at int, k int, n int) -> str {
 
 fn Hub mut @jr_progress(at int, a JsonObject) Proc Detach Time -> CtlRes {
     ro dir = @jr_dir(at)
-    if dir.byte_len() == 0 { return ctl_err("Не записано: задачи нет — у этой сессии нет папки задачи, журналу некуда писать. Задача появляется после «да» владельца на карточке (task, spawn).") }
+    if dir.byte_len() == 0 { return ctl_err("Не записано: задачи нет — у этого потока нет папки задачи, журналу некуда писать. Задача появляется после «да» владельца на карточке (task, spawn).") }
     ro bad_file = @jr_file_reason(at, jtext(a, "file"), "progress.log")
     if bad_file.byte_len() > 0 { return ctl_err("Не записано: ${bad_file}") }
     ro kind_word = jtext(a, "kind").trim_ascii().to_ascii_lower()
@@ -144,7 +144,7 @@ fn Hub mut @jr_progress(at int, a JsonObject) Proc Detach Time -> CtlRes {
 
 fn Hub mut @jr_log(at int, a JsonObject) Proc Detach Time -> CtlRes {
     ro dir = @jr_dir(at)
-    if dir.byte_len() == 0 { return ctl_err("Не записано: задачи нет — у этой сессии нет папки задачи, журналу некуда писать. Задача появляется после «да» владельца на карточке (task, spawn).") }
+    if dir.byte_len() == 0 { return ctl_err("Не записано: задачи нет — у этого потока нет папки задачи, журналу некуда писать. Задача появляется после «да» владельца на карточке (task, spawn).") }
     ro bad_file = @jr_file_reason(at, jtext(a, "file"), "log.md")
     if bad_file.byte_len() > 0 { return ctl_err("Не записано: ${bad_file}") }
     ro built = journal_build_log(jtext(a, "kind"), jtext(a, "text"), @jr_stamp())
@@ -157,7 +157,7 @@ fn Hub mut @jr_log(at int, a JsonObject) Proc Detach Time -> CtlRes {
 
 fn Hub mut @jr_usage(at int, a JsonObject) Proc Detach Time -> CtlRes {
     ro dir = @jr_dir(at)
-    if dir.byte_len() == 0 { return ctl_err("Не записано: задачи нет — у этой сессии нет папки задачи, журналу некуда писать. Задача появляется после «да» владельца на карточке (task, spawn).") }
+    if dir.byte_len() == 0 { return ctl_err("Не записано: задачи нет — у этого потока нет папки задачи, журналу некуда писать. Задача появляется после «да» владельца на карточке (task, spawn).") }
     ro bad_file = @jr_file_reason(at, jtext(a, "file"), "usage.log")
     if bad_file.byte_len() > 0 { return ctl_err("Не записано: ${bad_file}") }
     if !path_there("${dir}/progress.log") { return ctl_err("Не записано: рядом нет progress.log: usage.log заводится только в папке задачи с журналом хода") }

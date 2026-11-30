@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -117,7 +117,7 @@ async function waitForHub(port, hub) {
     throw new Error("test hub did not become ready");
 }
 
-async function checkWebFeed(port, thread) {
+async function checkWebFeed(port, thread, probe = "browser probe") {
     const page = new WebSocket(`ws://127.0.0.1:${port}/ws`);
     let sawCli = false;
     let pageTurn = "";
@@ -135,14 +135,14 @@ async function checkWebFeed(port, thread) {
                         const { turn, text } = event.input ?? {};
                         if (event.kind === "user_message" && text === "повтор CLI" && !sawCli) {
                             sawCli = true;
-                            page.send(JSON.stringify({ kind: "user_message", trace: thread, input: { text: "browser probe" } }));
+                            page.send(JSON.stringify({ kind: "user_message", trace: thread, input: { text: probe } }));
                         }
-                        if (event.kind === "user_message" && text === "browser probe") pageTurn = turn;
+                        if (event.kind === "user_message" && text === probe) pageTurn = turn;
                         if (!pageTurn || pageTurn !== turn) continue;
                         if (event.kind === "agent_chunk") answer += text;
                         if (event.kind === "agent_done") {
                             assert.ok(sawCli, "the page did not see the CLI message");
-                            assert.match(answer, /browser probe/);
+                            assert.ok(answer.includes(probe), answer);
                             done();
                         }
                     }
@@ -309,6 +309,31 @@ try {
     assert.ok(answer.stdout.startsWith("b0;") && answer.stdout.endsWith("b255;"));
     await checkWebFeed(port, thread);
     console.log("PASS streamed stdout and shared web feed");
+
+    // The previous release stored the same journal and ACP trace under data/sessions.
+    hub.kill();
+    await hubExit;
+    const current = join(dir, "data", "threads");
+    const previous = join(dir, "data", "sessions");
+    await rename(current, previous);
+    const trace = join(previous, thread, "acp.jsonl");
+    const readTrace = text => text.trim().split("\n").map(line => JSON.parse(JSON.parse(line).line));
+    const before = await readFile(trace, "utf8");
+    assert.ok(readTrace(before).some(row => row.method === "session/new"));
+    assert.ok(readTrace(before).some(row => row.result?.sessionId === "sess_fake_1"));
+    hub = spawn(binary, ["hub", "start", "--config", config], {
+        cwd: dir,
+        stdio: ["ignore", "ignore", logFile.fd],
+        detached: process.platform !== "win32",
+    });
+    hubExit = once(hub, "close").catch(() => {});
+    await waitForHub(port, hub);
+    assert.ok((await jsonCommand(0, "thread", "list")).data.some(row => row.id === thread));
+    await checkWebFeed(port, thread, "browser after restart");
+    const restored = readTrace((await readFile(trace, "utf8")).slice(before.length));
+    assert.ok(restored.some(row => row.method === "session/prompt" && row.params?.sessionId === "sess_fake_1"));
+    assert.ok(!existsSync(current));
+    console.log("PASS previous data layout, restored web feed and ACP sessionId after restart");
 } catch (error) {
     console.error(await readFile(hubLog, "utf8").catch(() => ""));
     throw error;

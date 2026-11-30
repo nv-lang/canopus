@@ -44,7 +44,7 @@ writeFileSync(path.join(repo, ".canopus/plugin/config.json"), JSON.stringify({ t
 const git = (...args) => execFileSync("git", ["-C", repo, ...args], { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
 git("init", "-q", "-b", "main"); git("config", "user.name", "Fixture"); git("config", "user.email", "fixture@example.com"); git("add", "--", ".canopus/plugin/config.json", "docs/tasks/.gitkeep"); git("commit", "-qm", "fixture"); git("worktree", "add", "-qb", "task/fixture", tree)
 const script = fileURLToPath(new URL("../../scripts/task-number.mjs", import.meta.url))
-const args = [script, "--config", taskTestConfig(home), "--dir", tree, "--project", "sample", "--title", "CLI approved task", "--session", "ses_cli", "--creation-reason", "new independent output", "--checked-tasks", "none", "--why-new", "no matching task exists"]
+const args = [script, "--config", taskTestConfig(home), "--dir", tree, "--project", "sample", "--title", "CLI approved task", "--native-id", "ses_cli", "--creation-reason", "new independent output", "--checked-tasks", "none", "--why-new", "no matching task exists"]
 const run = (argv, env = childEnv) => new Promise((resolve, reject) => {
  const p = spawn(process.execPath, argv, { windowsHide: true, env, stdio: ["ignore", "pipe", "pipe"] }); let stdout = "", stderr = ""; p.stdout.setEncoding("utf8"); p.stderr.setEncoding("utf8"); p.stdout.on("data", b => stdout += b); p.stderr.on("data", b => stderr += b); p.on("error", reject); p.on("close", code => resolve({ code, stdout, stderr }))
 })

@@ -315,11 +315,11 @@ fn Hub mut @wip_take(at int, p Proposal, how str, queued bool) Proc Detach Time 
     if !snapshot.ok { @say_log("the files of the task ${folder} are not committed: ${snapshot.text}") }
     @ct_drop(at, p.id, false)
     ro c = @threads[at]
-    @rt_note(at, "▸ работа стала ${if p.kind == "epic" { "эпиком" } else { "задачей" }} ${number}: ветка task/${folder} создана в дереве сессии")
+    @rt_note(at, "▸ работа стала ${if p.kind == "epic" { "эпиком" } else { "задачей" }} ${number}: ветка task/${folder} создана в дереве потока")
     if sib.byte_len() > 0 || queued {
         @ct_note(at, if sib.byte_len() > 0 { "▸ «${p.title}» (задача ${number}) ждёт задачу ${p.with_n}" } else { "▸ «${p.title}» (задача ${number}) в очереди: в работе уже ${@cs_active_all()}" })
     } else {
-        @ct_note(at, "▸ «${p.title}» (задача ${number}) взята в работу: ${if p.kind == "epic" { "эпик, эта сессия" } else { "эта сессия" }}")
+        @ct_note(at, "▸ «${p.title}» (задача ${number}) взята в работу: ${if p.kind == "epic" { "эпик, этот поток" } else { "этот поток" }}")
         if !@ct_has_steps(c) { @ct_kick(at, 1, child_note(number, p.title, shown, "", "", @cs_target_text(c))) }
     }
     @route_broadcast(at, true)

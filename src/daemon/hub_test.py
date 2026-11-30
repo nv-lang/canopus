@@ -316,6 +316,7 @@ def smoke(canopus, hub_binary, root, restart=False, late_ack=False, graceful=Fal
         "args": [str(Path(__file__).resolve()), "--agent"], "ask": "off",
     }]}))
     session_dir = root / "data/sessions/fixture-session"
+    session_dir.parent.mkdir(parents=True)
     agent_dir = session_dir
     if remote:
         agent_dir = root / "daemon-work"

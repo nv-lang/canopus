@@ -57,7 +57,7 @@ fn Hub mut @remove_thread_worktree(s Dialog, decision str) Time -> () {
     ro removed = with Fs = real_fs(), Net = real_net() {
         remove_remote_worktree(@settings.layout.state, s, decision == "drop")
     }
-    match removed { Err(reason) => @say_log("Рабочее дерево сессии ${s.id} сохранено: ${reason}"), Ok(_) => () }
+    match removed { Err(reason) => @say_log("Рабочее дерево потока ${s.id} сохранено: ${reason}"), Ok(_) => () }
 }
 
 fn remove_remote_worktree(state str, s Dialog, force bool) Fs Net Time -> Result[(), str] {
@@ -91,7 +91,7 @@ fn Hub @managed_worktree_problem(s Dialog) -> str {
             return "Дождитесь подготовки других рабочих сред и повторите операцию."
         }
         if workspace_contains(s.workspace_cwd, other.workspace_cwd) || workspace_contains(s.workspace_cwd, @agent_cwd(other)) {
-            return "Эту рабочую папку использует другая сессия."
+            return "Эту рабочую папку использует другой поток."
         }
     }
     ro projects = match projects_load(@settings.layout.data) {
@@ -125,7 +125,7 @@ fn Hub mut @worktree_lifecycle(at int, conn int, action str) Proc Detach Time ->
     mut problem = @managed_worktree_problem(s)
     if problem == "" && (s.setup_waiting || s.auth.id != "" || s.engine.open_ids().len() > 0 ||
         @interrupt_pending(s.id) || @migration_pending(s.id) || @has_running_handoff(s.id)) {
-        problem = "Дождитесь завершения работы сессии перед закрытием рабочего дерева."
+        problem = "Дождитесь завершения работы потока перед закрытием рабочего дерева."
     }
     if problem == "" && !closing && !@work_allowed(at, "tree") {
         problem = "Режим работы не разрешает восстановление рабочего дерева."
@@ -184,7 +184,7 @@ fn Hub @workspace_agent_ready(at int) -> bool {
 }
 
 fn remote_workspace_unavailable(daemon str) -> str =>
-    "Чтобы выбрать ветку и рабочее дерево на демоне ${daemon}, создайте новую сессию через пикер среды."
+    "Чтобы выбрать ветку и рабочее дерево на демоне ${daemon}, создайте новый поток через пикер среды."
 
 fn workspace_problem(project str, folder str, source str, tree bool) Proc -> str {
     if project.byte_len() == 0 || folder.byte_len() == 0 {

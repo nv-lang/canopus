@@ -8,7 +8,7 @@ import canopus.pgdb.{PgConfig, parse_pg_config}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.fs.{Fs, read_text, Path}
 import std.os.{Os, env}
-import canopus.config.{ConfigLayout, Layer, ConfigSelection, parse_database_url, install_paths, layout_for_config, legacy_layout, layout_in, layout_with_data_dir, canopus_home, work_dir_now, find_project_dir, file_layers, policy_layer, typed_value, retired_env_problem, env_layer, arg_layer, merge_layers, normalize_layer, file_text}
+import canopus.config.{ConfigLayout, Layer, ConfigSelection, parse_database_url, install_paths, layout_for_config, legacy_layout, layout_in, layout_with_data_dir, existing_threads_layout, canopus_home, work_dir_now, find_project_dir, file_layers, policy_layer, typed_value, retired_env_problem, env_layer, arg_layer, merge_layers, normalize_layer, file_text}
 
 /// AgentSpec: an agent the page can choose: the id the page names it by, the label, the command, and how it asks the owner (task 192i): `native` (its own
 /// tool of questions, over `elicitation/create`; the default), `mcp` (the hub gives it the MCP tool `ask_user_question` and a hint), `off` (nothing).
@@ -378,7 +378,7 @@ export fn server_settings_selected(file str, home str, sets []str, config_file s
         Ok(s) => s
         Err(e) => return Err(e)
     }
-    ro layout = if data_set { layout_with_data_dir(home, parsed.data_dir, project) } else if home.byte_len() > 0 { at } else { legacy_layout(parsed.data_dir) }
+    ro layout = if data_set { layout_with_data_dir(home, parsed.data_dir, project) } else if home.byte_len() > 0 { existing_threads_layout(at) } else { legacy_layout(parsed.data_dir) }
     ro installed = install_paths()
     ro base = ServerSettings {
         port: parsed.port, data_dir: layout.threads, store: parsed.store, pg: parsed.pg, agents: parsed.agents, idle_term_ms: parsed.idle_term_ms, provider_resume_attempts: parsed.provider_resume_attempts, task_check_continue_attempts: parsed.task_check_continue_attempts, workdir: parsed.workdir, web_dir: installed.web, machines_dir: installed.machines,

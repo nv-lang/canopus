@@ -121,7 +121,7 @@ test('задача 261: повторный клик, Esc и клик снару�
   assert.equal(s.row().querySelector('.session-menu'), null, 'submenu не появляется у строки');
   assert.deepEqual(labels(s.head.querySelector('.session-menu')), ['Назад', 'Один', 'Два', 'Без проекта']);
   s.head.querySelectorAll('.menu-item')[0].click();
-  assert.deepEqual(labels(s.head.querySelector('.session-menu')), ['Закрепить', 'Отметить непрочитанной', 'Переименовать', 'Скопировать ссылку', 'Переместить в проект', 'Удалить'], '«Назад» вернуло корневое меню у шапки');
+  assert.deepEqual(labels(s.head.querySelector('.session-menu')), ['Закрепить', 'Отметить непрочитанным', 'Переименовать', 'Скопировать ссылку', 'Переместить в проект', 'Удалить'], '«Назад» вернуло корневое меню у шапки');
   const to = [...s.head.querySelectorAll('.menu-item')].find((r) => r.textContent.trim() === 'Переместить в проект');
   to.click();
   s.head.querySelectorAll('.menu-item')[2].click();
@@ -129,19 +129,19 @@ test('задача 261: повторный клик, Esc и клик снару�
   assert.equal(s.doc.body.querySelectorAll('.session-menu').length, 0, 'после выбора меню закрыто');
 });
 
-test('меню строки (правая кнопка): закрепить, непрочитанной, переименовать, ссылка, переместить, удалить (красный)', () => {
+test('меню строки (правая кнопка): закрепить, непрочитанным, переименовать, ссылка, переместить, удалить (красный)', () => {
   const s = setup();
   assert.equal(s.row('a').querySelector('.session-menu'), null);
   s.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu'));
   const menu = s.row('a').querySelector('.session-menu');
-  assert.deepEqual(labels(menu), ['Закрепить', 'Отметить непрочитанной', 'Переименовать', 'Скопировать ссылку', 'Переместить в проект', 'Удалить']);
+  assert.deepEqual(labels(menu), ['Закрепить', 'Отметить непрочитанным', 'Переименовать', 'Скопировать ссылку', 'Переместить в проект', 'Удалить']);
   assert.ok(menu.querySelectorAll('.menu-item').at(-1).className.includes('is-danger'));
   assert.equal(s.row('b').querySelector('.session-menu'), null, 'меню только у одной сессии');
   s.doc.dispatchEvent(key('Escape'));
   assert.equal(s.row('a').querySelector('.session-menu'), null, 'Esc закрывает');
 });
 
-test('меню: закрепить, непрочитанной и ссылка уходят обработчикам', () => {
+test('меню: закрепить, непрочитанным и ссылка уходят обработчикам', () => {
   const s = setup();
   const pick = (n) => { s.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu')); s.row('a').querySelectorAll('.menu-item')[n].click(); };
   pick(0);
@@ -216,7 +216,7 @@ test('удаление: подтверждение с текстом владе�
   yes.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu'));
   yes.row('a').querySelectorAll('.menu-item')[5].click();
   await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(yes.asked, ['Удалить сессию «Привет»? Это удалит её историю.']);
+  assert.deepEqual(yes.asked, ['Удалить поток «Привет»? Это удалит его историю.']);
   assert.deepEqual(yes.calls, [['delete', 'a']]);
   const no = setup({ answer: false });
   no.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu'));

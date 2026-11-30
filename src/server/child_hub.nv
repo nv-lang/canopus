@@ -263,7 +263,7 @@ fn Hub mut @cs_spawn(at int, p Proposal, how str, queued bool) Proc Detach Time 
     if !@work_require(at, "execute") { return }
     ro cur = @threads[at]
     if cur.project_id.byte_len() == 0 {
-        @tell_error(0, cur.id, cur.engine.step_number(), "", "Для Git-задачи сначала выберите проект; переписка без проекта останется в данных сессии")
+        @tell_error(0, cur.id, cur.engine.step_number(), "", "Для Git-задачи сначала выберите проект; переписка без проекта останется в данных потока")
         return
     }
     // where the work belongs
@@ -387,7 +387,7 @@ fn Hub mut @cs_spawn(at int, p Proposal, how str, queued bool) Proc Detach Time 
     if sib.byte_len() > 0 || queued {
         @ct_note(at, if sib.byte_len() > 0 { "▸ «${p.title}» (задача ${number}) ждёт задачу ${p.with_n}" } else { "▸ «${p.title}» (задача ${number}) в очереди: в работе уже ${@cs_active_all()}" })
     } else {
-        @ct_note(at, "▸ «${p.title}» (задача ${number}) взята в работу: ${if pat >= 0 { "дочерняя задача эпика ${parent_no}" } else if p.kind == "epic" { "эпик" } else { "самостоятельная сессия" }}")
+        @ct_note(at, "▸ «${p.title}» (задача ${number}) взята в работу: ${if pat >= 0 { "дочерняя задача эпика ${parent_no}" } else if p.kind == "epic" { "эпик" } else { "самостоятельный поток" }}")
         if !@ct_has_steps(c) { @ct_kick(cat, 1, child_note(number, p.title, shown, ptype, parent_no, @cs_target_text(c))) }
     }
     if pat >= 0 {
@@ -606,7 +606,7 @@ fn Hub mut @cs_merge(cat int) Proc Detach Time -> bool {
     }
     ro pat = @find(s.rt.parent)
     if pat < 0 {
-        @tell_error(0, s.id, s.engine.step_number(), "", "сессия эпика не найдена: влить некуда")
+        @tell_error(0, s.id, s.engine.step_number(), "", "поток эпика не найден: влить некуда")
         return false
     }
     // one merge at a time into the tree of the parent

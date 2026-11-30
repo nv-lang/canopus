@@ -53,7 +53,7 @@ test('the session list and conversation update after a daemon migration', () => 
   const updated = reduce(model, moved);
   draw(updated);
   assert.equal(refs.side.querySelector('.session-daemon').textContent, 'selectel');
-  assert.ok(refs.main.textContent.includes('Сессия перенесена с local на selectel.'));
+  assert.ok(refs.main.textContent.includes('Поток перенесён с local на selectel.'));
   assert.equal(reduce(updated, moved), updated);
 });
 

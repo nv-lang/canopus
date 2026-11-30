@@ -10,7 +10,7 @@
 #
 # What it does: the front and hub programs are the BUILT ones of the main copy (its target/), unless the task changes the
 # server (the diff main...HEAD touches src/ outside src/web, or -Build is given) — then they are built from THIS tree
-# (nova build). The pages come from src/web of THIS tree (web_dir), the store is a files store in a data dir of its own
+# (nova build). The pages come from src/web of THIS tree, the files store is under the isolated config root
 # (in the temporary folder, keyed by the path of the tree): the contour shares nothing with the live service. The pid of
 # the front is written next to the data dir; -Stop ends the front and its hub (the process tree).
 param(
@@ -42,30 +42,6 @@ if ($Stop) {
     exit 0
 }
 
-# the main copy of the repository (its target/ holds the built programs of the live service)
-$common = & git rev-parse --git-common-dir
-if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('git rev-parse --git-common-dir failed'); exit 1 }
-$mainCopy = (Resolve-Path (Join-Path $common '..')).Path
-
-# a server task: the diff to main touches src/ outside src/web — build from THIS tree, else take the built main copy
-$serverChange = @(& git diff --name-only main...HEAD -- src/ | Where-Object { $_ -and -not $_.StartsWith('src/web/') })
-if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('git diff main...HEAD failed'); exit 1 }
-$buildHere = $Build -or $serverChange.Count -gt 0
-
-$front = Join-Path $tree 'target/canopus.exe'
-if ($buildHere) {
-    Write-Output ('building the server of THIS tree (' + ($(if ($Build) { '-Build' } else { 'src/ changed' })) + ')...')
-    & nova build src/canopus.nv -o target/canopus.exe
-    if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('nova build src/canopus.nv failed'); exit 1 }
-} else {
-    $front = Join-Path $mainCopy 'target/canopus.exe'
-    if (-not (Test-Path $front)) {
-        [Console]::Error.WriteLine("The built server of the main copy is not there ($front). Build it in the main copy:")
-        [Console]::Error.WriteLine('  nova build src/canopus.nv -o target/canopus.exe')
-        exit 1
-    }
-}
-
 if (Test-Path $pidFile) {
     $old = [int](Get-Content $pidFile)
     if (Get-Process -Id $old -ErrorAction SilentlyContinue) {
@@ -90,15 +66,38 @@ if ($Port -le 0) {
     [Console]::Error.WriteLine("port $Port is busy; another one: -Port 0 or a free one"); exit 1
 }
 
-New-Item -ItemType Directory -Force -Path (Join-Path $dir 'data') | Out-Null
+# the main copy of the repository (its target/ holds the built programs of the live service)
+$common = & git rev-parse --git-common-dir
+if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('git rev-parse --git-common-dir failed'); exit 1 }
+$mainCopy = (Resolve-Path (Join-Path $common '..')).Path
+
+# a server task: the diff to main touches src/ outside src/web — build from THIS tree, else take the built main copy
+$serverChange = @(& git diff --name-only main...HEAD -- src/ | Where-Object { $_ -and -not $_.StartsWith('src/web/') })
+if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('git diff main...HEAD failed'); exit 1 }
+$buildHere = $Build -or $serverChange.Count -gt 0
+
+$front = Join-Path $tree 'target/canopus.exe'
+if ($buildHere) {
+    Write-Output ('building the server of THIS tree (' + ($(if ($Build) { '-Build' } else { 'src/ changed' })) + ')...')
+    & nova build src/canopus.nv -o target/canopus.exe
+    if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('nova build src/canopus.nv failed'); exit 1 }
+} else {
+    $built = Join-Path $mainCopy 'target/canopus.exe'
+    if (-not (Test-Path $built)) {
+        [Console]::Error.WriteLine("The built server of the main copy is not there ($built). Build it in the main copy:")
+        [Console]::Error.WriteLine('  nova build src/canopus.nv -o target/canopus.exe')
+        exit 1
+    }
+    $front = Join-Path $tree 'target/canopus-contour.exe'
+    New-Item -ItemType Directory -Force -Path (Join-Path $tree 'target') | Out-Null
+    Copy-Item -LiteralPath $built -Destination $front -Force
+}
+
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
 $settings = @{
     port = $Port
-    data_dir = (Join-Path $dir 'data')
     store = 'files'
     agents = @(@{ id = 'opencode'; label = 'OpenCode'; program = 'opencode.cmd'; args = @('acp') })
-    idle_term_seconds = 900
-    workdir = ''
-    web_dir = (Join-Path $tree 'src/web')
 }
 $config = Join-Path $dir 'server.json'
 # без BOM: разбор JSON сервера его не принимает

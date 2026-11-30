@@ -64,7 +64,7 @@ test "migrate plan: the five kinds of things and the sessions are found, a folde
     mut whats = []str.new()
     for s in plan.steps { whats.push(s.what) }
     assert(whats.contains("projects.json") && whats.contains("agents.json") && whats.contains("last_dir.txt") && whats.contains("stt.pid") && whats.contains("serve.8100.log"))
-    assert(whats.contains("agent-config/") && whats.contains("session s-one") && whats.contains("session s-two"))
+    assert(whats.contains("agent-config/") && whats.contains("thread s-one") && whats.contains("thread s-two"))
     assert(!whats.contains("session work"))
     assert(plan.notes.len() == 1 && plan.notes[0].contains("1 files of the oldest flat form"))
     drop4(root)
@@ -89,7 +89,7 @@ test "migrate run: files and sessions go to data, state and cache; the backup an
     ro result = with Fs = real_fs() { run_migration(plan, layout, "77") }
     assert(result.failed == 0 && result.moved == 8)
     assert(there(root, "new/data/projects.json") && !there(root, "old/projects.json"))
-    assert(there(root, "new/data/sessions/s-one/snapshot") && there(root, "new/data/sessions/s-two/journal"))
+    assert(there(root, "new/data/threads/s-one/snapshot") && there(root, "new/data/threads/s-two/journal"))
     assert(there(root, "new/cache/agents.json") && there(root, "new/cache/agent-config/xdg/opencode/x.json"))
     assert(there(root, "new/state/last_dir.txt") && there(root, "new/state/stt.pid") && there(root, "new/state/serve.8100.log"))
     assert(there(root, "old/work/.keep") && there(root, "old/loose.journal"))

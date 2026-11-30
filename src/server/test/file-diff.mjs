@@ -368,7 +368,7 @@ try {
         const shared = await startRemote(reusedTrace, { environment_mode: "reuse", environment_path: wipPath });
         assert.equal(shared.input.path, wipPath);
         const sharedError = await lifecycle(wipTrace, "close", "closed");
-        assert.match(JSON.stringify(sharedError.input), /другая сессия/);
+        assert.match(JSON.stringify(sharedError.input), /другой поток/);
         assert.match(JSON.stringify((await lifecycle(reusedTrace, "close", "closed")).input), /не владеет/);
         send("session_delete", reusedTrace, {});
         await waitFor(() => events.find((e) => e.trace === reusedTrace && e.kind === "session_deleted"), "remove reuse session");
@@ -424,13 +424,13 @@ try {
         await exited;
         remoteGit("gc", "--prune=now");
         assert.equal(remoteGit("rev-parse", ref), closed.input.commit);
-        daemon = spawn(program, ["daemon", "--id", "selectel", "--port", String(daemonPort), "--key-file", key],
+        daemon = spawn(program, ["daemon", "start", "--id", "selectel", "--port", String(daemonPort), "--key-file", key],
             { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
         const daemonReady = createInterface({ input: daemon.stdout });
         const restarted = await Promise.race([once(daemonReady, "line").then(([line]) => line), delay(5000).then(() => "")]);
         daemonReady.close();
         assert.ok(restarted.endsWith(`127.0.0.1:${daemonPort}`), restarted || "daemon did not restart");
-        front = spawn(program, ["--config", config, "serve"], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+        front = spawn(program, ["hub", "start", "--config", config], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
         exited = once(front, "exit");
         front.stdout.on("data", (chunk) => { log += chunk; });
         front.stderr.on("data", (chunk) => { log += chunk; });

@@ -1731,7 +1731,7 @@ License: MIT OR Apache-2.0 (see [LICENSE](../LICENSE)).
 
 `canopus_task {action:"questions", n}` проверяет native-вопросы без изменения задачи. У уже отменённой задачи `cancel` с `repair:true` и новым подтверждением закрывает остатки, не переписывая прошлую отмену.
 
-В OpenCode один ответ владельца завершает исходную операцию через сервер; вводить `approval` вручную не требуется. Внешний CLI `scripts/task-number.mjs` использует тот же native-вопрос: агент передаёт `--session`, `--creation-reason`, `--checked-tasks` и `--why-new`; до ответа возвращается идентификатор предложения без выделения номера. После ответа агент повторяет команду с `--approval`. Явный `resubmit`/`--resubmit` повторно предлагает отклонённую операцию; обычный poll не открывает её заново.
+В OpenCode один ответ владельца завершает исходную операцию через сервер; вводить `approval` вручную не требуется. Внешний CLI `scripts/task-number.mjs` использует тот же native-вопрос: агент передаёт `--native-id`, `--creation-reason`, `--checked-tasks` и `--why-new`; до ответа возвращается идентификатор предложения без выделения номера. После ответа агент повторяет команду с `--approval`. Явный `resubmit`/`--resubmit` повторно предлагает отклонённую операцию; обычный poll не открывает её заново.
 
 `worktrees` selects each project's task worktree directory: default `../worktrees`, relative to the project root, or an absolute path. Set it in project config or global `defaults.worktrees`. Existing task trees stay where they are; an empty string leaves no automatic directory.
 

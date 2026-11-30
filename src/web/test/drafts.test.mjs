@@ -143,7 +143,7 @@ test('Worktree новой сессии: по умолчанию выключен
   const view = fs.readFileSync(new URL('../view.js', import.meta.url), 'utf8');
   assert.match(view, /whereNote\.textContent = whereNote\.hidden \? '' : whereText\(session\)/);
   assert.match(view, /workspaceText = noProject \? t\('where\.projectless_workspace'\)/);
-  assert.equal(t('where.draft_no_project'), 'Переписка и черновик остаются в данных сессии; проект не выбран');
+  assert.equal(t('where.draft_no_project'), 'Переписка и черновик остаются в данных потока; проект не выбран');
 });
 
 test('набор сессии (задача 192.12): событие session_preset запоминает набор, пустое значение — набор из настроек; у черновика набора нет', () => {

@@ -1,6 +1,7 @@
 // chat_test.nv - the chat session as a machine: `step` takes a state, an event and an environment, nothing else.
 module canopus.chat
 
+import std.text
 import alula.engine.{Incoming, EventKind, Order, StepEnvironment, Transition, FailCode}
 
 fn stamped(kind EventKind, name str, request Option[str], input str) -> Incoming => {

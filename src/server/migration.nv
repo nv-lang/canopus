@@ -31,7 +31,7 @@ fn Hub @migration_pending(trace str) -> bool {
 
 fn Hub mut @start_migration(at int, target str) Proc Detach Time -> CtlRes {
     ro s = @threads[at]
-    if s.workspace_base != "" { return ctl_err("Рабочее дерево закреплено за демоном этой сессии.") }
+    if s.workspace_base != "" { return ctl_err("Рабочее дерево закреплено за демоном этого потока.") }
     if !@takes_message_at(at) || s.engine.open_ids().len() > 0 || @interrupt_pending(s.id) {
         return ctl_err("Ход ещё открыт. Сначала остановите его через cancel и дождитесь завершения.")
     }
@@ -69,7 +69,7 @@ fn Hub mut @start_migration(at int, target str) Proc Detach Time -> CtlRes {
     }
     ro path = match thread_file_made(@settings.data_dir, s.id, migration_inbox(s.daemon_moves + 1)) {
         Some(p) => p.display()
-        None => return ctl_err("Не удалось открыть inbox сессии.")
+        None => return ctl_err("Не удалось открыть inbox потока.")
     }
     ro temporary = acp_config_of(config.program, config.args, config.cwd, "")
     match @open_agent(temporary, "", 0, @ask_for(s.agent, s.id), @agent_env(s.agent, @env_of(s)), daemon_id: target, project_id: s.project_id) {
@@ -89,7 +89,7 @@ fn Hub mut @start_migration(at int, target str) Proc Detach Time -> CtlRes {
             @handoffs.push(ContextHandoff { trace: s.id, previous: s.agent, source, client, inbox: path, transfer,
                 tail: "", history_end: s.lines.len(), preflight: false, reused_summary: false, stage: 0, summary: "",
                 prompt: None, events: []Incoming.new(), observed: false, deadline: now_millis() + 120000, daemon: target })
-            ctl_ok("Перенос сессии на демон ${target} начат.")
+            ctl_ok("Перенос потока на демон ${target} начат.")
         }
     }
 }

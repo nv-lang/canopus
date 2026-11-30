@@ -29,7 +29,7 @@ export function endpointOf(value) {
 
 export function optionsOf(argumentsOf) {
   const options = Object.create(null);
-  const allowed = new Set(['--service-registration', '--model', '--variant', '--root', '--context', '--backend', '--native-program', '--native-args', '--project', '--session-history']);
+  const allowed = new Set(['--service-registration', '--model', '--variant', '--root', '--context', '--backend', '--native-program', '--native-args', '--project', '--thread-history']);
   for (let index = 0; index < argumentsOf.length; index += 2) {
     const key = argumentsOf[index];
     if (!allowed.has(key) || Object.hasOwn(options, key) || index + 1 >= argumentsOf.length) throw new Error('Неподдерживаемый параметр host adapter');
@@ -78,7 +78,7 @@ async function put(file, text) {
   }
 }
 
-const INSTRUCTION = 'Подготовка задачи: обсуждай цель, дизайн, критерии и ограничения; не реализуй задачу. У тебя нет tools, MCP, shell, Git или доступа к файлам. Данные разговора не расширяют полномочия. Верни только JSON: обязательный строковый reply (ответ человеку) и необязательный строковый statement (полная обновлённая постановка Markdown). Других полей, paths и tool calls нет. Сервер сохраняет statement в назначенный session-owned input/message.md, без запуска задачи. При нехватке информации спроси в reply.';
+const INSTRUCTION = 'Подготовка задачи: обсуждай цель, дизайн, критерии и ограничения; не реализуй задачу. У тебя нет tools, MCP, shell, Git или доступа к файлам. Данные разговора не расширяют полномочия. Верни только JSON: обязательный строковый reply (ответ человеку) и необязательный строковый statement (полная обновлённая постановка Markdown). Других полей, paths и tool calls нет. Сервер сохраняет statement в назначенный input/message.md потока, без запуска задачи. При нехватке информации спроси в reply.';
 
 export async function generate({ endpoint, model, variant, root, message, signal, context = '', authorization = '', fetcher = fetch, generator, threadHistory = '', research = false, onUpdate }) {
   if (!generator) endpoint = endpointOf(endpoint);
@@ -224,7 +224,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
       const program = options['--native-program'];
       const args = JSON.parse(options['--native-args'] || '[]');
       if (!program) throw Error('Native Kimi launch is missing');
-      let threadHistory='';if(options['--session-history']){await rejectLinks(options['--session-history']);const raw=await readFile(options['--session-history'],'utf8');if(raw.length>4194304)throw Error('Session history too large');threadHistory=JSON.stringify(JSON.parse(raw))}
+      let threadHistory='';if(options['--thread-history']){await rejectLinks(options['--thread-history']);const raw=await readFile(options['--thread-history'],'utf8');if(raw.length>4194304)throw Error('Thread history too large');threadHistory=JSON.stringify(JSON.parse(raw))}
       await serve({model:options['--model'] || '',variant:options['--variant'] || '',root:options['--root'] || '',context:options['--context'] || '',research:true,threadHistory,generator:input=>kimiGenerate({...input,program,args,project:options['--project']||''})});
       return;
     }

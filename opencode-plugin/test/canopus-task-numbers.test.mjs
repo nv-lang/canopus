@@ -101,7 +101,7 @@ git(proj, "worktree", "add", "-q", "-b", "race", tree2, "main")
 const {taskOwnerHttp}=await import("./task-owner-http.mjs")
 const native=await taskOwnerHttp(tmp)
 const run=async(title)=>{
- const args=[script,"--config",path.join(tmp,"opencode/plugin/config.json"),"--dir",tree2,"--project","race","--title",title,"--session","ses_cli_race","--creation-reason","test independent number claim "+title,"--checked-tasks","none","--why-new","separate fixture result "+title]
+ const args=[script,"--config",path.join(tmp,"opencode/plugin/config.json"),"--dir",tree2,"--project","race","--title",title,"--native-id","ses_cli_race","--creation-reason","test independent number claim "+title,"--checked-tasks","none","--why-new","separate fixture result "+title]
  const pending=await native.run(args)
  if(pending.code!==2)return pending
  const approval=JSON.parse(pending.out).approval

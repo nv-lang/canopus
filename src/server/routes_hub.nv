@@ -1612,11 +1612,11 @@ fn Hub mut @route_subtask_done(trace str, n int) Proc Detach Time -> () {
     }
     // task 305: the button never fails silently - the owner is told why nothing happened
     if !found {
-        @tell_error(0, trace, s.engine.step_number(), "", "«Готово и влить» не выполнено: подзадачи ${n} в этой сессии нет. Она уже слита, закрыта или относится к другой сессии.")
+        @tell_error(0, trace, s.engine.step_number(), "", "«Готово и влить» не выполнено: подзадачи ${n} в этом потоке нет. Она уже слита, закрыта или относится к другому потоку.")
         return
     }
     if s.rt.job.byte_len() > 0 || s.rt.running {
-        @tell_error(0, trace, s.engine.step_number(), "", "«Готово и влить» пока не выполнено: агент этой сессии ещё работает. Дождитесь конца хода и нажмите снова.")
+        @tell_error(0, trace, s.engine.step_number(), "", "«Готово и влить» пока не выполнено: агент этого потока ещё работает. Дождитесь конца хода и нажмите снова.")
         return
     }
     if !@route_documents_allow(at, ROUTE_DELIVERY_STAGE) { return }
@@ -1760,7 +1760,7 @@ fn Hub mut @route_tree_drop(trace str, force bool) Proc Detach Time -> () {
     if at < 0 { return }
     ro s = @threads[at]
     if s.project_id.byte_len() == 0 && (s.rt.worktree.byte_len() > 0 || s.rt.wip_tree.byte_len() > 0) {
-        @tell_error(0, trace, s.engine.step_number(), "", "Git-дерево projectless-сессии не удалено; выберите проект и повторите действие явно")
+        @tell_error(0, trace, s.engine.step_number(), "", "Git-дерево потока без проекта не удалено; выберите проект и повторите действие явно")
         return
     }
     // task 192.4: the tree of a work that is not a task yet
@@ -1986,7 +1986,7 @@ fn Hub mut @route_tests_run(trace str) Proc Detach Time -> () {
     }
     if s.rt.testing { return }
     match @settings.agent(s.agent) {
-        None => @tell_error(0, trace, s.engine.step_number(), "", "агент сессии не найден: ${s.agent}")
+        None => @tell_error(0, trace, s.engine.step_number(), "", "агент потока не найден: ${s.agent}")
         Some(spec) => {
             match @open_agent(acp_config_of(spec.program, spec.args, s.rt.worktree, ""), "", 0, no_ask(), []EnvEntry.new(), daemon_id: s.daemon_id, project_id: s.project_id) {
                 Err(reason) => @tell_error(0, trace, s.engine.step_number(), "", "прогон тестов не начат: ${reason}")

@@ -83,8 +83,8 @@ try {
   const turn = done.input.turn;
   const suggestions = pick('next_suggestion');
   assert.deepEqual(suggestions.map(e => e.input), [
-    { prompt: 'Покажи тесты', turn, thread: trace },
-    { prompt, turn, thread: trace },
+    { prompt: 'Покажи тесты', turn, session: trace },
+    { prompt, turn, session: trace },
   ]);
   const answer = pick('agent_chunk').map(e => e.input.text).join('');
   assert.match(answer, /ctl canopus_next: .*next_message.* \| Предложение записано\./);
@@ -146,7 +146,7 @@ try {
 
   send('user_message', { text: '//artifact пример' }, 'agent-command');
   await wait('agent tunnel', () => pick('agent_done', commandOffset)[0]);
-  const traceText = await readFile(join(temp, 'data', 'sessions', trace, 'acp.jsonl'), 'utf8');
+  const traceText = await readFile(join(temp, 'data', 'threads', trace, 'acp.jsonl'), 'utf8');
   const requests = traceText.trim().split('\n').map(line => JSON.parse(line))
     .filter(record => record.dir === 'out').map(record => JSON.parse(record.line));
   assert.deepEqual(requests.filter(req => req.method === 'session/prompt').at(-1).params.prompt,

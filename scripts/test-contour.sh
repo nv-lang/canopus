@@ -1,8 +1,8 @@
 #!/bin/sh
 # Зачем: контур приёмки малого маршрута (задача 191): владелец проверяет правку вживую по ссылке, а живой
 #     сервис не трогается; подъём и остановка — одной командой из дерева задачи.
-# Проверяет: не страж, а инструмент исполнителя: поднимает пульт ЭТОГО дерева на свободном порту 8100+ со
-#     своим data_dir во временной папке (по хешу пути дерева); страницы — src/web этого дерева, бинарники —
+# Проверяет: не страж, а инструмент исполнителя: поднимает пульт ЭТОГО дерева на свободном порту 8100+ и хранит
+#     данные во временной папке (по хешу пути дерева); страницы — src/web этого дерева, бинарники —
 #     собранные основной копии (сборка этого дерева — по --build или когда diff main...HEAD трогает src/ вне
 #     src/web); печатает ссылку и подсказку метки; --stop останавливает контур.
 # Не проверяет: саму правку (её проверяет владелец на контуре) и код пульта (его тесты — в opencode-plugin).
@@ -20,7 +20,7 @@
 #
 # What it does: the front and hub programs are the BUILT ones of the main copy (its target/), unless the task changes the
 # server (the diff main...HEAD touches src/ outside src/web, or --build is given) — then they are built from THIS tree
-# (nova build). The pages come from src/web of THIS tree (web_dir), the store is a files store in a data dir of its own
+# (nova build). The pages come from src/web of THIS tree, the files store is under the isolated config root
 # (in the temporary folder, keyed by the path of the tree): the contour shares nothing with the live service. The pid of
 # the front is written next to the data dir; --stop ends the front and its hub.
 set -eu
@@ -57,28 +57,6 @@ if [ "$stop" -eq 1 ]; then
     exit 0
 fi
 
-# the main copy of the repository (its target/ holds the built programs of the live service)
-main_copy=$(CDPATH= cd -- "$(git rev-parse --git-common-dir)/.." && pwd)
-
-# a server task: the diff to main touches src/ outside src/web — build from THIS tree, else take the built main copy
-if git diff --name-only main...HEAD -- src/ | grep -v '^src/web/' | grep -q .; then build=1; fi
-
-front="$tree/target/canopus"
-exe=""
-case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) exe=".exe" ;; esac
-if [ "$build" -eq 1 ]; then
-    echo "building the server of THIS tree..."
-    nova build "src/canopus.nv" -o "target/canopus$exe"
-else
-    front="$main_copy/target/canopus"
-    if [ ! -x "$front$exe" ]; then
-        echo "The built server of the main copy is not there ($front$exe). Build it in the main copy:" >&2
-        echo "  nova build src/canopus.nv -o target/canopus$exe" >&2
-        exit 1
-    fi
-fi
-front="$front$exe"
-
 if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
     echo "the contour of this tree is already running: http://127.0.0.1:$(cat "$dir/contour.port")/ (pid $(cat "$pidfile"); stop: sh scripts/test-contour.sh --stop)"
     exit 0
@@ -94,21 +72,42 @@ elif ! port_free "$port"; then
     echo "port $port is busy; another one: --port 0 or a free one" >&2; exit 1
 fi
 
+# the main copy of the repository (its target/ holds the built programs of the live service)
+main_copy=$(CDPATH= cd -- "$(git rev-parse --git-common-dir)/.." && pwd)
+
+# a server task: the diff to main touches src/ outside src/web — build from THIS tree, else take the built main copy
+if git diff --name-only main...HEAD -- src/ | grep -v '^src/web/' | grep -q .; then build=1; fi
+
+front="$tree/target/canopus"
+exe=""
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) exe=".exe" ;; esac
+if [ "$build" -eq 1 ]; then
+    echo "building the server of THIS tree..."
+    nova build "src/canopus.nv" -o "target/canopus$exe"
+else
+    built="$main_copy/target/canopus$exe"
+    if [ ! -x "$built" ]; then
+        echo "The built server of the main copy is not there ($built). Build it in the main copy:" >&2
+        echo "  nova build src/canopus.nv -o target/canopus$exe" >&2
+        exit 1
+    fi
+    front="$tree/target/canopus-contour"
+    mkdir -p "$tree/target"
+    cp "$built" "$front$exe"
+fi
+front="$front$exe"
+
 agent="opencode"
 [ -n "$exe" ] && agent="opencode.cmd"
-mkdir -p "$dir/data"
+mkdir -p "$dir"
 config="$dir/server.json"
-python - "$config" "$port" "$dir/data" "$tree/src/web" "$agent" <<'EOF'
+python - "$config" "$port" "$agent" <<'EOF'
 import json, sys
-path, port, data, web, agent = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
+path, port, agent = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 json.dump({
     "port": port,
-    "data_dir": data,
     "store": "files",
     "agents": [{"id": "opencode", "label": "OpenCode", "program": agent, "args": ["acp"]}],
-    "idle_term_seconds": 900,
-    "workdir": "",
-    "web_dir": web,
 }, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 EOF
 

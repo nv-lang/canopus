@@ -244,7 +244,7 @@ fn dispatch(mut agents []DaemonAgent, body JsonObject, now int, direct_root str)
     }
     if direct_root != "" && verb == "poll" { return durable_orphan(direct_root, body) }
     if verb != "start" { return error("no_agent", "daemon has no such agent") }
-    if direct_root != "" && !fixed_hex(thread, 48) { return error("invalid_identity", "invalid direct agent session") }
+    if direct_root != "" && !fixed_hex(thread, 48) { return error("invalid_identity", "invalid direct agent thread") }
     if agents.len() >= MAX_AGENTS { return error("agent_limit", "daemon agent limit reached") }
     match launch(body, thread, owner, now, direct_root) {
         Ok(agent) => {

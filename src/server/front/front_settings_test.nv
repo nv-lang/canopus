@@ -33,7 +33,7 @@ test "front public config: custom basename and instance folders" {
         Ok(cfg) => {
             assert(cfg.port == 8123 && cfg.stt_language == "ru" && cfg.stt_model == "medium")
             assert(cfg.layout.config_file.replace("\\", "/").ends_with("/custom.json"))
-            assert(cfg.data_dir == "${root}/data/sessions" && cfg.stt_dir == "${root}/tools/whisper")
+            assert(cfg.data_dir == "${root}/data/threads" && cfg.stt_dir == "${root}/tools/whisper")
             assert(cfg.web_dir == "${root}/install/src/web" && cfg.hub_program == "${root}/install/target/canopus-hub.exe")
         }
         Err(e) => assert(false)

@@ -13,7 +13,7 @@
 module canopus.server
 
 import canopus.acp.{LineSplitter}
-import canopus.storage.{replace_file}
+import canopus.storage.{thread_index_path, replace_file}
 import std.fs.{Fs, Path}
 import std.os.{env}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
@@ -142,7 +142,7 @@ export fn run_hub_loop(settings ServerSettings, commands ChanRx[HubCommand], eve
             mut running_hub = Running { hub: started }
             for line in running_hub.hub.take_log() { to_log(line) }
             if stdio { to_front("ready") }
-            ro index_path = Path.from_bytes("${settings.layout.cache}/sessions-index.json".bytes())
+            ro index_path = thread_index_path(settings.layout.cache)
             mut saved_index = ""
             mut preview_due = Time.now().unix_millis() + 250
             mut running = true

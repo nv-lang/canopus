@@ -59,12 +59,25 @@ test "home: runtime home ignores retired environment and uses the user folder" {
     assert(with Os = mock_os(plain) { canopus_home("") } == "C:/work/me2/.canopus")
 }
 
-test "layout: the five folders under the root, sessions inside data" {
+test "layout: the five folders under the root, threads inside data" {
     ro l = layout_in("C:/work/inst/", "")
-    assert(l.config == "C:/work/inst" && l.data == "C:/work/inst/data" && l.threads == "C:/work/inst/data/sessions")
+    assert(l.config == "C:/work/inst" && l.data == "C:/work/inst/data" && l.threads == "C:/work/inst/data/threads")
     assert(l.state == "C:/work/inst/state" && l.cache == "C:/work/inst/cache" && l.tools == "C:/work/inst/tools" && !l.legacy)
 }
 
+test "layout: the previous sessions folder remains authoritative" {
+    ro root = tmp_root("previous-threads")
+    ro layout = layout_in("${root}/inst", "")
+    ro previous = "${layout.data}/sessions"
+    with Fs = real_fs() {
+        assert(existing_threads_layout(layout).threads == layout.threads)
+        ro made = create_dir_all(Path.from_bytes(previous.bytes()))
+        assert(existing_threads_layout(layout).threads == previous)
+        ro current = create_dir_all(Path.from_bytes(layout.threads.bytes()))
+        assert(existing_threads_layout(layout).threads == previous)
+    }
+    tmp_drop(root)
+}
 
 test "layout: an old data_dir is flat and keeps everything in one folder" {
     ro l = layout_with_data_dir("C:/work/inst", "C:/work/old/data", "")
@@ -94,20 +107,22 @@ test "args: one explicit config survives extraction and missing or duplicate val
 }
 
 test "config selection: explicit path chooses its parent and does not move the default instance" {
-    match select_config("", "C:/work/repo", "C:/work/test-user") {
-        Ok(s) => assert(s.file == "C:/work/test-user/.canopus/config.json" && s.root == "C:/work/test-user/.canopus")
+    ro root = tmp_root("selection")
+    match select_config("", "${root}/repo", "${root}/test-user") {
+        Ok(s) => assert(s.file == "${root}/test-user/.canopus/config.json" && s.root == "${root}/test-user/.canopus")
         Err(e) => assert(false)
     }
-    match select_config("../instance/./custom.json", "C:/work/repo", "C:/work/test-user") {
-        Ok(s) => assert(s.file == "C:/work/instance/custom.json" && s.root == "C:/work/instance")
+    match select_config("../instance/./custom.json", "${root}/repo", "${root}/test-user") {
+        Ok(s) => assert(s.file == "${root}/instance/custom.json" && s.root == "${root}/instance")
         Err(e) => assert(false)
     }
-    match select_config("C:/work/instance/second.json", "C:/work/elsewhere", "C:/work/test-user") {
-        Ok(s) => assert(s.root == "C:/work/instance")
+    match select_config("${root}/instance/second.json", "${root}/elsewhere", "${root}/test-user") {
+        Ok(s) => assert(s.root == "${root}/instance")
         Err(e) => assert(false)
     }
-    assert(select_config("", "C:/work/repo", "").is_err())
-    assert(select_config("relative.json", "", "C:/work/test-user").is_err())
+    assert(select_config("", "${root}/repo", "").is_err())
+    assert(select_config("relative.json", "", "${root}/test-user").is_err())
+    tmp_drop(root)
 }
 
 test "json: the error names the line and does not quote the text" {

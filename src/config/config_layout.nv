@@ -1,7 +1,7 @@
 // config_layout.nv - where the configuration and the data of the control panel lie, and how the layers of the settings are put together (task 192.12, ADR-0016).
 //
 // The selected config file's parent is the instance root; default ~/.canopus/config.json.
-// Root resources: secrets.json, roles.json, presets/, modes/, prompts/; data/sessions holds durable records.
+// Root resources: secrets.json, roles.json, presets/, modes/, prompts/; data/threads holds durable records.
 // state/ contains process/log/diagnostic state, cache/ derived data, tools/ installed tools, backups/ safety copies.
 // File precedence: code defaults < selected global config < repository .canopus/config.json.
 // secrets.json is adjacent to the selected global file and accepts only secret/infrastructure keys.
@@ -34,11 +34,18 @@ fn trim_slash(p str) -> str {
     s
 }
 
-/// The layout under a root: `<home>`, `data`, `data/sessions`, `state`, `cache`, `tools`.
+/// The layout under a root: `<home>`, `data`, `data/threads`, `state`, `cache`, `tools`.
 export fn layout_in(home str, project str) -> ConfigLayout {
     ro h = trim_slash(home)
     if h.byte_len() == 0 { return legacy_layout("") }
-    { home: h, config: h, config_file: "${h}/config.json", data: "${h}/data", threads: "${h}/data/sessions", state: "${h}/state", cache: "${h}/cache", tools: "${h}/tools", project, legacy: false }
+    { home: h, config: h, config_file: "${h}/config.json", data: "${h}/data", threads: "${h}/data/threads", state: "${h}/state", cache: "${h}/cache", tools: "${h}/tools", project, legacy: false }
+}
+
+/// Keep the previous storage root when it exists. An explicit data_dir keeps its flat layout.
+export fn existing_threads_layout(layout ConfigLayout) Fs -> ConfigLayout {
+    ro previous = "${layout.data}/sessions"
+    ro threads = if !layout.legacy && is_dir(previous) { previous } else { layout.threads }
+    { home: layout.home, config: layout.config, config_file: layout.config_file, data: layout.data, threads, state: layout.state, cache: layout.cache, tools: layout.tools, project: layout.project, legacy: layout.legacy }
 }
 
 /// The chosen global file may have any name; its parent remains the instance root.

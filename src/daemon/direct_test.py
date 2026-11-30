@@ -228,7 +228,7 @@ def main(binary, caddy, expiry_only=False):
         track(lines, send, first, "restart-session")
         send("user_message", trace="restart-session", turn="restart-turn", text="restart-probe")
         await_event(lines, "agent_chunk", "restart-session", "daemon-echo")
-        journal = root / "data/sessions/restart-session"
+        journal = root / "data/threads/restart-session"
         before = daemon_records(journal)[-1]["state"]
         transcript = (work_dirs[first] / "agent-prompts").read_text()
         front.kill()
@@ -270,7 +270,7 @@ def main(binary, caddy, expiry_only=False):
         recorded = (auth_fixture / "accepted").read_text().splitlines()
         assert len(recorded) == 1 and recorded[0].count("original auth fixture request") == 1
         assert (auth_fixture / "acp-account").read_text() == (auth_fixture / "terminal-account").read_text()
-        for folder in (root / "data/sessions/auth-session", root / "daemon-data/canopus-daemon" / second / "events"):
+        for folder in (root / "data/threads/auth-session", root / "daemon-data/canopus-daemon" / second / "events"):
             for record in folder.rglob("*"):
                 if record.is_file():
                     data = record.read_bytes()

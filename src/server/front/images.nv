@@ -71,7 +71,7 @@ fn img_put_in(root str, thread str, mime str, bytes []u8) Fs -> ImageReply {
 
 /// An upload: check it (`img_refusal`), keep it as the next number of the session. The answer is `{"n": 3, "bytes": 1234}` or `{"error": "...", "code": "..."}`.
 export fn img_put(root str, thread str, content_type str, bytes []u8, limit int) -> ImageReply {
-    if !valid_thread_name(thread) { return img_failure(400, "invalid_parameter", "the session id is not a safe name") }
+    if !valid_thread_name(thread) { return img_failure(400, "invalid_parameter", "the thread id is not a safe name") }
     ro mime = img_mime_of(content_type)
     ro refused = img_refusal(mime, bytes, limit)
     if refused.status != 0 { return refused }
@@ -92,7 +92,7 @@ fn img_get_in(root str, thread str, n int) Fs -> ImageReply {
 /// A picture for the page. `number` is the text of the address: digits only, or it is not ours (400); an unknown picture is 404.
 /// Nothing is joined from the text of the address except a checked session name and a checked number, so no address leaves the images folder.
 export fn img_get(root str, thread str, number str) -> ImageReply {
-    if !valid_thread_name(thread) { return img_failure(400, "invalid_parameter", "the session id is not a safe name") }
+    if !valid_thread_name(thread) { return img_failure(400, "invalid_parameter", "the thread id is not a safe name") }
     match image_number(number) {
         None => img_failure(400, "invalid_parameter", "the number of a picture is digits")
         // D454: boundary override inside non-test code, see module-conventions (Fs would leak to the polaris Handler route closure)

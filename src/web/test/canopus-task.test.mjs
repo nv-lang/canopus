@@ -306,7 +306,7 @@ test('338: на карточке дочерней задачи можно пер
   });
   const picker = el.querySelector('.canopus-daemon');
   assert.equal(picker.value, '');
-  assert.match(picker.textContent, /родительской сессии/);
+  assert.match(picker.textContent, /родительского потока/);
   picker.value = 'another';
   picker.dispatchEvent(event('change'));
   assert.match(picker.parentNode.parentNode.textContent, /Недоступен/);

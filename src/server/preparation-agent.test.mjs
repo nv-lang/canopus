@@ -53,7 +53,7 @@ test('GREEN: text generation writes only assigned input/message.md, keeps sessio
   assert.match(calls[1].prompt, /Обсудим задачу/);
   assert.match(calls[1].prompt, /Критерий: тест зелёный/);
   assert.match(await readFile(path.join(root, 'input/message.md'), 'utf8'), /Критерий/);
-  assert.deepEqual((await readdir(root)).sort(), ['history.json', 'task']);
+  assert.deepEqual((await readdir(root)).sort(), ['history.json', 'input']);
   assert.deepEqual(await readdir(path.join(root, 'input')), ['message.md']);
 });
 

@@ -140,7 +140,7 @@ fn Hub @preparation_config_at(mut s Dialog, registration str, model str, variant
         }
         ro history_file = "${tk_canon(@settings.data_dir)}/${s.id}/preparation-context.json"
         if !write_file(history_file, JsonValue.array(transcript).to_str()) { return Err("Подготовка: история чата не сохранена") }
-        config.args.push("--session-history"); config.args.push(history_file)
+        config.args.push("--thread-history"); config.args.push(history_file)
         config.args.push("--project"); config.args.push(tk_canon(s.folder))
     }
     config.args.push("--context")

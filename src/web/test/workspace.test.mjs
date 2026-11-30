@@ -53,7 +53,7 @@ test('workspace: changing project drops only its source preference, not draft co
   assert.deepEqual(m.sessions.d.images, ['attachment']);
   assert.equal(parseRouteState({ source_branch: 'refs/heads/chosen' }).sourceBranch, 'refs/heads/chosen');
   const noProjectWhere = whereText({ draft: true, projectId: '' });
-  assert.match(noProjectWhere, /данных сессии/);
+  assert.match(noProjectWhere, /данных потока/);
   assert.doesNotMatch(noProjectWhere, /папке проекта/i);
   assert.match(whereText({ draft: true, route: 'planning', worktree: true }), /не создаются/);
 });

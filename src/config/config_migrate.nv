@@ -1,7 +1,7 @@
 // config_migrate.nv - `canopus config migrate [--from <data_dir>] [--dry-run]`: the old flat folder into the new layout (task 192.12, ADR-0016).
 //
 // The old layout kept everything in `data_dir`: `projects.json`, `agents.json`, `last_dir.txt`, `stt.pid`, `serve.*.log`, `agent-config/` and a folder per session.
-// The new one: `data/projects.json`, `data/sessions/<id>/`, `state/{last_dir.txt, stt.pid, serve.*.log}`, `cache/{agents.json, agent-config/}`.
+// The new one: `data/projects.json`, `data/threads/<id>/`, `state/{last_dir.txt, stt.pid, serve.*.log}`, `cache/{agents.json, agent-config/}`.
 // Nothing moves without the command. The small files are copied to `state/migrate-backup-<stamp>/` first; the folders of the sessions are MOVED (a rename,
 // no copy: they can be large); a target that is there already is never overwritten. The report is printed and written to `state/migrate-report-<stamp>.txt`.
 // The server must be stopped: it holds some of these files open.
@@ -78,7 +78,7 @@ export fn plan_migration(from str, layout ConfigLayout) Fs -> Plan {
                         } else if e.is_file() && (name.ends_with(".journal") || name.ends_with(".snapshot")) {
                             flat += 1
                         } else if e.is_dir() && thread_folder_ok(name) && (present("${src}/${name}/snapshot") || present("${src}/${name}/journal")) {
-                            steps.push(move_step("session ${name}", "${src}/${name}", "${layout.threads}/${name}"))
+                            steps.push(move_step("thread ${name}", "${src}/${name}", "${layout.threads}/${name}"))
                         }
                     }
                 }

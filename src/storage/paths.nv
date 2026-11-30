@@ -1,17 +1,17 @@
-// paths.nv - the ONE place where the paths of a session are built (task 192k).
+// paths.nv - the ONE place where the paths of a thread are built (task 192k).
 //
-// Every session has a folder of its own in the data folder: `<data_dir>/<id>/`. What lies in it:
+// Every thread has a folder of its own in the data folder: `<data_dir>/<id>/`. What lies in it:
 //   journal        the journal of the engine (files.nv)
 //   snapshot       the snapshot of the engine (files.nv)
 //   inbox          the incoming events of the ACP client that are not acknowledged yet (src/acp)
 //   acp.jsonl      the raw record of the exchange with the agent (src/acp/trace.nv); acp.1.jsonl is the rotated one
-//   images/        the images of the session (the page reads them through the server, not by a path)
-// A session id is checked (`valid_session_name`): letters, digits, dot, dash and underscore, not starting with a dot, not
+//   images/        the images of the thread (the page reads them through the server, not by a path)
+// A thread id is checked (`valid_thread_name`): letters, digits, dot, dash and underscore, not starting with a dot, not
 // ending with a dot, no two dots in a row, at most 128 characters - so an id cannot hold a separator, a drive letter or `..`
 // and a path never leaves the data folder. The name of a file in the folder is checked by the same rule.
 module canopus.storage
 
-import std.fs.{Fs, real_fs, Path, create_dir_all, remove_dir_all, metadata}
+import std.fs.{Fs, real_fs, Path, create_dir_all, remove_dir_all, metadata, read_text}
 
 const MAX_NAME = 128
 
@@ -34,20 +34,20 @@ export fn valid_thread_name(name str) -> bool {
     true
 }
 
-/// The folder of a session: `<root>/<id>`; None when the id is not a safe name. Nothing is made on the disk.
+/// The folder of a thread: `<root>/<id>`; None when the id is not a safe name. Nothing is made on the disk.
 export fn thread_dir(root str, thread str) -> Option[Path] {
     if !valid_thread_name(thread) { return None }
     Some(Path.from_bytes(root.bytes()).join(thread))
 }
 
-/// A file (or a folder, like `images`) in the folder of a session: `<root>/<id>/<name>`; None when the id or the name is not a safe name.
-/// Nothing is made on the disk (`ensure_session_dir` makes the folder).
+/// A file (or a folder, like `images`) in the folder of a thread: `<root>/<id>/<name>`; None when the id or the name is not a safe name.
+/// Nothing is made on the disk (`ensure_thread_dir` makes the folder).
 export fn thread_file(root str, thread str, name str) -> Option[Path] {
     if !valid_thread_name(name) { return None }
     Some(thread_dir(root, thread)?.join(name))
 }
 
-/// The folder of a session, made with its parents when it is not there (the rights are those of the parent). False when it cannot be
+/// The folder of a thread, made with its parents when it is not there (the rights are those of the parent). False when it cannot be
 /// made (a file is in the way, no rights) or the id is not a safe name.
 export fn ensure_thread_dir(root str, thread str) Fs -> bool {
     match thread_dir(root, thread) {
@@ -62,7 +62,7 @@ export fn ensure_thread_dir(root str, thread str) Fs -> bool {
     }
 }
 
-/// `session_file` after `ensure_session_dir`: the path of a file whose folder is surely there. None when the id or the name is not
+/// `thread_file` after `ensure_thread_dir`: the path of a file whose folder is surely there. None when the id or the name is not
 /// safe or the folder cannot be made.
 export fn thread_file_made(root str, thread str, name str) -> Option[Path] {
     ro path = thread_file(root, thread, name)?
@@ -71,7 +71,7 @@ export fn thread_file_made(root str, thread str, name str) -> Option[Path] {
     if made { Some(path) } else { None }
 }
 
-/// Delete a session with everything in its folder; true when the folder is gone (it was not there is also true).
+/// Delete a thread with everything in its folder; true when the folder is gone (it was not there is also true).
 export fn remove_thread_dir(root str, thread str) Fs -> bool {
     match thread_dir(root, thread) {
         None => false
@@ -81,6 +81,19 @@ export fn remove_thread_dir(root str, thread str) Fs -> bool {
                 Ok(meta) => false
                 Err(gone) => true
             }
+        }
+    }
+}
+
+// The hub and front use the same cache path. Read the old cache until the first write.
+export fn thread_index_path(root str) -> Path => Path.from_bytes(root.bytes()).join("threads-index.json")
+
+export fn read_thread_index(root str) Fs -> Option[str] {
+    match read_text(thread_index_path(root)) {
+        Ok(text) => Some(text)
+        Err(e) => match read_text(Path.from_bytes(root.bytes()).join("sessions-index.json")) {
+            Ok(text) => Some(text)
+            Err(old) => None
         }
     }
 }

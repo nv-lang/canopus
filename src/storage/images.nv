@@ -38,7 +38,7 @@ export fn image_mime(ext str) -> str {
     ""
 }
 
-/// The folder of the pictures of a session; None when the session id is not a safe name. The ONE place that knows where it is:
+/// The folder of the pictures of a session; None when the thread id is not a safe name. The ONE place that knows where it is:
 /// `<data folder>/<id>/images` (the owner, 2026-10-26: a folder per session).
 export fn thread_images_dir(root str, thread str) -> Option[Path] {
     if !valid_thread_name(thread) { return None }
@@ -118,7 +118,7 @@ export fn save_image(root str, thread str, mime str, bytes []u8) Fs -> ImageSave
     ro ext = image_ext(mime)
     if ext.byte_len() == 0 { return saved_not("the type ${mime} is not taken (png, jpeg, webp, gif)") }
     match thread_images_dir(root, thread) {
-        None => saved_not("the session id is not a safe name")
+        None => saved_not("the thread id is not a safe name")
         Some(dir) => {
             match create_dir_all(dir) {
                 Err(e) => return saved_not("the folder of the pictures cannot be made")

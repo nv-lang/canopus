@@ -21,7 +21,7 @@ try {
   git("-C", repo, "worktree", "add", "-qb", "test", tree)
   mkdirSync(path.join(tree, "nested"))
   const script = fileURLToPath(new URL("../../scripts/task-number.mjs", import.meta.url))
-  const args=[script,"--config",path.join(tmp,"home/plugin/config.json"),"--dir",path.join(tree,"nested"),"--project","fixture","--title","Configured path","--session","ses_cli_path","--creation-reason","test configured tasks directory","--checked-tasks","none","--why-new","independent fixture output"]
+  const args=[script,"--config",path.join(tmp,"home/plugin/config.json"),"--dir",path.join(tree,"nested"),"--project","fixture","--title","Configured path","--native-id","ses_cli_path","--creation-reason","test configured tasks directory","--checked-tasks","none","--why-new","independent fixture output"]
   const pending=await native.run(args);assert.equal(pending.code,2,pending.err)
   const approval=JSON.parse(pending.out).approval
   assert.equal(existsSync(path.join(tree,"docs/tasks/002-configured-path")),false,"no placement before native owner answer")

@@ -10,7 +10,7 @@
 // Запуск (node >= 24, из любого каталога):
 //   node scripts/task-number.mjs --dir <дерево задачи> --title "<название>" [--slug <латиница>] [--message-file <файл>]
 //        [--project <имя проекта плагина>] [--tasks-dir docs/tasks] [--allow-main]
-//        --session <native session> --creation-reason <why> --checked-tasks <1,2 or none> --why-new <why existing tasks do not cover it>
+//        --native-id <native id> --creation-reason <why> --checked-tasks <1,2 or none> --why-new <why existing tasks do not cover it>
 //        [--approval <proposal id>] [--resubmit <declined proposal id>]
 // Первый вызов создаёт только native owner-вопрос; запись/папка — после ответа и повторного вызова с approval.
 // Ответ — одна строка JSON: {"n": 59, "number": "059", "folder": "docs/tasks/059-<slug>", "path": "<папка на диске>"}.
@@ -65,8 +65,8 @@ const slug = a.slug ? tasks.slugify(String(a.slug)) : tasks.slugify(title)
 const message = a["message-file"] ? readFileSync(path.resolve(a["message-file"]), "utf8") : ""
 const { APPROVALS, canonical, confirmTaskOperation, applyApprovedCreation, createReasonRefusal, creationDescription, similarTasks, readProposal, saveProposal } = await load("task-confirmation.ts")
 const { taskConfirmationIO } = await load("task-confirmation-native.ts")
-const session = String(a.session ?? "").trim()
-if (!session) fail("нужна --session: native сессия, в которой владелец подтвердит создание")
+const session = String(a["native-id"] ?? "").trim()
+if (!session) fail("нужен --native-id: ID сессии OpenCode, в которой владелец подтвердит создание")
 const input = { title, goal: title, creation_reason: String(a["creation-reason"] ?? "").trim(), checked_tasks: a["checked-tasks"] === "none" ? [] : String(a["checked-tasks"] ?? "").split(",").filter(Boolean).map(Number), why_new: String(a["why-new"] ?? "").trim() }
 if (a["checked-tasks"] === undefined) fail("нужна --checked-tasks: проверенные номера через запятую либо none")
 const refusal = createReasonRefusal(input)

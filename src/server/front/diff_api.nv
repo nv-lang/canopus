@@ -96,7 +96,7 @@ fn diff_entries(source ReviewSource, thread str) Fs Net -> Result[[]JournalEntry
     if source.store == "pg" {
         return match pg_read_all(PgWorld.open(source.pg, thread)) {
             Ok(entries) => Ok(entries)
-            Err(fault) => Err("Журнал сессии недоступен.")
+            Err(fault) => Err("Журнал потока недоступен.")
         }
     }
     ro path = thread_file(source.data, thread, "journal").unwrap()

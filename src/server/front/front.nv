@@ -22,7 +22,7 @@ import std.crypto.sha256.{Sha256}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
 import std.fs.{DirFs, File, Path, Fs, real_fs, read_text}
-import canopus.storage.{thread_file}
+import canopus.storage.{read_thread_index, thread_file}
 import std.io.{stderr}
 import std.net.{TcpListener, TcpStream, real_net}
 import std.prelude.effects.{real_random}
@@ -555,10 +555,7 @@ fn thread_index_route(cache_dir str, port int) -> fn(ServerRequest) -> ServerRes
     fn(req ServerRequest) -> ServerResponse {
         if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
         ro index = with Fs = real_fs() {
-            match read_text(Path.from_bytes("${cache_dir}/sessions-index.json".bytes())) {
-                Ok(text) => text
-                Err(e) => "null"
-            }
+            read_thread_index(cache_dir) ?? "null"
         }
         json_reply(200, "{\"entries\":${index}}")
     }

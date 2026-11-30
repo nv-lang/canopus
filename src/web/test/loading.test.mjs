@@ -78,10 +78,10 @@ test('вид: нет ложного empty, готовые проекты вид�
   let model = initialModel();
   const draw = () => view.render(model, ui, { state: 'connected' });
   draw();
-  const empty = refs.side.querySelectorAll('.empty').find((n) => n.textContent.includes('Сессий пока нет'));
+  const empty = refs.side.querySelectorAll('.empty').find((n) => n.textContent.includes('Потоков пока нет'));
   assert.equal(empty.hidden, true);
   assert.equal(refs.side.querySelectorAll('.load-skeleton').length, 4);
-  assert.match(refs.status.textContent, /Загружаем проекты и сессии/);
+  assert.match(refs.status.textContent, /Загружаем проекты и потоки/);
   ui.projects = [{ id: 'p', name: 'Готовый проект', folders: [] }];
   load.state.projects = { phase: 'ready', data: ui.projects };
   draw();

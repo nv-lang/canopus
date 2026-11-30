@@ -24,7 +24,7 @@ fn page_command_name(name str) -> bool {
 fn page_commands(layout ConfigLayout) Fs -> []PageCommand {
     ro builtins = [
         PageCommand { name: "task", description: "Задачи проекта", arguments: "[номер]", source: "canopus", action: PageTask },
-        PageCommand { name: "move", description: "Перенести сессию на другой демон", arguments: "<демон>", source: "canopus", action: PageMove }
+        PageCommand { name: "move", description: "Перенести поток на другой демон", arguments: "<демон>", source: "canopus", action: PageMove }
     ]
     mut commands = []PageCommand.new()
     mut used = []str.new()

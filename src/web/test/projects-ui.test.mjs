@@ -102,7 +102,7 @@ test('создание проекта: выбор папки, ветка из gi
   // ---- переменные окружения
   await s.click(s.q('.proj-env'));
   assert.equal(s.layers().length, 2);
-  assert.match(s.textOf(s.q('p.muted')), /Задаются для сессий, запущенных в проекте Мой сайт/);
+  assert.match(s.textOf(s.q('p.muted')), /Задаются для потоков, запущенных в проекте Мой сайт/);
   const area = s.q('textarea');
   assert.match(area.getAttribute('placeholder'), /NODE_ENV=production/);
   await s.type(area, 'A=1\nплохая строка');
@@ -338,7 +338,7 @@ test('правка проекта сохраняется (PUT) и видна в 
 
   assert.equal(await s.ui.removeProject(after), true);
   assert.equal(s.log.changed, 2);
-  assert.match(s.log.notices.at(-1)[0], /удалён, его сессии остались в группе «Без проекта»/);
+  assert.match(s.log.notices.at(-1)[0], /удалён, его потоки остались в группе «Без проекта»/);
   assert.equal(s.log.notices.at(-1)[1], 'info');
   assert.ok(!(await s.api.list()).projects.some((p) => p.id === 'proj-crew'));
   assert.equal(await s.ui.removeProject({ id: 'proj-crew', name: 'x' }), false, 'повторное удаление — ошибка в заметке');
