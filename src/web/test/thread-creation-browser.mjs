@@ -27,6 +27,7 @@ const json = (name, data) => writeFileSync(folder(name), JSON.stringify(data));
 const server = http.createServer((request, response) => {
   const prefix = '/fixture.git/';
   const requestPath = new URL(request.url, 'http://localhost').pathname;
+  if (requestPath.startsWith('/denied.git/')) { response.writeHead(403).end(); return; }
   if (!requestPath.startsWith(prefix)) { response.writeHead(404).end(); return; }
   const file = path.resolve(folder('git'), requestPath.slice(prefix.length));
   if (!file.startsWith(folder('git') + path.sep)) { response.writeHead(404).end(); return; }
@@ -87,6 +88,7 @@ try {
     ['daemon', 'start', '--id', machine, '--port', '0', '--key-file', folder('state/daemon-keys/' + machine + '.key')],
     'stdout', /listening on 127\.0\.0\.1:(\d+)/,
   );
+  const daemon = children.at(-1);
   const portProbe = http.createServer();
   const port = await listen(portProbe);
   await stop(portProbe);
@@ -100,7 +102,7 @@ try {
   const origin = `http://127.0.0.1:${port}`;
   await waited(async () => (await fetch(origin).catch(() => null))?.ok);
   const projects = new Map();
-  for (const name of ['Local library', 'Clone library', 'Attach library']) {
+  for (const name of ['Local library', 'Clone library', 'Attach library', 'Offline library']) {
     await gitRemote('git', ['clone', remote, folder(name)], { timeout: 10000 });
     if (name === 'Local library') {
       mkdirSync(folder(name + '/.canopus'));
@@ -123,6 +125,7 @@ try {
   const send = () => page.getByRole('button', { name: 'Отправить', exact: true }).click();
   async function draft(project, text) {
     await page.getByRole('button', { name: 'Новый поток в проекте ' + project }).click();
+    await page.locator(`[role=option][data-project="${projects.get(project)}"][aria-selected=true]`).waitFor();
     await prompt.fill(text);
   }
   async function chooseRemote() {
@@ -159,7 +162,7 @@ try {
   await page.reload();
   assert.equal(await prompt.inputValue(), '361 Chromium clone prompt');
   await send();
-  await dialog.locator('input[name=repository]').fill(remote.replace('fixture.git', 'missing.git'));
+  await dialog.locator('input[name=repository]').fill(remote.replace('fixture.git', 'denied.git'));
   await dialog.locator('input[name=path]').fill(clone);
   await dialog.getByRole('button', { name: 'Клонировать и сохранить' }).click();
   await dialog.getByRole('alert').getByText(/Git не смог клонировать/).waitFor();
@@ -195,8 +198,21 @@ try {
   await chooseRemote();
   assert.equal(await dialog.count(), 0, 'a bound project opens the composer directly');
   assert.equal(await prompt.inputValue(), '361 second start');
+
+  await draft('Offline library', '361 offline draft');
+  await chooseRemote();
+  await dialog.locator('input[name=repository]').waitFor({ state: 'visible' });
+  const exited = new Promise(resolve => daemon.once('exit', resolve));
+  daemon.kill();
+  await exited;
+  await dialog.locator('input[name=path]').fill(folder('offline checkout'));
+  await dialog.getByRole('button', { name: 'Клонировать и сохранить' }).click();
+  await dialog.getByRole('alert').waitFor();
+  assert.notEqual(await dialog.getByRole('alert').textContent(), '');
+  await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
+  assert.equal(await prompt.inputValue(), '361 offline draft');
   assert.deepEqual(errors, []);
-  console.log('Chromium: local launch, clone, cancel, reload, access failure, retry, remote browse and original prompts');
+  console.log('Chromium: local launch, clone, cancel, reload, remote access denied, retry, remote browse, offline daemon and original prompts');
 } finally {
   await browser?.close();
   spawnSync(binary, ['--config', folder('config.json'), 'daemon', 'stop', '--id', managed],
