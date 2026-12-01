@@ -1318,6 +1318,16 @@ export function createView(doc, refs, deps) {
     return [...entries.values()];
   }
 
+  function modelMenuRow(m, source) {
+    const chosen = source && !source.pool && source.family === m.family
+      && (source.model === m.id || m.aliases?.includes(source.model));
+    const chosenEffort = chosen && (m.aliases?.includes(source.model) ? codexModelVariant(source.model)?.[2] : source.effort);
+    const currentEffort = m.efforts.find((option) => option.id === chosenEffort);
+    const effort = currentEffort?.id || m.efforts[0]?.id || '';
+    return menuRow({ name: m.name || m.id, family: agentLabel(m.family), checked: chosen,
+      onPick: () => pickSource({ family: m.family, model: m.id, effort }) });
+  }
+
   let activeEffortModel;
   let pickerSource;
   let activeEffort = '';
@@ -1496,17 +1506,24 @@ export function createView(doc, refs, deps) {
         menuSearch.setAttribute('aria-label', 'Поиск агента');
         familyFilter.hidden = true;
         menu.dataset.side = 'right';
-        const rows = (machine.agents || []).filter(agent =>
-          `${agent.id} ${agent.label}`.toLocaleLowerCase().includes(query)).map(agent => {
+        const rows = (machine.agents || []).flatMap(agent => {
           const configured = agents.some(choice => choice.id === agent.id);
           const available = daemonAgentAllowed(machine, agent.id);
-          return menuRow({ name: agent.label, checked: currentThread?.agent === agent.id,
+          const liveOptions = !currentThread?.draft && currentThread?.agent === agent.id && currentThread?.optionsAgent === agent.id
+            ? currentThread.options.models.map(model => ({ ...model, efforts: currentThread.options.efforts })) : [];
+          const models = configured && available
+            ? pickerModelsFor(agent.id, machine.id === 'local' ? directModelsFor(agent.id) : liveOptions) : [];
+          if (models.length) return models
+            .filter(model => `${agent.id} ${agent.label} ${model.name} ${model.id}`.toLocaleLowerCase().includes(query))
+            .map(model => modelMenuRow(model, pickerSource));
+          if (!`${agent.id} ${agent.label}`.toLocaleLowerCase().includes(query)) return [];
+          return [menuRow({ name: agent.label, checked: currentThread?.agent === agent.id,
             disabled: !configured || !available,
             description: !available ? 'Недоступен службе демона' : !configured ? 'Агент не настроен на хабе' : '',
-            onPick: () => { closeMenu(); handlers.onSwitchAgent(currentTrace, agent.id); } });
+            onPick: () => { closeMenu(); handlers.onSwitchAgent(currentTrace, agent.id); } })];
         });
         if (!rows.length) rows.push(h(doc, 'div', { class: 'menu-head',
-          text: machine.reason || (machine.status === 'online' ? 'Нет агентов' : daemonStatus(machine.status)) }));
+          text: query && machine.agents?.length ? 'Ничего не найдено' : machine.reason || (machine.status === 'online' ? 'Нет агентов' : daemonStatus(machine.status)) }));
         menuList.append(...rows);
         menu.hidden = false;
         positionMenu();
@@ -1544,15 +1561,7 @@ export function createView(doc, refs, deps) {
       const allModels = agents.flatMap((agent) => pickerModelsFor(agent.id, familyModels.get(agent.id)))
         .filter((m) => (!family || m.family === family)
           && (!query || `${m.family} ${agentLabel(m.family)} ${m.name} ${m.id}`.toLocaleLowerCase().includes(query)));
-      for (const m of allModels) {
-        const chosen = source && !source.pool && source.family === m.family
-          && (source.model === m.id || m.aliases?.includes(source.model));
-        const chosenEffort = chosen && (m.aliases?.includes(source.model) ? codexModelVariant(source.model)?.[2] : source.effort);
-        const currentEffort = m.efforts.find((option) => option.id === chosenEffort);
-        const effort = currentEffort?.id || m.efforts[0]?.id || '';
-        rows.push(menuRow({ name: m.name || m.id, family: agentLabel(m.family), checked: chosen,
-          onPick: () => pickSource({ family: m.family, model: m.id, effort }) }));
-      }
+      rows.push(...allModels.map(model => modelMenuRow(model, source)));
       for (const agent of agents) {
         if ((family && agent.id !== family) || (familyModels.get(agent.id) || []).length) continue;
         const reason = metadata.status === 'loading' ? 'Каталог загружается'

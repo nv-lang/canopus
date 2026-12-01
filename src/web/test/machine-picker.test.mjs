@@ -150,3 +150,33 @@ test('353: the agent picker uses the selected instance and hub restrictions', ()
   rows[0].click();
   assert.deepEqual(chosen, [['draft', 'one']]);
 });
+
+test('353: an enrolled local daemon offers models and keeps denied agents disabled', () => {
+  const doc = createFakeDocument();
+  const refs = Object.fromEntries(['app', 'side', 'main', 'rail', 'status', 'overlay'].map(key => [key, doc.createElement('div')]));
+  doc.body.append(...Object.values(refs));
+  const model = patchDraft(addDraft(initialModel(), { id: 'draft', agent: 'kimi', now: 1 }), 'draft', { daemonId: 'local' });
+  const agents = [{ id: 'kimi', label: 'Kimi' }, { id: 'zai', label: 'Z.ai' }];
+  const inventory = [
+    { id: 'kimi', label: 'Kimi', available: false },
+    { id: 'zai', label: 'Z.ai', available: true },
+  ];
+  const chosen = [];
+  const view = createView(doc, refs, {
+    agents, now: () => 1,
+    daemonMachines: () => [{ id: 'local', transport: 'direct', status: 'online', agents: inventory }],
+    modelMetadata: () => ({ status: 'ready', expiresAt: 100, families: {
+      kimi: [{ id: 'kimi-k3', name: 'K3' }],
+      zai: [{ id: 'glm-5.4', name: 'GLM-5.4', efforts: [{ id: 'low', name: 'Low' }] }],
+    } }),
+    handlers: { queued: () => 0, queuedItems: () => [], onDraftSource: (...args) => chosen.push(args) },
+  });
+  view.render(model, { selected: 'draft', pins: {} }, { state: 'connected' });
+  refs.main.querySelector('.agent-picker-button').click();
+  const rows = refs.main.querySelectorAll('[data-kind="agent"] .menu-item');
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].disabled, true);
+  assert.match(rows[1].textContent, /GLM-5\.4/);
+  rows[1].click();
+  assert.deepEqual(chosen, [['draft', { family: 'zai', model: 'glm-5.4', effort: 'low' }]]);
+});
