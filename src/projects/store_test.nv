@@ -338,3 +338,19 @@ test "checkout bindings follow the project and daemon pair and keep the legacy l
     assert(secondary.get("daemon-2").is_none())
     with Fs = real_fs() { ro removed = remove_dir_all(Path.from_bytes(root.bytes())) }
 }
+
+test "hub source spelling keeps Windows paths and runtime daemon IDs" {
+    ro legacy = Json.parse("{\"local\":\"C:/work/project\",\"worker\":\"/work/project\"}").unwrap()
+    ro modern = Json.parse("{\"hub\":\"C:/work/project\",\"worker\":\"/work/project\"}").unwrap()
+    ro runtime = parse_daemon_sources(modern).unwrap()
+    assert(runtime.get("local") == parse_daemon_sources(legacy).unwrap().get("local"))
+    assert(runtime.get("hub").is_none())
+    assert(daemon_sources_for_file(legacy, false).unwrap().get("hub") == runtime.get("local"))
+    assert(parse_daemon_sources(modern, hub_id_in_use: true).is_err())
+
+    ro distinct = Json.parse("{\"local\":\"C:/work/project\",\"hub\":\"/work/remote\"}").unwrap()
+    assert(parse_daemon_sources(distinct).is_err())
+    ro collision = parse_daemon_sources(distinct, hub_id_in_use: true).unwrap()
+    assert(collision.get("hub").unwrap().str() == Some("/work/remote"))
+    assert(collision.get("local") == runtime.get("local"))
+}

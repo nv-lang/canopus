@@ -11,7 +11,7 @@ module canopus.server.front
 import canopus.server.{HubCommand, Outgoing, ServerSettings, run_hub_loop}
 import canopus.config.{ConfigLayout, presets_reply, work_dir_now}
 import canopus.projects.{projects_load, project_daemon_sources, normalize_folder_path}
-import canopus.daemon.{DaemonAdminRequest, DaemonAdminReply, DaemonCliHandler, run_daemon_admin, serve_enrollment, daemon_ingress, daemon_dispatch_key, daemon_relay, run_relay_client, hub_local_daemon_id, daemon_service_running, valid_daemon_id}
+import canopus.daemon.{daemon_source_id_exists, DaemonAdminRequest, DaemonAdminReply, DaemonCliHandler, run_daemon_admin, serve_enrollment, daemon_ingress, daemon_dispatch_key, daemon_relay, run_relay_client, hub_local_daemon_id, daemon_service_running, valid_daemon_id}
 import canopus.model_metadata.{MetadataHook, model_metadata_reply, read_metadata_snapshot}
 import http.{HeaderMap}
 import polaris.{Router, MethodRouter, ServerRequest, ServerResponse, StreamBody, WebSocketUpgrade, StatusCode, HttpError}
@@ -433,7 +433,7 @@ fn cli_project_root(daemon str, path str, settings FrontSettings, hub_root str) 
     mut root = ""
     match projects {
         Ok(list) => for project in list {
-            ro sources = match project_daemon_sources(project, settings.layout.home, data_dir: settings.layout.data) {
+            ro sources = match project_daemon_sources(project, settings.layout.home, data_dir: settings.layout.data, hub_id_in_use: with Fs = real_fs() { daemon_source_id_exists(settings.layout.state, "hub") ?? true }) {
                 Ok(value) => value
                 Err(_) => { continue }
             }
@@ -938,7 +938,7 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
     ro r4d = router.get("/api/session-image/{id}/{n}", strict_query([]str.new(), image_get_route(data_dir)))?
     // the projects of the control panel and the choice of a folder (task 192m)
     mut all_projects = MethodRouter.new()
-    all_projects.get(strict_query([]str.new(), projects_list_route(layout.data, layout.home, port)))
+    all_projects.get(strict_query([]str.new(), projects_list_route(layout.data, layout.home, layout.state, port)))
     all_projects.post(strict_query([]str.new(), projects_post_route(layout.data, layout.state, port)))
     ro r4m = router.route("/api/projects", all_projects)?
     mut result_repos = MethodRouter.new()

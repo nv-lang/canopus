@@ -98,6 +98,15 @@ fn daemon_targets(state_dir str) Fs -> Result[[]DaemonTarget, str] {
     Ok(targets)
 }
 
+/// Keep historical enrollment IDs reserved for project bindings after revocation.
+export fn daemon_source_id_exists(state_dir str, id str) Fs -> Result[bool, str] {
+    if enrollment_read(state_dir, id)?.is_some() { return Ok(true) }
+    for target in static_daemon_targets(state_dir)? {
+        if target.id == id { return Ok(true) }
+    }
+    Ok(false)
+}
+
 export fn daemon_ids(state_dir str) Fs -> Result[[]str, str] {
     mut ids = []str.new()
     for target in daemon_targets(state_dir)? { ids.push(target.id) }

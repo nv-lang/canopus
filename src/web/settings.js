@@ -282,6 +282,7 @@ export function createSettings(doc, deps) {
     head.replaceChildren(...kids(
       h(doc, 'h4', { text: sections().find((section) => section.id === selected)?.label ?? '' }),
       target ? h(doc, 'p', { class: 'muted', text: target.file }) : null,
+      current?.binding_problem ? h(doc, 'p', { class: 'plate', text: current.binding_problem }) : null,
       target && !target.writable ? h(doc, 'p', { class: 'plate', text: target.reason || t('settings.readonly') }) : null,
       restart ? h(doc, 'p', { class: 'muted', text: t(current?.scope === 'daemon' ? 'settings.restart_hint_daemon' : current?.scope === 'project' ? 'settings.restart_hint_project' : 'settings.restart_hint') }) : null,
     ));
@@ -458,13 +459,17 @@ export function createSettings(doc, deps) {
         flush();
       });
     }
+    const hint = entryHint(entry.key);
+    const bindingHint = entry.key === 'daemon_sources'
+      ? t(current.hub_source_collision === true ? 'hint.daemon_sources_collision'
+        : current.hub_source_collision === false ? 'hint.daemon_sources_hub' : 'hint.daemon_sources_legacy') : '';
     const path = settingsJsonPath(entry.key.split('.'));
     const keyLabel = h(doc, 'code', { class: 'set-source', text: path, title: path });
     keyLabels.set(entry.key, keyLabel);
     return h(doc, 'div', { class: 'set-row', 'data-key': entry.key },
       h(doc, 'div', { class: 'set-info' },
         h(doc, 'strong', { text: entryLabel(entry.key) }),
-        h(doc, 'div', { class: 'muted', text: entryHint(entry.key) }),
+        h(doc, 'div', { class: 'muted', text: bindingHint ? `${hint} ${bindingHint}` : hint }),
         keyLabel,
         source),
       h(doc, 'div', { class: 'set-control' }, control, reset));
@@ -555,7 +560,10 @@ export function createSettings(doc, deps) {
       editor.removeAttribute('aria-invalid');
       const raw = draft.raw;
       await runWrite(() => api.replace(askOf(selected), config, draft.base), () => {
-        if (draft.raw === raw) delete draft.raw;
+        if (draft.raw === raw) {
+          delete draft.raw;
+          editor.value = JSON.stringify(current.config, null, 2);
+        }
       });
     });
     rows.replaceChildren(h(doc, 'p', { class: 'muted', text: t('settings.json_hint') }), editor, save);
@@ -651,6 +659,7 @@ export function createSettings(doc, deps) {
         draft.base = current.revision;
         persist();
         if (mode === 'form') updateRowMetadata();
+        renderHead(current.target, current.restart_required);
         const problem = [...rejected.values()][0];
         notice.textContent = problem || Object.keys(draft.invalid ?? {}).length ? `${t('settings.invalid_value')} ${problem ?? ''}` : t('settings.saved');
       } else {

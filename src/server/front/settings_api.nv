@@ -20,9 +20,9 @@
 module canopus.server.front
 
 import canopus.config.{ConfigLayout, Layer, public_settings, replace_public_settings, private_settings_value, spec_of, kind_ok, is_secret_key, public_key, validate_layer, read_layer, put_path, policy_layer, merge_objects, effective_entries, file_text, find_project_dir}
-import canopus.projects.{projects_get, project_daemon_sources, parse_daemon_sources}
+import canopus.projects.{projects_get, project_daemon_sources, daemon_sources_for_file}
 import canopus.server.{parse_server_settings, default_opencode_program}
-import canopus.daemon.{daemon_endpoint, daemon_instance_settings, DaemonEndpoint, DaemonFault, valid_daemon_id}
+import canopus.daemon.{daemon_source_id_exists, daemon_endpoint, daemon_instance_settings, DaemonEndpoint, DaemonFault, valid_daemon_id}
 import polaris.{ServerRequest, ServerResponse}
 import std.concurrency.nvchan.{Chan, ChanTx}
 import std.crypto.sha256.{Sha256}
@@ -150,7 +150,7 @@ fn write_settings(file str, text str) Fs Random -> Result[(), str] {
 // ----- the scopes of the files: the hub and the project -----
 
 /// The layers of the scope from the low to the high; `file` is the layer a write goes to (`origin` is `user` or `project`).
-type FileScope { scope str, file str, origin str, layers []Layer, project str }
+type FileScope { scope str, file str, origin str, layers []Layer, project str, hub_id_in_use bool }
 
 fn layer_rank(origin str) -> int => if origin == "project" { 2 } else if origin == "user" { 1 } else { 0 }
 
@@ -176,7 +176,7 @@ fn file_scope(layout ConfigLayout, scope str, project_id str) Fs -> Result[FileS
             Err(reason) => return Err(fault(409, "settings_broken", reason))
         }
         match layer { Some(value) => layers.push(value), None => () }
-        return Ok(FileScope { scope, file: target, origin: "project", layers, project: project.id })
+        return Ok(FileScope { scope, file: target, origin: "project", layers, project: project.id, hub_id_in_use: daemon_source_id_exists(layout.state, "hub") ?? true })
     }
     if layout.config_file.byte_len() == 0 { return Err(fault(409, "no_instance", "the hub runs without a selected config file")) }
     if layout.project.byte_len() > 0 {
@@ -186,7 +186,7 @@ fn file_scope(layout ConfigLayout, scope str, project_id str) Fs -> Result[FileS
         }
         match project { Some(layer) => layers.push(layer), None => () }
     }
-    Ok(FileScope { scope, file: layout.config_file, origin: "user", layers, project: "" })
+    Ok(FileScope { scope, file: layout.config_file, origin: "user", layers, project: "", hub_id_in_use: false })
 }
 
 fn kind_word(key str) -> str {
@@ -272,11 +272,21 @@ fn file_doc(scope FileScope) Fs -> Result[JsonObject, SettingsFault] {
     mut entries = []JsonValue.new()
     mut seen_agents = false
     mut seen_keys = []str.new()
+    mut binding_problem = ""
     for e in effective_entries(scope.layers) {
         if e.key == "agents" { seen_agents = true }
         if !shown_key(e.key) || private_settings_value(e.value) { continue }
         ro origin = if e.origin == "policy" { "default" } else { e.origin }
-        entries.push(entry_json(e.key, kind_word(e.key), e.value, origin, e.file, editable_key(e.key)))
+        ro value = if e.key == "daemon_sources" {
+            match daemon_sources_for_file(e.value, scope.hub_id_in_use) {
+                Ok(bindings) => JsonValue.object(bindings)
+                Err(reason) => {
+                    binding_problem = reason
+                    e.value
+                }
+            }
+        } else { e.value }
+        entries.push(entry_json(e.key, kind_word(e.key), value, origin, e.file, editable_key(e.key)))
     }
     if !seen_agents { entries.push(entry_json("agents", "a", default_agents(), "default", "", true)) }
     // the keys of the project file have no layer below: an unset one is shown as not set, with the value it takes
@@ -295,6 +305,8 @@ fn file_doc(scope FileScope) Fs -> Result[JsonObject, SettingsFault] {
     ro writable = file_writable(scope.file)
     mut doc = document(scope.scope, target_json(scope.origin, scope.file, writable, ""), revision_of(text), entries, file_layers_json(scope), scope.project, None)
     put(doc, "config", JsonValue.object(public_settings(raw)))
+    put(doc, "hub_source_collision", JsonValue.bool(scope.hub_id_in_use))
+    if binding_problem != "" { put(doc, "binding_problem", JsonValue.str(binding_problem)) }
     Ok(doc)
 }
 
@@ -316,14 +328,11 @@ fn checked_next(scope FileScope, key str, value JsonValue, current JsonObject) F
         ro word = if spec.kind == "a" { "a list" } else if spec.kind == "parent_notifications" { "auto, stuck or off" } else if spec.kind == "i" { "a whole number" } else if spec.kind == "b" { "true or false" } else { "text" }
         return Err(fault(400, "invalid_value", "${key} must be ${word}"))
     }
-    if key == "daemon_sources" && !unset {
-        match parse_daemon_sources(value) {
-            Ok(parsed) => ()
-            Err(reason) => return Err(fault(400, "invalid_value", reason))
-        }
-    }
+    ro normalized = if key == "daemon_sources" && !unset {
+        JsonValue.object(daemon_sources_for_file(value, scope.hub_id_in_use).map_err(|reason| fault(400, "invalid_value", reason))?)
+    } else { value }
     ro before = public_settings(current)
-    ro proposed = if unset { remove_path(before, key) } else { put_path(before, key, value) }
+    ro proposed = if unset { remove_path(before, key) } else { put_path(before, key, normalized) }
     checked_document(scope, current, proposed)
 }
 
@@ -350,7 +359,7 @@ fn validate_next(scope FileScope, next JsonObject, before JsonObject, proposed J
     }
     for entry in effective_entries([layer]) {
         if entry.key == "daemon_sources" {
-            match parse_daemon_sources(entry.value) {
+            match daemon_sources_for_file(entry.value, scope.hub_id_in_use) {
                 Ok(parsed) => ()
                 Err(reason) => return Err(fault(400, "invalid_value", reason))
             }
@@ -411,8 +420,19 @@ fn write_key_locked(scope FileScope, key str, value JsonValue, base str) Fs Rand
         }
     }
     ro next = if key == "" {
-        ro proposed = value.object().ok_or(fault(400, "invalid_value", "Настройки должны быть объектом JSON."))?
-        checked_document(scope, current, proposed)?
+        mut normalized = value.object().ok_or(fault(400, "invalid_value", "Настройки должны быть объектом JSON."))?
+        if scope.scope == "project" {
+            for field in ["daemon_sources", "machine_sources"] {
+                match normalized.get(field) {
+                    Some(sources) => {
+                        ro bindings = daemon_sources_for_file(sources, scope.hub_id_in_use).map_err(|reason| fault(400, "invalid_value", reason))?
+                        normalized = put_path(normalized, field, JsonValue.object(bindings))
+                    }
+                    None => ()
+                }
+            }
+        }
+        checked_document(scope, current, normalized)?
     } else { checked_next(scope, key, value, current)? }
     ro serialized = "${JsonValue.object(next).to_str_pretty()}\n"
     match write_settings(scope.file, serialized) {
@@ -428,7 +448,7 @@ fn write_key_locked(scope FileScope, key str, value JsonValue, base str) Fs Rand
                 layers.push(layer)
             }
             if !inserted { layers.push(Layer { origin: scope.origin, file: scope.file, obj: next, text: serialized }) }
-            file_doc(FileScope { scope: scope.scope, file: scope.file, origin: scope.origin, project: scope.project, layers })
+            file_doc(FileScope { scope: scope.scope, file: scope.file, origin: scope.origin, project: scope.project, hub_id_in_use: scope.hub_id_in_use, layers })
         }
         Err(reason) => Err(fault(409, "not_writable", "${scope.file}: ${reason}"))
     }
@@ -629,7 +649,7 @@ fn agents_catalog(deps SettingsDeps, project_id str) Fs Time -> Result[JsonObjec
             Ok(value) => value
             Err(reason) => return Err(fault(404, "not_found", "проекта ${project_id} нет"))
         }
-        match project_daemon_sources(project, deps.layout.home, data_dir: deps.layout.data) {
+        match project_daemon_sources(project, deps.layout.home, data_dir: deps.layout.data, hub_id_in_use: daemon_source_id_exists(deps.layout.state, "hub") ?? true) {
             Ok(value) => { sources = Some(value) }
             Err(reason) => return Err(fault(400, "invalid_workspace", reason))
         }

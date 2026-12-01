@@ -60,13 +60,14 @@ try {
   await dialog.locator(`.settings-nav-item[data-id="project:${projectA.id}"][aria-current="page"]`).waitFor();
   const defaultDaemon = row('default_daemon').locator('input');
   const sources = row('daemon_sources').locator('textarea');
+  assert.match(await row('daemon_sources').textContent(), /Хаб хранит эти привязки.*hub — путь к папке на машине хаба/);
   const writes = [];
   page.on('request', (request) => {
     if (request.method() === 'PUT' && request.url().endsWith(settingsA)) writes.push(request.postDataJSON());
   });
   const snapshot = await (await page.request.get(origin + settingsA)).json();
   await defaultDaemon.fill('qa-worker');
-  await sources.fill('qa-worker=/tmp');
+  await sources.fill('hub=/tmp\nqa-worker=/tmp');
   await sources.evaluate((node) => { window.settingsField = node; });
   await status('Сохранено');
   await page.waitForFunction(() => !document.querySelector('.settings-draft-bar').textContent);
@@ -82,13 +83,16 @@ try {
   await defaultDaemon.blur();
   await status('Сохранено');
   assert.ok(!Object.hasOwn((await (await page.request.get(origin + settingsA)).json()).config, 'default_daemon'));
-  await defaultDaemon.fill('qa-local');
-  await sources.fill('qa-worker=/tmp');
+  await defaultDaemon.fill('local');
+  await sources.fill('hub=/tmp\nqa-worker=/tmp');
   await close();
   await dialog.waitFor({ state: 'hidden' });
   const projectAfterClose = await (await page.request.get(origin + settingsA)).json();
-  assert.equal(projectAfterClose.config.default_daemon, 'qa-local');
-  assert.deepEqual(projectAfterClose.config.daemon_sources, { 'qa-worker': '/tmp' });
+  assert.equal(projectAfterClose.config.default_daemon, 'local');
+  assert.deepEqual(projectAfterClose.config.daemon_sources, { hub: '/tmp', 'qa-worker': '/tmp' });
+  const projectsOnRead = await (await page.request.get(origin + '/api/projects')).json();
+  assert.deepEqual(projectsOnRead.projects.find((project) => project.id === projectA.id).daemon_sources,
+    { local: '/tmp', 'qa-worker': '/tmp' });
 
   await open.click();
   await row('port').waitFor();
