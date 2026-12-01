@@ -217,21 +217,17 @@ fn launch(body JsonObject, thread str, owner str, now int, direct_root str, inst
     mut cwd = text(body, "cwd")
     match instance {
         Some(settings) => {
+            program = ""
+            ro family = text(body, "agent")
             mut agent_env = []EnvEntry.new()
-            mut found = false
             for candidate in settings.agents {
-                if candidate.id == text(body, "agent") && candidate.available {
-                    found = true
-                    if !settings.managed {
-                        program = candidate.program
-                        args = candidate.args
-                    }
+                if candidate.id == family && candidate.available {
+                    program = candidate.program
+                    args = candidate.args
                     agent_env = candidate.environment
                 }
             }
-            if !settings.managed && !found {
-                return Err("agent is unavailable on the selected daemon")
-            }
+            if program == "" { return Err("agent is unavailable on the selected daemon") }
             if cwd == "" { cwd = settings.worktree_root }
             mut internal = []EnvEntry.new()
             for pair in env {
@@ -277,7 +273,7 @@ fn dispatch(mut agents []DaemonAgent, body JsonObject, now int, direct_root str,
     ro owner = text(body, "owner")
     if verb == "start" {
         match instance {
-            Some(settings) => if !settings.managed && !instance_agent_available(settings, text(body, "agent")) {
+            Some(settings) => if !instance_agent_available(settings, text(body, "agent")) {
                 return error("agent_unavailable", "agent is unavailable on the selected daemon")
             }
             None => ()

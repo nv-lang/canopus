@@ -94,14 +94,15 @@ fn cli_request_id(command str, caller str, thread str, key str) -> str {
 }
 
 fn Hub @cli_start_source(input JsonObject) Fs -> Result[PoolEntry, str] {
-    if @settings.agents.len() == 0 { return Err("no agent is configured") }
     ro selector = jtext(input, "agent")
     ro pool_id = jtext(input, "pool")
     ro preset = preset_named(load_presets(@settings.layout, @settings.route_reviewer_order)?, @settings.preset)
     ro pick = match preset { Some(p) => preset_pick_weight(p, "dev", ""), None => None }
-    mut family = @settings.agents[0].id
+    ro project = jtext(input, "project")
+    ro daemon = @new_thread_daemon(project, jtext(input, "daemon"), None)?
+    mut family = @preferred_agent(project)
     match pick {
-        Some(p) => if @settings.agent(p.family).is_some() { family = p.family }
+        Some(p) => if @can_select_agent(p.family, daemon) { family = p.family }
         None => ()
     }
     mut model = ""
@@ -112,7 +113,7 @@ fn Hub @cli_start_source(input JsonObject) Fs -> Result[PoolEntry, str] {
                 if p.pool != "" {
                     return @cli_pool(preset, p.pool, p.level)
                 }
-                if @settings.agent(p.family).is_some() { family = p.family; model = p.model; effort = p.effort }
+                if @can_select_agent(p.family, daemon) { family = p.family; model = p.model; effort = p.effort }
             }
             None => ()
         }
@@ -136,11 +137,11 @@ fn Hub @cli_start_source(input JsonObject) Fs -> Result[PoolEntry, str] {
         model = source[slash + 1..]
         if family == "" || model == "" { return Err("invalid agent/model selector") }
         explicit_family = true
-    } else if @settings.agent(source).is_some() {
+    } else if @can_select_agent(source, daemon) {
         family = source
         explicit_family = true
     } else { model = source }
-    if @settings.agent(family).is_none() { return Err("unknown agent: ${family}") }
+    if !@can_select_agent(family, daemon) { return Err("unknown agent: ${family}") }
     if model != "" {
         mut matches = []PoolEntry.new()
         mut names = []str.new()

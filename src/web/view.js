@@ -1518,20 +1518,21 @@ export function createView(doc, refs, deps) {
         menuSearch.setAttribute('aria-label', 'Поиск агента');
         familyFilter.hidden = true;
         menu.dataset.side = 'right';
-        const rows = (machine.agents || []).flatMap(agent => {
-          const configured = agents.some(choice => choice.id === agent.id);
+        const configuredAgents = [...(machine.agents || [])].sort((a, b) =>
+          (a.label || a.id).localeCompare(b.label || b.id, 'ru', { sensitivity: 'base' }) || a.id.localeCompare(b.id));
+        const rows = configuredAgents.flatMap(agent => {
           const available = daemonAgentAllowed(machine, agent.id);
           const liveOptions = !currentThread?.draft && currentThread?.agent === agent.id && currentThread?.optionsAgent === agent.id
             ? currentThread.options.models.map(model => ({ ...model, efforts: currentThread.options.efforts })) : [];
-          const models = configured && available
+          const models = available
             ? pickerModelsFor(agent.id, machine.id === 'local' ? directModelsFor(agent.id) : liveOptions) : [];
           if (models.length) return models
             .filter(model => `${agent.id} ${agent.label} ${model.name} ${model.id}`.toLocaleLowerCase().includes(query))
             .map(model => modelMenuRow(model, pickerSource));
           if (!`${agent.id} ${agent.label}`.toLocaleLowerCase().includes(query)) return [];
           return [menuRow({ name: agent.label, checked: currentThread?.agent === agent.id,
-            disabled: !configured || !available,
-            description: !available ? 'Недоступен службе демона' : !configured ? 'Агент не настроен на хабе' : '',
+            disabled: !available,
+            description: !available ? 'Недоступен службе демона' : '',
             onPick: () => { closeMenu(); handlers.onSwitchAgent(currentTrace, agent.id); } })];
         });
         if (!rows.length) rows.push(h(doc, 'div', { class: 'menu-head',

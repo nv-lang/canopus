@@ -125,7 +125,7 @@ test('340: remote branch choices and existing tree come from the selected daemon
   assert.equal(branches.hidden, true);
 });
 
-test('353: the agent picker uses the selected instance and hub restrictions', () => {
+test('353: the agent picker uses the selected daemon catalog', () => {
   const doc = createFakeDocument();
   const refs = Object.fromEntries(['app', 'side', 'main', 'rail', 'status', 'overlay'].map(key => [key, doc.createElement('div')]));
   doc.body.append(...Object.values(refs));
@@ -144,11 +144,11 @@ test('353: the agent picker uses the selected instance and hub restrictions', ()
   view.render(model, { selected: 'draft', pins: {} }, { state: 'connected' });
   refs.main.querySelector('.agent-picker-button').click();
   const rows = refs.main.querySelectorAll('[data-kind="agent"] .menu-item');
-  assert.deepEqual(rows.map(row => row.disabled), [false, true, true]);
+  assert.deepEqual(rows.map(row => row.disabled), [false, true, false]);
   assert.match(rows[1].textContent, /Second.*Недоступен службе/);
-  assert.match(rows[2].textContent, /Third.*не настроен на хабе/);
-  rows[0].click();
-  assert.deepEqual(chosen, [['draft', 'one']]);
+  assert.match(rows[2].textContent, /Third/);
+  rows[2].click();
+  assert.deepEqual(chosen, [['draft', 'three']]);
 });
 
 test('353: an enrolled local daemon offers models and keeps denied agents disabled', () => {

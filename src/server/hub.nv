@@ -21,13 +21,13 @@ import alula.engine.{Engine, Incoming, EventKind, Journal, Store, Link, PartyReq
 import canopus.product_machines.{find_machines_dir, load_product_machines}
 import alula.machine_run.{AlulaMachine, AlulaState}
 import canopus.acp.{AcpConfig, AcpClient, AcpImage, AcpPreset, AcpQueued, AskSetup, no_ask, open_client_full, daemon_resume, acp_link, page_event, refused_event, daemon_revoked_event, acp_context_overflow, acp_auth_signal, TRACE_LIMIT}
-import canopus.daemon.{daemon_source_id_exists, daemon_endpoint, daemon_ids, daemon_configured, daemon_revocation, connect_daemon, daemon_instance_root, resume_daemon, daemon_launch_pending, clear_daemon_launch, daemon_prepare_workspace, PreparedWorkspace, DaemonEndpoint, begin_turn_diff}
+import canopus.daemon.{daemon_source_id_exists, valid_daemon_id, daemon_endpoint, daemon_ids, daemon_configured, daemon_revocation, connect_daemon, daemon_instance_root, resume_daemon, daemon_launch_pending, clear_daemon_launch, daemon_prepare_workspace, PreparedWorkspace, DaemonEndpoint, begin_turn_diff}
 import canopus.agent_config.{opencode_env}
 import canopus.process.{ShellRaw}
-import canopus.config.{pick_prompt, ConfigLayout, load_presets, preset_named, preset_family, DEFAULT_PRESET, presets_reply}
+import canopus.config.{pick_prompt, resolve_install_program, ConfigLayout, load_presets, preset_named, preset_family, DEFAULT_PRESET, presets_reply}
 import canopus.config.{PoolEntry, ModelPool, parse_agent_source, preset_pick_weight, pick_source_json, pool_level_ok, resolve_pool_pinned}
 import canopus.config.{load_roles, role_of}
-import canopus.projects.{EnvEntry, projects_get, parse_dotenv, normalize_folder_path, project_has_folder, project_default_daemon, project_daemon_sources, valid_project_id}
+import canopus.projects.{EnvEntry, projects_get, parse_dotenv, normalize_folder_path, project_has_folder, project_default_daemon, project_default_agent, project_daemon_sources, valid_project_id}
 import canopus.storage.{read_thread_index, secret_redact, remove_thread_dir, open_data_dir, file_journal, file_replay_journal, replay_history, file_store, list_threads, valid_thread_name, thread_file_made, migrate_flat_threads, image_ext, decode_image, save_image, find_image, replace_file, replace_file_parts}
 import canopus.pgstore.{PgWorld, pg_journal, pg_store}
 import canopus.pgdb.{pg_list}
@@ -36,7 +36,7 @@ import std.encoding.hex.{Hex}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.fs.{Fs, real_fs}
 import std.prelude.effects.{real_random}
-import std.os.{Os, real_os, real_proc, cwd, args, pid}
+import std.os.{Os, real_os, real_proc, cwd, args, pid, env}
 import std.fs.{Fs, real_fs, Path, metadata, read_text, try_exists, create_dir_all}
 import std.net.{Net, real_net}
 
@@ -1268,16 +1268,23 @@ fn Hub @thread_cwd(s Dialog) -> str => if s.folder.byte_len() > 0 { s.folder } e
 // A stale worktree from an older projectless journal is preserved as data, but is never the cwd of its ACP client.
 fn Hub @agent_cwd(s Dialog) -> str => if jchild(s.creation_input(), "side_chat").is_some() && s.workspace_cwd != "" { s.workspace_cwd } else if s.project_id.byte_len() == 0 { @thread_cwd(s) } else { s.rt.agent_dir(@thread_cwd(s)) }
 
+fn Hub @can_select_agent(agent str, daemon str) -> bool {
+    if daemon != "" && valid_daemon_id(agent) {
+        ro selected = with Fs = real_fs() { daemon_endpoint(@settings.layout.state, daemon) }
+        match selected { Ok(Some(endpoint)) => if endpoint.direct { return true }, _ => () }
+    }
+    @settings.agent(agent).is_some()
+}
+
 fn Hub @open_config_for(agent str, s Dialog, cwd str) -> Option[AcpConfig] {
+    if !@can_select_agent(agent, s.daemon_id) { return None }
+    ro inbox = match thread_file_made(@settings.data_dir, s.id, migration_inbox(s.daemon_moves)) {
+        Some(p) => p.display()
+        None => ""
+    }
     match @settings.agent(agent) {
-        Some(spec) => {
-            ro inbox = match thread_file_made(@settings.data_dir, s.id, migration_inbox(s.daemon_moves)) {
-                Some(p) => p.display()
-                None => ""
-            }
-            Some(acp_config_of(spec.program, spec.args, cwd, inbox))
-        }
-        None => None
+        Some(spec) => Some(acp_config_of(spec.program, spec.args, cwd, inbox))
+        None => Some(acp_config_of("", []str.new(), cwd, inbox))
     }
 }
 
@@ -1401,6 +1408,8 @@ fn Hub @has_daemon_checkpoint(s Dialog) -> bool {
     }
 }
 
+fn hub_host_env(key str) -> str => with Os = real_os() { env(key) ?? "" }
+
 fn Hub @open_agent(agent_id str, config AcpConfig, trace str, trace_limit int, ask AskSetup, env []EnvEntry, recovering bool = false, daemon_id str = "", project_id str = "", workspace_cwd str = "", exclusive_checkout bool = false, cli_thread str = "") Proc Detach Time -> Result[AcpClient, str] {
     // D454: the production ACP transport runs outside the simulated hub's filesystem and network handlers.
     ro saved = with Fs = real_fs() { daemon_resume(config.inbox_path) }?
@@ -1437,7 +1446,27 @@ fn Hub @open_agent(agent_id str, config AcpConfig, trace str, trace_limit int, a
         }
     }
     match selected {
-        None => open_client_full(config, trace, trace_limit, ask, env)
+        None => {
+            ro configured = match @settings.agent(agent_id) { Some(spec) => spec.environment, None => JsonObject.new() }
+            if configured.len() == 0 { return open_client_full(config, trace, trace_limit, ask, env) }
+            ro windows = hub_host_env("OS").to_ascii_lower() == "windows_nt"
+            mut effective = []EnvEntry.new()
+            mut names = []str.new()
+            for pair in env { names.push(if windows { pair.key.to_ascii_upper() } else { pair.key }) }
+            for (key, value) in configured {
+                if !names.contains(if windows { key.to_ascii_upper() } else { key }) {
+                    effective.push(EnvEntry { key, value: value.str() ?? "" })
+                }
+            }
+            for pair in env { effective.push(pair) }
+            mut search = hub_host_env("PATH")
+            for pair in effective {
+                if pair.key == "PATH" || (windows && pair.key.to_ascii_upper() == "PATH") { search = pair.value }
+            }
+            mut launch = config
+            launch.program = with Fs = real_fs() { resolve_install_program(config.program, config.cwd, search, windows).display() }
+            open_client_full(launch, trace, trace_limit, ask, effective)
+        }
         Some(endpoint) => {
             ro cwd = if workspace_cwd != "" { workspace_cwd } else if machine_cwd != "" && pinned != "local" { machine_cwd } else if (pinned == "local" && project_id != "") || remote_cwd == "" { config.cwd } else { remote_cwd }
             ro link = with Net = real_net(), Random = real_random() {
@@ -2069,6 +2098,19 @@ fn Hub @project_machine_cwd(project_id str, daemon_id str) -> Result[str, str] {
     Ok(cwd)
 }
 
+fn Hub @preferred_agent(project str) -> str {
+    if project != "" {
+        match projects_get(@settings.layout.data, project) {
+            Ok(p) => {
+                ro preferred = project_default_agent(p, @settings.layout.home) ?? ""
+                if preferred != "" { return preferred }
+            }
+            Err(_) => ()
+        }
+    }
+    @settings.default_agent
+}
+
 fn Hub @new_thread_daemon(project_id str, wanted str, parent Option[str]) -> Result[str, str] {
     // D454: the daemon inventory belongs to the real instance state.
     ro ids = with Fs = real_fs() { daemon_ids(@settings.layout.state) }?
@@ -2137,9 +2179,10 @@ fn creation_workspace_problem(input JsonObject, project_id str) -> str {
 
 fn Hub mut @create(conn int, trace str, input JsonObject, side_chat Option[JsonObject] = None) Proc Detach Time -> () {
     ro name = if jtext(input, "name").byte_len() > 0 { jtext(input, "name") } else { trace }
-    ro agent = jtext(input, "agent")
+    ro requested_agent = jtext(input, "agent")
     ro project = jtext(input, "project")
     ro project_id = jtext(input, "project_id")
+    ro agent = if requested_agent == "" { @preferred_agent(project_id) } else { requested_agent }
     if !valid_thread_name(trace) {
         @send(conn, event_line("srv-new", trace, 0, "session_created", created_input(name, agent, @workdir), now_millis()))
         @tell_coded_error(conn, trace, 1, "", "invalid_parameter", "the thread name is not valid: letters, digits, dot, dash and underscore")
@@ -2165,7 +2208,7 @@ fn Hub mut @create(conn int, trace str, input JsonObject, side_chat Option[JsonO
     ro fork_at = @find(fork_from)
     if fork_at >= 0 { inherited = Some(@threads[fork_at].daemon_id) }
     ro began = now_millis()
-    ro selected = if @settings.agent(agent).is_some() { @new_thread_daemon(project_id, jtext(input, "daemon_id"), inherited) } else { Ok("") }
+    ro selected = @new_thread_daemon(project_id, jtext(input, "daemon_id"), inherited)
     ro picked = selected ?? ""
     ro launch = @launch_for(project_id, jtext(input, "folder"), use_local_checkout: selected.is_ok() && (picked == "" || picked == "local"))
     ro folder = match launch { Ok(l) => l.folder, Err(_) => "" }
@@ -2199,7 +2242,7 @@ fn Hub mut @create(conn int, trace str, input JsonObject, side_chat Option[JsonO
     ro plugin_origin = if conn == -1 && jtext(input, "origin_plugin") != "" { Some(input) } else { None }
     ro at = @register_thread(trace, name, agent, folder, project, project_id, daemon_id, parent, continuation: continuation, lifecycle_owner: lifecycle_owner, fork_from: fork_from, source_seq_end: source_seq_end, side_chat: side_chat, plugin_origin: plugin_origin)
     @setup_event(at, "directory", started: began)
-    if @settings.agent(agent).is_none() {
+    if !@can_select_agent(agent, daemon_id) {
         @setup_event(at, "agent", status: "blocked", reason: "Выбранный агент не настроен.")
         @tell_coded_error(conn, trace, 1, "", "invalid_parameter", "unknown agent: ${agent}")
         return
@@ -3043,7 +3086,7 @@ fn Hub @assignment_weight(s Dialog) -> str => s.dispatch.weight
 fn Hub @available_sources(exclude str) -> []PoolEntry {
     mut available = []PoolEntry.new()
     for (family, record) in @catalog {
-        if family == exclude || @settings.agent(family).is_none() { continue }
+        if family == exclude { continue }
         match record.object() {
             Some(o) => for model in jlist(o, "models") {
                 match model.object() {
@@ -3281,12 +3324,9 @@ fn Hub mut @switch_agent(trace str, agent str) Proc Detach Time -> () {
     if !@work_require(at, "execute") { return }
     mut s = @threads[at]
     if agent == s.agent { return }
-    match @settings.agent(agent) {
-        None => {
-            @tell_error(0, trace, s.engine.step_number(), "", "unknown agent: ${agent}")
-            return
-        }
-        Some(spec) => ()
+    if !@can_select_agent(agent, s.daemon_id) {
+        @tell_error(0, trace, s.engine.step_number(), "", "unknown agent: ${agent}")
+        return
     }
     if s.clients.len() > 0 && !@takes_message_at(at) { @cancel(trace) }
     if !@takes_message_at(at) {
@@ -3762,7 +3802,7 @@ fn Hub mut @set_source(trace str, input JsonObject) Proc Detach Time -> () {
     match parse_agent_source(input, @source_pools(s)) {
         Err(e) => { @tell_coded_error(0, trace, s.engine.step_number(), "", "invalid_parameter", e); return }
         Ok(p) => {
-            if p.pool.byte_len() == 0 && @settings.agent(p.family).is_none() {
+            if p.pool.byte_len() == 0 && !@can_select_agent(p.family, s.daemon_id) {
                 @tell_coded_error(0, trace, s.engine.step_number(), "", "invalid_parameter", "Неизвестная семья: ${p.family}")
                 return
             }

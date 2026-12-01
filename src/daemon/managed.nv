@@ -84,7 +84,10 @@ export fn prepare_managed_daemon(root Path, id str, state str, cwd str, instance
     }
     create_dir_all(root.join("worktrees")).map_err(|_| "cannot create the local daemon worktree directory")?
     write_private(file, JsonValue.object(identity).to_str())?
-    write_private(root.join("instance.json"), JsonValue.object(instance).to_str())?
+    ro settings = root.join("instance.json")
+    if !try_exists(settings).map_err(|_| "cannot inspect the managed daemon settings")? {
+        write_private(settings, JsonValue.object(instance).to_str())?
+    }
 
     mut row = JsonObject.new()
     put(row, "transport", JsonValue.str("direct"))

@@ -147,6 +147,7 @@ export function makeProject(raw) {
     name: typeof r.name === 'string' ? r.name : '',
     folders: Array.isArray(r.folders) ? r.folders.map(makeFolder).filter((f) => f.path !== '') : [],
     env: typeof r.env === 'string' ? r.env : '',
+    ...(typeof r.default_agent === 'string' && r.default_agent ? { defaultAgent: r.default_agent } : {}),
     ...(typeof r.default_daemon === 'string' && r.default_daemon ? { defaultDaemon: r.default_daemon } : {}),
     ...(sources && typeof sources === 'object' && !Array.isArray(sources)
       ? { daemonSources: Object.fromEntries(Object.entries(sources).filter(([, folder]) => typeof folder === 'string' && folder.trim())) } : {}),

@@ -570,12 +570,12 @@ export fn connect_daemon(endpoint DaemonEndpoint, agent_id str, program str, arg
     mut body = request_for(agent, "start")
     if endpoint.direct { put(body, "command_id", JsonValue.str(intent.command_id)) }
     if endpoint.direct { put(body, "agent", JsonValue.str(agent_id)) }
-    if !endpoint.direct || endpoint.hub_managed { put(body, "program", JsonValue.str(program)) }
+    if !endpoint.direct { put(body, "program", JsonValue.str(program)) }
     put(body, "cwd", JsonValue.str(dir))
     if endpoint.direct && cli_thread != "" { put(body, "cli_thread", JsonValue.str(cli_thread)) }
     if exclusive_checkout { put(body, "exclusive_checkout", JsonValue.bool(true)) }
     mut argv = []JsonValue.new()
-    if !endpoint.direct || endpoint.hub_managed {
+    if !endpoint.direct {
         for arg in args { argv.push(JsonValue.str(arg)) }
     }
     put(body, "args", JsonValue.array(argv))

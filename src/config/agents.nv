@@ -1,0 +1,143 @@
+module canopus.config
+
+import std.encoding.json.{JsonObject, JsonValue}
+
+fn valid_agent_text(value str) -> bool {
+    for byte in value.bytes() { if (byte as int) == 0 { return false } }
+    true
+}
+
+fn valid_agent_name(value str) -> bool {
+    if !valid_agent_text(value) { return false }
+    for byte in value.bytes() {
+        ro code = byte as int
+        if code != 32 && (code < 9 || code > 13) { return true }
+    }
+    false
+}
+
+fn valid_agent_words(value JsonValue) -> bool {
+    ro words = match value.array() { Some(words) => words, None => return false }
+    for value in words {
+        ro word = match value.str() { Some(word) => word, None => return false }
+        if !valid_agent_text(word) { return false }
+    }
+    true
+}
+
+/// Normalize the ID-keyed file representation for consumers of the legacy row representation.
+export fn agent_config_rows(value JsonValue, daemon bool = false) -> Result[[]JsonValue, str] {
+    mut rows = []JsonValue.new()
+    match value.array() {
+        Some(legacy) => {
+            for item in legacy {
+                match item.object() {
+                    Some(agent) => {
+                        mut row = JsonObject.new()
+                        for (field, entry) in agent {
+                            if daemon || field != "env" { ro inserted = row.insert(field, entry) }
+                        }
+                        rows.push(JsonValue.object(row))
+                    }
+                    None => rows.push(item)
+                }
+            }
+            return Ok(rows)
+        }
+        None => ()
+    }
+    ro agents = value.object().ok_or("agents must be an object or a legacy array")?
+    for (id, value) in agents {
+        if !valid_agent_name(id) { return Err("agent ID must be nonempty") }
+        ro agent = value.object().ok_or("agent definition must be an object")?
+        ro command = (agent.get("command") ?? JsonValue.null()).str().ok_or("agent command must be a string")?
+        if !valid_agent_name(command) { return Err("agent command must be nonempty and contain no NUL") }
+        mut row = JsonObject.new()
+        ro named = row.insert("id", JsonValue.str(id))
+        ro executable = row.insert("program", JsonValue.str(command))
+        for (field, entry) in agent {
+            if field == "command" { continue }
+            if field == "label" {
+                ro label = entry.str().ok_or("agent label must be a string")?
+                if !valid_agent_name(label) { return Err("agent label must be nonempty and contain no NUL") }
+            } else if field == "args" || (daemon && field == "probe_args") || (!daemon && field == "preparation") {
+                if !valid_agent_words(entry) { return Err("agent arguments must be strings without NUL") }
+            } else if field == "ask" && !daemon {
+                ro ask = entry.str() ?? ""
+                if !["native", "mcp", "off"].contains(ask) { return Err("agent ask must be native, mcp or off") }
+            } else if field == "env" {
+                ro variables = entry.object().ok_or("agent env must be an object")?
+                mut names = []str.new()
+                for (key, value) in variables {
+                    ro name = key.to_ascii_upper()
+                    ro text = value.str().ok_or("agent env values must be strings")?
+                    if !daemon && is_secret_key(key) { return Err("agent credentials must use the provider credential store") }
+                    if ["CANOPUS_AGENT_OF_HUB", "CANOPUS_TURN_DEADLINE_SECONDS", "CANOPUS_DAEMON_ID", "CANOPUS_WORKTREE_ROOT", "CANOPUS_THREAD_TOKEN", "CANOPUS_CLI_OWNER"].contains(name) {
+                        return Err("agent env must not set Canopus protocol variables")
+                    }
+                    if key == "" || key.contains("=") || !valid_agent_text(key) || !valid_agent_text(text) || names.contains(name) {
+                        return Err("invalid or ambiguous agent environment entry")
+                    }
+                    names.push(name)
+                }
+            } else {
+                return Err("unsupported field in agent definition")
+            }
+            ro inserted = row.insert(field, entry)
+        }
+        if !row.contains("label") {
+            ro label = row.insert("label", JsonValue.str(id))
+        }
+        rows.push(JsonValue.object(row))
+    }
+    Ok(rows)
+}
+
+/// The settings read API omits launch environment values.
+export fn agent_config_public(value JsonValue, show_environment bool = false) -> JsonValue {
+    ro agents = match value.object() {
+        Some(agents) => agents
+        None => return JsonValue.array(agent_config_rows(value, daemon: show_environment) ?? []JsonValue.new())
+    }
+    mut out = JsonObject.new()
+    for (id, value) in agents {
+        ro agent = value.object() ?? JsonObject.new()
+        mut public = JsonObject.new()
+        for (field, entry) in agent {
+            ro text = ["label", "command", "ask"].contains(field) && entry.is_str()
+            ro words = ["args", "probe_args", "preparation"].contains(field) && valid_agent_words(entry)
+            if text || words || (show_environment && field == "env" && entry.is_object()) { ro inserted = public.insert(field, entry) }
+        }
+        ro inserted = out.insert(id, JsonValue.object(public))
+    }
+    JsonValue.object(out)
+}
+
+/// A settings edit can omit the write-only environment. Keep it for the same ID.
+export fn agent_config_keep_env(value JsonValue, before JsonValue) -> JsonValue {
+    ro agents = match value.object() { Some(agents) => agents, None => return value }
+    ro previous = before.object() ?? JsonObject.new()
+    mut out = JsonObject.new()
+    for (id, definition) in agents {
+        ro existing = (previous.get(id) ?? JsonValue.null()).object() ?? JsonObject.new()
+        ro next = match definition.object() {
+            Some(agent) => {
+                if agent.contains("env") { definition }
+                else {
+                    match existing.get("env") {
+                        Some(env) => {
+                            mut merged = JsonObject.new()
+                            for (field, entry) in agent { ro inserted = merged.insert(field, entry) }
+                            ro inserted = merged.insert("env", env)
+                            JsonValue.object(merged)
+                        }
+                        None => definition
+                    }
+                }
+            }
+            None => definition
+        }
+        ro inserted = out.insert(id, next)
+    }
+    JsonValue.object(out)
+}

@@ -505,3 +505,34 @@ test('a running ZCode session can see newly advertised models without duplicate 
   assert.equal(rows.find(row => row.textContent.includes('GLM-5.3')).getAttribute('aria-checked'), 'true');
   assert.ok(rows.some(row => row.textContent.includes('GLM-5.4') && !row.disabled));
 });
+
+test('пикер сортирует каталог выбранного демона по отображаемому имени', () => {
+  const doc = createFakeDocument();
+  const refs = {};
+  for (const key of ['app', 'side', 'main', 'rail', 'status', 'overlay']) {
+    refs[key] = doc.createElement('div');
+    doc.body.append(refs[key]);
+  }
+  const agents = [{ id: 'one', label: 'Alpha', available: true }, { id: 'two', label: 'Beta', available: false }];
+  const machines = [
+    { id: 'east', transport: 'direct', status: 'online', agents },
+    { id: 'west', transport: 'direct', status: 'online', agents: [...agents].reverse() },
+  ];
+  const view = createView(doc, refs, { agents, daemonMachines: () => machines, now: () => 1,
+    handlers: { queued: () => 0, queuedItems: () => [] } });
+  const first = addDraft(initialModel(), { id: 'draft', agent: 'one', daemonId: 'east', now: 1 });
+  const ui = { selected: 'draft', projects: [], pins: {}, theme: 'system' };
+  const picker = () => refs.main.querySelector('.agent-picker-button');
+  const rows = () => refs.main.querySelectorAll('.agent-picker-anchor .menu-item');
+  view.render(first, ui, { state: 'connected' });
+  picker().click();
+  assert.match(rows()[0].textContent, /Alpha/);
+  assert.equal(rows()[1].disabled, true);
+  assert.match(rows()[1].textContent, /Beta/);
+  picker().click();
+  view.render(patchDraft(first, 'draft', { daemonId: 'west' }), ui, { state: 'connected' });
+  picker().click();
+  assert.match(rows()[1].textContent, /Beta/);
+  assert.equal(rows()[1].disabled, true);
+  assert.match(rows()[0].textContent, /Alpha/);
+});

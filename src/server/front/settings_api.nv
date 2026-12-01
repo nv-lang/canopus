@@ -19,9 +19,9 @@
 // model of docs/canon/api-deviations.md; it is not isolation from another process of the same account.
 module canopus.server.front
 
-import canopus.config.{ConfigLayout, Layer, public_settings, replace_public_settings, private_settings_value, spec_of, kind_ok, is_secret_key, public_key, validate_layer, read_layer, put_path, policy_layer, merge_objects, effective_entries, file_text, find_project_dir}
+import canopus.config.{agent_config_public, ConfigLayout, Layer, public_settings, replace_public_settings, private_settings_value, spec_of, kind_ok, is_secret_key, public_key, validate_layer, read_layer, put_path, policy_layer, merge_objects, effective_entries, file_text, find_project_dir}
 import canopus.projects.{projects_get, project_daemon_sources}
-import canopus.server.{parse_server_settings, default_opencode_program}
+import canopus.server.{parse_server_settings}
 import canopus.daemon.{daemon_source_id_exists, daemon_endpoint, daemon_instance_settings, DaemonEndpoint, DaemonFault, valid_daemon_id}
 import polaris.{ServerRequest, ServerResponse}
 import std.concurrency.nvchan.{Chan, ChanTx}
@@ -41,15 +41,15 @@ fn fault(status int, code str, message str) -> SettingsFault => { status, code, 
 type SettingsDeps { layout ConfigLayout, admin ChanTx[DaemonAdminRequest], agents []AgentChoice }
 
 /// The keys of the project file that are not keys of the hub.
-fn project_key(key str) -> bool => key == "default_daemon"
+fn project_key(key str) -> bool => key == "default_daemon" || key == "default_agent"
 
 /// The keys the panel shows: the public contract of `canopus config` and the two keys of the project file.
-fn shown_key(key str) -> bool => public_key(key) || key == "voice" || project_key(key)
+fn shown_key(key str) -> bool => (public_key(key) && key != "agents") || key == "voice" || project_key(key)
 
-fn editable_key(key str) -> bool => (public_key(key) && key != "voice") || project_key(key)
+fn editable_key(key str) -> bool => (public_key(key) && key != "voice" && key != "agents") || project_key(key)
 
 /// The file of the hub is read when the process starts; the two keys of the project file at every new thread.
-fn restart_required(key str) -> bool => !project_key(key)
+fn restart_required(key str) -> bool => key != "default_daemon" && key != "default_agent"
 
 /// The items of a list field as an array of its own (a slice of a temporary value does not outlive the statement).
 fn items_of(o JsonObject, key str) -> []JsonValue {
@@ -196,22 +196,43 @@ fn kind_word(key str) -> str {
     }
 }
 
-fn default_agents() -> JsonValue {
-    mut agent = JsonObject.new()
-    put(agent, "id", JsonValue.str("opencode"))
-    put(agent, "label", JsonValue.str("OpenCode"))
-    put(agent, "program", JsonValue.str(default_opencode_program()))
-    put(agent, "args", JsonValue.array([JsonValue.str("acp")]))
-    mut items = []JsonValue.new()
-    items.push(JsonValue.object(agent))
-    JsonValue.array(items)
+/// A value with every field whose name looks like a secret replaced by `***` (the public files take none; a slip is not shown).
+fn scrub(v JsonValue) -> JsonValue {
+    match v.object() {
+        Some(o) => {
+            mut out = JsonObject.new()
+            for (key, value) in o {
+                if is_secret_key(key) { put(out, key, JsonValue.str("***")) } else { put(out, key, scrub(value)) }
+            }
+            JsonValue.object(out)
+        }
+        None => match v.array() {
+            Some(items) => {
+                mut out = []JsonValue.new()
+                for item in items { out.push(scrub(item)) }
+                JsonValue.array(out)
+            }
+            None => v
+        }
+    }
 }
 
 fn entry_json(key str, kind str, value JsonValue, origin str, file str, editable bool) -> JsonValue {
     mut o = JsonObject.new()
     put(o, "key", JsonValue.str(key))
     put(o, "kind", JsonValue.str(kind))
-    put(o, "value", value)
+    ro public = if key == "agents" { agent_config_public(value) } else { value }
+    put(o, "value", if key == "agents" && public.is_object() { public } else { scrub(public) })
+    if key == "agents" {
+        match public.object() {
+            Some(agents) => {
+                mut order = []JsonValue.new()
+                for (id, definition) in agents { order.push(JsonValue.str(id)) }
+                put(o, "agent_order", JsonValue.array(order))
+            }
+            None => ()
+        }
+    }
     put(o, "origin", JsonValue.str(origin))
     put(o, "file", JsonValue.str(file))
     put(o, "set", JsonValue.bool(origin != "default" && origin != "policy"))
@@ -270,8 +291,8 @@ fn document(scope str, target JsonValue, revision str, entries []JsonValue, file
 /// The settings of the hub or of the project file as the page reads them.
 fn file_doc(scope FileScope) Fs -> Result[JsonObject, SettingsFault] {
     mut entries = []JsonValue.new()
-    mut seen_agents = false
-    mut seen_default = false
+    mut seen_daemon = false
+    mut seen_agent = false
     mut inherited_layers = []Layer.new()
     for layer in scope.layers { if layer.file != scope.file { inherited_layers.push(layer) } }
     mut inherited = JsonObject.new()
@@ -279,20 +300,17 @@ fn file_doc(scope FileScope) Fs -> Result[JsonObject, SettingsFault] {
         if shown_key(item.key) && !private_settings_value(item.value) { put(inherited, item.key, item.value) }
     }
     for e in effective_entries(scope.layers) {
-        if scope.scope == "project" && (e.file != scope.file || !project_key(e.key)) { continue }
-        if e.key == "agents" { seen_agents = true }
-        if e.key == "default_daemon" { seen_default = true }
+        if scope.scope == "project" && (!project_key(e.key) || (e.file != scope.file && e.key != "default_agent")) { continue }
+        if e.key == "default_daemon" { seen_daemon = true }
+        if e.key == "default_agent" { seen_agent = true }
         if !shown_key(e.key) || private_settings_value(e.value) { continue }
         ro origin = if e.origin == "policy" { "default" } else { e.origin }
         mut row = entry_json(e.key, kind_word(e.key), e.value, origin, e.file, editable_key(e.key)).object().unwrap()
         match inherited.get(e.key) { Some(value) => put(row, "fallback", value), None => () }
         entries.push(JsonValue.object(row))
     }
-    if scope.scope == "project" {
-        if !seen_default { entries.push(entry_json("default_daemon", "s", JsonValue.str(""), "default", "", true)) }
-    } else if !seen_agents {
-        entries.push(entry_json("agents", "a", default_agents(), "default", "", true))
-    }
+    if !seen_agent { entries.push(entry_json("default_agent", "s", JsonValue.str(""), "default", "", true)) }
+    if scope.scope == "project" && !seen_daemon { entries.push(entry_json("default_daemon", "s", JsonValue.str(""), "default", "", true)) }
     mut raw = JsonObject.new()
     mut text = ""
     for layer in scope.layers {
@@ -303,10 +321,14 @@ fn file_doc(scope FileScope) Fs -> Result[JsonObject, SettingsFault] {
     mut config = public_settings(raw)
     if scope.scope == "project" {
         config = JsonObject.new()
-        match raw.get("default_daemon") {
-            Some(value) => put(config, "default_daemon", value)
-            None => ()
+        for key in ["default_daemon", "default_agent"] {
+            match raw.get(key) {
+                Some(value) => put(config, key, value)
+                None => ()
+            }
         }
+    } else {
+        ro removed = config.remove("agents")
     }
     put(doc, "config", JsonValue.object(config))
     Ok(doc)
@@ -326,7 +348,7 @@ fn checked_next(scope FileScope, key str, value JsonValue, current JsonObject) F
     }
     if scope.scope == "project" && !project_key(key) { return Err(fault(400, "invalid_scope", "Настройка относится к хабу.")) }
     if !editable_key(key) { return Err(fault(400, "invalid_key", "настройку ${key} меняют в файле")) }
-    if scope.origin != "project" && project_key(key) { return Err(fault(400, "invalid_scope", "${key} belongs in the project config")) }
+    if scope.origin != "project" && key == "default_daemon" { return Err(fault(400, "invalid_scope", "${key} belongs in the project config")) }
     ro unset = value.is_null()
     if unset && key == "agents" { return Err(fault(400, "invalid_value", "the setting agents must name at least one agent")) }
     if !unset && !kind_ok(spec.kind, value) {
@@ -337,14 +359,22 @@ fn checked_next(scope FileScope, key str, value JsonValue, current JsonObject) F
         ro next = if unset { remove_path(current, key) } else { put_path(current, key, value) }
         return Ok(next)
     }
-    ro before = public_settings(current)
+    ro before = public_settings(remove_path(current, "agents"))
     ro proposed = if unset { remove_path(before, key) } else { put_path(before, key, value) }
     checked_document(scope, current, proposed)
 }
 
 fn checked_document(scope FileScope, before JsonObject, proposed JsonObject) Fs -> Result[JsonObject, SettingsFault] {
-    ro restored = replace_public_settings(before, proposed).map_err(|reason| fault(400, "invalid_value", reason))?
-    validate_next(scope, restored, public_settings(before), proposed)
+    ro agents = before.get("agents")
+    if proposed.get("agents") != agents && proposed.contains("agents") {
+        return Err(fault(400, "invalid_key", "Каталог агентов меняется в настройках демона."))
+    }
+    mut restored = replace_public_settings(remove_path(before, "agents"), remove_path(proposed, "agents")).map_err(|reason| fault(400, "invalid_value", reason))?
+    match agents {
+        Some(value) => put(restored, "agents", value)
+        None => ()
+    }
+    validate_next(scope, restored, public_settings(remove_path(before, "agents")), remove_path(proposed, "agents"))
 }
 
 fn validate_next(scope FileScope, next JsonObject, before JsonObject, proposed JsonObject) Fs -> Result[JsonObject, SettingsFault] {
@@ -421,13 +451,12 @@ fn write_key_locked(scope FileScope, key str, value JsonValue, base str) Fs Rand
         ro proposed = value.object().ok_or(fault(400, "invalid_value", "Настройки должны быть объектом JSON."))?
         if scope.scope == "project" {
             for (field, member) in proposed {
-                if !project_key(field) { return Err(fault(400, "invalid_key", "В JSON проекта можно менять default_daemon. Привязки хранятся в реестре.")) }
-                if !member.is_str() { return Err(fault(400, "invalid_value", "default_daemon должен быть строкой.")) }
+                if !project_key(field) { return Err(fault(400, "invalid_key", "В JSON проекта можно менять default_daemon и default_agent. Привязки хранятся в реестре.")) }
+                if !member.is_str() { return Err(fault(400, "invalid_value", "${field} должен быть строкой.")) }
             }
-            match proposed.get("default_daemon") {
-                Some(daemon) => put_path(current, "default_daemon", daemon)
-                None => remove_path(current, "default_daemon")
-            }
+            mut project = remove_path(remove_path(current, "default_daemon"), "default_agent")
+            for (field, member) in proposed { project = put_path(project, field, member) }
+            project
         } else { checked_document(scope, current, proposed)? }
     } else { checked_next(scope, key, value, current)? }
     ro serialized = "${JsonValue.object(next).to_str_pretty()}\n"
@@ -569,18 +598,16 @@ fn daemon_doc(deps SettingsDeps, id str) Fs Net Time -> Result[JsonObject, Setti
 }
 
 fn daemon_document(view JsonObject, row JsonObject) -> JsonObject {
-    ro managed = view.get("managed") == Some(JsonValue.bool(true))
     mut entries = []JsonValue.new()
-    entries.push(entry_json("worktree_root", "s", view.get("worktree_root") ?? JsonValue.str(""), "daemon", "", !managed))
+    entries.push(entry_json("worktree_root", "s", view.get("worktree_root") ?? JsonValue.str(""), "daemon", "", true))
     ro config = (view.get("config") ?? JsonValue.null()).object() ?? JsonObject.new()
     match view.get("agents") {
-        Some(agents) => entries.push(entry_json("agents", "a", agents, "daemon", "", !managed))
+        Some(agents) => entries.push(entry_json("agents", "a", agents, "daemon", "", true))
         None => ()
     }
-    ro reason = if managed { "агенты этого демона — агенты хаба; меняйте их в настройках хаба" } else { "" }
     ro restart = view.get("restart_required") == Some(JsonValue.bool(true))
     ro file = (view.get("file") ?? JsonValue.null()).str() ?? "instance.json"
-    mut o = document("daemon", target_json("daemon", file, !managed, reason), sfield(view, "revision"), entries, JsonValue.array([]JsonValue.new()), "", Some(daemon_summary(row)))
+    mut o = document("daemon", target_json("daemon", file, true, ""), sfield(view, "revision"), entries, JsonValue.array([]JsonValue.new()), "", Some(daemon_summary(row)))
     put(o, "restart_required", JsonValue.bool(restart))
     match view.get("config") { Some(config) => put(o, "config", config), None => () }
     o
@@ -614,14 +641,12 @@ fn agent_reason(hub_agent bool, project_sources Option[JsonObject], row JsonObje
         }
         None => ()
     }
-    if !hub_agent { return "unknown_to_hub" }
     // a daemon of the old socket protocol publishes no catalog: the daemon itself refuses an agent it cannot start
-    if sfield(row, "transport") != "direct" { return "" }
+    if sfield(row, "transport") != "direct" { return if hub_agent { "" } else { "unknown_to_hub" } }
     match project_sources {
         Some(sources) => if !sources.contains(sfield(row, "id")) { return "no_project_folder" }
         None => ()
     }
-    if sfield(row, "update_mode") == "hub-binary" { return "" }
     for item in items_of(row, "agents") {
         ro agent = item.object() ?? JsonObject.new()
         if sfield(agent, "id") == agent_id {

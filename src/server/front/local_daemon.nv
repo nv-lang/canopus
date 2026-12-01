@@ -34,18 +34,19 @@ fn hub_daemon_launch(id str, state str, settings ServerSettings, root Path) Fs O
                 mut instance = JsonObject.new()
                 ro configured = hub_local_daemon_worktrees(settings.layout.home)?
                 ro worktrees = instance.insert("worktree_root", JsonValue.str(if configured == "" { root.join("worktrees").display() } else { configured }))
-                mut agents = []JsonValue.new()
+                mut agents = JsonObject.new()
                 for spec in settings.agents {
+                    if spec.program == "" { continue }
                     mut row = JsonObject.new()
-                    ro name = row.insert("id", JsonValue.str(spec.id))
                     ro label = row.insert("label", JsonValue.str(spec.label))
-                    ro program = row.insert("program", JsonValue.str(spec.program))
+                    ro program = row.insert("command", JsonValue.str(spec.program))
                     mut args = []JsonValue.new()
                     for word in spec.args { args.push(JsonValue.str(word)) }
                     ro options = row.insert("args", JsonValue.array(args))
-                    agents.push(JsonValue.object(row))
+                    ro variables = row.insert("env", JsonValue.object(spec.environment))
+                    ro added = agents.insert(spec.id, JsonValue.object(row))
                 }
-                ro catalog = instance.insert("agents", JsonValue.array(agents))
+                if agents.len() > 0 { ro catalog = instance.insert("agents", JsonValue.object(agents)) }
                 with Random = real_random() { prepare_managed_daemon(root, id, state, cwd, instance) }?
                 if !daemon_service_running(id)? { spawn_managed_daemon(id, root)? }
             }

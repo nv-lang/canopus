@@ -1084,6 +1084,7 @@ export const S = Object.freeze({
   'settings.agent.probe_args': 'Аргументы проверки',
   'settings.agent_add': 'Добавить агента',
   'settings.agent_remove': 'Удалить агента',
+  'key.default_agent': 'Агент по умолчанию',
   'settings.agent_command_summary': 'Команда: {command}',
   'settings.agent_available': 'Проверка программы прошла',
   'settings.agent_unavailable': 'Недоступен',

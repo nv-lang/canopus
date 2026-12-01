@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { createSettings, createSettingsApi, createDraftStore, settingsUrl, settingsKey, agentsFromInputs, agentRows, parseList, shownValue, settingsJsonPath } from '../settings.js';
 import { createFakeDocument, event, settle } from './fake-dom.mjs';
+import { readAgentJson } from '../settings-agent-order.js';
 
 const entry = (key, value, extra = {}) => ({ key, kind: 's', value, origin: 'user', file: '/hub/config.json', set: true, editable: true, optional: true, restart_required: true, ...extra });
 const hubDoc = (revision = 'r1') => ({
@@ -308,4 +309,8 @@ test('пустое обязательное поле не записываетс
   input(s.row('count').querySelector('input'), '0');
   await delay(725);
   assert.deepEqual(s.calls.filter(([kind]) => kind === 'change').map((call) => call.slice(2, 4)), [['switch', false], ['count', 0]]);
+});
+
+test('JSON агента отклоняет неоднозначные поля', () => {
+  assert.throws(() => readAgentJson('{"x":{"command":"node","command":"other"}}'), SyntaxError);
 });

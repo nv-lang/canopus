@@ -491,7 +491,7 @@ fn direct_local_request(request DaemonAdminRequest, state_dir str, health JsonOb
         ro observed = (health.get(id) ?? JsonValue.null()).object() ?? JsonObject.new()
         ro reason = if text(observed, "status") == "refused" { text(observed, "reason") }
             else if now_ms() - (number(observed, "last_contact") ?? 0) > 15000 { "daemon instance catalog is offline" }
-            else if verb == "start" && !managed_enrollment(row) && !catalog_allows(observed, text(command, "agent")) { "agent is unavailable on the selected daemon" }
+            else if verb == "start" && !catalog_allows(observed, text(command, "agent")) { "agent is unavailable on the selected daemon" }
             else { "" }
         if reason != "" {
             ro sent = request.reply.try_send(DaemonAdminReply { status: 200, body: error("agent_unavailable", reason) })

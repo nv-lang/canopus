@@ -301,6 +301,11 @@ export fn project_default_daemon(p Project, instance str) -> Result[str, str] {
     (config.get("default_daemon") ?? JsonValue.str("")).str().ok_or("default_daemon must be a string")
 }
 
+export fn project_default_agent(p Project, instance str) -> Result[str, str] {
+    ro config = project_machine_config(p, instance)?
+    (config.get("default_agent") ?? JsonValue.str("")).str().ok_or("default_agent must be a string")
+}
+
 /// `{"projects":[...]}` - the answer of the list.
 export fn projects_list_json(list []Project, instance str = "", data_dir str = "", hub_id_in_use bool = false) -> str {
     mut rows = []JsonValue.new()
@@ -308,6 +313,8 @@ export fn projects_list_json(list []Project, instance str = "", data_dir str = "
         mut row = project_summary_json(p).object() ?? JsonObject.new()
         ro daemon = project_default_daemon(p, instance) ?? ""
         if daemon != "" { jput(row, "default_daemon", JsonValue.str(daemon)) }
+        ro agent = project_default_agent(p, instance) ?? ""
+        if agent != "" { jput(row, "default_agent", JsonValue.str(agent)) }
         jput(row, "daemon_sources", JsonValue.object(project_daemon_sources(p, instance, data_dir: data_dir, hub_id_in_use: hub_id_in_use) ?? JsonObject.new()))
         rows.push(JsonValue.object(row))
     }

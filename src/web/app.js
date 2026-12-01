@@ -179,7 +179,8 @@ let view = null;
 let queued = false;
 let transport = null;
 let presetInfo = null; // наборы с сервера (задача 192.12): {active, presets, roles}
-let agentList = []; // семьи агентов: нужны, чтобы выбрать первую для черновика новой сессии
+let agentList = [];
+let defaultAgentId = "";
 let modelMetadata = { status: 'unavailable', reason: 'metadata_not_loaded', family: '', models: [] };
 // fetch берётся при каждом вызове: в режиме ?mock=1 страница подменяет globalThis.fetch уже после старта
 const projectsApi = createProjectsApi(() => globalThis.fetch.bind(globalThis), t('projects.offline'));
@@ -806,7 +807,7 @@ const handlers = {
     const project = (ui.projects || []).find((p) => p.id === projectId);
     const source = parent || continuation;
     const folder = project?.folders.find(item => item.path === source?.folder) || project?.folders[0];
-    const agent = (agentList.find(a => !a.disabled && a.id === continuation?.agent) || agentList.find(a => !a.disabled) || { id: '' }).id;
+    const agent = continuation?.agent || project?.defaultAgent || defaultAgentId || agentList.find(a => !a.disabled)?.id || '';
     const id = newId();
     model = addDraft(dropDrafts(model), {
       id, agent, projectId: project ? project.id : '', project: project ? project.name : '', folder: folder ? folder.path : '', branch: folder && folder.branch ? folder.branch : '', worktree: Boolean(project) && (Boolean(parent) || readWorktreePref()), parent: parent?.id || '',
@@ -1269,7 +1270,9 @@ async function start() {
   if (picked.mode === 'ws') {
     fetch('/api/agents', { cache: 'no-store' }).then(async (response) => {
       if (!response.ok) throw new Error('agent registry unavailable');
-      const next = parseAgentRegistry(await response.json());
+      const payload = await response.json();
+      defaultAgentId = typeof payload.default_agent === 'string' ? payload.default_agent : '';
+      const next = parseAgentRegistry(payload);
       view.setAgents(next, false); agentList = next;
       modelMetadata = next.length ? { status: 'loading', reason: 'metadata_loading', family: '', models: [] }
         : { status: 'unavailable', reason: 'agent_registry_empty', family: '', models: [] };

@@ -10,6 +10,7 @@ export function settingsJsonPath(members) {
   const shorthand = /^[A-Za-z_\u0080-\uD7FF\uE000-\u{10FFFF}][A-Za-z0-9_\u0080-\uD7FF\uE000-\u{10FFFF}]*(?![\s\S])/u;
   return '$' + members.map((name) => shorthand.test(name) ? `.${name}` : `[${JSON.stringify(name)}]`).join('');
 }
+import { agentKeys, agentObject, orderedJson, readAgentJson, rememberAgentOrder } from './settings-agent-order.js';
 
 export const SETTINGS_SCOPE = ['hub', 'project', 'daemon'];
 
@@ -56,10 +57,10 @@ export function createSettingsApi(fetcher, fallback) {
     }),
     catalog: (project = '') => call(project ? `/api/settings/agents?project=${encodeURIComponent(project)}` : '/api/settings/agents', { cache: 'no-store' }),
     replace: (ask, config, base) => call(settingsUrl(ask), {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ config, base }),
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: orderedJson({ config, base }),
     }),
     change: (ask, key, value, base) => call(settingsUrl(ask), {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key, value, base }),
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: orderedJson({ key, value, base }),
     }),
   };
 }
@@ -72,7 +73,9 @@ export function createDraftStore(storage) {
     try {
       const text = storage?.getItem(DRAFT_PREFIX + key);
       const draft = text ? JSON.parse(text) : null;
-      return draft && typeof draft === 'object' && draft.values && typeof draft.values === 'object' ? { ...draft, base: draft.base ?? '', values: draft.values } : null;
+      if (!draft || typeof draft !== 'object' || !draft.values || typeof draft.values !== 'object') return null;
+      rememberAgentOrder(draft.values.agents, draft.agentOrder);
+      return { ...draft, base: draft.base ?? '', values: draft.values };
     } catch { return null; }
   };
   const write = (key, draft) => {
@@ -90,7 +93,8 @@ export function createDraftStore(storage) {
 
 /** Действующее значение с учётом черновика: черновик новее документа, пока не записан или не сброшен. */
 export function shownValue(entry, draft) {
-  return draft && Object.prototype.hasOwnProperty.call(draft.values, entry.key) ? draft.values[entry.key] : entry.value;
+  if (draft && Object.hasOwn(draft.values, entry.key)) return draft.values[entry.key];
+  return entry.key === 'agents' ? rememberAgentOrder(entry.value, entry.agent_order) : entry.value;
 }
 
 /** Значение поля по типу ключа; что не разбирается — null, и поле подсвечивается. */
@@ -143,8 +147,13 @@ export function agentsFromInputs(inputs, scope) {
   return { agents, problems };
 }
 
+function agentEntries(value) {
+  if (Array.isArray(value)) return value;
+  return agentKeys(value).map((id) => ({ ...value[id], id, program: value[id]?.command }));
+}
+
 export function agentRows(value) {
-  return (Array.isArray(value) ? value : []).map((agent) => ({
+  return agentEntries(value).map((agent) => ({
     id: agent?.id ?? '', label: agent?.label ?? '', program: agent?.program ?? '', ask: agent?.ask ?? 'native',
     args: formatList(agent?.args), probe_args: formatList(agent?.probe_args),
   }));
@@ -152,7 +161,7 @@ export function agentRows(value) {
 
 const KEY_LABEL = {
   'key.port': 'key.port', 'key.store': 'key.store', 'key.voice.language': 'key.voice.language', 'key.voice.model': 'key.voice.model',
-  'key.parent_notifications': 'key.parent_notifications', 'key.agents': 'key.agents', 'key.default_daemon': 'key.default_daemon',
+  'key.default_agent': 'key.default_agent', 'key.parent_notifications': 'key.parent_notifications', 'key.agents': 'key.agents', 'key.default_daemon': 'key.default_daemon',
   'key.worktree_root': 'key.worktree_root', 'key.voice': 'key.voice',
 };
 
@@ -605,26 +614,29 @@ export function createSettings(doc, deps) {
     const box = h(doc, 'div', { class: 'settings-agents' });
     const inputs = [];
     const agentFields = new WeakMap();
+    const originals = agentEntries(value);
+    const keyed = !Array.isArray(value) || (scope === 'daemon' && current?.config?.agents && !Array.isArray(current.config.agents));
     const publish = () => {
       const built = agentValues(inputs, scope);
       for (const item of inputs) for (const [name] of AGENT_FIELDS) agentFields.get(item[name])?.setInvalid(false);
       for (const [at, name] of built.problems) agentFields.get(inputs[at]?.[name])?.setInvalid(true);
-      const fields = inputs.map((item) => Object.fromEntries(AGENT_FIELDS.map(([name]) => [name, item[name].value])));
-      const previous = Array.isArray(value) ? value : [];
-      const agents = built.agents.map((agent) => {
-        const original = previous.find((item) => item?.id === agent.id) ?? {};
-        const extra = Object.fromEntries(Object.entries(original).filter(([key]) => {
-          if (key === (scope === 'daemon' ? 'ask' : 'probe_args')) return true;
-          return !AGENT_FIELDS.some(([field]) => field === key) && !['available', 'reason', 'resolved'].includes(key);
-        }));
-        const next = { ...extra, ...agent };
-        const input = inputs.find((item) => item.id.value === agent.id);
+      const rows = built.agents.map((agent, at) => {
+        const original = originals.find((row) => row.id === inputs[at].originalId);
         for (const field of ['args', 'probe_args']) {
-          if (Array.isArray(original[field]) && input?.[field].value === formatList(original[field])) next[field] = original[field];
+          if (Array.isArray(original?.[field]) && inputs[at][field].value === formatList(original[field])) {
+            agent[field] = original[field];
+          }
         }
-        return next;
+        if (scope !== 'daemon' && original?.preparation !== undefined) agent.preparation = original.preparation;
+        if (original?.env !== undefined) agent.env = original.env;
+        if (original && !Object.hasOwn(original, 'ask') && agent.ask === 'native') delete agent.ask;
+        return agent;
       });
-      touch(entry, built.problems.length ? null : agents, fields);
+      const next = keyed
+        ? agentObject(rows.map(({ id, program, ...agent }) => [id, { ...agent, command: program }]))
+        : rows;
+      const fields = inputs.map((item) => Object.fromEntries(AGENT_FIELDS.map(([name]) => [name, item[name].value])));
+      touch(entry, built.problems.length ? null : next, fields);
     };
     const draw = () => {
       box.replaceChildren(...inputs.map((item, at) => {
@@ -664,7 +676,7 @@ export function createSettings(doc, deps) {
         }
         row.append(identity, launch);
         if (scope === 'daemon' && writable) row.append(agentEnvironmentEditor(item.id, at));
-        const known = (Array.isArray(value) ? value : []).find((agent) => agent && agent.id === item.id.value);
+        const known = originals.find((agent) => agent && agent.id === item.id.value);
         if (known && Object.prototype.hasOwnProperty.call(known, 'available')) {
           row.append(h(doc, 'p', { class: 'muted', text: known.available ? t('settings.agent_available') : `${t('settings.agent_unavailable')}: ${probeLabel(known.reason)}` }));
         }
@@ -693,6 +705,7 @@ export function createSettings(doc, deps) {
     };
     for (const row of draft?.invalid?.[entry.key] ?? agentRows(value)) {
       const item = agentInputs(doc, scope);
+      item.originalId = row.id;
       for (const [name] of AGENT_FIELDS) {
         item[name].value = row[name];
         item[name].addEventListener('input', publish);
@@ -918,7 +931,7 @@ export function createSettings(doc, deps) {
 
   function renderJson() {
     const editor = h(doc, 'textarea', { class: 'settings-json', spellcheck: 'false', 'aria-label': 'JSON' });
-    editor.value = draft?.raw ?? JSON.stringify(current.config, null, 2);
+    editor.value = draft?.raw ?? orderedJson(current.config, 2);
     editor.addEventListener('input', () => {
       editDraft().raw = editor.value;
       persist();
@@ -929,7 +942,7 @@ export function createSettings(doc, deps) {
       if (pending || stale || transitioning || draft?.raw === undefined) return;
       let config;
       try {
-        config = JSON.parse(draft.raw);
+        config = readAgentJson(draft.raw);
         if (!config || Array.isArray(config) || typeof config !== 'object') throw new Error();
       } catch {
         notice.textContent = t('settings.json_invalid');
@@ -941,7 +954,7 @@ export function createSettings(doc, deps) {
       await runWrite(() => api.replace(askOf(selected), config, draft.base), () => {
         if (draft.raw === raw) {
           delete draft.raw;
-          editor.value = JSON.stringify(current.config, null, 2);
+          editor.value = orderedJson(current.config, 2);
         }
       });
     });
@@ -1156,7 +1169,7 @@ export function createSettings(doc, deps) {
     }
     const allEntries = current?.entries ?? [];
     const daemon = selected.startsWith('daemon:');
-    const entries = allEntries.filter((entry) => (!isProject || entry.key === 'default_daemon')
+    const entries = allEntries.filter((entry) => (!isProject || ['default_daemon', 'default_agent'].includes(entry.key))
       && (!daemon || (entry.key === 'agents') === (mode === 'agents')));
     const panel = isProject && deps.checkouts ? checkoutPanel(askOf(selected).project) : null;
     const environment = isProject && dialogs ? projectEnvironment(askOf(selected).project)
