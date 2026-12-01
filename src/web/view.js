@@ -1420,7 +1420,10 @@ export function createView(doc, refs, deps) {
             machine: disabled ? { ...machine, status: 'offline' } : machine,
             checked: machine.id === selectedDaemon && (currentThread?.worktree === true) === worktree,
             disabled,
-            description: [daemonAddress(machine), reason || daemonStatus(machine.status), daemonContact(machine.last_contact)].filter(Boolean).join(' · '),
+            // Плотность как в BB (361): адрес и время контакта — в подсказке строки; отсутствие папки у выбранной машины
+            // сказано один раз строкой предупреждения под полем, у прочих машин причина остаётся в строке.
+            description: reason && !(reason === missingMachineSource && machine.id === selectedDaemon && !hasMachineSource(daemonProject, selectedDaemon)) ? reason : '',
+            tip: [daemonAddress(machine), daemonStatus(machine.status), daemonContact(machine.last_contact)].filter(Boolean).join(' · '),
             onPick: () => {
               closeMenu();
               daemonButton.focus();

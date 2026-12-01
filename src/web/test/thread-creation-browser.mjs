@@ -136,6 +136,17 @@ try {
   page.on('pageerror', error => { errors.push(error.message); console.error(error.stack); });
   const prompt = page.locator('[data-draft=true] textarea');
   const dialog = page.getByRole('dialog', { name: /Подключение проекта/ });
+  // Карта экранов нового потока (задача 361): снимок развилки на широком и низком окне, когда задан CANOPUS_SHOTS.
+  const shot = async (name) => {
+    if (!process.env.CANOPUS_SHOTS) return;
+    const size = page.viewportSize();
+    for (const [width, height] of [[1440, 900], [1280, 450]]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForTimeout(200);
+      await page.screenshot({ path: `${process.env.CANOPUS_SHOTS}/${name}-${width}x${height}.png` });
+    }
+    await page.setViewportSize(size);
+  };
   const send = () => page.getByRole('button', { name: 'Отправить', exact: true }).click();
   let projectChip;
   async function draft(project, text) {
@@ -155,6 +166,7 @@ try {
     const bound = () => setup ? dialog.isVisible() : page.locator('.daemon-picker').evaluate((el, id) => el.textContent.includes(id), machine);
     for (let attempt = 0; attempt < 3 && !(await bound()); attempt++) {
       await page.locator('.daemon-picker').click();
+      if (attempt === 0 && setup) await shot('environment-menu');
       await page.locator(`[data-kind=daemon] [data-daemon-id=${machine}]`).filter({ hasText: 'Папка проекта' }).first().click();
       await page.waitForFunction(() => !document.querySelector('.composer-menu') || document.querySelector('.composer-menu').hidden, null, { timeout: 3000 }).catch(() => {});
       if (setup) await dialog.waitFor({ timeout: 3000 }).catch(() => {});
@@ -262,10 +274,12 @@ try {
   assert.equal(chatLayout.composerLeft, draftLayout.composerLeft);
   assert.equal(chatLayout.composerWidth, draftLayout.composerWidth);
   await page.getByRole('log').getByText('361 Chromium local prompt', { exact: true }).waitFor();
+  await shot('chat-preparation');
   await page.setViewportSize({ width: 1280, height: 900 });
   const sourceRow = page.locator('.session-item').filter({ hasText: '361 Chromium local prompt' });
   await sourceRow.locator('.session-glyph[data-state=idle]').waitFor();
   await sourceRow.click({ button: 'right' });
+  await shot('thread-menu-continue');
   await page.getByRole('menuitem', { name: 'Продолжить в новом потоке' }).click();
   await chooseProject('Continuation library');
   await prompt.fill('361 Chromium continuation prompt');
@@ -288,7 +302,9 @@ try {
   const continuationRow = page.locator('.session-item').filter({ hasText: '361 Chromium continuation prompt' });
   await ownedRow.locator('.session-glyph[data-state=idle]').waitFor();
   await page.getByRole('button', { name: /Владелец жизненного цикла · 361 Chromium local prompt/ }).waitFor();
-  await threadAction(sourceRow, 'Архивировать поток');
+  await sourceRow.click({ button: 'right' });
+  await shot('thread-menu');
+  await page.getByRole('menuitem', { name: 'Архивировать поток', exact: true }).click();
   const archive = page.getByRole('region', { name: 'Архив', exact: true });
   await archive.locator(sourceRow).waitFor();
   await archive.locator(ownedRow).waitFor();
@@ -363,6 +379,7 @@ try {
   await sideChat.getByLabel('Сообщение в боковой чат').fill('361 side question');
   await sideChat.getByRole('button', { name: 'Отправить', exact: true }).click();
   await sideChat.getByText('fixture reply', { exact: true }).waitFor();
+  await shot('side-chat');
   const sideRecords = readFileSync(folder('fork-prompts'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   const sideRequest = sideRecords.find(record => record.text.endsWith('\n\n361 side question'))?.text;
   assert.ok(sideRequest.includes('361 browser early message') && sideRequest.includes('приведён как цитата.\nbrowser early'));
@@ -390,6 +407,7 @@ try {
   await dialog.locator('input[name=repository]').waitFor({ state: 'visible' });
   assert.equal(await dialog.locator('input[name=repository]').inputValue(), remote);
   assert.match(await dialog.locator('input[name=path]').inputValue(), /\.canopus\/checkouts\//);
+  await shot('checkout-clone');
   await dialog.locator('input[name=path]').press('Escape');
   await dialog.waitFor({ state: 'hidden' });
   assert.equal(await page.locator('.daemon-picker').evaluate(el => el === document.activeElement), true);
@@ -403,6 +421,7 @@ try {
   await dialog.locator('input[name=path]').fill(clone);
   await dialog.getByRole('button', { name: 'Клонировать и сохранить' }).click();
   await dialog.getByRole('alert').getByText(/Git не смог клонировать/).waitFor();
+  await shot('checkout-refused');
   assert.equal(await dialog.locator('input[name=path]').inputValue(), clone);
   await dialog.locator('input[name=repository]').fill(remote);
   await dialog.getByRole('button', { name: 'Клонировать и сохранить' }).click();
@@ -417,6 +436,7 @@ try {
   const pathBox = page.locator('#picker-path');
   await pathBox.waitFor();
   await page.locator('.picker-note').filter({ hasText: 'Загрузка…' }).waitFor({ state: 'hidden' });
+  await shot('folder-picker');
   await pathBox.fill(root);
   await pathBox.press('Enter');
   await page.getByRole('button', { name: 'attached checkout', exact: true }).click();
@@ -520,6 +540,7 @@ try {
   await dialog.getByRole('button', { name: 'Клонировать и сохранить' }).click();
   await dialog.getByRole('alert').waitFor();
   assert.notEqual(await dialog.getByRole('alert').textContent(), '');
+  await shot('checkout-daemon-stopped');
   await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
   assert.equal(await prompt.inputValue(), '361 offline draft');
   assert.deepEqual(errors, []);

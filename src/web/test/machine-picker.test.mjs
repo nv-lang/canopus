@@ -37,7 +37,9 @@ test('338: пикер рядом с моделью, проектное умол�
   assert.equal(rows.length, 4);
   assert.equal(rows[0].dataset.status, 'online');
   assert.equal(rows[0].disabled, false);
-  assert.match(rows[0].textContent, /Папка проекта.*127\.0\.0\.1:39329.*На связи.*Последний контакт/);
+  // 361: строка меню короткая, как в BB; адрес, состояние и время контакта — в её подсказке.
+  assert.match(rows[0].textContent, /^Папка проекта$/);
+  assert.match(rows[0].title, /127\.0\.0\.1:39329.*На связи.*Последний контакт/);
   assert.equal(rows[2].getAttribute('aria-checked'), 'true');
   assert.equal(rows[2].dataset.status, 'offline');
   assert.equal(rows[2].disabled, false);
