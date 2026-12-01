@@ -76,6 +76,8 @@
   --user-fg: #191919;
   --shadow: 0 10px 30px rgba(0, 0, 0, .18);
   --shadow-soft: 0 1px 3px rgba(0, 0, 0, .08);
+  --thread-menu-shadow: 0 3px 10px rgba(0, 0, 0, .13);
+  --thread-submenu-shadow: 0 5px 14px rgba(0, 0, 0, .17);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, .06), 0 6px 20px rgba(0, 0, 0, .08);
   --shadow-card-focus: 0 1px 2px rgba(0, 0, 0, .09), 0 8px 26px rgba(0, 0, 0, .13);
   --scrim: rgba(0, 0, 0, .40);
@@ -132,6 +134,8 @@
   --user-fg: #d6d2de;
   --shadow: 0 10px 30px rgba(0, 0, 0, .6);
   --shadow-soft: 0 1px 3px rgba(0, 0, 0, .35);
+  --thread-menu-shadow: 0 3px 10px rgba(0, 0, 0, .38);
+  --thread-submenu-shadow: 0 5px 14px rgba(0, 0, 0, .48);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, .45), 0 6px 20px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .04);
   --shadow-card-focus: 0 1px 2px rgba(0, 0, 0, .5), 0 8px 26px rgba(0, 0, 0, .6), inset 0 1px 0 rgba(255, 255, 255, .06);
   --scrim: rgba(0, 0, 0, .6);
@@ -402,10 +406,13 @@ input, select, textarea {
   max-width: min(280px, calc(100vw - 12px));
   padding: 4px;
   border-radius: 8px;
-  box-shadow: var(--shadow-soft);
+  box-shadow: var(--thread-menu-shadow);
   font-size: 13px;
 }
-.menu.thread-project-submenu { min-width: min(174px, calc(100vw - 12px)); }
+.menu.thread-project-submenu {
+  min-width: min(174px, calc(100vw - 12px));
+  box-shadow: var(--thread-submenu-shadow);
+}
 .menu.session-menu[data-pointer-menu],
 .menu.thread-project-submenu {
   position: fixed;

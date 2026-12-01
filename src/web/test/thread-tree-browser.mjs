@@ -142,7 +142,7 @@ try {
   await page.keyboard.press('ArrowRight');
   const submenu = menu.locator('.thread-project-submenu');
   const subBox = await submenu.boundingBox();
-  assert.ok(subBox.x >= menuBox.x + menuBox.width);
+  assert.equal(subBox.x, menuBox.x + menuBox.width - 4);
   assert.equal(await submenu.locator('[aria-checked="true"]').count(), 1);
   assert.equal(await submenu.locator('[aria-checked="true"] .menu-end .icon').count(), 1);
   assert.equal(await submenu.locator(':focus').getAttribute('role'), 'menuitemradio');
@@ -160,7 +160,7 @@ try {
   assert.ok(edgeBox.y >= 6 && edgeBox.y + edgeBox.height <= 894);
   await move.click();
   const flippedBox = await submenu.boundingBox();
-  assert.ok(flippedBox.x + flippedBox.width <= edgeBox.x, JSON.stringify({ flippedBox, edgeBox }));
+  assert.equal(flippedBox.x + flippedBox.width, edgeBox.x + 4);
   await page.keyboard.press('Escape');
   assert.equal(await submenu.count(), 0);
   await page.keyboard.press('Escape');

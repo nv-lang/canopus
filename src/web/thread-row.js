@@ -200,10 +200,11 @@ export function createSideKit(doc, deps) {
     const inset = 6;
     const right = viewport.clientWidth - inset;
     const bottom = viewport.clientHeight - inset;
-    const gap = 4;
-    const left = bounds.right + gap + width <= right ? bounds.right + gap : bounds.left - gap - width;
+    const overlap = 4;
+    const rightSide = bounds.right - overlap;
+    const left = rightSide + width <= right ? rightSide : bounds.left + overlap - width;
     popup.style.left = `${Math.max(inset, Math.min(left, right - width))}px`;
-    const top = left >= inset ? anchor.top : anchor.bottom + gap;
+    const top = left >= inset ? anchor.top : anchor.bottom + 4;
     popup.style.top = `${Math.max(inset, Math.min(top, bottom - height))}px`;
   }
 
