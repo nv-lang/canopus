@@ -15,7 +15,7 @@ extern "C" fn canopus_daemon_process_birth(pid int) -> int
 extern "C" fn canopus_daemon_service_status(id *u8, length int) -> int
 extern "C" fn canopus_daemon_spawn(id *u8, length int, log *u8, log_length int) -> int
 
-export fn daemon_process_birth(pid int) -> int => unsafe { canopus_daemon_process_birth(pid) }
+export fn daemon_process_birth(pid int) -> int => canopus_daemon_process_birth(pid)
 
 export fn daemon_service_running(id str) -> Result[bool, str] {
     ro bytes = id.bytes()

@@ -15,5 +15,5 @@ export fn acquire_workspace_lock(file str, busy str, shared bool = false) -> Res
 }
 
 export fn release_workspace_lock(handle int) -> () {
-    if handle >= 0 { unsafe { canopus_workspace_unlock(handle) } }
+    if handle >= 0 { canopus_workspace_unlock(handle) }
 }

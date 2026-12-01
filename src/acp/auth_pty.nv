@@ -38,7 +38,7 @@ export fn AuthTerminal @take_frame() -> Option[JsonObject] {
     Some(frame)
 }
 
-fn pty_supported() -> bool => unsafe { canopus_pty_supported() != 0 }
+fn pty_supported() -> bool => canopus_pty_supported() != 0
 
 #cfg(target_os = "windows")
 fn pty_env_key(key str) -> str => key.to_ascii_lower()
@@ -100,7 +100,7 @@ fn pty_resize(handle int, command JsonObject) -> () {
     if cols.is_some() && rows.is_some() {
         ro width = cols.unwrap().max(20).min(400)
         ro height = rows.unwrap().max(4).min(120)
-        ro resized = unsafe { canopus_pty_resize(handle, width, height) }
+        ro resized = canopus_pty_resize(handle, width, height)
     }
 }
 
@@ -115,7 +115,7 @@ fn run_pty(handle int, commands ChanRx[str], output ChanTx[PtyEvent]) Time -> ()
     mut drained = false
     mut result = -2
     while !commands.is_closed() && Time.now().unix_millis() < deadline {
-        result = unsafe { canopus_pty_poll(handle) }
+        result = canopus_pty_poll(handle)
         if result == -2 {
             if offset == writing.len() {
                 match commands.try_recv() {
@@ -159,7 +159,7 @@ fn run_pty(handle int, commands ChanRx[str], output ChanTx[PtyEvent]) Time -> ()
         if drained && pending.is_none() && result != -2 { break }
         10.to_millis().sleep()
     }
-    unsafe { canopus_pty_close(handle) }
+    canopus_pty_close(handle)
     if !commands.is_closed() {
         // A successful result follows all terminal output. A time limit while
         // draining is a failed attempt, even if the child exited with code 0.

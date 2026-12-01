@@ -20,18 +20,29 @@ fn wip_git(cwd str) -> Command {
     git
 }
 
-fn wip_run(template Command, args []str, action str, quiet bool = false) Proc Time -> Result[str, str] {
-    mut command = template
-    for arg in args { command.arg(arg) }
-    ro run = command_run_timed(command, 20000)
+fn wip_run(mut template Command, args []str, action str, quiet bool = false) Proc Time -> Result[str, str] {
+    for arg in args { template.arg(arg) }
+    ro run = command_run_timed(template, 20000)
     if !run.finished || run.code != 0 || (quiet && run.err.len() != 0) {
         return Err("Не удалось ${action} для рабочего дерева.")
     }
     Ok(run.out.to_str_lossy().trim_ascii())
 }
 
+/// The git of the work tree runs one command: the `mut` parameter of `wip_run` needs a named place.
+fn wip_git_run(cwd str, args []str, action str, quiet bool = false) Proc Time -> Result[str, str] {
+    mut git = wip_git(cwd)
+    wip_run(git, args, action, quiet: quiet)
+}
+
+/// The same for the git over a standalone index file.
+fn wip_index_run(cwd str, index Path, args []str, action str) Proc Time -> Result[str, str] {
+    mut git = wip_index_git(cwd, index)
+    wip_run(git, args, action)
+}
+
 fn wip_git_path(tree str, name str) Proc Time -> Result[Path, str] {
-    ro path = wip_run(wip_git(tree), ["rev-parse", "--path-format=absolute", "--git-path", name], "найти данные Git")?
+    ro path = wip_git_run(tree, ["rev-parse", "--path-format=absolute", "--git-path", name], "найти данные Git")?
     Ok(Path.from_bytes(path.bytes()))
 }
 
@@ -48,13 +59,13 @@ fn wip_owner(tree str, name str, marker str) Fs Proc Time -> Result[bool, str] {
 }
 
 fn wip_branch(tree str) Proc Time -> Result[str, str] {
-    ro head_file = wip_run(wip_git(tree), ["rev-parse", "--abbrev-ref", "HEAD"], "прочитать HEAD")?
+    ro head_file = wip_git_run(tree, ["rev-parse", "--abbrev-ref", "HEAD"], "прочитать HEAD")?
     if head_file == "HEAD" { return Ok("") }
-    wip_run(wip_git(tree), ["symbolic-ref", "HEAD"], "прочитать ветку")
+    wip_git_run(tree, ["symbolic-ref", "HEAD"], "прочитать ветку")
 }
 
 fn wip_head(tree str) Proc Time -> Result[str, str] =>
-    wip_run(wip_git(tree), ["rev-parse", "--verify", "HEAD"], "прочитать коммит HEAD")
+    wip_git_run(tree, ["rev-parse", "--verify", "HEAD"], "прочитать коммит HEAD")
 
 fn wip_copy(from Path, to Path) Fs -> Result[(), str] {
     if copy_file(from, to).is_err() { return Err("Не удалось скопировать данные WIP.") }
@@ -96,10 +107,10 @@ fn wip_registered(cwd str, tree str) Fs Proc Time -> Result[(), str] {
     ro path = Path.from_bytes(tree.bytes())
     ro meta = symlink_metadata(path).map_err(|_| "Папка рабочего дерева недоступна.")?
     if !meta.is_dir() { return Err("Путь рабочего дерева заменён.") }
-    ro root_common = wip_run(wip_git(cwd), ["rev-parse", "--path-format=absolute", "--git-common-dir"], "проверить основной репозиторий")?
-    ro tree_common = wip_run(wip_git(tree), ["rev-parse", "--path-format=absolute", "--git-common-dir"], "проверить репозиторий рабочего дерева")?
+    ro root_common = wip_git_run(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"], "проверить основной репозиторий")?
+    ro tree_common = wip_git_run(tree, ["rev-parse", "--path-format=absolute", "--git-common-dir"], "проверить репозиторий рабочего дерева")?
     if root_common != tree_common { return Err("Рабочее дерево принадлежит другому репозиторию.") }
-    ro checkout = wip_run(wip_git(tree), ["rev-parse", "--show-toplevel"], "проверить принадлежность рабочего дерева")?
+    ro checkout = wip_git_run(tree, ["rev-parse", "--show-toplevel"], "проверить принадлежность рабочего дерева")?
     ro actual = canonicalize(Path.from_bytes(checkout.bytes())).map_err(|_| "Не удалось проверить путь Git.")?
     ro expected = canonicalize(path).map_err(|_| "Не удалось проверить путь рабочего дерева.")?
     if actual.display() != expected.display() { return Err("Путь не является корнем рабочего дерева.") }
@@ -130,10 +141,10 @@ fn wip_save(cwd str, tree str, closing_tree str, archive_ref str, token str, scr
     wip_copy(index, saved_index)?
     ro initial_index = wip_hash(tree, saved_index, false)?
     // Materialize a standalone index and keep its staged blobs reachable via a parent tree.
-    ro standalone = wip_run(wip_index_git(tree, saved_index), ["update-index", "--no-split-index"], "скопировать индекс")?
-    ro staged_tree = wip_run(wip_index_git(tree, saved_index), ["write-tree"], "сохранить staged-состояние")?
-    ro staged_entries = wip_run(wip_index_git(tree, saved_index), ["ls-files", "--stage"], "проверить индекс на субмодули")?
-    ro head_entries = wip_run(wip_git(tree), ["ls-tree", "-r", head], "проверить исходный коммит на субмодули")?
+    ro standalone = wip_index_run(tree, saved_index, ["update-index", "--no-split-index"], "скопировать индекс")?
+    ro staged_tree = wip_index_run(tree, saved_index, ["write-tree"], "сохранить staged-состояние")?
+    ro staged_entries = wip_index_run(tree, saved_index, ["ls-files", "--stage"], "проверить индекс на субмодули")?
+    ro head_entries = wip_git_run(tree, ["ls-tree", "-r", head], "проверить исходный коммит на субмодули")?
     for line in "${staged_entries}\n${head_entries}".split("\n") {
         if line.starts_with("160000 ") { return Err("Рабочее дерево с субмодулями оставлено на месте.") }
     }
@@ -143,21 +154,21 @@ fn wip_save(cwd str, tree str, closing_tree str, archive_ref str, token str, scr
     ro payload = scratch.join("payload-index")
     for name in ["files", "index"] {
         ro blob = if name == "files" { files } else { wip_hash(tree, scratch.join(name), true)? }
-        ro entry = wip_run(wip_index_git(tree, payload), ["update-index", "--add", "--cacheinfo", "100644,${blob},${name}"], "собрать WIP-архив")?
+        ro entry = wip_index_run(tree, payload, ["update-index", "--add", "--cacheinfo", "100644,${blob},${name}"], "собрать WIP-архив")?
     }
-    ro payload_tree = wip_run(wip_index_git(tree, payload), ["write-tree"], "записать WIP-архив")?
+    ro payload_tree = wip_index_run(tree, payload, ["write-tree"], "записать WIP-архив")?
     ro commit = wip_commit(tree, payload_tree, staged, "Canopus worktree WIP v1\n${token}\n${branch}")?
-    ro updated = wip_run(wip_git(cwd), ["update-ref", archive_ref, commit], "подтвердить ссылку WIP")?
+    ro updated = wip_git_run(cwd, ["update-ref", archive_ref, commit], "подтвердить ссылку WIP")?
     ro checked = wip_tar(tree, scratch, true)?
     if wip_hash(tree, scratch.join("files"), false)? != files ||
         wip_head(tree)? != head || wip_branch(tree)? != branch || wip_hash(tree, index, false)? != initial_index ||
-        wip_run(wip_git(cwd), ["rev-parse", "--verify", archive_ref], "прочитать ссылку WIP")? != commit {
+        wip_git_run(cwd, ["rev-parse", "--verify", archive_ref], "прочитать ссылку WIP")? != commit {
         return Err("Рабочее дерево или ссылка WIP изменились во время сохранения. Повторите закрытие.")
     }
     // Move first so a partial worktree removal can never replace the good ref
     // with a snapshot of the partly removed directory on retry.
     wip_write(wip_git_path(tree, "canopus-wip-close")?, commit)?
-    ro moved = wip_run(wip_git(cwd), ["worktree", "move", "--", tree, closing_tree], "переместить сохранённое рабочее дерево")?
+    ro moved = wip_git_run(cwd, ["worktree", "move", "--", tree, closing_tree], "переместить сохранённое рабочее дерево")?
     wip_finish_close(cwd, closing_tree, commit)
 }
 
@@ -187,7 +198,7 @@ fn wip_finish_close(cwd str, closing_tree str, commit str) Fs Proc Time -> Resul
             }
             if !has_git_link { wip_write(path.join(".git"), "gitdir: ${record.display()}\n")? }
         }
-        ro removed = wip_run(wip_git(cwd), ["worktree", "remove", "--force", "--", closing_tree], "снять сохранённое рабочее дерево")?
+        ro removed = wip_git_run(cwd, ["worktree", "remove", "--force", "--", closing_tree], "снять сохранённое рабочее дерево")?
         return Ok(commit)
     }
     Err("Служебная папка закрытия занята. Ссылка WIP сохранена.")
@@ -196,8 +207,8 @@ fn wip_finish_close(cwd str, closing_tree str, commit str) Fs Proc Time -> Resul
 type WipArchive { commit str, head str, branch str }
 
 fn wip_read(cwd str, archive_ref str, token str) Proc Time -> Result[WipArchive, str] {
-    ro commit = wip_run(wip_git(cwd), ["rev-parse", "--verify", "${archive_ref}^{commit}"], "найти WIP-коммит")?
-    ro message = wip_run(wip_git(cwd), ["show", "-s", "--format=%B", commit], "прочитать данные WIP-коммита")?
+    ro commit = wip_git_run(cwd, ["rev-parse", "--verify", "${archive_ref}^{commit}"], "найти WIP-коммит")?
+    ro message = wip_git_run(cwd, ["show", "-s", "--format=%B", commit], "прочитать данные WIP-коммита")?
     ro prefix = "Canopus worktree WIP v1\n${token}"
     ro branch = if message == prefix { "" } else {
         message.strip_prefix("${prefix}\n").ok_or("Ссылка WIP относится к другому закрытию рабочего дерева.")?
@@ -205,12 +216,12 @@ fn wip_read(cwd str, archive_ref str, token str) Proc Time -> Result[WipArchive,
     if branch != "" && (!branch.starts_with("refs/heads/") || project_git_command(cwd, ["check-ref-format", branch]).is_err()) {
         return Err("В архиве рабочего дерева указана неверная ветка.")
     }
-    ro head = wip_run(wip_git(cwd), ["rev-parse", "--verify", "${commit}~2"], "найти исходный HEAD")?
+    ro head = wip_git_run(cwd, ["rev-parse", "--verify", "${commit}~2"], "найти исходный HEAD")?
     Ok(WipArchive { commit, head, branch })
 }
 
 fn wip_unpack(cwd str, scratch Path, archive WipArchive, name str) Fs Proc Time -> Result[(), str] {
-    ro common = wip_run(wip_git(cwd), ["rev-parse", "--path-format=absolute", "--git-common-dir"], "найти основной репозиторий")?
+    ro common = wip_git_run(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"], "найти основной репозиторий")?
     mut git = Command.new("git")
     git.dir(scratch).arg("--git-dir=${common}")
     ro file = wip_run(git, ["unpack-file", "${archive.commit}:${name}"], "прочитать содержимое WIP")?
@@ -233,15 +244,15 @@ fn wip_restore(cwd str, tree str, stage str, archive WipArchive, scratch Path) F
                 return Err("Служебный путь восстановления уже занят.")
             }
         }
-        ro removed = wip_run(wip_git(cwd), ["worktree", "remove", "--force", "--", stage], "убрать незавершённое восстановление")?
+        ro removed = wip_git_run(cwd, ["worktree", "remove", "--force", "--", stage], "убрать незавершённое восстановление")?
     }
     mut args = ["worktree", "add", "--no-checkout"]
     mut target = archive.head
     if archive.branch == "" { args.push("--detach") } else {
         target = archive.branch[11..]
-        ro branches = wip_run(wip_git(cwd), ["for-each-ref", "--format=%(refname)", archive.branch], "найти исходную ветку")?
+        ro branches = wip_git_run(cwd, ["for-each-ref", "--format=%(refname)", archive.branch], "найти исходную ветку")?
         if workspace_has(workspace_fields(branches, "\n"), archive.branch) {
-            if wip_run(wip_git(cwd), ["rev-parse", "--verify", archive.branch], "прочитать исходную ветку")? != archive.head {
+            if wip_git_run(cwd, ["rev-parse", "--verify", archive.branch], "прочитать исходную ветку")? != archive.head {
                 return Err("Исходная ветка сдвинулась. Архив сохранён, ветка оставлена на месте.")
             }
         } else {
@@ -255,10 +266,10 @@ fn wip_restore(cwd str, tree str, stage str, archive WipArchive, scratch Path) F
     args.push("--")
     args.push(stage)
     args.push(target)
-    ro added = wip_run(wip_git(cwd), args, "подготовить восстановление рабочего дерева")?
+    ro added = wip_git_run(cwd, args, "подготовить восстановление рабочего дерева")?
     ro restored = wip_fill(cwd, tree, stage, archive, scratch)
     if restored.is_err() {
-        ro removed = wip_run(wip_git(cwd), ["worktree", "remove", "--force", "--", stage], "убрать незавершённое восстановление")
+        ro removed = wip_git_run(cwd, ["worktree", "remove", "--force", "--", stage], "убрать незавершённое восстановление")
     }
     restored
 }
@@ -268,7 +279,7 @@ fn wip_fill(cwd str, tree str, stage str, archive WipArchive, scratch Path) Fs P
     if wip_head(stage)? != archive.head || wip_branch(stage)? != archive.branch { return Err("Исходная ветка изменилась во время восстановления.") }
     ro unpacked = wip_tar(stage, scratch, false)?
     wip_copy(scratch.join("index"), wip_git_path(stage, "index")?)?
-    ro moved = wip_run(wip_git(cwd), ["worktree", "move", "--", stage, tree], "вернуть сохранённое рабочее дерево")?
+    ro moved = wip_git_run(cwd, ["worktree", "move", "--", stage, tree], "вернуть сохранённое рабочее дерево")?
     Ok(())
 }
 
