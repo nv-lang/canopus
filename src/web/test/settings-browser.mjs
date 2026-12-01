@@ -135,6 +135,8 @@ try {
   await nav('daemon:qa-worker').click();
   await row('worktree_root').waitFor();
   const env = row('project_env').getByRole('textbox');
+  assert.equal(await env.getAttribute('aria-describedby'), 'settings-project-env-hint');
+  assert.equal(await env.evaluate((control) => control.labels[0]?.textContent), 'Разрешённые имена переменных окружения');
   assert.equal(await env.getAttribute('placeholder'), 'HTTP_PROXY\nNO_PROXY');
   assert.equal(await row('project_env').locator('#settings-project-env-hint').textContent(), 'По одному имени переменной в строке');
   assert.equal(await row('project_env').getByText('значение по умолчанию из кода', { exact: true }).count(), 0);
@@ -143,8 +145,12 @@ try {
   await env.fill('HTTP_PROXY=fixture');
   await row('project_env').getByText(/Формат NAME=VALUE/).waitFor();
   assert.equal(await env.getAttribute('aria-invalid'), 'true');
+  assert.equal(await env.getAttribute('aria-describedby'), 'settings-project-env-hint settings-project-env-error');
+  assert.equal(await env.evaluate((control) => control.validity.customError), true);
   assert.deepEqual((await (await page.request.get(workerUrl)).json()).config.project_env, envBefore.config.project_env);
   await env.fill('HTTP_PROXY\nNO_PROXY');
+  assert.equal(await env.getAttribute('aria-describedby'), 'settings-project-env-hint');
+  assert.equal(await env.evaluate((control) => control.validity.customError), false);
   await status('Сохранено');
   assert.deepEqual((await (await page.request.get(workerUrl)).json()).config.project_env, ['HTTP_PROXY', 'NO_PROXY']);
   await shot('05-daemon');

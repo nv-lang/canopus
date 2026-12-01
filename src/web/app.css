@@ -35,6 +35,8 @@
  */
 
 :root {
+  --settings-field-gap: 6px;
+  --settings-group-gap: 16px;
   --bg: #ffffff;
   --scrollbar-thumb: #74688d;
   --side: #fafafa;
@@ -1881,13 +1883,14 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-head h4 { margin: 0; font-size: 16px; }
 .settings-head p { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .settings-main > input[type="search"] { flex: none; }
-.settings-rows { overflow-y: auto; display: grid; gap: 16px; align-content: start; min-height: 120px; }
+.settings .field { gap: var(--settings-field-gap); }
+.settings-rows { overflow-y: auto; display: grid; gap: var(--settings-group-gap); align-content: start; min-height: 120px; }
 .set-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 320px); gap: 8px 18px; padding: 10px 12px; }
 .set-info strong { font-size: 14px; }
 .set-info .muted { font-size: 12px; overflow-wrap: anywhere; }
 .set-info .chip { margin-top: 4px; }
 .set-source { color: var(--fg-muted); }
-.set-control { display: grid; gap: 6px; align-content: start; }
+.set-control { display: grid; gap: var(--settings-field-gap); align-content: start; }
 .set-control textarea { font-family: var(--font-mono); font-size: 12px; resize: vertical; }
 .set-control select { width: 100%; }
 .set-control input[type="checkbox"] { width: auto; justify-self: start; }
@@ -2016,11 +2019,11 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-agent-command { display: block; color: var(--fg-muted); overflow-wrap: anywhere; }
 .settings-agent-identity { display: inline-flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
 .settings-agent-id { color: var(--fg-muted); }
-.settings-agent-fields { display: grid; gap: 16px 8px; min-width: 0; }
-.settings-agent-fields + .settings-agent-fields { margin-block-start: 16px; }
+.settings-field-group { display: grid; gap: var(--settings-group-gap) 8px; min-width: 0; }
+.settings-field-group + .settings-field-group:not(fieldset) { margin-block-start: var(--settings-group-gap); }
 .settings-agent-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.settings-agent-options { display: grid; row-gap: 16px; margin: 0; min-width: 0; padding: 8px 0 0; border: 0; border-top: 1px solid var(--border); }
-.settings-agent-fields + .settings-agent-options { margin-block-start: 18px; }
+.settings-agent-options { margin: 0; padding: 8px 0 0; border: 0; border-top: 1px solid var(--border); }
+.settings-field-group:not(fieldset) + .settings-agent-options { margin-block-start: 18px; }
 .settings-agent-options legend { padding-inline: 4px; color: var(--fg-muted); font-size: 13px; }
 .settings-agent :is(input, textarea, select) { width: 100%; min-width: 0; }
 .dialog.modal.settings :is(input, textarea, select) { box-shadow: none; }
@@ -2030,7 +2033,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 }
 .settings-rows { flex: 1; }
 .settings-main > [role="status"] { min-height: 1.4em; margin: 0; }
-.settings-agent summary + * { margin-top: 6px; }
+.settings-agent summary + .settings-field-group { margin-block-start: var(--settings-field-gap); }
 .settings-reset { justify-self: end; }
 
 .settings-checkouts { display: grid; gap: 8px; min-width: 0; }
@@ -2041,10 +2044,10 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-checkout-editor { display: flex; flex-wrap: wrap; gap: 8px; }
 .settings-checkout-editor input { flex: 1; min-width: 12rem; }
 
-.settings-group-heading { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.settings-group-heading { margin: 0 0 var(--settings-field-gap); font-size: 13px; font-weight: 600; }
 .settings-group { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); }
 .settings-group .set-row + .set-row { border-top: 1px solid var(--border); }
-.settings-agent .settings-required { color: var(--danger); margin-inline-start: 4px; }
+.settings .settings-required { color: var(--danger); margin-inline-start: 4px; }
 .settings .set-control > p { margin: 0; }
 .settings-danger-row { padding: 10px 12px; }
 .settings-checkout-content { display: grid; gap: 8px; padding: 0 10px 8px; }

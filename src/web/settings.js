@@ -194,6 +194,48 @@ const NOTIFICATION_OPTIONS = ['auto', 'stuck', 'off'];
 /** Потомки без пустых: h пропускает null в своих аргументах, replaceChildren — нет. */
 function kids(...nodes) { return nodes.filter(Boolean); }
 
+function settingsField(doc, control, { label, required = false, hint = '', error = '', id = '', nameOnly = false }) {
+  const hintId = hint && id ? `${id}-hint` : null;
+  const errorId = error && id ? `${id}-error` : null;
+  const description = hint ? h(doc, 'div', { class: 'muted', id: hintId, text: hint }) : null;
+  const message = error ? h(doc, 'p', { class: 'field-error', id: errorId, text: error }) : null;
+  if (message) message.hidden = true;
+  if (required) {
+    control.setAttribute('required', '');
+    control.setAttribute('aria-required', 'true');
+  }
+  if (id && label) control.setAttribute('id', id);
+  if (hintId) control.setAttribute('aria-describedby', hintId);
+  if (nameOnly) control.setAttribute('aria-label', label);
+  const title = label && !nameOnly ? h(doc, id ? 'strong' : 'span', {}, label,
+    required ? h(doc, 'span', { class: 'settings-required', 'aria-hidden': 'true', text: '*' }) : null) : null;
+  const caption = !title ? null : id
+    ? h(doc, 'label', { for: id }, title)
+    : h(doc, 'label', { class: 'field' }, title, control);
+  function setInvalid(invalid) {
+    control.setAttribute('aria-invalid', String(invalid));
+    if (message) {
+      message.hidden = !invalid;
+      control.setAttribute('aria-describedby', [hintId, invalid && errorId].filter(Boolean).join(' '));
+      control.setCustomValidity?.(invalid ? error : '');
+    }
+  }
+  return { caption, description, message, setInvalid };
+}
+
+function settingsFieldGroup(doc, { columns = false, legend = '' } = {}, ...children) {
+  return h(doc, legend ? 'fieldset' : 'div', {
+    class: `settings-field-group${columns ? ' settings-agent-pair' : ''}${legend ? ' settings-agent-options' : ''}`,
+  }, legend ? h(doc, 'legend', { text: legend }) : null, ...children);
+}
+
+function settingsRow(doc, attributes, info, controls) {
+  const { class: extraClass, ...props } = attributes;
+  return h(doc, 'div', { ...props, class: extraClass ? `set-row ${extraClass}` : 'set-row' },
+    h(doc, 'div', { class: 'set-info' }, ...info),
+    h(doc, 'div', { class: 'set-control' }, ...controls));
+}
+
 /** Один агент в редакторе: поля по области (у демона нет ask, у хаба нет probe_args). */
 function agentInputs(doc, scope) {
   const item = {};
@@ -303,10 +345,11 @@ export function createSettings(doc, deps) {
     const scope = askOf(selected).scope;
     const box = h(doc, 'div', { class: 'settings-agents' });
     const inputs = [];
+    const agentFields = new WeakMap();
     const publish = () => {
       const built = agentValues(inputs, scope);
-      for (const item of inputs) for (const [name] of AGENT_FIELDS) item[name].setAttribute('aria-invalid', 'false');
-      for (const [at, name] of built.problems) inputs[at]?.[name]?.setAttribute('aria-invalid', 'true');
+      for (const item of inputs) for (const [name] of AGENT_FIELDS) agentFields.get(item[name])?.setInvalid(false);
+      for (const [at, name] of built.problems) agentFields.get(inputs[at]?.[name])?.setInvalid(true);
       const fields = inputs.map((item) => Object.fromEntries(AGENT_FIELDS.map(([name]) => [name, item[name].value])));
       const previous = Array.isArray(value) ? value : [];
       const agents = built.agents.map((agent) => {
@@ -344,30 +387,24 @@ export function createSettings(doc, deps) {
         for (const field of [item.id, item.label, item.program]) field.oninput = updateSummary;
         if (!item.id.value || !item.program.value) row.open = true;
 
-        const identity = h(doc, 'div', { class: 'settings-agent-fields settings-agent-pair' });
-        const launch = h(doc, 'div', { class: 'settings-agent-fields' });
-        const options = h(doc, 'fieldset', { class: 'settings-agent-options' },
-          h(doc, 'legend', { text: t('settings.agent_options') }));
+        const identity = settingsFieldGroup(doc, { columns: true });
+        const launch = settingsFieldGroup(doc);
+        const options = settingsFieldGroup(doc, { legend: t('settings.agent_options') });
         for (const [field, labelKey, required] of AGENT_FIELDS) {
           if (scope === 'daemon' && field === 'ask') continue;
           if (scope !== 'daemon' && field === 'probe_args') continue;
-          const mandatory = required || (scope === 'daemon' && field === 'label');
           item[field].disabled = !writable;
-          if (mandatory) {
-            item[field].setAttribute('required', '');
-            item[field].setAttribute('aria-required', 'true');
-          }
-          const label = h(doc, 'label', { class: 'field' },
-            h(doc, 'span', {}, t(labelKey), mandatory ? h(doc, 'span', { class: 'settings-required', 'aria-hidden': 'true', text: '*' }) : null),
-            item[field]);
-          if (field === 'id' || field === 'label') identity.append(label);
-          else if (field === 'program' || field === 'args') launch.append(label);
-          else options.append(label);
+          const layout = settingsField(doc, item[field], {
+            label: t(labelKey), required: required || (scope === 'daemon' && field === 'label'),
+          });
+          agentFields.set(item[field], layout);
+          if (field === 'id' || field === 'label') identity.append(layout.caption);
+          else if (field === 'program' || field === 'args') launch.append(layout.caption);
+          else options.append(layout.caption);
         }
         row.append(identity, launch, options);
         if (scope === 'daemon') {
-          row.append(h(doc, 'fieldset', { class: 'settings-agent-options' },
-            h(doc, 'legend', { text: t('settings.agent_environment') }),
+          row.append(settingsFieldGroup(doc, { legend: t('settings.agent_environment') },
             h(doc, 'p', { class: 'muted', text: t('settings.agent_environment_hint') })));
         }
         const known = (Array.isArray(value) ? value : []).find((agent) => agent && agent.id === item.id.value);
@@ -421,34 +458,25 @@ export function createSettings(doc, deps) {
     const reset = writable && entry.optional && entry.kind !== 's' && entry.key !== 'agents'
       ? h(doc, 'button', { type: 'button', class: 'link-btn settings-reset', text: t('settings.reset'), title: t('settings.reset_hint') }) : null;
     let control;
-    let message;
+    let field;
+    const projectEnv = entry.key === 'project_env';
+    const validationError = projectEnv ? t('settings.project_env_invalid') : '';
     const touchWith = (next) => touch(entry, next, control.value);
     if (entry.key === 'agents') {
       control = agentsEditor(entry, value, writable);
     } else if (entry.kind === 'a' || entry.kind === 'o') {
       control = h(doc, 'textarea', { rows: 3, spellcheck: 'false' });
-      control.value = entry.key === 'project_env' ? formatList(value) : JSON.stringify(value ?? {}, null, 1);
-      if (entry.key === 'project_env') {
-        control.placeholder = 'HTTP_PROXY\nNO_PROXY';
-        control.setAttribute('aria-label', entryLabel(entry.key));
-        control.setAttribute('aria-describedby', 'settings-project-env-hint');
-        message = h(doc, 'p', {
-          id: 'settings-project-env-error', class: 'field-error', hidden: !Object.hasOwn(draft?.invalid ?? {}, entry.key),
-          text: t('settings.project_env_invalid'),
-        });
-      }
+      control.value = projectEnv ? formatList(value) : JSON.stringify(value ?? {}, null, 1);
+      if (projectEnv) control.placeholder = 'HTTP_PROXY\nNO_PROXY';
       control.addEventListener('input', () => {
         let parsed = null;
-        if (entry.key === 'project_env') {
+        if (projectEnv) {
           const names = control.value.split('\n').map((line) => line.trim()).filter(Boolean);
           if (validProjectEnv(names)) parsed = names;
-          message.hidden = parsed !== null;
-          control.setAttribute('aria-describedby', parsed === null ? 'settings-project-env-hint settings-project-env-error' : 'settings-project-env-hint');
-          control.setCustomValidity?.(parsed === null ? t('settings.project_env_invalid') : '');
         } else { try { parsed = JSON.parse(control.value); } catch { parsed = null; } }
-        control.setAttribute('aria-invalid', parsed === null ? 'true' : 'false');
+        field.setInvalid(parsed === null);
         touchWith(parsed);
-        if (message && parsed === null) notice.textContent = t('settings.project_env_invalid');
+        if (projectEnv && parsed === null) notice.textContent = validationError;
       });
     } else if (entry.kind === 'parent_notifications') {
       control = h(doc, 'select', {}, ...NOTIFICATION_OPTIONS.map((name) => h(doc, 'option', { value: name, text: enumLabel(name) })));
@@ -469,7 +497,7 @@ export function createSettings(doc, deps) {
       if (entry.optional && !isLocal(entry) && writable) control.placeholder = controlText('s', entry.value);
       control.addEventListener('input', () => {
         const empty = control.value === '';
-        control.setAttribute('aria-invalid', String(empty && !entry.optional));
+        field.setInvalid(empty && !entry.optional);
         touch(entry, empty ? null : control.value, control.value, false, empty && entry.optional);
       });
       control.addEventListener('blur', () => {
@@ -486,14 +514,16 @@ export function createSettings(doc, deps) {
     } else {
       control = h(doc, 'span', { class: 'muted', text: value === false ? t('settings.value_off') : JSON.stringify(value) });
     }
-    if (!writable && 'disabled' in control) control.disabled = true;
+    const editableControl = ['INPUT', 'SELECT', 'TEXTAREA'].includes(control.tagName);
+    if (!writable && editableControl) control.disabled = true;
+    field = settingsField(doc, control, {
+      label: entry.key === 'agents' || !editableControl ? '' : entryLabel(entry.key),
+      hint: entryHint(entry.key), error: validationError,
+      id: editableControl ? `settings-${entry.key.replaceAll('_', '-')}` : '',
+    });
     if (typeof draft?.invalid?.[entry.key] === 'string') {
       control.value = draft.invalid[entry.key];
-      control.setAttribute('aria-invalid', String(!(entry.kind === 's' && entry.optional)));
-      if (message) {
-        control.setAttribute('aria-describedby', 'settings-project-env-hint settings-project-env-error');
-        control.setCustomValidity?.(t('settings.project_env_invalid'));
-      }
+      field.setInvalid(!(entry.kind === 's' && entry.optional));
     }
     const source = h(doc, 'div', { class: 'muted' });
     sourceLabels.set(entry.key, source);
@@ -504,17 +534,12 @@ export function createSettings(doc, deps) {
         flush();
       });
     }
-    const hint = entryHint(entry.key);
     const path = settingsJsonPath(entry.key.split('.'));
     const keyLabel = h(doc, 'code', { class: 'set-source', text: path, title: path });
     keyLabels.set(entry.key, keyLabel);
-    return h(doc, 'div', { class: 'set-row', 'data-key': entry.key },
-      h(doc, 'div', { class: 'set-info' },
-        entry.key !== 'agents' ? h(doc, 'strong', { text: entryLabel(entry.key) }) : null,
-        h(doc, 'div', { class: 'muted', id: entry.key === 'project_env' ? 'settings-project-env-hint' : null, text: hint }),
-        keyLabel,
-        source),
-      h(doc, 'div', { class: 'set-control' }, control, message, reset));
+    const title = field.caption ?? (entry.key === 'agents' ? null : h(doc, 'strong', { text: entryLabel(entry.key) }));
+    return settingsRow(doc, { 'data-key': entry.key },
+      [title, field.description, keyLabel, source], [control, field.message, reset]);
   }
 
   function persist() {
@@ -617,12 +642,12 @@ export function createSettings(doc, deps) {
   }
 
   function checkoutPanel(project) {
-    const panel = h(doc, 'section', { class: 'settings-checkouts', 'aria-label': t('settings.checkouts') },
-      h(doc, 'h5', { class: 'settings-group-heading', text: t('settings.checkouts') }),
-      h(doc, 'p', { class: 'muted', text: t('settings.checkouts_hint') }));
+    const title = t('settings.checkouts');
+    const intro = h(doc, 'p', { class: 'muted', text: t('settings.checkouts_hint') });
+    const section = { className: 'settings-checkouts', accessibleName: title, intro };
     if (!checkoutResult?.ok) {
-      panel.append(h(doc, 'p', { class: 'plate', text: checkoutResult?.error ?? t('settings.loading') }));
-      return panel;
+      return settingsGroup(title, [h(doc, 'p', { class: 'plate', text: checkoutResult?.error ?? t('settings.loading') })],
+        { ...section, framed: false });
     }
 
     const bindings = checkoutResult.body ?? {};
@@ -667,11 +692,13 @@ export function createSettings(doc, deps) {
     }
 
     function edit(id = '') {
-      const select = h(doc, 'select', { required: true, 'aria-label': t('settings.checkout_machine') },
+      const select = h(doc, 'select', {},
         ...[...machines.keys()].filter((key) => key === id || (!id && !Object.hasOwn(bindings, key))).map((key) =>
           h(doc, 'option', { value: key, text: label(key) })));
       if (id) { select.value = id; select.disabled = true; }
-      const input = h(doc, 'input', { required: true, 'aria-label': t('settings.checkout_folder'), autocomplete: 'off' });
+      const input = h(doc, 'input', { autocomplete: 'off' });
+      settingsField(doc, select, { label: t('settings.checkout_machine'), required: true, nameOnly: true });
+      settingsField(doc, input, { label: t('settings.checkout_folder'), required: true, nameOnly: true });
       input.value = bindings[id]?.path ?? '';
       editor.onsubmit = (event) => {
         event.preventDefault();
@@ -695,18 +722,19 @@ export function createSettings(doc, deps) {
           binding.registered ? null : h(doc, 'div', { class: 'muted', text: t('settings.checkout_legacy') })),
         h(doc, 'td', { class: 'settings-checkout-actions' }, ...actions)));
     }
-    const content = h(doc, 'div', { class: 'settings-group settings-checkout-content' }, table);
-    if (!Object.keys(bindings).length) content.append(h(doc, 'p', { class: 'muted', text: t('settings.checkout_empty') }));
-    if ([...machines.keys()].some((id) => !Object.hasOwn(bindings, id))) content.append(button(t('settings.checkout_add'), () => edit()));
-    content.append(editor, feedback);
-    panel.append(content);
+    const content = [table];
+    if (!Object.keys(bindings).length) content.push(h(doc, 'p', { class: 'muted', text: t('settings.checkout_empty') }));
+    if ([...machines.keys()].some((id) => !Object.hasOwn(bindings, id))) content.push(button(t('settings.checkout_add'), () => edit()));
+    content.push(editor, feedback);
+    const panel = settingsGroup(title, content, { ...section, contentClass: 'settings-checkout-content' });
     return panel;
   }
 
-  function settingsGroup(label, children) {
-    return h(doc, 'section', { class: 'settings-section' },
+  function settingsGroup(label, children, { className = '', accessibleName, intro, contentClass = '', framed = true } = {}) {
+    return h(doc, 'section', { class: className ? `settings-section ${className}` : 'settings-section', 'aria-label': accessibleName },
       label ? h(doc, 'h5', { class: 'settings-group-heading', text: label }) : null,
-      h(doc, 'div', { class: 'settings-group' }, ...children));
+      intro,
+      ...(framed ? [h(doc, 'div', { class: contentClass ? `settings-group ${contentClass}` : 'settings-group' }, ...children)] : children));
   }
 
   function parameterGroups(entries) {
@@ -792,20 +820,21 @@ export function createSettings(doc, deps) {
     hub.addEventListener('click', () => select('hub'));
     const top = [h(doc, 'div', {}, h(doc, 'p', { class: 'muted', text: t('settings.agents_hint') }), hub)];
     for (const agent of catalog?.agents ?? []) {
-      top.push(h(doc, 'div', { class: 'set-row settings-agent-row', 'data-agent': agent.id },
-        h(doc, 'div', { class: 'set-info' },
-          h(doc, 'strong', { text: agent.label || agent.id }),
-          h(doc, 'div', { class: 'muted', text: agent.id }),
-          agent.in_hub ? null : h(doc, 'span', { class: 'chip', text: t('settings.not_in_hub') })),
-        h(doc, 'div', { class: 'set-control' }, ...(agent.daemons ?? []).map((item) => {
-          const machine = !item.archived && daemons().find((candidate) => candidate.id === item.id);
-          const name = daemonDisplayName(machine || item);
-          return h(doc, 'div', {
-            class: item.can_start ? 'settings-can' : 'settings-cannot',
-            text: item.can_start ? t('settings.can_start', { id: name })
-              : `${name} — ${item.archived ? t('settings.archive') + ' · ' : ''}${reasonLabel(item.reason)}`,
-          });
-        }))));
+      const info = [
+        h(doc, 'strong', { text: agent.label || agent.id }),
+        h(doc, 'div', { class: 'muted', text: agent.id }),
+        agent.in_hub ? null : h(doc, 'span', { class: 'chip', text: t('settings.not_in_hub') }),
+      ];
+      const statuses = (agent.daemons ?? []).map((item) => {
+        const machine = !item.archived && daemons().find((candidate) => candidate.id === item.id);
+        const name = daemonDisplayName(machine || item);
+        return h(doc, 'div', {
+          class: item.can_start ? 'settings-can' : 'settings-cannot',
+          text: item.can_start ? t('settings.can_start', { id: name })
+            : `${name} — ${item.archived ? t('settings.archive') + ' · ' : ''}${reasonLabel(item.reason)}`,
+        });
+      });
+      top.push(settingsRow(doc, { class: 'settings-agent-row', 'data-agent': agent.id }, info, statuses));
     }
     if (!catalog) top.push(h(doc, 'p', { class: 'muted', text: t('settings.empty') }));
     rows.replaceChildren(top[0], settingsGroup(null, top.slice(1)));
