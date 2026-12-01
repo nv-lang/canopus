@@ -1,0 +1,106 @@
+--- a/compiler-codegen/src/types/mod.rs
++++ b/compiler-codegen/src/types/mod.rs
+@@ -44737,6 +44737,26 @@
+         }
+     }
+ 
++    /// 363 probe: name -> index of the first `Item::Type` with that name; built once per module per thread.
++    fn type_decl_index(module: &Module) -> std::rc::Rc<std::collections::HashMap<String, usize>> {
++        thread_local! {
++            static INDEX: std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<std::collections::HashMap<String, usize>>>> =
++                std::cell::RefCell::new(std::collections::HashMap::new());
++        }
++        let key = module as *const Module as usize;
++        INDEX.with(|c| {
++            let mut c = c.borrow_mut();
++            if let Some(i) = c.get(&key) { return i.clone(); }
++            let mut m = std::collections::HashMap::new();
++            for (i, item) in module.items.iter().enumerate() {
++                if let Item::Type(td) = item { m.entry(td.name.clone()).or_insert(i); }
++            }
++            let rc = std::rc::Rc::new(m);
++            c.insert(key, rc.clone());
++            rc
++        })
++    }
++
+     fn type_consume_level_v(
+         &self,
+         t: &TypeRef,
+@@ -44758,41 +44778,41 @@
+                     return level;
+                 }
+                 let field_level = (|| {
+-                    for item in &module.items {
+-                        if let Item::Type(td) = item {
+-                            if td.name == name {
+-                                return match &td.kind {
+-                                    TypeDeclKind::Record(fields) =>
+-                                        fields.iter().fold(None, |acc, f| {
+-                                            let f_level = if f.consume {
+-                                                Some(ConsumeLevel::MustConsume)
+-                                            } else {
+-                                                self.type_consume_level_v(&f.ty, module, visited)
+-                                            };
+-                                            Self::combine_consume_level(acc, f_level)
+-                                        }),
+-                                    TypeDeclKind::Sum(variants) =>
+-                                        variants.iter().fold(None, |acc, v| {
+-                                            let v_level = match &v.kind {
+-                                                SumVariantKind::Tuple(payloads) =>
+-                                                    payloads.iter().fold(None, |a2, p|
+-                                                        Self::combine_consume_level(a2, self.type_consume_level_v(p, module, visited))),
+-                                                SumVariantKind::Record(fields) =>
+-                                                    fields.iter().fold(None, |a2, f| {
+-                                                        let f_level = if f.consume {
+-                                                            Some(ConsumeLevel::MustConsume)
+-                                                        } else {
+-                                                            self.type_consume_level_v(&f.ty, module, visited)
+-                                                        };
+-                                                        Self::combine_consume_level(a2, f_level)
+-                                                    }),
+-                                                SumVariantKind::Unit => None,
+-                                            };
+-                                            Self::combine_consume_level(acc, v_level)
+-                                        }),
+-                                    _ => None,
+-                                };
+-                            }
++                    // 363 probe: O(1) decl lookup instead of a scan of every item of the module.
++                    let idx = Self::type_decl_index(module);
++                    if let Some(&i) = idx.get(&name) {
++                        if let Item::Type(td) = &module.items[i] {
++                            return match &td.kind {
++                                TypeDeclKind::Record(fields) =>
++                                    fields.iter().fold(None, |acc, f| {
++                                        let f_level = if f.consume {
++                                            Some(ConsumeLevel::MustConsume)
++                                        } else {
++                                            self.type_consume_level_v(&f.ty, module, visited)
++                                        };
++                                        Self::combine_consume_level(acc, f_level)
++                                    }),
++                                TypeDeclKind::Sum(variants) =>
++                                    variants.iter().fold(None, |acc, v| {
++                                        let v_level = match &v.kind {
++                                            SumVariantKind::Tuple(payloads) =>
++                                                payloads.iter().fold(None, |a2, p|
++                                                    Self::combine_consume_level(a2, self.type_consume_level_v(p, module, visited))),
++                                            SumVariantKind::Record(fields) =>
++                                                fields.iter().fold(None, |a2, f| {
++                                                    let f_level = if f.consume {
++                                                        Some(ConsumeLevel::MustConsume)
++                                                    } else {
++                                                        self.type_consume_level_v(&f.ty, module, visited)
++                                                    };
++                                                    Self::combine_consume_level(a2, f_level)
++                                                }),
++                                            SumVariantKind::Unit => None,
++                                        };
++                                        Self::combine_consume_level(acc, v_level)
++                                    }),
++                                _ => None,
++                            };
+                         }
+                     }
+                     None

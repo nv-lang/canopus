@@ -1,0 +1,13 @@
+01-empty-cache rc=0 wall=540.87 hit=0 binary_changed=yes OK
+01b-unchanged rc=0 wall=21.93 hit=1 binary_changed=yes OK
+02-dependency-changed rc=0 wall=559.56 hit=0 binary_changed=yes OK
+03-dependency-restored rc=0 wall=14.71 hit=1 binary_changed=yes OK
+04-flag-no-field-cache rc=0 wall=21.89 hit=1 binary_changed=yes OK
+05-flag-removed rc=0 wall=17.99 hit=1 binary_changed=yes OK
+06-type-error rc=1 wall=221.95 hit=0 binary_changed=no OK
+07-after-fix rc=0 wall=23.12 hit=1 binary_changed=yes OK
+08-after-fix-unchanged rc=0 wall=29.67 hit=1 binary_changed=yes OK
+09-parallel-p1 rc=0 marker=1 OK
+09-parallel-p2 rc=0 marker=1 OK
+10-parallel-p1-again hit=1 OK
+rc=0
