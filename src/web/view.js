@@ -10,7 +10,7 @@
 //     ставится свойством --fill / --ring через CSSOM, а не атрибутом style (его запрещает CSP).
 
 import { terminalAuthView } from './terminal-auth.js';
-import { daemonAgentAllowed, daemonAddress, daemonContact, daemonStatus } from './daemon-settings.js';
+import { daemonAgentAllowed, daemonAddress, daemonContact, daemonDisplayName, daemonStatus } from './daemon-settings.js';
 import { commandName, isHubCommand } from './commands.js';
 import { t } from './strings.js';
 import { workPhraseNode } from './work-phrase.js';
@@ -369,6 +369,9 @@ export function createView(doc, refs, deps) {
     if (s.state === 'answering') dot.style.setProperty('--work-delay', `${-Math.max(0, now() - workAnimationStarts.get(s.id))}ms`);
     const nameText = h(doc, 'span', { class: 'session-name-text', text: s.name });
     const name = h(doc, 'span', { class: 'session-name' }, nameText);
+    const sessionId = s.daemonId || 'local';
+    const sessionMachine = daemonDisplayName(daemonMachines().find((machine) => machine.id === sessionId) ??
+      { id: sessionId, update_mode: sessionId === 'local' ? 'hub-binary' : '' });
     const item = sideKit.isRenaming(s.id) ? sideKit.renameField(s) : h(doc, 'button', {
       type: 'button',
       class: 'session-item',
@@ -385,7 +388,7 @@ export function createView(doc, refs, deps) {
     unread ? h(doc, 'span', { class: 'unread', role: 'img', 'aria-label': t('session.unread'), title: t('session.unread') }) : false,
     taskInfo ? h(doc, 'span', { class: 'task-no', text: taskInfo.number, title: taskInfo.title ? t('route.task_no_title', { number: taskInfo.number, title: taskInfo.title }) : t('route.task_head_bare', { number: taskInfo.number }) }) : false,
     name,
-    h(doc, 'span', { class: 'session-daemon', text: s.daemonId || 'local', title: t('daemon.session_host', { id: s.daemonId || 'local' }) }),
+    h(doc, 'span', { class: 'session-daemon', text: sessionMachine, title: t('daemon.session_host', { id: sessionMachine }) }),
     mailCount ? h(doc, 'span', { class: 'mail-count', text: mailCount, title: t('mail.unviewed', { n: mailCount }), 'aria-label': t('mail.unviewed', { n: mailCount }) }) : false,
     kids > 0 ? h(doc, 'span', { class: 'session-child-count', text: String(kids), title: t('sessions.unfold', { n: kids }) }) : false,
     attnText ? h(doc, 'span', { class: 'attn-label', 'data-attn': attn.state, title: attn.state === 'question-timeout' ? t('ask.timeout') : attnText, text: attnText }) : false,
@@ -1425,7 +1428,7 @@ export function createView(doc, refs, deps) {
           .some(folder => folder.path === currentThread?.folder && folder.repo !== false)
           : Boolean(projectsApi?.daemonGit) && !remoteWithoutGit && currentRoute === 'interactive';
         const heading = h(doc, 'div', { class: 'menu-head' },
-          machine.id, ' · ', daemonStatus(machine.status));
+          daemonDisplayName(machine), ' · ', daemonStatus(machine.status));
         const choices = (daemonProject ? [false, true] : [false]).map(worktree => {
           const disabled = (missingSource && (!canConnect || offline)) || (worktree && !treeSupported);
           const reason = missingSource ? missingMachineSource
@@ -1433,7 +1436,7 @@ export function createView(doc, refs, deps) {
               : currentRoute === 'planning' ? 'Рабочее дерево недоступно в режиме подготовки'
               : 'Рабочие деревья на этом демоне пока недоступны') : '';
           return menuRow({
-            name: daemonProject ? (worktree ? 'Рабочее дерево' : 'Папка проекта') : machine.id,
+            name: daemonProject ? (worktree ? 'Рабочее дерево' : 'Папка проекта') : daemonDisplayName(machine),
             machine: disabled ? { ...machine, status: 'offline' } : machine,
             checked: machine.id === selectedDaemon && (currentThread?.worktree === true) === worktree,
             disabled,
@@ -3398,11 +3401,12 @@ export function createView(doc, refs, deps) {
     const missing = selectedDaemon && !machine;
     daemonButton.hidden = !session.draft || !selectedDaemon;
     // Машина — в чипе среды; папка или рабочее дерево — в соседнем чипе, без повтора.
-    daemonName.textContent = machine?.name || selectedDaemon;
+    const machineName = daemonDisplayName(machine ?? { id: selectedDaemon, update_mode: selectedDaemon === 'local' ? 'hub-binary' : '' });
+    daemonName.textContent = machineName;
     const unbound = selectedDaemon && !hasMachineSource(project, selectedDaemon);
     daemonButton.dataset.status = unbound ? 'offline' : machine?.status || 'offline';
-    daemonButton.title = unbound ? missingMachineSource : missing ? t('daemon.unavailable', { id: selectedDaemon }) : daemonStatus(machine?.status);
-    daemonButton.setAttribute('aria-label', `${t('chat.draft_daemon')} · ${selectedDaemon} · ${daemonButton.title}`);
+    daemonButton.title = unbound ? missingMachineSource : missing ? t('daemon.unavailable', { id: machineName }) : daemonStatus(machine?.status);
+    daemonButton.setAttribute('aria-label', `${t('chat.draft_daemon')} · ${machineName} · ${daemonButton.title}`);
     const refusedDaemon = machine?.status === 'refused';
     daemonWarning.hidden = daemonButton.hidden || (!unbound && !missing && !refusedDaemon && machine?.status !== 'offline');
     daemonWarning.textContent = unbound || missing ? daemonButton.title

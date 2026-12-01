@@ -34,7 +34,7 @@ function setup(answers = {}) {
     async catalog() { calls.push(['catalog']); return answers.catalog ? answers.catalog() : { ok: true, status: 200, body: { agents: [] } }; },
     async change(ask, key, value, base) { calls.push(['change', ask, key, value, base]); return answers.change ? answers.change(ask, key, value, base) : { ok: true, status: 200, body: hubDoc('r2') }; },
   };
-  const ui = createSettings(doc, { api, projects: () => [{ id: 'p1', name: 'Проект' }, { id: 'p2', name: 'Второй проект' }], daemons: () => [{ id: 'worker' }], drafts: createDraftStore(storage) });
+  const ui = createSettings(doc, { api, projects: () => [{ id: 'p1', name: 'Проект' }, { id: 'p2', name: 'Второй проект' }], daemons: () => answers.daemons ?? [{ id: 'worker' }], drafts: createDraftStore(storage) });
   const dialog = doc.body.querySelector('dialog');
   dialog.showModal = () => { dialog.open = true; };
   dialog.close = () => { dialog.open = false; };
@@ -223,7 +223,7 @@ test('экран: у демона агенты с причиной недост�
 });
 
 test('экран: каталог агентов — кто может запустить и почему нет; агент не из хаба помечен', async () => {
-  const s = setup({ catalog: async () => ({ ok: true, status: 200, body: { project: '', agents: [
+  const s = setup({ daemons: [{ id: 'local', update_mode: 'hub-binary' }, { id: 'worker' }], catalog: async () => ({ ok: true, status: 200, body: { project: '', agents: [
     { id: 'opencode', label: 'OpenCode', in_hub: true, daemons: [{ id: 'local', can_start: true, reason: '' }, { id: 'worker', can_start: false, reason: 'agent_unavailable' }, { id: 'worker', archived: true, can_start: false, reason: 'daemon_revoked' }] },
     { id: 'kimi', label: 'Kimi', in_hub: false, daemons: [{ id: 'worker', can_start: false, reason: 'daemon_offline' }] },
   ] } }) });
@@ -232,7 +232,7 @@ test('экран: каталог агентов — кто может запус
   assert.deepEqual(s.calls[0], ['catalog']);
   const rows = s.all('.settings-agent-row');
   assert.equal(rows.length, 2);
-  assert.match(rows[0].textContent, /local — может запустить/);
+  assert.match(rows[0].textContent, /На машине хаба — может запустить/);
   assert.match(rows[0].textContent, /worker — программа агента недоступна на демоне/);
   assert.match(rows[0].textContent, /worker — архив подключения/);
   assert.match(rows[1].textContent, /нет в настройках хаба/);

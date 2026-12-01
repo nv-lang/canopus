@@ -23,6 +23,10 @@ const UPDATE_LABEL = {
   failed: 'daemon.update_failed',
 };
 
+export function daemonDisplayName(machine) {
+  return machine.update_mode === 'hub-binary' ? t('project.local_machine') : machine.name || machine.id;
+}
+
 export function daemonStatus(status) {
   return t(STATUS_LABEL[status] || STATUS_LABEL.checking);
 }
@@ -144,7 +148,7 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
       const statusText = daemonStatus(status);
       const row = h(doc, 'li', { class: 'daemon-machine' },
         h(doc, 'div', {},
-          h(doc, 'strong', { text: id }),
+          h(doc, 'strong', { text: daemonDisplayName(machine) }),
           h(doc, 'span', { class: 'muted', text: ` · ${daemonAddress(machine)}` }),
           h(doc, 'div', { text: [statusText, build && t('daemon.version', { version: build }), updateMode && t(UPDATE_MODE[updateMode] || 'daemon.update_manual')].filter(Boolean).join(' · ') }),
           target ? h(doc, 'div', { text: t('daemon.update_target', { version: target }) }) : null,

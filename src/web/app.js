@@ -31,7 +31,11 @@ function refreshDaemons() {
   if (!inventoryRequest) {
     inventoryRequest = daemonRequest((...args) => fetch(...args)).then((data) => {
       if (Array.isArray(data?.daemons)) {
-        const byId = new Map((Array.isArray(data.machines) ? data.machines : []).map((machine) => [machine?.id, machine]));
+        const byId = new Map();
+        for (const machine of Array.isArray(data.machines) ? data.machines : []) {
+          if (!machine || ['expired', 'revoked'].includes(machine.status)) continue;
+          byId.set(machine.id, machine);
+        }
         ui.daemonsLoaded = true; // инвентарь получен: черновик с проектом можно отправлять, не боясь уйти с хаба мимо демона
         const machines = data.daemons.filter((id) => typeof id === 'string').map((id) => byId.get(id) || { id, status: 'checking' });
         if (JSON.stringify(machines) !== JSON.stringify(ui.daemonMachines)) {

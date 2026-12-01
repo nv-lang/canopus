@@ -520,7 +520,7 @@ test('новый проект на удалённой машине: список
   const done = s.ui.createProject({ names: ['Site', 'Existing'], machines: NEW_MACHINES, daemon: 'daemon-2' });
   await settle();
   assert.equal(s.q('select[name="daemon"]').value, 'daemon-2', 'машина черновика выбрана до просмотра папок');
-  assert.equal(s.q('option[value="local"]').textContent, 'Этот компьютер');
+  assert.equal(s.q('option[value="local"]').textContent, 'На машине хаба');
   assert.equal(s.q('input[name="path"]').value, '');
   await pickNewFolder(s, '/srv/o');
   assert.equal(s.q('input[name="path"]').value, '/srv/o');

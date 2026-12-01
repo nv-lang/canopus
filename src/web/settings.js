@@ -1,5 +1,6 @@
 import { h } from './dom.js';
 import { t } from './strings.js';
+import { daemonDisplayName } from './daemon-settings.js';
 
 /** Format explicit member names. A dot within a member name is part of that name. */
 export function settingsJsonPath(members) {
@@ -256,8 +257,9 @@ export function createSettings(doc, deps) {
     const list = [{ id: 'hub', label: t('settings.scope_hub') }];
     for (const project of projects()) list.push({ id: `project:${project.id}`, label: project.name || project.id });
     const currentDaemons = daemons().filter((item) => !['revoked', 'expired'].includes(item.status));
-    for (const id of new Set(currentDaemons.map((item) => item.id))) {
-      list.push({ id: `daemon:${id}`, label: t('settings.scope_daemon', { id }) });
+    for (const machine of new Map(currentDaemons.map((item) => [item.id, item])).values()) {
+      const name = daemonDisplayName(machine);
+      list.push({ id: `daemon:${machine.id}`, label: machine.update_mode === 'hub-binary' ? name : t('settings.scope_daemon', { id: name }) });
     }
     list.push({ id: 'agents', label: t('settings.scope_agents') });
     return list;
@@ -625,11 +627,15 @@ export function createSettings(doc, deps) {
           h(doc, 'strong', { text: agent.label || agent.id }),
           h(doc, 'div', { class: 'muted', text: agent.id }),
           agent.in_hub ? null : h(doc, 'span', { class: 'chip', text: t('settings.not_in_hub') })),
-        h(doc, 'div', { class: 'set-control' }, ...(agent.daemons ?? []).map((item) => h(doc, 'div', {
-          class: item.can_start ? 'settings-can' : 'settings-cannot',
-          text: item.can_start ? t('settings.can_start', { id: item.id })
-            : `${item.id} — ${item.archived ? t('settings.archive') + ' · ' : ''}${reasonLabel(item.reason)}`,
-        })))));
+        h(doc, 'div', { class: 'set-control' }, ...(agent.daemons ?? []).map((item) => {
+          const machine = !item.archived && daemons().find((candidate) => candidate.id === item.id);
+          const name = daemonDisplayName(machine || item);
+          return h(doc, 'div', {
+            class: item.can_start ? 'settings-can' : 'settings-cannot',
+            text: item.can_start ? t('settings.can_start', { id: name })
+              : `${name} — ${item.archived ? t('settings.archive') + ' · ' : ''}${reasonLabel(item.reason)}`,
+          });
+        }))));
     }
     if (!catalog) top.push(h(doc, 'p', { class: 'muted', text: t('settings.empty') }));
     rows.replaceChildren(...top);

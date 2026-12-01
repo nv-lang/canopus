@@ -47,7 +47,7 @@ test('the session list and conversation update after a daemon migration', () => 
   const ui = { selected: 's', projects: [], pins: {}, theme: 'system' };
   const draw = current => view.render(current, ui, { state: 'connected' });
   draw(model);
-  assert.equal(refs.side.querySelector('.session-daemon').textContent, 'local');
+  assert.equal(refs.side.querySelector('.session-daemon').textContent, 'На машине хаба');
   const moved = { id: 'move', trace: 's', step: 0, time: 1, kind: 'session_migrated',
     input: { from_daemon: 'local', to_daemon: 'selectel', reason: 'manual' } };
   const updated = reduce(model, moved);
