@@ -5,7 +5,7 @@ module canopus.server.front
 
 import canopus.config.{layout_in}
 import canopus.server.{HubCommand}
-import canopus.daemon.{DaemonAdminRequest}
+import canopus.daemon.{DaemonAdminRequest, DaemonAdminReply}
 import polaris.{Router, serve_once}
 import std.concurrency.nvchan.{Chan}
 import std.encoding.json.{Json, JsonValue, JsonObject}
@@ -67,6 +67,40 @@ fn settings_router(root str) -> Router {
     ro layout = layout_in(root, "")
     ro diff_source = ReviewSource { data: root, state: layout.state, store: "files",
         pg: { host: "", port: 0, database: "", user: "", password: "" } }
+    mut agents = []AgentChoice.new()
+    agents.push(AgentChoice { id: "opencode", label: "OpenCode", program: "opencode", args: []str.new() })
+    agents.push(AgentChoice { id: "codex", label: "Codex", program: "codex-acp", args: []str.new() })
+    match build_router(root, 59999, admin.tx, hub.tx, reg.tx, agents, "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, root, 1024, layout, "default", []str.new(), None, root, diff_source) {
+        Ok(router) => router
+        Err(e) => panic("the router of the test did not build: ${e}")
+    }
+}
+
+/// The daemon management of the test: answers every `list` with the given machines (the rest is refused).
+fn serve_inventory(rx ChanRx[DaemonAdminRequest], machines str) -> () {
+    while true {
+        match rx.recv() {
+            Some(req) => {
+                ro body = if req.op == "list" { "{\"machines\":[${machines}]}" } else { "{}" }
+                ro status = if req.op == "list" { 200 } else { 400 }
+                ro sent = req.reply.try_send(DaemonAdminReply { status, body })
+            }
+            None => return
+        }
+    }
+}
+
+/// The router of an instance whose daemon management is served: the inventory has exactly the given machines.
+fn settings_router_inventory(root str, machines str) Detach -> Router {
+    ro hub = Chan[HubCommand].new(4)
+    ro admin = Chan[DaemonAdminRequest].new(4)
+    ro reg = Chan[Reg].new(4)
+    ro stt_asks = Chan[SttAsk].new(1)
+    ro stt_mgr = Chan[SttMgrAsk].new(1)
+    ro layout = layout_in(root, "")
+    ro diff_source = ReviewSource { data: root, state: layout.state, store: "files",
+        pg: { host: "", port: 0, database: "", user: "", password: "" } }
+    detach { serve_inventory(admin.rx, machines) }
     mut agents = []AgentChoice.new()
     agents.push(AgentChoice { id: "opencode", label: "OpenCode", program: "opencode", args: []str.new() })
     agents.push(AgentChoice { id: "codex", label: "Codex", program: "codex-acp", args: []str.new() })
@@ -265,7 +299,8 @@ fn metadata364(path str) -> int {
 
 test "settings: a daemon that is not configured is 404, and a bad scope is 400" {
     ro root = instance364("daemon")
-    ro router = settings_router(root)
+    // the inventory is served and does not know the daemon `nope`: the answer is 404, not a timeout
+    ro router = settings_router_inventory(root, "")
     ro missing = get364(router, "/api/settings?scope=daemon&daemon=nope")
     assert(missing.starts_with("HTTP/1.1 404") && missing.contains("\"code\":\"unknown_daemon\""))
     ro noid = get364(router, "/api/settings?scope=daemon")

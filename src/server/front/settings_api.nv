@@ -377,6 +377,9 @@ fn write_key_locked(scope FileScope, key str, value JsonValue, base str) Fs Rand
     if revision_of(text) != base {
         return Err(fault(409, "settings_changed", "файл настроек изменился после того, как его прочли; правка не записана"))
     }
+    if !file_writable(scope.file) {
+        return Err(fault(409, "not_writable", "${scope.file}: the file is read-only"))
+    }
     ro current = if text.byte_len() == 0 {
         JsonObject.new()
     } else {
@@ -402,10 +405,13 @@ fn write_key_locked(scope FileScope, key str, value JsonValue, base str) Fs Rand
 
 // ----- the daemon -----
 
+/// A typed `None` of the admin reply: the bare literal in the lambda is mistyped by the code generator.
+fn no_admin_reply() -> Option[DaemonAdminReply] => None
+
 fn admin_list(admin ChanTx[DaemonAdminRequest]) Time -> Result[JsonObject, str] {
     ro reply = Chan[DaemonAdminReply].new(1)
     if !admin.try_send(DaemonAdminRequest { op: "list", input: JsonObject.new(), reply: reply.tx }) { return Err("daemon management is busy") }
-    ro answer = supervised(timeout: 3000.to_millis()) { reply.rx.recv() }
+    ro answer = supervised(timeout: 3000.to_millis(), on_timeout: |_e| no_admin_reply()) { reply.rx.recv() }
     match answer {
         Some(result) => if result.status == 200 {
             match Json.parse(result.body) {
@@ -695,7 +701,10 @@ fn change_of(req ServerRequest) -> Result[Change, SettingsFault] {
     if key.byte_len() == 0 { return Err(fault(400, "invalid_body", "the change names no key")) }
     match body.get("value") {
         None => Err(fault(400, "invalid_body", "the change needs a value (null removes the key)"))
-        Some(value) => Ok(Change { key, value, base: sfield(body, "base") })
+        Some(value) => match body.get("base") {
+            None => Err(fault(400, "invalid_body", "the change needs the revision that was read (base)"))
+            Some(_) => Ok(Change { key, value, base: sfield(body, "base") })
+        }
     }
 }
 
