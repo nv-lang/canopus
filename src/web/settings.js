@@ -1,6 +1,12 @@
 import { h } from './dom.js';
 import { t } from './strings.js';
 
+/** Format explicit member names. A dot within a member name is part of that name. */
+export function settingsJsonPath(members) {
+  const shorthand = /^[A-Za-z_\u0080-\uD7FF\uE000-\u{10FFFF}][A-Za-z0-9_\u0080-\uD7FF\uE000-\u{10FFFF}]*(?![\s\S])/u;
+  return '$' + members.map((name) => shorthand.test(name) ? `.${name}` : `[${JSON.stringify(name)}]`).join('');
+}
+
 export const SETTINGS_SCOPE = ['hub', 'project', 'daemon'];
 
 /** Адрес документа области или каталога. */
@@ -424,11 +430,12 @@ export function createSettings(doc, deps) {
         }
       });
     }
+    const path = settingsJsonPath(entry.key.split('.'));
     return h(doc, 'div', { class: 'set-row', 'data-key': entry.key },
       h(doc, 'div', { class: 'set-info' },
         h(doc, 'strong', { text: entryLabel(entry.key) }),
         h(doc, 'div', { class: 'muted', text: entryHint(entry.key) }),
-        h(doc, 'code', { class: 'set-source', text: '$' + entry.key.split('.').map((part) => '[' + JSON.stringify(part) + ']').join('') }),
+        h(doc, 'code', { class: 'set-source', text: path, title: path }),
         source),
       h(doc, 'div', { class: 'set-control' }, control, reset));
   }

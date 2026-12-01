@@ -2,7 +2,7 @@
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
-import { createSettings, createSettingsApi, createDraftStore, settingsUrl, settingsKey, agentsFromInputs, agentRows, parseList, shownValue } from '../settings.js';
+import { createSettings, createSettingsApi, createDraftStore, settingsUrl, settingsKey, agentsFromInputs, agentRows, parseList, shownValue, settingsJsonPath } from '../settings.js';
 import { createFakeDocument, event, settle } from './fake-dom.mjs';
 
 const entry = (key, value, extra = {}) => ({ key, kind: 's', value, origin: 'user', file: '/hub/config.json', set: true, editable: true, optional: true, restart_required: true, ...extra });
@@ -52,6 +52,13 @@ test('адрес и ключ области: у каждой области св
   assert.equal(settingsKey({ scope: 'project', project: 'b' }), 'project:b:');
 });
 
+test('JSONPath: обычные имена через точку, неоднозначные имена в скобках', () => {
+  assert.equal(settingsJsonPath(['voice', 'model']), '$.voice.model');
+  assert.equal(settingsJsonPath(['voice.model']), '$["voice.model"]');
+  assert.equal(settingsJsonPath(['голос', 'model-name', '0', '*', '']), '$.голос["model-name"]["0"]["*"][""]');
+  assert.equal(settingsJsonPath(['a"b', 'c\\d']), String.raw`$["a\"b"]["c\\d"]`);
+});
+
 test('API без исключений: сеть упала — ok:false со статусом 0', async () => {
   const api = createSettingsApi(() => async () => { throw new TypeError('offline'); }, 'нет связи');
   assert.deepEqual(await api.read({ scope: 'hub' }), { ok: false, status: 0, error: 'нет связи', code: '', current: null });
@@ -95,7 +102,7 @@ test('экран: выбор области читает её документ, 
   assert.equal(s.all('.settings-nav-item').map((b) => b.getAttribute('data-id')).join(','), 'hub,project:p1,project:p2,daemon:worker,agents');
   assert.match(s.q('.settings-head').textContent, /\/hub\/config\.json/);
   assert.match(s.row('port').textContent, /Порт пульта/);
-  assert.match(s.row('port').textContent, /\$\["port"\]/);
+  assert.match(s.row('port').textContent, /\$\.port/);
   assert.doesNotMatch(s.row('port').textContent, /перезапуск|config\.json/);
   assert.equal(s.row('port').querySelector('input').value, '8099');
   assert.equal(s.row('port').querySelector('.primary'), null);
