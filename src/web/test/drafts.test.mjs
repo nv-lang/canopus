@@ -47,7 +47,15 @@ test('поздний ответ выбора папки не применяет 
   assert.match(view, /const pick = \(id\) => \{ invalidateBrowse\(\); closeMenu\(\); input\.focus\(\{ preventScroll: true \}\); handlers\.onDraftProject\(currentTrace, id\); \};/);
 });
 
+test('361: черновик с проектом или машиной ждёт проекты и инвентарь машин, если страница их ещё не получила', () => {
+  assert.match(appSrc, /ui\.daemonsLoaded = true;/);
+  assert.match(appSrc, /sendOwnerMessage\(trace, text, images, urgent, asText, registryWaited = false\)/);
+  assert.match(appSrc, /if \(!registryWaited && \(draft\.projectId \|\| draft\.daemonId\) && \(!ui\.projects \|\| !ui\.daemonsLoaded\)\) \{\s*return Promise\.all\(\[ui\.projects \? null : loadProjects\(\), ui\.daemonsLoaded \? null : refreshDaemons\(\)\.catch\(\(\) => null\)\]\)\s*\.then\(\(\) => handlers\.sendOwnerMessage\(trace, text, images, urgent, asText, true\)\);/);
+});
 
+test('361: отправка сразу после сохранения checkout ждёт окончания подключения и не теряется', () => {
+  assert.match(appSrc, /if \(checkoutInProgress\) \{\s*return checkoutInProgress\.then\(\(\) => handlers\.sendOwnerMessage\(trace, text, images, urgent, asText, registryWaited\)\);/);
+});
 
 test('выбор/снятие проекта сохраняет черновик текста и вложения', () => {
   assert.match(viewSrc, /if \(currentTrace\) \{\s*drafts\.set\(currentTrace, input\.value\);\s*attachDrafts\.set\(currentTrace, attach\.take\(\)\);/);

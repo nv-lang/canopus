@@ -150,6 +150,7 @@ test('329: выбранная машина отправляется при со�
   first.handlers.onNewToggle(true);
   const id = first.getUI().selected;
   first.handlers.onDraftDaemon(id, 'server-b');
+  first.getUI().daemonsLoaded = true;
   assert.equal(first.handlers.onSend(id, 'первое сообщение'), false);
   assert.equal(first.sent.find(event => event.kind === 'session_created').input.daemon_id, 'server-b');
 
@@ -165,6 +166,7 @@ test('340: черновик отправляет выбранную ветку �
     daemonSources: { local: '/hub/project', selectel: '/daemon/project' } };
   const appState = await app(storage, true, '#s=s', undefined, {}, { projects: [project] });
   appState.getUI().daemonMachines = [{ id: 'local' }, { id: 'selectel' }];
+  appState.getUI().daemonsLoaded = true;
   appState.handlers.onNewToggle(true, project.id);
   const draft = Object.values(appState.getModel().sessions).find(session => session.draft);
   appState.handlers.onDraftEnvironmentBranch(draft.id, 'refs/heads/selectel-only');
@@ -222,6 +224,7 @@ test('353: a draft can only launch a family available on its selected instance',
   const appState = await app(memory(), true);
   const worker = { id: 'worker', transport: 'direct', status: 'online', agents: [] };
   appState.getUI().daemonMachines = [worker];
+  appState.getUI().daemonsLoaded = true;
   appState.handlers.onNewToggle(true);
   const draft = Object.values(appState.getModel().sessions).find(session => session.draft);
   appState.handlers.onDraftDaemon(draft.id, worker.id);
@@ -239,6 +242,7 @@ test('344: a child of a remote Git session uses the existing worktree flow', asy
     daemonSources: { local: '/hub/project', selectel: '/daemon/project' } };
   const appState = await app(memory(), true, '#s=s', undefined, {}, { projects: [project] });
   appState.getUI().daemonMachines = [{ id: 'local' }, { id: 'selectel' }];
+  appState.getUI().daemonsLoaded = true;
   appState.event('session_created', { name: 'Parent', agent: 'opencode', project_id: project.id, folder: '/hub/project', daemon_id: 'selectel' }, { trace: 'parent' });
   appState.handlers.onNewChild('parent');
   const draft = appState.getModel().sessions[appState.getUI().selected];

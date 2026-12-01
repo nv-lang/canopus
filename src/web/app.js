@@ -31,6 +31,7 @@ function refreshDaemons() {
     inventoryRequest = daemonRequest((...args) => fetch(...args)).then((data) => {
       if (Array.isArray(data?.daemons)) {
         const byId = new Map((Array.isArray(data.machines) ? data.machines : []).map((machine) => [machine?.id, machine]));
+        ui.daemonsLoaded = true; // инвентарь получен: черновик с проектом можно отправлять, не боясь уйти с хаба мимо демона
         const machines = data.daemons.filter((id) => typeof id === 'string').map((id) => byId.get(id) || { id, status: 'checking' });
         if (JSON.stringify(machines) !== JSON.stringify(ui.daemonMachines)) {
           ui.daemonMachines = machines;
@@ -901,7 +902,7 @@ const handlers = {
     resume(sent);
     return sent;
   },
-  sendOwnerMessage(trace, text, images, urgent, asText) {
+  sendOwnerMessage(trace, text, images, urgent, asText, registryWaited = false) {
     const draft = model.sessions[trace];
     if (!asText && isHubCommand(text) && draft && !draft.draft) return sendMessage(trace, text);
     if (ui.historyPending.has(trace)) return sendAfterRestore(trace, text, images, asText);
@@ -923,6 +924,16 @@ const handlers = {
     }
     let reserved = null;
     if (draft && draft.draft) {
+      // Задача 361: после загрузки страницы проекты и инвентарь машин могут ещё не прийти; отправленный сейчас черновик
+      // уйдёт с хаба без проекта и привязки к демону. Ждём их один раз, затем отправляем тем же текстом.
+      if (!registryWaited && (draft.projectId || draft.daemonId) && (!ui.projects || !ui.daemonsLoaded)) {
+        return Promise.all([ui.projects ? null : loadProjects(), ui.daemonsLoaded ? null : refreshDaemons().catch(() => null)])
+          .then(() => handlers.sendOwnerMessage(trace, text, images, urgent, asText, true));
+      }
+      // Подключение checkout ещё завершается (перечитывается список проектов): отправка ждёт его, а не теряется.
+      if (checkoutInProgress) {
+        return checkoutInProgress.then(() => handlers.sendOwnerMessage(trace, text, images, urgent, asText, registryWaited));
+      }
       const project = ui.projects?.find(item => item.id === draft.projectId);
       const daemonId = environmentDaemon(project, ui.daemonMachines, draft.daemonId);
       const machine = ui.daemonMachines.find(entry => entry.id === daemonId);
