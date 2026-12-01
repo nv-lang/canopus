@@ -1,7 +1,7 @@
 // agent_catalog_test.nv - `GET /api/agent-catalog` (task 192o): the answer for the file of the catalog.
 module canopus.server.front
 
-fn file_text() -> str => "{\"agents\":{\"claude\":{\"updated\":5000,\"model_id\":\"sonnet\",\"models\":[{\"id\":\"sonnet\",\"name\":\"Sonnet\"}]},\"kimi\":{\"updated\":6000}}}"
+fn catalog_fixture_text() -> str => "{\"agents\":{\"claude\":{\"updated\":5000,\"model_id\":\"sonnet\",\"models\":[{\"id\":\"sonnet\",\"name\":\"Sonnet\"}]},\"kimi\":{\"updated\":6000}}}"
 
 test "agent catalog: a good file is given as it is" {
     assert(agent_catalog_reply(Some(file_text())) == file_text())
