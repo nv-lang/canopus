@@ -457,21 +457,10 @@ export function createSettings(doc, deps) {
         notice.textContent = t('chat.copy_failed');
       }
     });
-    const machine = askOf(selected).daemon;
-    const daemon = daemons().find((item) => item.id === machine);
-    const platform = daemon?.platform;
-    const localDaemon = machine === 'local' || daemon?.update_mode === 'hub-binary';
-    const restartCommand = platform === 'windows' ? `Restart-Service -Name 'CanopusDaemon_${machine}'`
-      : platform === 'linux' ? `systemctl --user restart canopus-daemon-${machine}.service` : '';
-    const restartHelp = restart && current?.scope === 'daemon' ? h(doc, 'details', { class: 'settings-restart-help' },
-      h(doc, 'summary', { text: t('settings.restart_help') }),
-      h(doc, 'p', { class: 'muted', text: t(localDaemon ? 'settings.restart_local' : 'settings.restart_remote') }),
-      !localDaemon && restartCommand ? h(doc, 'code', { text: restartCommand }) : null) : null;
     head.replaceChildren(...kids(
       h(doc, 'h4', { text: sections().find((section) => section.id === selected)?.label ?? '' }),
       restart ? h(doc, 'p', { class: 'muted settings-restart-hint', text: t(current?.scope === 'daemon' ? 'settings.restart_hint_daemon' : current?.scope === 'project' ? 'settings.restart_hint_project' : 'settings.restart_hint') }) : null,
       path,
-      restartHelp,
       target && !target.writable ? h(doc, 'p', { class: 'plate', text: target.reason || t('settings.readonly') }) : null,
     ));
   }
@@ -888,13 +877,13 @@ export function createSettings(doc, deps) {
       return control;
     };
 
-    async function change(daemon, path, adopt = false) {
+    async function change(daemon, path) {
       if (checkoutWrite || transitioning) return;
       const at = generation;
       panel.inert = true;
       feedback.textContent = t('settings.saving');
       const write = async () => {
-        const result = await deps.changeCheckout(project, daemon, path, adopt);
+        const result = await deps.changeCheckout(project, daemon, path);
         if (!result.ok) {
           feedback.textContent = result.error;
           return;
@@ -932,15 +921,11 @@ export function createSettings(doc, deps) {
 
     for (const [id, binding] of Object.entries(bindings)) {
       const actions = [button(t('settings.checkout_replace'), () => edit(id))];
-      if (!binding.registered) actions.unshift(button(t('settings.checkout_adopt'), async () => {
-        if (await confirmSettings('settings.checkout_adopt', t('settings.checkout_confirm_adopt', { machine: label(id), path: binding.path }), false)) change(id, binding.path, true);
-      }));
       actions.push(button(t('settings.checkout_remove'), async () => {
         if (await confirmSettings('settings.checkout_remove', t('settings.checkout_confirm_remove', { machine: label(id), path: binding.path }))) change(id, null);
       }, 'link-btn danger'));
       body.append(h(doc, 'tr', {}, h(doc, 'th', { scope: 'row', text: label(id) }),
-        h(doc, 'td', {}, h(doc, 'code', { text: binding.path }),
-          binding.registered ? null : h(doc, 'div', { class: 'muted', text: t('settings.checkout_legacy') })),
+        h(doc, 'td', {}, h(doc, 'code', { text: binding.path })),
         h(doc, 'td', { class: 'settings-checkout-actions' }, ...actions)));
     }
     const content = [table];

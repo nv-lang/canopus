@@ -27,7 +27,7 @@ import canopus.process.{ShellRaw}
 import canopus.config.{pick_prompt, ConfigLayout, load_presets, preset_named, preset_family, DEFAULT_PRESET, presets_reply}
 import canopus.config.{PoolEntry, ModelPool, parse_agent_source, preset_pick_weight, pick_source_json, pool_level_ok, resolve_pool_pinned}
 import canopus.config.{load_roles, role_of}
-import canopus.projects.{EnvEntry, projects_get, parse_dotenv, normalize_folder_path, project_has_folder, project_local_checkout, project_default_daemon, project_daemon_sources, valid_project_id}
+import canopus.projects.{EnvEntry, projects_get, parse_dotenv, normalize_folder_path, project_has_folder, project_default_daemon, project_daemon_sources, valid_project_id}
 import canopus.storage.{read_thread_index, secret_redact, remove_thread_dir, open_data_dir, file_journal, file_replay_journal, replay_history, file_store, list_threads, valid_thread_name, thread_file_made, migrate_flat_threads, image_ext, decode_image, save_image, find_image, replace_file, replace_file_parts}
 import canopus.pgstore.{PgWorld, pg_journal, pg_store}
 import canopus.pgdb.{pg_list}
@@ -1293,13 +1293,12 @@ fn Hub @launch_for(project_id str, folder str, use_local_checkout bool = false) 
         Ok(p) => p
         Err(f) => return Err(if f.status == 404 { "the project was not found" } else { "the projects cannot be read" })
     }
-    ro registered = if use_local_checkout {
-        with Fs = real_fs() { project_local_checkout(@settings.layout.data, project_id) }?
-    } else { None }
     mut chosen = ""
-    if registered.is_some() {
-        chosen = registered.unwrap()
-        if chosen == "" { return Err("Для проекта снята привязка на машине хаба.") }
+    if use_local_checkout {
+        ro bindings = project_daemon_sources(project, @settings.layout.home, data_dir: @settings.layout.data,
+            hub_id_in_use: with Fs = real_fs() { daemon_source_id_exists(@settings.layout.state, "hub") ?? true })?
+        chosen = (bindings.get("local") ?? JsonValue.null()).str() ?? ""
+        if chosen == "" { return Err("Для проекта не указана папка на машине Хаба.") }
     } else if folder.byte_len() == 0 {
         if project.folders.len() > 0 { chosen = project.folders[0].path }
     } else {

@@ -244,6 +244,9 @@ def run(binary):
 
         project = root / "project"
         (project / ".canopus").mkdir(parents=True)
+        config_path = project / ".canopus" / "config.json"
+        legacy = dict(daemon_sources={"local": str(project), laptop: str(root / "laptop")}, voice=False)
+        config_path.write_text(json.dumps(legacy))
         status, made = call(hub, "projects", dict(name="Проект 364", folders=[dict(path=str(project))]))
         assert status == 201, (status, made)
         project_id = made["id"]
@@ -251,9 +254,6 @@ def run(binary):
         assert status == 200 and project_doc["target"]["file"] == str(project / ".canopus" / "config.json"), (status, project_doc)
         assert {item["key"] for item in project_doc["entries"]} == {"default_daemon"}
         assert not project_doc["restart_required"]
-        config_path = project / ".canopus" / "config.json"
-        legacy = dict(daemon_sources={"local": str(project), laptop: str(root / "laptop")}, voice=False)
-        config_path.write_text(json.dumps(legacy))
         status, project_doc = settings("project", project=project_id)
         assert status == 200 and project_doc["config"] == {}
         status, invalid_raw = settings("project", dict(config=legacy, base=project_doc["revision"]), project=project_id)
@@ -267,14 +267,13 @@ def run(binary):
 
         route = f"projects/{project_id}"
         status, original = call(hub, route + "/checkouts")
-        assert status == 200 and original["local"] == dict(path=str(project), registered=False)
-        status, adopted = call(hub, route + "/daemons/local/checkout", dict(path=str(project), adopt=True), "PUT")
-        assert status == 200 and adopted["path"] == str(project)
-        assert call(hub, route + "/checkouts")[1]["local"]["registered"]
+        assert status == 200 and original["local"] == dict(path=str(project))
+        imported = root / "hub" / "daemon-checkouts" / project_id / "imported.json"
+        assert json.loads(imported.read_text())["local"] == str(project)
+        assert original[laptop] == dict(path=str(root / "laptop"))
         status, replaced = call(hub, route + "/daemons/local/checkout", dict(path=str(root)), "PUT")
         assert status == 200 and replaced["path"] == str(root)
         assert call(hub, route + "/checkouts")[1]["local"]["path"] == str(root)
-        assert call(hub, route + "/daemons/local/checkout", dict(path=str(project), adopt=True), "PUT")[0] == 409
         assert call(hub, route + "/checkouts")[1]["local"]["path"] == str(root)
         assert call(hub, route + "/daemons/local/checkout", method="DELETE")[0] == 200
         assert "local" not in call(hub, route + "/checkouts")[1]
@@ -283,21 +282,20 @@ def run(binary):
         config_path.write_text(json.dumps(dict(default_daemon=laptop)))
         assert "local" not in call(hub, route + "/checkouts")[1]
         assert call(hub, route + "/daemons/local/checkout", dict(path=str(project)), "PUT")[0] == 200
-        assert call(hub, route + "/checkouts")[1]["local"] == dict(path=str(project), registered=True)
+        assert call(hub, route + "/checkouts")[1]["local"] == dict(path=str(project))
         ok("local checkout migration, replacement, removal masks the legacy binding and the first-folder fallback, re-add")
 
         enroll(stack, hub, ingress_port, root / "remote-hub", "hub", [shared])
         subprocess.run(["git", "init", "-q", str(root / "remote-hub")], check=True)
         config_path.write_text(json.dumps(dict(daemon_sources={"hub": str(root / "remote-hub")})))
         status, checked = call(hub, route + "/daemons/hub/git")
-        assert status == 200 and checked["path"] == str(root / "remote-hub"), (status, checked)
+        assert status == 404, (status, checked)
         remote_checkout = route + "/daemons/hub/checkout"
         assert call(hub, remote_checkout, dict(path=str(root / "remote-hub")), "PUT")[0] == 200
-        assert call(hub, route + "/checkouts")[1]["hub"]["registered"]
         assert call(hub, remote_checkout, method="DELETE")[0] == 200
         assert "hub" not in call(hub, route + "/checkouts")[1]
         assert call(hub, route + "/daemons/hub/git")[0] == 404
-        ok("remote ID hub keeps checkout identity and removal masks its historical configuration")
+        ok("remote ID hub can be registered independently after the migration")
 
         (project / "fixture.txt").write_text("keep")
         status, deleted = call(hub, f"projects/{project_id}", method="DELETE")

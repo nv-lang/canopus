@@ -1214,9 +1214,9 @@ async function start() {
       api: createSettingsApi(() => fetch, t('settings.load_failed')),
       projectsApi,
       checkouts: projectsApi.checkouts,
-      async changeCheckout(project, daemon, path, adopt) {
+      async changeCheckout(project, daemon, path) {
         const result = path === null ? await projectsApi.removeCheckout(project, daemon)
-          : await projectsApi.saveCheckout(project, daemon, path, '', adopt);
+          : await projectsApi.saveCheckout(project, daemon, path, '');
         if (result.ok) await loadProjects();
         return result;
       },

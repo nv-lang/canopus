@@ -15,7 +15,7 @@ import canopus.projects.{Project, StoreFail, Listing, GitState, projects_load, p
 import polaris.{ServerRequest, ServerResponse}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.text
-import canopus.projects.{git_sources, git_clone_origin, project_daemon_sources, project_checkout_save, project_checkout_remove, project_checkout_registered}
+import canopus.projects.{git_sources, git_clone_origin, project_daemon_sources, project_checkout_save, project_checkout_remove}
 import canopus.daemon.{valid_daemon_id, daemon_source_id_exists, daemon_endpoint, daemon_project_git, daemon_project_checkout, daemon_project_folders}
 import std.fs.{Fs, real_fs}
 import std.net.{Net, real_net}
@@ -380,16 +380,9 @@ fn project_checkouts_route(data_dir str, home str, state_dir str, port int) -> f
         }
         mut records = JsonObject.new()
         for (id, path) in bindings {
-            ro registered = with Fs = real_fs() { project_checkout_registered(data_dir, project.id, id) }
-            match registered {
-                Ok(value) => {
-                    mut row = JsonObject.new()
-                    api_put(row, "path", path)
-                    api_put(row, "registered", JsonValue.bool(value))
-                    api_put(records, id, JsonValue.object(row))
-                }
-                Err(reason) => return api_error(500, "internal", reason)
-            }
+            mut row = JsonObject.new()
+            api_put(row, "path", path)
+            api_put(records, id, JsonValue.object(row))
         }
         json_reply(200, JsonValue.object(records).to_str())
     }
@@ -411,7 +404,7 @@ fn project_checkout_delete_route(data_dir str, port int) -> fn(ServerRequest) ->
     }
 }
 
-fn project_checkout_route(data_dir str, home str, state_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
+fn project_checkout_route(data_dir str, state_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         if !owner_allowed(req, port) { return owner_refusal(req, port) }
         ro project = match projects_get(data_dir, req.param("id") ?? "") {
@@ -428,16 +421,8 @@ fn project_checkout_route(data_dir str, home str, state_dir str, port int) -> fn
             Some(value) => value
             None => return api_error(400, "invalid_body", "Адрес репозитория должен быть строкой.")
         }
-        ro adopt = body.get("adopt") == Some(JsonValue.bool(true))
-        if adopt {
-            ro bindings = match project_daemon_sources(project, home, data_dir: data_dir,
-                hub_id_in_use: with Fs = real_fs() { daemon_source_id_exists(state_dir, "hub") ?? true }) {
-                Ok(value) => value
-                Err(reason) => return api_error(409, "invalid_workspace", reason)
-            }
-            if bindings.get(daemon) != Some(JsonValue.str(path)) || repository != "" {
-                return api_error(409, "checkout_changed", "Прежняя привязка изменилась. Обновите список перед переносом.")
-            }
+        if body.get("adopt") == Some(JsonValue.bool(true)) {
+            return api_error(400, "invalid_body", "Папки из старых настроек переносятся автоматически.")
         }
         ro checked = if daemon == "local" && repository == "" {
             with Fs = real_fs() { list_folders(path).map(|folder| folder.path) }
@@ -454,13 +439,13 @@ fn project_checkout_route(data_dir str, home str, state_dir str, port int) -> fn
             Err(reason) => return api_error(409, "checkout_failed", reason)
         }
         // D454: like the project registry, checkout bindings belong to the front's real data directory.
-        match with Fs = real_fs() { project_checkout_save(data_dir, project.id, daemon, actual, only_legacy: adopt) } {
+        match with Fs = real_fs() { project_checkout_save(data_dir, project.id, daemon, actual) } {
             Ok(_) => {
                 mut reply = JsonObject.new()
                 api_put(reply, "path", JsonValue.str(actual))
                 json_reply(200, JsonValue.object(reply).to_str())
             }
-            Err(reason) => api_error(if adopt { 409 } else { 500 }, if adopt { "checkout_changed" } else { "internal" }, reason)
+            Err(reason) => api_error(500, "internal", reason)
         }
     }
 }

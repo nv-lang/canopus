@@ -1,6 +1,6 @@
 module canopus.projects
 
-import std.encoding.json.{JsonObject, JsonValue}
+import std.encoding.json.{Json, JsonObject, JsonValue}
 import std.fs.{Fs, File, Path, create_dir_all, read_dir, read_text, remove_file, try_exists, write_atomic}
 
 fn checkout_records(root str, project str) -> Path =>
@@ -15,17 +15,17 @@ fn checkout_id(id str) -> bool {
     true
 }
 
-export fn project_checkout_save(root str, project str, daemon str, path str, only_legacy bool = false) Fs -> Result[(), str] {
+export fn project_checkout_save(root str, project str, daemon str, path str) Fs -> Result[(), str] {
     ro actual = normalize_folder_path(path)?
-    write_checkout_record(root, project, daemon, actual, only_legacy)
+    write_checkout_record(root, project, daemon, actual)
 }
 
 /// An empty record masks both file configuration and the original project folder fallback.
 export fn project_checkout_remove(root str, project str, daemon str) Fs -> Result[(), str] {
-    write_checkout_record(root, project, daemon, "", false)
+    write_checkout_record(root, project, daemon, "")
 }
 
-fn write_checkout_record(root str, project str, daemon str, actual str, only_legacy bool) Fs -> Result[(), str] {
+fn write_checkout_record(root str, project str, daemon str, actual str) Fs -> Result[(), str] {
     if !valid_project_id(project) || !checkout_id(daemon) { return Err("Неверный идентификатор проекта или демона.") }
     ro dir = checkout_records(root, project)
     create_dir_all(dir).map_err(|_| "Не удалось создать каталог привязок checkout.")?
@@ -35,17 +35,30 @@ fn write_checkout_record(root str, project str, daemon str, actual str, only_leg
         Err(_) => return Err("Привязку уже меняет другой запрос. Повторите после обновления.")
     }
     ro closed = lock.close()
-    ro outcome = save_checkout_record(dir.join("daemon-${daemon}.path"), actual, only_legacy)
+    ro outcome = save_checkout_record(dir.join("daemon-${daemon}.path"), actual)
     ro removed = remove_file(lock_path)
     if closed.is_err() || removed.is_err() { return Err("Не удалось освободить замок привязки.") }
     outcome
 }
 
-fn save_checkout_record(record Path, actual str, only_legacy bool) Fs -> Result[(), str] {
-    if only_legacy && try_exists(record).map_err(|_| "Не удалось проверить реестр checkout.")? {
-        return Err("Привязка уже менялась. Обновите список перед переносом.")
-    }
+fn save_checkout_record(record Path, actual str) Fs -> Result[(), str] {
     write_atomic(record, actual.bytes()).map_err(|_| "Не удалось сохранить привязку checkout.")
+}
+
+// The imported snapshot fixes the old configuration at the time of migration.
+fn project_checkout_import_read(root str, project str) Fs -> Result[Option[JsonObject], str] {
+    if !valid_project_id(project) { return Err("Неверный идентификатор проекта.") }
+    ro record = checkout_records(root, project).join("imported.json")
+    if !try_exists(record).map_err(|_| "Не удалось проверить перенос папок проекта.")? { return Ok(None) }
+    ro text = read_text(record).map_err(|_| "Не удалось прочитать перенесённые папки проекта.")?
+    ro value = Json.parse(text).map_err(|_| "Повреждён список перенесённых папок проекта.")?
+    Ok(Some(value.object().ok_or("Повреждён список перенесённых папок проекта.")?))
+}
+
+fn project_checkout_import_write(root str, project str, sources JsonObject) Fs -> Result[(), str] {
+    ro dir = checkout_records(root, project)
+    create_dir_all(dir).map_err(|_| "Не удалось создать каталог папок проекта.")?
+    write_atomic(dir.join("imported.json"), JsonValue.object(sources).to_str().bytes()).map_err(|_| "Не удалось перенести папки проекта.")
 }
 
 fn project_checkout_overlay(root str, project str, mut sources JsonObject) Fs -> Result[JsonObject, str] {
@@ -67,11 +80,6 @@ fn project_checkout_overlay(root str, project str, mut sources JsonObject) Fs ->
         }
     }
     Ok(sources)
-}
-
-export fn project_checkout_registered(root str, project str, daemon str) Fs -> Result[bool, str] {
-    if !valid_project_id(project) || !checkout_id(daemon) { return Ok(false) }
-    try_exists(checkout_records(root, project).join("daemon-${daemon}.path")).map_err(|_| "Не удалось прочитать реестр checkout.")
 }
 
 /// None means no registry record. Some("") is an explicit removal.

@@ -93,11 +93,8 @@ try {
 
   const checkouts = dialog.getByRole('region', { name: 'Папки проекта по машинам' });
   assert.equal(await dialog.locator('[data-key="port"],[data-key="store"],[data-key="agents"]').count(), 0);
-  assert.match(await checkouts.textContent(), /Папка используется/);
-  await checkouts.getByRole('button', { name: 'Подтвердить текущую папку', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Подтвердить текущую папку', exact: true })
-    .getByRole('button', { name: 'Подтвердить текущую папку', exact: true }).click();
-  await checkouts.getByRole('button', { name: 'Подтвердить текущую папку' }).waitFor({ state: 'hidden' });
+  assert.match(await checkouts.locator('code').first().textContent(), /alpha$/);
+  assert.equal(await checkouts.getByRole('button', { name: 'Подтвердить текущую папку' }).count(), 0);
   await checkouts.getByRole('button', { name: 'Изменить папку' }).click();
   await checkouts.getByRole('textbox', { name: 'Папка проекта' }).fill('/tmp');
   await checkouts.getByRole('button', { name: 'Сохранить', exact: true }).click();
