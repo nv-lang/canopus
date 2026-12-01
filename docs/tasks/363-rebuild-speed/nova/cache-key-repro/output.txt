@@ -1,0 +1,12 @@
+nova: nova 0.1.9
+== 1. nova build --mode dev src/main.nv -o a
+nova: libuv.a built (36 files)
+built: a (4.17s)
+== 2. nova build --mode dev --no-field-cache src/main.nv -o b   (ожидался промах)
+note: build cache hit — reusing generated C
+built: b (0.30s)
+== 3. NOVA_CACHE=0 nova build --mode dev --no-field-cache --keep-artifacts src/main.nv -o c
+built: c (0.61s)
+== C шага 2 (из кэша): 544687 байт; C шага 3: 543213 байт
+== различающихся строк C: 4412
+== бинарники b и c разные: шаг 2 собран из чужого C

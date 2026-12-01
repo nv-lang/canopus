@@ -1,0 +1,18 @@
+module nk.main
+
+type Box { value int }
+
+fn total(b Box, rounds int) -> int {
+    mut sum = 0
+    for i in 0..rounds {
+        sum = sum + b.value
+        sum = sum + b.value
+        sum = sum + b.value
+    }
+    sum
+}
+
+fn main() -> () {
+    ro b = Box { value: 7 }
+    println(total(b, 3))
+}

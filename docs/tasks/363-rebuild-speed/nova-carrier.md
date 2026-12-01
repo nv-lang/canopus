@@ -62,8 +62,50 @@ dep-lock 3 с.
 ## Второй дефект: ключ кэша C не включает флаги field-cache
 
 `nova build --no-field-cache` (и пороги `--field-cache-*-threshold`, `NOVA_FIELD_CACHE`) после обычной сборки
-того же исходника даёт `build cache hit` и собирает прежний бинарник, хотя сгенерированный C иной:
-23 307 723 байта против 23 329 063 (различия — 317 136 строк). Причина — `nova-cli/src/build_cache.rs`,
-`compute_c_key`: хэширует исходники, features, target OS, mono-depth, contracts mode и `--strict-effects`,
-а настройки field-cache не хэширует, хотя они меняют проход `field-cache` до кодогенерации.
-Воспроизведение — [cache-checks.sh](cache-checks.sh), шаг 04: попадание за 22 с вместо пересборки.
+того же исходника даёт `build cache hit` и собирает прежний бинарник, хотя сгенерированный C иной.
+Причина — `nova-cli/src/build_cache.rs`, `compute_c_key`: хэширует исходники, features, target OS, mono-depth,
+contracts mode и `--strict-effects`, а настройки field-cache не хэширует, хотя они меняют проход `field-cache`
+до кодогенерации. Ожидание: ключ меняется, сборка с иным значением флага — промах.
+
+**Носитель:** [nova/cache-key-repro/](nova/cache-key-repro/) — программа из 16 строк (`src/main.nv`: запись
+`Box` и три чтения `b.value` в цикле), `reproduce.sh <пустая папка>` с nova в PATH. Дословный вывод на
+`nova 0.1.9` — [output.txt](nova/cache-key-repro/output.txt):
+
+```
+== 1. nova build --mode dev src/main.nv -o a
+built: a (4.17s)
+== 2. nova build --mode dev --no-field-cache src/main.nv -o b   (ожидался промах)
+note: build cache hit — reusing generated C
+built: b (0.30s)
+== 3. NOVA_CACHE=0 nova build --mode dev --no-field-cache --keep-artifacts src/main.nv -o c
+built: c (0.61s)
+== C шага 2 (из кэша): 544687 байт; C шага 3: 543213 байт
+== различающихся строк C: 4412
+== бинарники b и c разные: шаг 2 собран из чужого C
+```
+
+На Канопусе то же: C 23 307 723 против 23 329 063 байта, попадание за 22 с
+([cache-checks.sh](cache-checks.sh), шаг 04). Обход до исправления: `NOVA_CACHE=0` при любом флаге field-cache.
+
+## База патча
+
+Патч построен на `nv-lang/nova`, тег `oracle-v0.1.9`, коммит `75ece6731f9f438c9c2ec6de8648084d707fdce1`
+(строки `Base:` в шапке файла); `git apply --check` на этом коммите проходит. Для кандидата 0.1.11 патч
+накладывается на актуальный `main` с тем же смыслом: функция и её цикл не менялись между `oracle-v0.1.9` и
+`01a8bdc17` (проверено наложением с offsets +164 строки).
+
+## Воспроизведение замеров
+
+Нужны: Nova (`nova` в PATH, для «после» — `NOVA=<путь к патченному nova>`), `/usr/bin/time`, `python3`, `git`.
+Из корня дерева на коммите `f13c7a98` с чистыми `src/canopus.nv` и `nova.lock.toml`:
+
+```
+sh docs/tasks/363-rebuild-speed/measure.sh before dev,release 3
+NOVA=<патченый nova> sh docs/tasks/363-rebuild-speed/measure.sh after dev,release 3
+sh docs/tasks/363-rebuild-speed/cache-checks.sh <папка журналов>
+```
+
+Журналы серий лежат в `target/363-measure/<метка>-<режим>.jsonl` (строка JSON на сборку: время, CPU, код
+возврата, метка, loadavg до и после, фазы компилятора); копии прогонов задачи — в [measurements/](measurements/).
+Патченый компилятор: `git archive oracle-v0.1.9 | tar -x`, наложить патч, в `nova-cli/` выполнить
+`cargo build --release`, std и runtime — от релиза `oracle-v0.1.9` (`setup-env.sh`).

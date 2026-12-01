@@ -1,3 +1,7 @@
+// Base: nv-lang/nova, tag oracle-v0.1.9, commit 75ece6731f9f438c9c2ec6de8648084d707fdce1
+// File: compiler-codegen/src/types/mod.rs — LinearityRegistry::type_consume_level_v
+// Apply from the repository root: git apply docs/tasks/363-rebuild-speed/nova/type-consume-index.patch
+
 --- a/compiler-codegen/src/types/mod.rs
 +++ b/compiler-codegen/src/types/mod.rs
 @@ -44737,6 +44737,26 @@
