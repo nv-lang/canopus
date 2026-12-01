@@ -241,6 +241,7 @@ export function createSettings(doc, deps) {
   const rejected = new Map();
   const resetButtons = new Map();
   const sourceLabels = new Map();
+  const keyLabels = new Map();
   let generation = 0;
   let filter = '';
 
@@ -301,7 +302,12 @@ export function createSettings(doc, deps) {
           if (key === (scope === 'daemon' ? 'ask' : 'probe_args')) return true;
           return !AGENT_FIELDS.some(([field]) => field === key) && !['available', 'reason', 'resolved'].includes(key);
         }));
-        return { ...extra, ...agent };
+        const next = { ...extra, ...agent };
+        const input = inputs.find((item) => item.id.value === agent.id);
+        for (const field of ['args', 'probe_args']) {
+          if (Array.isArray(original[field]) && input?.[field].value === formatList(original[field])) next[field] = original[field];
+        }
+        return next;
       });
       touch(entry, built.problems.length ? null : agents, fields);
     };
@@ -365,11 +371,16 @@ export function createSettings(doc, deps) {
     return box;
   }
 
+  function isLocal(entry) {
+    return Boolean(entry?.set && (entry.file === current.target.file ||
+      (current.scope === 'daemon' && entry.origin === 'daemon')));
+  }
+
   function renderRow(entry) {
     const value = shownValue(entry, draft);
     const writable = Boolean(current?.target?.writable && entry.editable);
-    const reset = writable && entry.optional && entry.key !== 'agents'
-      ? h(doc, 'button', { type: 'button', class: 'danger link-btn settings-reset', text: t('settings.reset'), title: t('settings.reset_hint') }) : null;
+    const reset = writable && entry.optional && entry.kind !== 's' && entry.key !== 'agents'
+      ? h(doc, 'button', { type: 'button', class: 'link-btn settings-reset', text: t('settings.reset'), title: t('settings.reset_hint') }) : null;
     let control;
     const touchWith = (next) => touch(entry, next, control.value);
     if (entry.key === 'agents') {
@@ -409,33 +420,50 @@ export function createSettings(doc, deps) {
       control.addEventListener('input', () => touchWith(parseControl('i', control.value)));
     } else if (entry.kind === 's') {
       control = h(doc, 'input', { type: 'text', autocomplete: 'off', spellcheck: 'false' });
-      control.value = controlText('s', value);
-      control.addEventListener('input', () => touchWith(control.value));
+      const hasEdit = Object.hasOwn(draft?.values ?? {}, entry.key);
+      control.value = entry.optional && !isLocal(entry) && !hasEdit && writable ? '' : controlText('s', value);
+      if (entry.optional && !isLocal(entry) && writable) control.placeholder = controlText('s', entry.value);
+      control.addEventListener('input', () => {
+        const empty = control.value === '';
+        control.setAttribute('aria-invalid', String(empty && !entry.optional));
+        touch(entry, empty ? null : control.value, control.value, false, empty && entry.optional);
+      });
+      control.addEventListener('blur', () => {
+        if (!entry.optional || control.value !== '' || draft?.invalid?.[entry.key] !== '') return;
+        const saved = current.entries.find((item) => item.key === entry.key);
+        if (isLocal(saved) || pending) {
+          touch(entry, null, null, true);
+          flush();
+        } else {
+          delete draft.invalid[entry.key];
+          persist();
+        }
+      });
     } else {
       control = h(doc, 'span', { class: 'muted', text: value === false ? t('settings.value_off') : JSON.stringify(value) });
     }
     if (!writable && 'disabled' in control) control.disabled = true;
     if (typeof draft?.invalid?.[entry.key] === 'string') {
       control.value = draft.invalid[entry.key];
-      control.setAttribute('aria-invalid', 'true');
+      control.setAttribute('aria-invalid', String(!(entry.kind === 's' && entry.optional)));
     }
     const source = h(doc, 'div', { class: 'muted' });
     sourceLabels.set(entry.key, source);
     if (reset) {
       resetButtons.set(entry.key, reset);
       reset.addEventListener('click', () => {
-        if (win.confirm(t('settings.reset_hint'))) {
-          touch(entry, null, null, true);
-          flush();
-        }
+        touch(entry, null, null, true);
+        flush();
       });
     }
     const path = settingsJsonPath(entry.key.split('.'));
+    const keyLabel = h(doc, 'code', { class: 'set-source', text: path, title: path });
+    keyLabels.set(entry.key, keyLabel);
     return h(doc, 'div', { class: 'set-row', 'data-key': entry.key },
       h(doc, 'div', { class: 'set-info' },
         h(doc, 'strong', { text: entryLabel(entry.key) }),
         h(doc, 'div', { class: 'muted', text: entryHint(entry.key) }),
-        h(doc, 'code', { class: 'set-source', text: path, title: path }),
+        keyLabel,
         source),
       h(doc, 'div', { class: 'set-control' }, control, reset));
   }
@@ -451,7 +479,7 @@ export function createSettings(doc, deps) {
     return draft;
   }
 
-  function touch(entry, value, raw, removing = false) {
+  function touch(entry, value, raw, removing = false, clearing = false) {
     if (!current?.target?.writable || !entry.editable || transitioning) return;
     editDraft();
     rejected.delete(entry.key);
@@ -460,14 +488,14 @@ export function createSettings(doc, deps) {
       draft.invalid[entry.key] = raw;
     } else {
       delete draft.invalid[entry.key];
-      const saved = current.entries.find((item) => item.key === entry.key)?.value;
-      if (!pending && !removing && JSON.stringify(saved) === JSON.stringify(value)) delete draft.values[entry.key];
+      const saved = current.entries.find((item) => item.key === entry.key);
+      if (!pending && !removing && isLocal(saved) && JSON.stringify(saved.value) === JSON.stringify(value)) delete draft.values[entry.key];
       else draft.values[entry.key] = value;
     }
     persist();
     if (stale) return;
     blocked = false;
-    notice.textContent = value === null && !removing ? t('settings.invalid_value') : t('settings.waiting');
+    notice.textContent = clearing ? '' : value === null && !removing ? t(entry.kind === 's' ? 'settings.required' : 'settings.invalid_value') : t('settings.waiting');
     clearTimeout(timer);
     timer = setTimeout(flush, 650);
   }
@@ -475,13 +503,14 @@ export function createSettings(doc, deps) {
   function updateRowMetadata() {
     for (const [key, label] of sourceLabels) {
       const entry = current.entries.find((item) => item.key === key);
-      const local = entry?.file === current.target.file || (current.scope === 'daemon' && entry?.origin === 'daemon');
+      const local = isLocal(entry);
+      keyLabels.get(key).hidden = !local;
       label.hidden = !entry || local;
       label.textContent = entry && !local ? originLabel(entry.origin) : '';
     }
     for (const [key, button] of resetButtons) {
       const entry = current.entries.find((item) => item.key === key);
-      button.hidden = !(entry?.set && (entry.file === current.target.file || current.scope === 'daemon'));
+      button.hidden = !isLocal(entry);
     }
   }
 
@@ -536,6 +565,7 @@ export function createSettings(doc, deps) {
     modes.replaceChildren();
     resetButtons.clear();
     sourceLabels.clear();
+    keyLabels.clear();
     if (selected === 'agents') { renderCatalog(); return; }
     renderHead(current?.target ?? null, current?.restart_required ?? false);
     search.hidden = mode === 'json' || !current;
@@ -656,6 +686,7 @@ export function createSettings(doc, deps) {
 
   async function select(id, refresh = false) {
     if (!refresh && selected === id && current && !transitioning) return;
+    if (rows.contains?.(doc.activeElement)) doc.activeElement.blur();
     const at = ++generation;
     transitioning = true;
     rows.inert = true;
@@ -683,6 +714,7 @@ export function createSettings(doc, deps) {
 
   async function closeSettings() {
     if (close.disabled) return;
+    if (rows.contains?.(doc.activeElement)) doc.activeElement.blur();
     const at = ++generation;
     transitioning = true;
     rows.inert = true;

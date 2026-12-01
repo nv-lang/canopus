@@ -243,12 +243,48 @@ test('экран: убирание ключа из файла — запрос �
   const s = setup({ change: async (ask, key, value) => ({ ok: true, status: 200, body: hubDoc('r3') }) });
   s.ui.open();
   await settle();
-  s.row('store').querySelector('.danger').click();
+  s.row('port').querySelector('.settings-reset').click();
   await settle();
-  assert.deepEqual(s.calls.find((c) => c[0] === 'change').slice(1, 4), [{ scope: 'hub' }, 'store', null]);
+  assert.deepEqual(s.calls.find((c) => c[0] === 'change').slice(1, 4), [{ scope: 'hub' }, 'port', null]);
   const locked = setup({ read: async () => { const doc = hubDoc(); doc.target.writable = false; doc.target.reason = 'агенты этого демона — агенты хаба'; return { ok: true, status: 200, body: doc }; } });
   locked.ui.open();
   await settle();
   assert.equal(locked.row('port').querySelector('input').disabled, true);
   assert.match(locked.q('.plate').textContent, /агенты этого демона — агенты хаба/);
+});
+
+test('очистка текста ждёт ухода с поля, затем показывает унаследованное значение', async () => {
+  const s = setup({ change: () => {
+    const body = hubDoc('r2');
+    Object.assign(body.entries.find((item) => item.key === 'store'), { set: false, origin: 'default', file: '' });
+    return { ok: true, body };
+  } });
+  s.ui.open();
+  await settle();
+  const field = s.row('store').querySelector('input');
+  input(field, '');
+  await delay(725);
+  assert.equal(s.calls.filter(([kind]) => kind === 'change').length, 0);
+  field.dispatchEvent(event('blur'));
+  await settle();
+  assert.deepEqual(s.calls.at(-1), ['change', { scope: 'hub' }, 'store', null, 'r1']);
+  assert.equal(s.row('store').querySelector('input').placeholder, 'files');
+  assert.equal(s.row('store').querySelector('code').hidden, true);
+});
+
+test('пустое обязательное поле не записывается, явные false и 0 отправляются', async () => {
+  const body = hubDoc();
+  body.entries.push(entry('worktree_root', '/tmp', { optional: false }),
+    entry('switch', false, { kind: 'b', set: false }), entry('count', 0, { kind: 'i', set: false }));
+  const s = setup({ read: () => ({ ok: true, body }), change: () => ({ ok: true, body }) });
+  s.ui.open();
+  await settle();
+  input(s.row('worktree_root').querySelector('input'), '');
+  assert.match(s.q('[role="status"]').textContent, /обязательное поле/);
+  const checkbox = s.row('switch').querySelector('input');
+  checkbox.checked = false;
+  checkbox.dispatchEvent(event('change'));
+  input(s.row('count').querySelector('input'), '0');
+  await delay(725);
+  assert.deepEqual(s.calls.filter(([kind]) => kind === 'change').map((call) => call.slice(2, 4)), [['switch', false], ['count', 0]]);
 });

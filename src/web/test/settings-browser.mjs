@@ -75,10 +75,13 @@ try {
   assert.notEqual(writes[1].base, snapshot.revision);
   assert.ok(await sources.evaluate((node) => node === window.settingsField && node === document.activeElement));
   await shot('02-project');
-  page.once('dialog', (prompt) => prompt.accept());
-  await row('daemon_sources').getByRole('button', { name: 'Удалить настройку из файла' }).click();
+  await row('daemon_sources').getByRole('button', { name: 'По умолчанию' }).click();
   await status('Сохранено');
   assert.ok(!Object.hasOwn((await (await page.request.get(origin + settingsA)).json()).config, 'daemon_sources'));
+  await defaultDaemon.fill('');
+  await defaultDaemon.blur();
+  await status('Сохранено');
+  assert.ok(!Object.hasOwn((await (await page.request.get(origin + settingsA)).json()).config, 'default_daemon'));
   await defaultDaemon.fill('qa-local');
   await sources.fill('qa-worker=/tmp');
   await close();
