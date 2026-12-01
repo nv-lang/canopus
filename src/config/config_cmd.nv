@@ -52,7 +52,7 @@ export fn policy_layer() -> Layer {
     { origin: "policy", file: "", obj: o, text: "" }
 }
 
-fn spec_of(key str) -> Option[KeySpec] {
+export fn spec_of(key str) -> Option[KeySpec] {
     for k in known_keys() {
         if k.key == key { return Some(k) }
     }
@@ -95,7 +95,7 @@ export fn defaults_layer() -> Layer {
 
 // ----- the check of a file -----
 
-fn kind_ok(kind str, v JsonValue) -> bool {
+export fn kind_ok(kind str, v JsonValue) -> bool {
     if kind == "parent_notifications" { return ["auto", "stuck", "off"].contains(v.str() ?? "") }
     if kind == "s" { return v.is_str() }
     if kind == "i" { return v.int().is_some() }

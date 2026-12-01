@@ -1,0 +1,326 @@
+// settings_api_test.nv - the HTTP contract of the settings of the panel (task 364): the hub scope is read with the value in
+// force, its source and the scope of the write; a change is one key under the revision the page read; a wrong value, a stale
+// revision, a secret key, a foreign origin or host are refused and leave the file as it was; no secret is in the answers.
+module canopus.server.front
+
+import canopus.config.{layout_in}
+import canopus.server.{HubCommand}
+import canopus.daemon.{DaemonAdminRequest}
+import polaris.{Router, serve_once}
+import std.concurrency.nvchan.{Chan}
+import std.encoding.json.{Json, JsonValue, JsonObject}
+import std.fs.{Fs, real_fs, write_text, read_text, create_dir_all, remove_dir_all, Path, set_permissions, Permissions, metadata}
+import std.os.{Os, real_os, temp_dir, pid}
+
+const SENTINEL = "SENTINEL-SECRET-7f3a"
+
+fn tmp364(name str) -> str {
+    ro base = with Os = real_os() { temp_dir() }
+    ro id = with Os = real_os() { pid() }
+    ro dir = base.join("canopus-settings-${name}-${id}")
+    with Fs = real_fs() {
+        ro gone = remove_dir_all(dir)
+        ro made = create_dir_all(dir)
+    }
+    dir.display().replace("\\", "/")
+}
+
+fn drop364(root str) -> () {
+    with Fs = real_fs() { ro gone = remove_dir_all(Path.from_bytes(root.bytes())) }
+}
+
+fn put364(root str, rel str, text str) -> () {
+    ro path = Path.from_bytes("${root}/${rel}".bytes())
+    with Fs = real_fs() {
+        match path.parent() {
+            Some(p) => { ro made = create_dir_all(p) }
+            None => ()
+        }
+        ro written = write_text(path, text)
+    }
+}
+
+fn read364(root str, rel str) -> str {
+    with Fs = real_fs() {
+        read_text(Path.from_bytes("${root}/${rel}".bytes())).unwrap()
+    }
+}
+
+/// The instance of the test: a config with two keys the write must keep, and a secrets file that is never read.
+/// Returns (root, config text).
+fn instance364(name str) -> str {
+    ro root = tmp364(name)
+    put364(root, "config.json", "{\"port\":59999,\"store\":\"files\",\"voice\":{\"language\":\"ru\"},\"parent_notifications\":\"auto\"}")
+    // the marker is glued together so that the file holds no address with credentials
+    put364(root, "secrets.json", "{\"database_url\":\"postgresql://u:${SENTINEL}" + "@127.0.0.1/x\",\"zai\":{\"api_key\":\"${SENTINEL}\"}}")
+    root
+}
+
+/// The router over the instance: its layout, two hub agents, the daemon management channel that nobody serves.
+fn settings_router(root str) -> Router {
+    ro hub = Chan[HubCommand].new(4)
+    ro admin = Chan[DaemonAdminRequest].new(4)
+    ro reg = Chan[Reg].new(4)
+    ro stt_asks = Chan[SttAsk].new(1)
+    ro stt_mgr = Chan[SttMgrAsk].new(1)
+    ro layout = layout_in(root, "")
+    ro diff_source = ReviewSource { data: root, state: layout.state, store: "files",
+        pg: { host: "", port: 0, database: "", user: "", password: "" } }
+    mut agents = []AgentChoice.new()
+    agents.push(AgentChoice { id: "opencode", label: "OpenCode", program: "opencode", args: []str.new() })
+    agents.push(AgentChoice { id: "codex", label: "Codex", program: "codex-acp", args: []str.new() })
+    match build_router(root, 59999, admin.tx, hub.tx, reg.tx, agents, "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, root, 1024, layout, "default", []str.new(), None, root, diff_source) {
+        Ok(router) => router
+        Err(e) => panic("the router of the test did not build: ${e}")
+    }
+}
+
+fn wire364(router Router, head str, headers str, body str) -> str {
+    ro text = "${head}\r\nHost: 127.0.0.1:59999\r\n${headers}${if body.byte_len() > 0 { "Content-Type: application/json\r\nContent-Length: ${body.byte_len()}\r\n" } else { "" }}\r\n${body}"
+    ro wire = serve_once(router, text.bytes())
+    wire.to_str().unwrap()
+}
+
+fn get364(router Router, target str, headers str = "") -> str => wire364(router, "GET ${target} HTTP/1.1", headers, "")
+
+fn put364http(router Router, target str, body str, headers str = "") -> str => wire364(router, "PUT ${target} HTTP/1.1", headers, body)
+
+fn body364(resp str) -> JsonObject {
+    ro at = resp.find("\r\n\r\n").unwrap()
+    Json.parse(resp[at + 4..resp.byte_len()]).unwrap().object().unwrap()
+}
+
+fn revision364(root str) -> str {
+    ro router = settings_router(root)
+    sfield(body364(get364(router, "/api/settings?scope=hub")), "revision")
+}
+
+fn entry364(o JsonObject, key str) -> JsonObject {
+    for item in (o.get("entries") ?? JsonValue.null()).array().unwrap() {
+        ro e = item.object().unwrap()
+        if sfield(e, "key") == key { return e }
+    }
+    panic("no entry ${key}")
+}
+
+test "settings: the hub scope shows the value in force, its source and the scope of the write, and no secret" {
+    ro root = instance364("read")
+    ro router = settings_router(root)
+    ro resp = get364(router, "/api/settings?scope=hub")
+    assert(resp.starts_with("HTTP/1.1 200"))
+    ro doc = body364(resp)
+    assert(sfield(doc, "scope") == "hub")
+    ro target = doc.get("target").unwrap().object().unwrap()
+    assert(sfield(target, "origin") == "user" && sfield(target, "file") == "${root}/config.json" && target.get("writable") == Some(JsonValue.bool(true)))
+    ro port = entry364(doc, "port")
+    assert(port.get("value") == Some(JsonValue.int(59999)) && sfield(port, "origin") == "user" && port.get("set") == Some(JsonValue.bool(true)))
+    assert(port.get("editable") == Some(JsonValue.bool(true)) && port.get("restart_required") == Some(JsonValue.bool(true)))
+    ro model = entry364(doc, "voice.model")
+    assert(sfield(model, "value") == "small" && sfield(model, "origin") == "default" && model.get("set") == Some(JsonValue.bool(false)))
+    assert(sfield(entry364(doc, "store"), "value") == "files")
+    assert(doc.get("restart_required") == Some(JsonValue.bool(true)))
+    // secrets: neither the secret layer nor its keys are in the answer
+    assert(!resp.contains(SENTINEL) && !resp.contains("database_url") && !resp.contains("api_key"))
+    // the agents of the hub are in the answer as they are in the file, with the default when the file names none
+    ro agents = entry364(doc, "agents").get("value").unwrap().array().unwrap()
+    assert(agents.len() == 1 && sfield(agents[0].object().unwrap(), "id") == "opencode")
+    drop364(root)
+}
+
+test "settings: a change is one key under the revision read; the other keys of the file stay" {
+    ro root = instance364("write")
+    ro router = settings_router(root)
+    ro base = revision364(root)
+    ro resp = put364http(router, "/api/settings?scope=hub", "{\"key\":\"parent_notifications\",\"value\":\"stuck\",\"base\":\"${base}\"}")
+    assert(resp.starts_with("HTTP/1.1 200"))
+    ro doc = body364(resp)
+    assert(sfield(entry364(doc, "parent_notifications"), "value") == "stuck")
+    assert(sfield(doc, "revision") != base)
+    // the other keys stay, the file is still the whole of the settings
+    ro text = read364(root, "config.json")
+    ro saved = Json.parse(text).unwrap().object().unwrap()
+    assert(saved.get("port") == Some(JsonValue.int(59999)) && saved.get("store") == Some(JsonValue.str("files")))
+    assert(saved.get("parent_notifications") == Some(JsonValue.str("stuck")))
+    assert(sfield(saved.get("voice").unwrap().object().unwrap(), "language") == "ru")
+    // a read after a new opening shows the saved value
+    ro again = body364(get364(settings_router(root), "/api/settings?scope=hub"))
+    assert(sfield(entry364(again, "parent_notifications"), "value") == "stuck")
+    assert(sfield(again, "revision") == sfield(doc, "revision"))
+    // the agents: a value the hub would start with
+    ro base2 = sfield(again, "revision")
+    ro added = put364http(router, "/api/settings?scope=hub", "{\"key\":\"agents\",\"value\":[{\"id\":\"opencode\",\"label\":\"OpenCode\",\"program\":\"opencode\",\"args\":[\"acp\"]},{\"id\":\"codex\",\"label\":\"Codex\",\"program\":\"codex-acp\"}],\"base\":\"${base2}\"}")
+    assert(added.starts_with("HTTP/1.1 200"))
+    assert(entry364(body364(added), "agents").get("value").unwrap().array().unwrap().len() == 2)
+    drop364(root)
+}
+
+test "settings: a wrong value, a secret key and a key of another scope are refused and the file does not change" {
+    ro root = instance364("refuse")
+    ro router = settings_router(root)
+    ro before = read364(root, "config.json")
+    ro base = revision364(root)
+    ro bad = put364http(router, "/api/settings?scope=hub", "{\"key\":\"parent_notifications\",\"value\":\"never\",\"base\":\"${base}\"}")
+    assert(bad.starts_with("HTTP/1.1 400") && bad.contains("\"code\":\"invalid_value\""))
+    ro port = put364http(router, "/api/settings?scope=hub", "{\"key\":\"port\",\"value\":70000,\"base\":\"${base}\"}")
+    assert(port.starts_with("HTTP/1.1 400") && port.contains("\"code\":\"invalid_value\"") && port.contains("1 to 65535"))
+    ro store = put364http(router, "/api/settings?scope=hub", "{\"key\":\"store\",\"value\":\"sqlite\",\"base\":\"${base}\"}")
+    assert(store.starts_with("HTTP/1.1 400"))
+    ro agents = put364http(router, "/api/settings?scope=hub", "{\"key\":\"agents\",\"value\":[{\"id\":\"x\"}],\"base\":\"${base}\"}")
+    assert(agents.starts_with("HTTP/1.1 400") && agents.contains("needs a program"))
+    ro kind = put364http(router, "/api/settings?scope=hub", "{\"key\":\"port\",\"value\":\"8099\",\"base\":\"${base}\"}")
+    assert(kind.starts_with("HTTP/1.1 400"))
+    ro secret = put364http(router, "/api/settings?scope=hub", "{\"key\":\"database_url\",\"value\":\"x\",\"base\":\"${base}\"}")
+    assert(secret.starts_with("HTTP/1.1 403") && secret.contains("\"code\":\"secret_key\""))
+    ro scope = put364http(router, "/api/settings?scope=hub", "{\"key\":\"default_daemon\",\"value\":\"x\",\"base\":\"${base}\"}")
+    assert(scope.starts_with("HTTP/1.1 400") && scope.contains("\"code\":\"invalid_scope\""))
+    ro unknown = put364http(router, "/api/settings?scope=hub", "{\"key\":\"no_such_key\",\"value\":1,\"base\":\"${base}\"}")
+    assert(unknown.starts_with("HTTP/1.1 400") && unknown.contains("\"code\":\"invalid_key\""))
+    ro norev = put364http(router, "/api/settings?scope=hub", "{\"key\":\"port\",\"value\":8099}")
+    assert(norev.starts_with("HTTP/1.1 400") && norev.contains("\"code\":\"invalid_body\""))
+    assert(read364(root, "config.json") == before)
+    assert(!secret.contains(SENTINEL))
+    drop364(root)
+}
+
+test "settings: a stale revision does not overwrite a newer change; the conflict carries the current document" {
+    ro root = instance364("stale")
+    ro router = settings_router(root)
+    ro stale = revision364(root)
+    // another writer (the CLI, an editor, another tab) changes the file after the page read it
+    put364(root, "config.json", "{\"port\":59999,\"store\":\"files\",\"voice\":{\"language\":\"ru\"},\"parent_notifications\":\"off\"}")
+    ro resp = put364http(router, "/api/settings?scope=hub", "{\"key\":\"voice.model\",\"value\":\"large\",\"base\":\"${stale}\"}")
+    assert(resp.starts_with("HTTP/1.1 409") && resp.contains("\"code\":\"settings_changed\""))
+    ro doc = body364(resp)
+    ro current = doc.get("current").unwrap().object().unwrap()
+    assert(sfield(entry364(current, "parent_notifications"), "value") == "off")
+    ro saved = Json.parse(read364(root, "config.json")).unwrap().object().unwrap()
+    assert(saved.get("voice").unwrap().object().unwrap().get("model") == None)
+    assert(saved.get("parent_notifications") == Some(JsonValue.str("off")))
+    drop364(root)
+}
+
+test "settings: null removes the key from the file and the value falls back to the layer below" {
+    ro root = instance364("unset")
+    ro router = settings_router(root)
+    ro base = revision364(root)
+    ro resp = put364http(router, "/api/settings?scope=hub", "{\"key\":\"voice.language\",\"value\":null,\"base\":\"${base}\"}")
+    assert(resp.starts_with("HTTP/1.1 200"))
+    ro doc = body364(resp)
+    ro lang = entry364(doc, "voice.language")
+    assert(sfield(lang, "value") == "auto" && sfield(lang, "origin") == "default" && lang.get("set") == Some(JsonValue.bool(false)))
+    ro saved = Json.parse(read364(root, "config.json")).unwrap().object().unwrap()
+    assert(saved.get("voice") == None && saved.get("port") == Some(JsonValue.int(59999)))
+    drop364(root)
+}
+
+test "settings: the owner alone - a foreign origin or host is refused before anything is read or written" {
+    ro root = instance364("owner")
+    ro router = settings_router(root)
+    ro before = read364(root, "config.json")
+    ro origin = get364(router, "/api/settings?scope=hub", headers: "Origin: http://evil.example\r\n")
+    assert(origin.starts_with("HTTP/1.1 403") && origin.contains("\"code\":\"forbidden_origin\""))
+    ro host_resp = serve_once(router, "GET /api/settings?scope=hub HTTP/1.1\r\nHost: evil.example:59999\r\n\r\n".bytes()).to_str().unwrap()
+    assert(host_resp.starts_with("HTTP/1.1 403") && host_resp.contains("\"code\":\"forbidden_host\""))
+    ro write = put364http(router, "/api/settings?scope=hub", "{\"key\":\"port\",\"value\":1,\"base\":\"x\"}", headers: "Origin: http://evil.example\r\n")
+    assert(write.starts_with("HTTP/1.1 403"))
+    ro catalog = serve_once(router, "GET /api/settings/agents HTTP/1.1\r\nHost: evil.example:59999\r\n\r\n".bytes()).to_str().unwrap()
+    assert(catalog.starts_with("HTTP/1.1 403"))
+    assert(read364(root, "config.json") == before)
+    ro bogus = get364(router, "/api/settings?scope=hub&bogus=1")
+    assert(bogus.starts_with("HTTP/1.1 400") && bogus.contains("\"code\":\"invalid_parameter\""))
+    drop364(root)
+}
+
+test "settings: a read-only file is shown as not writable and a write to it is refused, not forced" {
+    ro root = instance364("readonly")
+    ro router = settings_router(root)
+    with Fs = real_fs() { ro done = set_permissions(Path.from_bytes("${root}/config.json".bytes()), Permissions.from_mode(0o444)) }
+    ro doc = body364(get364(router, "/api/settings?scope=hub"))
+    assert(doc.get("target").unwrap().object().unwrap().get("writable") == Some(JsonValue.bool(false)))
+    ro resp = put364http(router, "/api/settings?scope=hub", "{\"key\":\"port\",\"value\":8099,\"base\":\"${sfield(doc, "revision")}\"}")
+    assert(resp.starts_with("HTTP/1.1 409") && resp.contains("\"code\":\"not_writable\""))
+    with Fs = real_fs() {
+        ro done = set_permissions(Path.from_bytes("${root}/config.json".bytes()), Permissions.from_mode(0o644))
+    }
+    assert(read364(root, "config.json").contains("59999"))
+    drop364(root)
+}
+
+test "settings: the write keeps the mode of the file and a new file is private" {
+    ro root = instance364("mode")
+    ro router = settings_router(root)
+    with Fs = real_fs() { ro done = set_permissions(Path.from_bytes("${root}/config.json".bytes()), Permissions.from_mode(0o600)) }
+    ro resp = put364http(router, "/api/settings?scope=hub", "{\"key\":\"port\",\"value\":8099,\"base\":\"${revision364(root)}\"}")
+    assert(resp.starts_with("HTTP/1.1 200"))
+    with Fs = real_fs() {
+        assert(metadata364("${root}/config.json") & 0o777 == 0o600)
+    }
+    drop364(root)
+}
+
+fn metadata364(path str) -> int {
+    with Fs = real_fs() { metadata(Path.from_bytes(path.bytes())).unwrap().permissions().mode() }
+}
+
+test "settings: a daemon that is not configured is 404, and a bad scope is 400" {
+    ro root = instance364("daemon")
+    ro router = settings_router(root)
+    ro missing = get364(router, "/api/settings?scope=daemon&daemon=nope")
+    assert(missing.starts_with("HTTP/1.1 404") && missing.contains("\"code\":\"unknown_daemon\""))
+    ro noid = get364(router, "/api/settings?scope=daemon")
+    assert(noid.starts_with("HTTP/1.1 400"))
+    ro bad = get364(router, "/api/settings?scope=nothing")
+    assert(bad.starts_with("HTTP/1.1 400"))
+    ro noproject = get364(router, "/api/settings?scope=project")
+    assert(noproject.starts_with("HTTP/1.1 400"))
+    ro unknown_project = get364(router, "/api/settings?scope=project&project=absent")
+    assert(unknown_project.starts_with("HTTP/1.1 404"))
+    drop364(root)
+}
+
+test "settings: the catalog names every hub agent against every daemon" {
+    ro root = instance364("catalog")
+    ro router = settings_router(root)
+    // the daemon management is not served in this test: the inventory cannot be read, the catalog says so
+    ro resp = get364(router, "/api/settings/agents")
+    assert(resp.starts_with("HTTP/1.1 503") && resp.contains("\"code\":\"daemon_unavailable\""))
+    assert(!resp.contains(SENTINEL))
+    drop364(root)
+}
+
+test "settings: the reason a daemon cannot start an agent" {
+    ro online = JsonObject.new()
+    put(online, "id", JsonValue.str("worker"))
+    put(online, "status", JsonValue.str("online"))
+    put(online, "transport", JsonValue.str("direct"))
+    put(online, "update_mode", JsonValue.str("manual"))
+    put(online, "agents", JsonValue.array([]JsonValue.new()))
+    assert(agent_reason(true, None, online, "opencode") == "not_in_instance_catalog")
+    mut listed = JsonObject.new()
+    put(listed, "id", JsonValue.str("opencode"))
+    put(listed, "available", JsonValue.bool(false))
+    put(online, "agents", JsonValue.array([JsonValue.object(listed)]))
+    assert(agent_reason(true, None, online, "opencode") == "agent_unavailable")
+    put(listed, "available", JsonValue.bool(true))
+    put(online, "agents", JsonValue.array([JsonValue.object(listed)]))
+    assert(agent_reason(true, None, online, "opencode") == "")
+    assert(agent_reason(false, None, online, "opencode") == "unknown_to_hub")
+    // a daemon the hub manages starts the agents of the hub without a catalog of its own
+    put(online, "update_mode", JsonValue.str("hub-binary"))
+    assert(agent_reason(true, None, online, "codex") == "")
+    put(online, "update_mode", JsonValue.str("manual"))
+    // the project has no folder on the daemon
+    mut sources = JsonObject.new()
+    put(sources, "other", JsonValue.str("/srv/x"))
+    assert(agent_reason(true, Some(sources), online, "opencode") == "no_project_folder")
+    // offline, refused, revoked, updating
+    put(online, "status", JsonValue.str("offline"))
+    assert(agent_reason(true, None, online, "opencode") == "daemon_offline")
+    put(online, "status", JsonValue.str("refused"))
+    assert(agent_reason(true, None, online, "opencode") == "daemon_refused")
+    put(online, "status", JsonValue.str("online"))
+    mut update = JsonObject.new()
+    put(update, "phase", JsonValue.str("restarting"))
+    put(online, "update", JsonValue.object(update))
+    assert(agent_reason(true, None, online, "opencode") == "daemon_updating")
+}

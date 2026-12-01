@@ -1,0 +1,229 @@
+// Экран настроек (задача 364): области, черновик, запись с ревизией, отказы, каталог агентов.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createSettings, createSettingsApi, createDraftStore, settingsUrl, settingsKey, agentsFromInputs, agentRows, parseList, shownValue } from '../settings.js';
+import { createFakeDocument, event, settle } from './fake-dom.mjs';
+
+const entry = (key, value, extra = {}) => ({ key, kind: 's', value, origin: 'user', file: '/hub/config.json', set: true, editable: true, restart_required: true, ...extra });
+const hubDoc = (revision = 'r1') => ({
+  scope: 'hub', revision, target: { origin: 'user', file: '/hub/config.json', writable: true, reason: '' }, restart_required: true,
+  files: [], project: '', entries: [entry('port', 8099, { kind: 'i' }), entry('store', 'files'), entry('parent_notifications', 'auto', { kind: 'parent_notifications' }), entry('agents', [{ id: 'opencode', label: 'OpenCode', program: 'opencode', args: ['acp'] }], { kind: 'a' })],
+});
+const daemonDoc = (revision = 'd1') => ({
+  scope: 'daemon', revision, target: { origin: 'daemon', file: 'instance.json', writable: true, reason: '' }, restart_required: true, files: [], project: '',
+  entries: [entry('worktree_root', '/srv/w'), entry('project_env', ['A'], { kind: 'a' }), entry('agents', [
+    { id: 'opencode', label: 'OpenCode', program: 'opencode', args: ['acp'], probe_args: ['--version'], available: true, reason: '' },
+    { id: 'kimi', label: 'Kimi', program: 'kimi', args: [], probe_args: ['--version'], available: false, reason: 'program_not_found' },
+  ], { kind: 'a' })],
+});
+
+function memoryStorage() {
+  const map = new Map();
+  return { getItem: (k) => map.get(k) ?? null, setItem: (k, v) => map.set(k, String(v)), removeItem: (k) => map.delete(k), map };
+}
+
+function setup(answers = {}) {
+  const doc = createFakeDocument();
+  const calls = [];
+  const confirms = [];
+  doc.defaultView = { confirm: (text) => { confirms.push(text); return answers.confirm !== false; } };
+  const storage = memoryStorage();
+  const api = {
+    async read(ask) { calls.push(['read', ask]); return answers.read ? answers.read(ask) : { ok: true, status: 200, body: hubDoc() }; },
+    async catalog() { calls.push(['catalog']); return answers.catalog ? answers.catalog() : { ok: true, status: 200, body: { agents: [] } }; },
+    async change(ask, key, value, base) { calls.push(['change', ask, key, value, base]); return answers.change ? answers.change(ask, key, value, base) : { ok: true, status: 200, body: hubDoc('r2') }; },
+  };
+  const ui = createSettings(doc, { api, projects: () => [{ id: 'p1', name: 'Проект' }], daemons: () => [{ id: 'worker' }], drafts: createDraftStore(storage) });
+  const dialog = doc.body.querySelector('dialog');
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+  const q = (selector) => dialog.querySelector(selector);
+  const all = (selector) => dialog.querySelectorAll(selector);
+  const row = (key) => all('.set-row').find((node) => node.getAttribute('data-key') === key);
+  return { doc, ui, calls, confirms, storage, q, all, row };
+}
+
+test('адрес и ключ области: у каждой области свой адрес и свой черновик', () => {
+  assert.equal(settingsUrl({ scope: 'hub' }), '/api/settings');
+  assert.equal(settingsUrl({ scope: 'project', project: 'p 1' }), '/api/settings?scope=project&project=p+1');
+  assert.equal(settingsUrl({ scope: 'daemon', daemon: 'worker' }), '/api/settings?scope=daemon&daemon=worker');
+  assert.equal(settingsKey({ scope: 'daemon', daemon: 'a' }), 'daemon::a');
+  assert.equal(settingsKey({ scope: 'project', project: 'b' }), 'project:b:');
+});
+
+test('API без исключений: сеть упала — ok:false со статусом 0', async () => {
+  const api = createSettingsApi(() => async () => { throw new TypeError('offline'); }, 'нет связи');
+  assert.deepEqual(await api.read({ scope: 'hub' }), { ok: false, status: 0, error: 'нет связи', code: '', current: null });
+  const refused = createSettingsApi(() => async () => new Response(JSON.stringify({ error: 'файл изменился', code: 'settings_changed', current: { revision: 'x' } }), { status: 409 }));
+  const result = await refused.change({ scope: 'hub' }, 'port', 1, 'old');
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'settings_changed');
+  assert.equal(result.current.revision, 'x');
+});
+
+test('черновик: хранится по области, битый JSON не читается, пустой удаляется', () => {
+  const storage = memoryStorage();
+  const drafts = createDraftStore(storage);
+  drafts.write('hub::', { base: 'r1', values: { port: 9000 } });
+  assert.deepEqual(drafts.read('hub::'), { base: 'r1', values: { port: 9000 } });
+  assert.equal(drafts.read('daemon::a'), null);
+  drafts.write('hub::', { base: 'r1', values: {} });
+  assert.equal(drafts.read('hub::'), null);
+  storage.setItem('canopus.settings.draft.hub::', '{not json');
+  assert.equal(drafts.read('hub::'), null);
+  assert.equal(createDraftStore(undefined).read('hub::'), null);
+});
+
+test('агенты из полей: без программы или с двойным идентификатором — ошибка на месте, у хаба нет probe_args', () => {
+  const good = agentsFromInputs([{ id: 'opencode', label: 'OpenCode', program: 'opencode', args: 'acp\n--fast', probe_args: '--version' }], 'hub');
+  assert.deepEqual(good.agents, [{ id: 'opencode', label: 'OpenCode', program: 'opencode', args: ['acp', '--fast'] }]);
+  assert.deepEqual(good.problems, []);
+  const daemon = agentsFromInputs([{ id: 'kimi', label: 'Kimi', program: 'kimi', args: '', ask: 'native', probe_args: '--version' }], 'daemon');
+  assert.deepEqual(daemon.agents, [{ id: 'kimi', label: 'Kimi', program: 'kimi', probe_args: ['--version'] }]);
+  const bad = agentsFromInputs([{ id: 'a', program: '' }, { id: 'a', program: 'x' }], 'hub');
+  assert.deepEqual(bad.problems, [[0, 'program'], [1, 'id']]);
+  assert.deepEqual(parseList('a\nb  c\n\n'), ['a', 'b', 'c']);
+  assert.equal(agentRows([{ id: 'x', args: ['a', 'b'] }])[0].args, 'a\nb');
+});
+
+test('экран: выбор области читает её документ, строка показывает значение, источник и метку перезапуска', async () => {
+  const s = setup();
+  s.ui.open();
+  await settle();
+  assert.deepEqual(s.calls[0], ['read', { scope: 'hub' }]);
+  assert.equal(s.all('.settings-nav-item').map((b) => b.getAttribute('data-id')).join(','), 'hub,project:p1,daemon:worker,agents');
+  assert.match(s.q('.settings-head').textContent, /Запись: \/hub\/config\.json/);
+  assert.match(s.row('port').textContent, /Порт пульта/);
+  assert.match(s.row('port').textContent, /нужен перезапуск/);
+  assert.equal(s.row('port').querySelector('input').value, '8099');
+  assert.equal(s.row('port').querySelector('.primary').disabled, true);
+  assert.equal(s.row('parent_notifications').querySelector('select').value, 'auto');
+  assert.equal(s.row('agents').querySelectorAll('.settings-agent').length, 1);
+});
+
+test('экран: правка уходит в черновик, сохранение — с ревизией, которую прочли; после записи черновик области пуст', async () => {
+  const s = setup();
+  s.ui.open();
+  await settle();
+  const port = s.row('port').querySelector('input');
+  port.value = '9000';
+  port.dispatchEvent(event('input'));
+  assert.deepEqual(JSON.parse(s.storage.getItem('canopus.settings.draft.hub::')), { base: 'r1', values: { port: 9000 } });
+  assert.equal(s.row('port').querySelector('.primary').disabled, false);
+  s.row('port').querySelector('.primary').click();
+  await settle();
+  assert.deepEqual(s.calls.at(-1), ['change', { scope: 'hub' }, 'port', 9000, 'r1']);
+  assert.match(s.confirms[0], /Записать «Порт пульта» в \/hub\/config\.json\?/);
+  assert.match(s.confirms[0], /перезапуск обязателен/);
+  assert.match(s.q('[role="status"]').textContent, /Сохранено в \/hub\/config\.json/);
+  assert.equal(s.storage.getItem('canopus.settings.draft.hub::'), null);
+  assert.equal(s.row('port').querySelector('input').value, '8099');
+});
+
+test('экран: подтверждение не дано — запроса нет, черновик остаётся', async () => {
+  const s = setup({ confirm: false });
+  s.ui.open();
+  await settle();
+  const store = s.row('store').querySelector('input');
+  store.value = 'pg';
+  store.dispatchEvent(event('input'));
+  s.row('store').querySelector('.primary').click();
+  await settle();
+  assert.equal(s.calls.filter((c) => c[0] === 'change').length, 0);
+  assert.ok(s.storage.getItem('canopus.settings.draft.hub::'));
+});
+
+test('экран: неверное значение — причина на экране, черновик сохранён, значение не потеряно', async () => {
+  const s = setup({ change: async () => ({ ok: false, status: 400, code: 'invalid_value', error: 'the port must be 1 to 65535', current: null }) });
+  s.ui.open();
+  await settle();
+  const port = s.row('port').querySelector('input');
+  port.value = '70000';
+  port.dispatchEvent(event('input'));
+  s.row('port').querySelector('.primary').click();
+  await settle();
+  assert.match(s.q('[role="status"]').textContent, /Значение не прошло проверку, черновик сохранён: the port must be 1 to 65535/);
+  assert.equal(s.row('port').querySelector('input').value, '70000');
+  assert.equal(shownValue(entry('port', 8099), createDraftStore(s.storage).read('hub::')), 70000);
+});
+
+test('экран: параллельная правка — 409 показывает свежий документ, черновик не затирает файл', async () => {
+  const fresh = hubDoc('r9');
+  fresh.entries[0].value = 8123;
+  const s = setup({ change: async () => ({ ok: false, status: 409, code: 'settings_changed', error: 'изменён', current: fresh }) });
+  s.ui.open();
+  await settle();
+  const port = s.row('port').querySelector('input');
+  port.value = '9000';
+  port.dispatchEvent(event('input'));
+  s.row('port').querySelector('.primary').click();
+  await settle();
+  assert.deepEqual(s.calls.at(-1), ['change', { scope: 'hub' }, 'port', 9000, 'r1']);
+  assert.match(s.q('.plate').textContent, /\/hub\/config\.json изменился после чтения/);
+  assert.equal(s.row('port').querySelector('input').value, '9000');
+  const drop = s.q('.settings-draft-bar .link-btn');
+  assert.ok(drop);
+  drop.click();
+  await settle();
+  assert.equal(s.storage.getItem('canopus.settings.draft.hub::'), null);
+});
+
+test('экран: недоступный демон показывает причину, черновик остаётся и в области, и в хранилище', async () => {
+  const s = setup({ read: async (ask) => (ask.scope === 'daemon'
+    ? { ok: false, status: 503, code: 'daemon_unavailable', error: 'Демон worker недоступен: daemon_offline.', current: null }
+    : { ok: true, status: 200, body: hubDoc() }) });
+  s.ui.open('daemon:worker');
+  await settle();
+  assert.match(s.q('[role="status"]').textContent, /Черновик сохранён\. Демон worker недоступен: daemon_offline\./);
+  assert.equal(s.all('.set-row').length, 0);
+});
+
+test('экран: у демона агенты с причиной недоступности; правка каталога уходит демону с его ревизией', async () => {
+  const s = setup({ read: async () => ({ ok: true, status: 200, body: daemonDoc() }), change: async () => ({ ok: true, status: 200, body: daemonDoc('d2') }) });
+  s.ui.open('daemon:worker');
+  await settle();
+  const agents = s.row('agents');
+  assert.equal(agents.querySelectorAll('.settings-agent').length, 2);
+  assert.match(agents.textContent, /Недоступен: программа не найдена/);
+  assert.equal(agents.querySelectorAll('.settings-agent select').length, 0);
+  agents.querySelectorAll('.danger')[0].click();
+  await settle();
+  agents.querySelector('.settings-agent .danger').click();
+  await settle();
+  s.row('agents').querySelector('.primary').click();
+  await settle();
+  const change = s.calls.find((c) => c[0] === 'change');
+  assert.deepEqual(change.slice(0, 3), ['change', { scope: 'daemon', daemon: 'worker' }, 'agents']);
+  assert.deepEqual(change[3], []);
+  assert.equal(change[4], 'd1');
+});
+
+test('экран: каталог агентов — кто может запустить и почему нет; агент не из хаба помечен', async () => {
+  const s = setup({ catalog: async () => ({ ok: true, status: 200, body: { project: '', agents: [
+    { id: 'opencode', label: 'OpenCode', in_hub: true, daemons: [{ id: 'local', can_start: true, reason: '' }, { id: 'worker', can_start: false, reason: 'agent_unavailable' }] },
+    { id: 'kimi', label: 'Kimi', in_hub: false, daemons: [{ id: 'worker', can_start: false, reason: 'daemon_offline' }] },
+  ] } }) });
+  s.ui.open('agents');
+  await settle();
+  assert.deepEqual(s.calls[0], ['catalog']);
+  const rows = s.all('.settings-agent-row');
+  assert.equal(rows.length, 2);
+  assert.match(rows[0].textContent, /local — может запустить/);
+  assert.match(rows[0].textContent, /worker — программа агента недоступна на демоне/);
+  assert.match(rows[1].textContent, /нет в настройках хаба/);
+  assert.match(rows[1].textContent, /worker — демон не на связи/);
+});
+
+test('экран: убирание ключа из файла — запрос с null; файл только для чтения — поле выключено', async () => {
+  const s = setup({ change: async (ask, key, value) => ({ ok: true, status: 200, body: hubDoc('r3') }) });
+  s.ui.open();
+  await settle();
+  s.row('store').querySelector('.link-btn').click();
+  await settle();
+  assert.deepEqual(s.calls.find((c) => c[0] === 'change').slice(1, 4), [{ scope: 'hub' }, 'store', null]);
+  const locked = setup({ read: async () => { const doc = hubDoc(); doc.target.writable = false; doc.target.reason = 'агенты этого демона — агенты хаба'; return { ok: true, status: 200, body: doc }; } });
+  locked.ui.open();
+  await settle();
+  assert.equal(locked.row('port').querySelector('input').getAttribute('disabled'), 'true');
+  assert.match(locked.q('.plate').textContent, /агенты этого демона — агенты хаба/);
+});

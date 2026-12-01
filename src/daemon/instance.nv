@@ -6,11 +6,13 @@ import canopus.acp.{acp_launch_env}
 import canopus.config.{resolve_install_program}
 import canopus.projects.{EnvEntry, parse_dotenv, normalize_folder_path}
 import canopus.process.{command_run_timed}
-import std.encoding.json.{JsonObject, JsonValue}
-import std.fs.{Fs, Path, canonicalize, metadata, read_text, try_exists}
+import std.crypto.sha256.{Sha256}
+import std.encoding.json.{Json, JsonObject, JsonValue}
+import std.fs.{Fs, Path, File, canonicalize, metadata, read_text, remove_file, try_exists}
 import std.os.{Command, Os, env, real_os}
 
-type InstanceAgent { id str, label str, program str, args []str, available bool }
+/// `reason` is why the agent is unavailable ("" when it is): `program_not_found`, `cannot_start`, `probe_failed`, `probe_timeout`.
+type InstanceAgent { id str, label str, program str, args []str, available bool, reason str }
 type DaemonInstance { worktree_root str, agents []InstanceAgent, env []EnvEntry, project_env []str, managed bool }
 
 fn instance_strings(row JsonObject, field str, fallback []str) -> Result[[]str, str] {
@@ -27,11 +29,22 @@ fn instance_candidate(id str, label str, program str, args []str, probe []str, c
     for pair in acp_launch_env(env) { command.env(pair.key, pair.value) }
     for arg in probe { command.arg(arg) }
     ro result = command_run_timed(command, 3000)
-    InstanceAgent { id, label, program, args, available: result.finished && result.code == 0 }
+    // The reason names the step that failed; the output of the probe (which may echo the environment) is not kept.
+    ro reason = if result.finished && result.code == 0 { "" }
+        else if !is_file(program) { "program_not_found" }
+        else if result.note.contains("cannot be started") { "cannot_start" }
+        else if !result.finished { "probe_timeout" }
+        else { "probe_failed" }
+    InstanceAgent { id, label, program, args, available: reason == "", reason }
 }
 
 fn instance_settings(root str, managed bool = false) Fs Proc Time -> Result[DaemonInstance, str] {
     ro row = json_file(Path.from_bytes("${root}/instance.json".bytes())).map_err(|_e| "cannot read instance.json")?
+    instance_from_row(row, root, managed)
+}
+
+/// The same rules for the file on disk and for a candidate the owner is about to save: a candidate that this rejects is never written.
+fn instance_from_row(row JsonObject, root str, managed bool) Fs Proc Time -> Result[DaemonInstance, str] {
     ro path = Path.from_bytes(text(row, "worktree_root").bytes())
     if !path.is_absolute() { return Err("instance.json requires an absolute worktree_root") }
     ro canonical = canonicalize(path).map_err(|_e| "cannot resolve instance worktree_root")?
@@ -52,10 +65,12 @@ fn instance_settings(root str, managed bool = false) Fs Proc Time -> Result[Daem
     }
     mut agents = []InstanceAgent.new()
     mut seen = []str.new()
-    ro entries = if row.get("agents").is_some() {
-        (row.get("agents") ?? JsonValue.null()).array().ok_or("instance agents must be an array")?
+    // copies: a slice of a parsed temporary does not outlive the statement
+    mut entries = []JsonValue.new()
+    if row.get("agents").is_some() {
+        for item in (row.get("agents") ?? JsonValue.null()).array().ok_or("instance agents must be an array")? { entries.push(item) }
     } else {
-        (parse_object(default_instance_agents()).unwrap().get("agents") ?? JsonValue.null()).array().unwrap()
+        for item in (parse_object(default_instance_agents()).unwrap().get("agents") ?? JsonValue.null()).array().unwrap() { entries.push(item) }
     }
     if entries.len() > 32 { return Err("instance allows at most 32 agent definitions") }
     for entry in entries {
@@ -71,7 +86,7 @@ fn instance_settings(root str, managed bool = false) Fs Proc Time -> Result[Daem
         ro probe = instance_strings(agent, "probe_args", ["--version"])?
         ro executable = resolve_install_program(program, worktree_root, search, INSTANCE_WINDOWS).display()
         if managed {
-            agents.push(InstanceAgent { id, label, program: executable, args, available: true })
+            agents.push(InstanceAgent { id, label, program: executable, args, available: true, reason: "" })
         } else {
             agents.push(instance_candidate(id, label, executable, args, probe, worktree_root, env))
         }
@@ -144,4 +159,149 @@ fn instance_agent_available(instance DaemonInstance, id str) -> bool {
         if candidate.id == id { return candidate.available }
     }
     false
+}
+
+fn is_file(path str) -> bool {
+    match metadata(Path.from_bytes(path.bytes())) {
+        Ok(m) => m.is_file()
+        Err(e) => false
+    }
+}
+
+// ----- the settings of the instance for the panel (task 364) -----
+//
+// The daemon owns instance.json: the panel reads and changes it only through this daemon, under the account of the service,
+// with the rules of this file. The view never carries `instance.env` or `identity.json` (the key): they are not settings of the
+// catalog, they are the secrets of the service. A change applies after a restart of this service only; the running
+// `instance` was read at the start.
+//
+// An error of a change is `code: reason` (`settings_busy`, `settings_changed`, `managed_by_hub`, `invalid_value`, `io`);
+// `instance_settings_reply` splits it into the wire error.
+
+fn instance_file(root str) -> Path => Path.from_bytes("${root}/instance.json".bytes())
+
+fn instance_raw(root str) -> Result[str, str] {
+    match read_text(instance_file(root)) {
+        Ok(text) => Ok(text)
+        Err(e) => Err("cannot read instance.json")
+    }
+}
+
+fn instance_revision(text str) -> str => Sha256.hash_str(text.trim().bytes())[..32]
+
+fn instance_row(text str) -> Result[JsonObject, str] {
+    match Json.parse(text) {
+        Ok(value) => value.object().ok_or("instance.json must hold one JSON object")
+        Err(e) => Err("instance.json is not JSON")
+    }
+}
+
+/// The fields the owner may read and change, with the catalog as it is probed now.
+fn instance_view(row JsonObject, raw str, instance DaemonInstance) -> JsonObject {
+    mut view = JsonObject.new()
+    put(view, "revision", JsonValue.str(instance_revision(raw)))
+    put(view, "managed", JsonValue.bool(instance.managed))
+    put(view, "restart_required", JsonValue.bool(true))
+    put(view, "worktree_root", JsonValue.str(instance.worktree_root))
+    put(view, "project_env", JsonValue.array(instance_list(row, "project_env")))
+    mut entries = []JsonValue.new()
+    if row.get("agents").is_some() {
+        for item in (row.get("agents") ?? JsonValue.null()).array() ?? []JsonValue.new() { entries.push(item) }
+    } else {
+        for item in (parse_object(default_instance_agents()).unwrap().get("agents") ?? JsonValue.null()).array() ?? []JsonValue.new() { entries.push(item) }
+    }
+    mut agents = []JsonValue.new()
+    for agent in instance.agents {
+        mut item = JsonObject.new()
+        for entry in entries {
+            ro source = entry.object() ?? JsonObject.new()
+            if text(source, "id") != agent.id { continue }
+            for field in ["label", "program", "probe_args"] {
+                match source.get(field) { Some(value) => put(item, field, value), None => () }
+            }
+            put(item, "args", source.get("args") ?? JsonValue.array([]JsonValue.new()))
+        }
+        if !item.contains("label") { put(item, "label", JsonValue.str(agent.label)) }
+        put(item, "id", JsonValue.str(agent.id))
+        put(item, "available", JsonValue.bool(agent.available))
+        put(item, "reason", JsonValue.str(agent.reason))
+        put(item, "resolved", JsonValue.str(agent.program))
+        agents.push(JsonValue.object(item))
+    }
+    put(view, "agents", JsonValue.array(agents))
+    view
+}
+
+fn instance_list(row JsonObject, field str) -> []JsonValue {
+    mut out = []JsonValue.new()
+    for item in (row.get(field) ?? JsonValue.array([]JsonValue.new())).array() ?? []JsonValue.new() { out.push(item) }
+    out
+}
+
+/// `instance_settings`: the view of the file as it is now.
+fn instance_settings_read(root str, managed bool) Fs Proc Time -> Result[JsonObject, str] {
+    ro text = instance_raw(root)?
+    ro row = instance_row(text)?
+    ro instance = instance_from_row(row, root, managed)?
+    Ok(instance_view(row, text, instance))
+}
+
+/// The candidate object of a change: only the editable fields are taken from the request, everything else stays as it is.
+fn instance_patch(row JsonObject, patch JsonObject) -> Result[JsonObject, str] {
+    mut next = JsonObject.new()
+    for (key, value) in row { put(next, key, value) }
+    mut touched = patch.iter()
+    while true {
+        match touched.next() {
+            Some((key, value)) => {
+                if key != "worktree_root" && key != "agents" && key != "project_env" { return Err("invalid_value: the field ${key} is not a setting of the instance") }
+                put(next, key, value)
+            }
+            None => { break }
+        }
+    }
+    Ok(next)
+}
+
+/// `instance_settings_set`: the candidate is checked by the rules of the file and probed under the service account before it
+/// replaces the file. `base` is the revision the owner saw: a file changed since then is not overwritten.
+fn instance_settings_write(root str, managed bool, body JsonObject) Fs Proc Time Random -> Result[JsonObject, str] {
+    if managed { return Err("managed_by_hub: the agents of this daemon are the agents of the hub; change them in the hub settings") }
+    ro patch = match body.get("value") {
+        Some(value) => match value.object() { Some(o) => o, None => return Err("invalid_value: the value must be an object") }
+        None => return Err("invalid_value: the change needs a value")
+    }
+    ro base = text(body, "base")
+    ro lock = Path.from_bytes("${root}/instance.json.lock".bytes())
+    consume held = match File.create_new(lock) {
+        Ok(consume file) => file
+        Err(e) => return Err("settings_busy: another writer holds instance.json")
+    }
+    ro closed = held.close()
+    ro outcome = instance_settings_locked(root, base, patch)
+    ro removed = remove_file(lock)
+    if closed.is_err() || removed.is_err() { return Err("io: cannot release the settings lock; inspect ${root}/instance.json.lock") }
+    outcome
+}
+
+fn instance_settings_locked(root str, base str, patch JsonObject) Fs Proc Time Random -> Result[JsonObject, str] {
+    ro before = match instance_raw(root) {
+        Ok(text) => text
+        Err(e) => return Err("io: ${e}")
+    }
+    if instance_revision(before) != base { return Err("settings_changed: the settings of the daemon were changed after they were read") }
+    ro row = match instance_row(before) {
+        Ok(value) => value
+        Err(e) => return Err("io: ${e}")
+    }
+    ro next = instance_patch(row, patch)?
+    ro candidate = match instance_from_row(next, root, false) {
+        Ok(value) => value
+        Err(e) => return Err("invalid_value: ${e}")
+    }
+    ro text = "${JsonValue.object(next).to_str_pretty()}\n"
+    match write_private(instance_file(root), text) {
+        Ok(done) => Ok(instance_view(next, text, candidate))
+        Err(reason) => Err("io: cannot save instance.json")
+    }
 }

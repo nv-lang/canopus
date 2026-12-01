@@ -795,6 +795,43 @@ function mockFsGit(rawPath) {
 }
 
 /** fetch, который сам отвечает на /api/stt, /api/projects и /api/fs/*, а всё остальное отдаёт настоящему fetch. */
+const settingsState = {
+  revision: 1,
+  values: {
+    hub: { port: 8099, store: 'files', voice: { language: 'ru' }, parent_notifications: 'stuck', agents: [{ id: 'opencode', label: 'OpenCode', program: 'opencode', args: ['acp'] }, { id: 'codex', label: 'Codex ACP', program: 'codex-acp' }] },
+    project: { default_daemon: 'server-a', daemon_sources: { local: '/work/project', 'server-a': '/srv/project' } },
+    daemon: { worktree_root: '/srv/canopus/worktrees', project_env: ['BUILD_PROFILE'], agents: [{ id: 'opencode', label: 'OpenCode', program: 'opencode', args: ['acp'], probe_args: ['--version'], available: true, reason: '' }, { id: 'kimi', label: 'Kimi Code', program: 'kimi', args: ['acp'], probe_args: ['--version'], available: false, reason: 'program_not_found' }] },
+  },
+};
+
+function mockSettingsDoc(scope) {
+  const values = settingsState.values[scope] ?? settingsState.values.hub;
+  const keys = scope === 'project' ? ['default_daemon', 'daemon_sources'] : scope === 'daemon' ? ['worktree_root', 'project_env', 'agents'] : ['port', 'store', 'voice.language', 'voice.model', 'parent_notifications', 'agents'];
+  return {
+    scope, revision: `rev-${settingsState.revision}`,
+    target: { origin: scope === 'hub' ? 'user' : scope, file: scope === 'hub' ? 'C:/work/instances/owner/config.json' : scope === 'project' ? '/work/project/.canopus/config.json' : 'instance.json', writable: true, reason: '' },
+    restart_required: scope !== 'project',
+    entries: keys.map((key) => ({ key, kind: key === 'port' ? 'i' : key === 'parent_notifications' ? 'parent_notifications' : key === 'agents' || key === 'project_env' || key === 'daemon_sources' ? 'a' : 's', value: key.includes('.') ? values[key.split('.')[0]]?.[key.split('.')[1]] : values[key], origin: 'user', file: '', set: true, editable: true, restart_required: scope !== 'project' })),
+  };
+}
+
+function mockSettingsChange(body, scope) {
+  const values = settingsState.values[scope] ?? settingsState.values.hub;
+  if (body.base !== `rev-${settingsState.revision}`) return { status: 409, body: { error: 'изменено', code: 'settings_changed', current: mockSettingsDoc(scope) } };
+  if (body.key === 'port' && !(body.value >= 1 && body.value <= 65535)) return { status: 400, body: { error: 'the port must be 1 to 65535', code: 'invalid_value' } };
+  values[body.key] = body.value;
+  settingsState.revision += 1;
+  return { status: 200, body: mockSettingsDoc(scope) };
+}
+
+function mockSettingsCatalog() {
+  return { project: '', agents: [
+    { id: 'opencode', label: 'OpenCode', in_hub: true, daemons: [{ id: 'local', status: 'online', can_start: true, reason: '' }, { id: 'server-a', status: 'online', can_start: true, reason: '' }] },
+    { id: 'codex', label: 'Codex ACP', in_hub: true, daemons: [{ id: 'local', status: 'online', can_start: true, reason: '' }, { id: 'server-a', status: 'online', can_start: false, reason: 'not_in_instance_catalog' }] },
+    { id: 'kimi', label: 'Kimi Code', in_hub: false, daemons: [{ id: 'server-a', status: 'offline', can_start: false, reason: 'daemon_offline' }] },
+  ] };
+}
+
 export function mockFetch(real) {
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   const reply = ({ status, body }) => json(body, status);
@@ -811,6 +848,13 @@ export function mockFetch(real) {
     }
     if (path === '/api/presets') return json({ active: 'default', presets: [{ name: 'default', description: '', origin: 'built-in', roles: {} }, { name: 'mix', description: 'пример', origin: 'user', roles: {} }], roles: [] });
     if (path === '/api/daemons') return json({ daemons: ['local', 'server-a'] });
+    // настройки пульта (задача 364): документ области и каталог; запись меняет заглушку
+    if (path === '/api/settings/agents' && method === 'GET') return json(mockSettingsCatalog());
+    if (path === '/api/settings') {
+      const scope = new URLSearchParams(query).get('scope') ?? 'hub';
+      if (method === 'GET') return json(mockSettingsDoc(scope));
+      if (method === 'PUT') return reply(mockSettingsChange(JSON.parse(init.body), scope));
+    }
     if (path === '/api/stt/status') return json({ available: true, provider: 'local', model: 'small' });
     if (path === '/api/stt') return json({ text: MOCK_STT_TEXT });
     if (path === '/api/fs/list') return reply(mockFsList(new URLSearchParams(query).get('path') ?? ''));

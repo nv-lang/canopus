@@ -119,7 +119,7 @@ const AGO_KEY = { now: 'ago.now', min: 'ago.min', hour: 'ago.hour', day: 'ago.da
  */
 export function createView(doc, refs, deps) {
   const {
-    agents, now, handlers, imageSrc = (image) => image.src, projectsApi, presets = () => null, daemonMachines = () => [], openDaemonSettings, modelMetadata = () => null,
+    agents, now, handlers, imageSrc = (image) => image.src, projectsApi, presets = () => null, daemonMachines = () => [], openDaemonSettings, openSettings, modelMetadata = () => null,
     fetchDiff = (id, path) => doc.defaultView.fetch(`/api/session-diff/${encodeURIComponent(id)}${path ? `?path=${encodeURIComponent(path)}` : ''}`, { cache: 'no-store' }).then((r) => r.json()),
     reviewDiff = (id, action) => doc.defaultView.fetch(`/api/session-diff/${encodeURIComponent(id)}/review`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action),
@@ -263,10 +263,14 @@ export function createView(doc, refs, deps) {
     type: 'button', class: 'icon-btn', title: t('daemon.title'), 'aria-label': t('daemon.title'), 'aria-haspopup': 'dialog',
   }, icon(doc, 'i-monitor'));
   daemonSettingsButton?.addEventListener('click', openDaemonSettings);
+  const settingsButton = openSettings && h(doc, 'button', {
+    type: 'button', class: 'icon-btn', title: t('settings.title'), 'aria-label': t('settings.title'), 'aria-haspopup': 'dialog',
+  }, icon(doc, 'i-gear'));
+  settingsButton?.addEventListener('click', () => openSettings());
   const newChat = h(doc, 'button', { type: 'button', class: 'sidebar-new' }, icon(doc, 'i-plus'), t('sessions.new_chat'));
   newChat.addEventListener('click', () => handlers.onNewToggle(true));
   refs.side.replaceChildren(
-    h(doc, 'div', { class: 'side-head' }, newChat, h(doc, 'span', { class: 'side-head-tools' }, bellButton, soundButton, themeButton, daemonSettingsButton)),
+    h(doc, 'div', { class: 'side-head' }, newChat, h(doc, 'span', { class: 'side-head-tools' }, bellButton, soundButton, themeButton, daemonSettingsButton, settingsButton)),
     h(doc, 'div', { class: 'side-tools' },
       h(doc, 'label', { class: 'search' }, icon(doc, 'i-search'), search)),
     agentNotice, retryAgents, loadingBox, groupsBox, listEmpty, notFound,

@@ -937,6 +937,13 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
     ro r4h = router.get("/api/fs/list", strict_query(["path", "roots"], fs_list_route(layout.data, layout.state, port)))?
     ro r4i = router.get("/api/fs/git", strict_query(["path"], fs_git_route(port)))?
     ro r4o = router.get("/api/agent-catalog", strict_query([]str.new(), catalog_route(layout.cache, port)))?
+    // the settings of the hub, of the project file and of the daemons in one place (task 364)
+    ro settings_deps = SettingsDeps { layout, admin, agents }
+    mut settings = MethodRouter.new()
+    settings.get(strict_query(["scope", "project", "daemon"], settings_get_route(settings_deps, port)))
+    settings.put(strict_query(["scope", "project", "daemon"], settings_put_route(settings_deps, port)))
+    ro settings_added = router.route("/api/settings", settings)?
+    ro settings_agents = router.get("/api/settings/agents", strict_query(["project"], settings_agents_route(settings_deps, port)))?
     ro metadata_added = router.get("/api/model-metadata", strict_query([]str.new(), model_metadata_route(metadata_source, port, layout.state, agents, metadata_directory)))?
     ro r4r = router.get("/api/presets", strict_query([]str.new(), presets_route(layout, preset, reviewer_order, port)))?
     ro r4t = router.get("/api/session-trace/{id}", strict_query(["from", "to", "mail_at", "mail_bytes"], trace_route(data_dir, port)))?

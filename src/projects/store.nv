@@ -245,19 +245,7 @@ fn project_legacy_daemon_sources(p Project, instance str) -> Result[JsonObject, 
         None => config.get("machine_sources")
     }
     match entry {
-        Some(value) => {
-            ro configured = value.object().ok_or("daemon_sources must be an object")?
-            mut sources = JsonObject.new()
-            for (daemon, setting) in configured {
-                ro raw = setting.str().ok_or("daemon_sources.${daemon} must be an absolute path")?
-                ro path = normalize_folder_path(raw)?
-                if daemon != "local" && !path.starts_with("/") {
-                    return Err("daemon_sources.${daemon} must be an absolute Linux path")
-                }
-                jput(sources, daemon, JsonValue.str(path))
-            }
-            Ok(sources)
-        }
+        Some(value) => parse_daemon_sources(value)
         None => {
             mut sources = JsonObject.new()
             if p.folders.len() > 0 { jput(sources, "local", JsonValue.str(p.folders[0].path)) }
@@ -270,6 +258,21 @@ export fn project_daemon_sources(p Project, instance str, data_dir str = "") -> 
     mut legacy = project_legacy_daemon_sources(p, instance)?
     // D454: the checkout registry is stored in the front and hub's real data directory.
     with Fs = real_fs() { project_checkout_overlay(data_dir, p.id, legacy) }
+}
+
+/// `daemon_sources` by the rules of the project file: `{daemon: absolute path}`; `local` may be a Windows path.
+export fn parse_daemon_sources(value JsonValue) -> Result[JsonObject, str] {
+    ro configured = value.object().ok_or("daemon_sources must be an object")?
+    mut sources = JsonObject.new()
+    for (daemon, setting) in configured {
+        ro raw = setting.str().ok_or("daemon_sources.${daemon} must be an absolute path")?
+        ro path = normalize_folder_path(raw)?
+        if daemon != "local" && !path.starts_with("/") {
+            return Err("daemon_sources.${daemon} must be an absolute Linux path")
+        }
+        jput(sources, daemon, JsonValue.str(path))
+    }
+    Ok(sources)
 }
 
 export fn project_default_daemon(p Project, instance str) -> Result[str, str] {

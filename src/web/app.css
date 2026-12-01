@@ -287,6 +287,9 @@ input, select, textarea {
   justify-content: space-between;
   padding: 8px 8px 0 16px;
 }
+/* Кнопок в шапке пять (уведомления, звук, тема, демоны, настройки — задача 364): в узкой колонке они переносятся строкой ниже, а не уходят под шапку главной области. */
+.side-head { flex-wrap: wrap; row-gap: 4px; }
+.side-head-tools { margin-left: auto; }
 .sidebar-new, .sidebar-section-toggle {
   display: inline-flex; align-items: center; gap: 8px; min-height: var(--hit);
   padding: 0 8px; border: 0; border-radius: 8px; background: transparent;
@@ -1859,3 +1862,48 @@ input[aria-invalid="true"] { border-color: var(--danger); }
   background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--side);
 }
 .groups :is(.session, .group-head):has(> .menu) { z-index: 1001; }
+
+/* Настройки (задача 364): диалог в две колонки — разделы слева, плотные строки «подпись · источник · поле» справа. */
+.dialog.modal.settings { display: flex; flex-direction: column; width: min(980px, 100%); max-height: calc(100dvh - 32px); overflow: hidden; color: var(--fg); }
+/* закрытый диалог не занимает место и не ловит клики: `display: flex` выше перекрыл бы браузерное `dialog:not([open])` */
+.dialog.modal.settings:not([open]) { display: none; }
+.dialog.modal.settings::backdrop { background: var(--scrim); }
+.dialog.modal.settings > h3 { flex: none; }
+.settings-body { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 16px; min-height: 0; flex: 1; }
+.settings-nav { overflow-y: auto; border-right: 1px solid var(--border); padding-right: 8px; display: grid; gap: 2px; align-content: start; }
+.settings-nav-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 34px; padding: 4px 10px; border: 1px solid transparent; border-radius: var(--radius); background: none; color: var(--fg-muted); text-align: left; font-size: 13px; overflow-wrap: anywhere; }
+.settings-nav-item:hover { background: var(--hover); color: var(--fg); }
+.settings-nav-item[aria-current="page"] { background: var(--active); color: var(--fg); font-weight: 600; }
+.settings-dirty { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--warn); }
+.settings-main { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.settings-head h4 { margin: 0; font-size: 16px; }
+.settings-head p { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.settings-main > input[type="search"] { flex: none; }
+.settings-rows { overflow-y: auto; display: grid; gap: 8px; align-content: start; min-height: 120px; }
+.set-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 320px); gap: 12px 20px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+.set-info strong { font-size: 14px; }
+.set-info .muted { font-size: 12px; overflow-wrap: anywhere; }
+.set-info .chip { margin-top: 4px; }
+.set-source { color: var(--fg-muted); }
+.set-control { display: grid; gap: 6px; align-content: start; }
+.set-control textarea { font-family: var(--font-mono); font-size: 12px; resize: vertical; }
+.set-control select { width: 100%; }
+.set-control input[type="checkbox"] { width: auto; justify-self: start; }
+.set-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.set-actions .link-btn { margin-right: auto; }
+.settings-agents { display: grid; gap: 8px; }
+.settings-agent { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.settings-agent p { grid-column: 1 / -1; margin: 0; font-size: 12px; }
+.settings-agent .danger { grid-column: 1 / -1; justify-self: end; min-height: var(--hit); }
+.settings-draft-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border: 1px solid var(--warn); border-radius: var(--radius); background: var(--warn-soft); font-size: 13px; }
+.settings-rows .plate { margin: 0; }
+.settings-agent-row .set-control { gap: 4px; font-size: 13px; }
+.settings-can { color: var(--ok); }
+.settings-cannot { color: var(--fg-muted); }
+.dialog.modal.settings > .actions { flex: none; margin-top: 12px; }
+@media (max-width: 720px) {
+  .settings-body { grid-template-columns: 1fr; }
+  .settings-nav { border-right: 0; border-bottom: 1px solid var(--border); padding: 0 0 8px; max-height: 30vh; }
+  .set-row { grid-template-columns: 1fr; }
+}
+

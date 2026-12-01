@@ -86,6 +86,8 @@ Every JSON refusal of `/api/*` is `{"error":"<reason>","code":"<machine code>"}`
 | `upstream_unavailable` | 502/503 | the recognizer cannot be reached or answered something else |
 | `internal` | 500 | the file of the store could not be written or read |
 
+The routes of the settings (task 364) add `invalid_key`, `invalid_scope`, `secret_key` (400/403), `settings_changed`, `settings_busy`, `settings_broken`, `not_writable`, `managed_by_hub`, `unsupported_daemon`, `daemon_updating` (409), `no_instance` (409) and `daemon_unavailable` (503 on a read, 409 on a write).
+
 There is no silent ignore: a query parameter the route does not know is refused with `400 {"error":"unknown query parameter: <name>","code":"invalid_parameter"}` (the wrapper `strict_query` of `front/front.nv` around every `/api/*` route and `/ws`). The known parameters of a route are exactly the ones this README names (`history`, `lang`, `path`, `roots`, `from`, `to`, `mail_at`, `mail_bytes`). The deviations of the whole API from the API convention are recorded in [docs/canon/api-deviations.md](../../docs/canon/api-deviations.md).
 
 ## Run
@@ -324,6 +326,17 @@ Tests: `src/server/canopus_tools_test.nv` (the definitions, the checks, the role
 the fake agent calls any tool with the word `ctl <tool> <json>`).
 
 ### The projects of the control panel (task 192m)
+### The settings of the panel: `/api/settings` (task 364)
+
+One screen for the settings of the three scopes and for the catalog of the agents (`src/server/front/settings_api.nv`, the page is `src/web/settings.js`).
+
+- **The routes** (`127.0.0.1` only; a foreign `Origin` is 403 `forbidden_origin` and a foreign `Host` is 403 `forbidden_host`, as for the daemon management - before anything is read or written): `GET /api/settings?scope=hub`, `GET /api/settings?scope=project&project=<id>`, `GET /api/settings?scope=daemon&daemon=<id>` and `GET /api/settings/agents[?project=<id>]`. The query parameters are `scope`, `project`, `daemon` (of the settings) and `project` (of the catalog); anything else is 400.
+- **The document.** `{"scope","target":{"origin","file","writable","reason"},"revision","restart_required","entries":[{"key","kind","value","origin","file","set","editable","restart_required"}],"files":[...],"project","daemon"}`: `value` is what is in force, `origin` is where it comes from (`default`, `user`, `project`, `daemon`), `target` is the file a write goes to. The keys are the public contract of `canopus config` (`port`, `store`, `agents`, `voice.language`, `voice.model`, `parent_notifications`) and, in the project file, `default_daemon` and `daemon_sources`; the daemon gives `worktree_root`, `project_env` and `agents` with the probe of every agent (`available`, `reason`, `resolved`).
+- **The write.** `PUT /api/settings?scope=...` with `{key, value, base}`: one key; `value: null` removes the key from the file; `base` is the `revision` the page read (the first 32 signs of SHA-256 of the file text, `""` when the file is not there yet). Under the lock `<file>.lock` the revision is compared first: a file changed since the read is 409 `settings_changed` with the current document in `current`. The other keys of the file stay; the mode of the file stays (a new file is 0600). A value is checked by `validate_layer` and by the parser of the hub (`parse_server_settings`): a value the hub would not start with is 400 `invalid_value`. A secret key is 403 `secret_key`; `secrets.json` is never read here.
+- **The daemon.** Its settings are read and written by the daemon alone (the operations `instance_settings` and `instance_settings_set` of the protocol, `src/daemon/instance.nv`), under the account of its service and by its rules. A daemon that is not in contact is 503 `daemon_unavailable` on a read and 409 on a write, with its status and the reason; the daemon the hub manages is read-only here (its agents are the agents of the hub, 409 `managed_by_hub`). A change applies after a restart of the service of the daemon: the answer says so.
+- **The catalog.** `GET /api/settings/agents`: for every agent of the hub (and every agent only the daemons know) and every daemon - `can_start` and the machine code of the reason: `daemon_offline`, `daemon_refused`, `daemon_revoked`, `daemon_pending`, `daemon_expired`, `daemon_updating`, `unknown_to_hub`, `no_project_folder`, `not_in_instance_catalog`, `agent_unavailable`.
+- **The tests.** `src/server/front/settings_api_test.nv` (the HTTP contract); `python3 src/daemon/settings_test.py target/canopus` - an isolated hub and two daemons with different catalogs over HTTP; `node src/web/test/settings-browser.mjs <playwright> <chrome> <origin> <folder>` - the screen in the browser with the pictures.
+
 
 A project is a name, folders and environment variables for the agents; the threads are made inside a project (the folder is chosen from the project's folders).
 
@@ -643,6 +656,8 @@ Add a second entry to the local server settings file; do not replace the OpenCod
 On other platforms use the installed `kimi` executable for `program`. The page reads the configured `id`/`label` from `/agents`; executable paths and arguments remain server-side. The existing ACP client starts the command directly (no `auto`/`yolo` flags). Kimi Code CLI 2.1.1's initialize handshake was confirmed separately; it reported `authMethods: login`. This is not proof of an authorized conversation: login and model prompts are not started automatically, and no token is collected or stored by Canopus.
 
 ## Tests
+
+The settings of the panel (task 364): `nova test src/server/front/settings_api_test.nv`; `python3 src/daemon/settings_test.py target/canopus` (its own hub, its own HOME, two enrolled daemons; needs Python 3 and OpenSSL); the page: `node --test src/web/test/settings.test.mjs`.
 
 The two production entry files have no test blocks: invoking their `main` would start the services with the user's
 configuration. Exclude only those two files from test discovery; verify both binaries by building them, then run

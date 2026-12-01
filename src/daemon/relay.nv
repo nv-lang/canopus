@@ -220,6 +220,34 @@ export fn daemon_project_git(endpoint DaemonEndpoint, cwd str, existing str = ""
     Ok(reply)
 }
 
+/// A refusal of the daemon with its machine code (`settings_changed`, `invalid_value`, `managed_by_hub`, `settings_busy`, `io`,
+/// `command_unknown`) or of the way to it (`daemon_unavailable`).
+export type DaemonFault { code str, message str }
+
+export fn DaemonFault @unavailable() -> DaemonFault => { code: "daemon_unavailable", message: "" }
+
+/// The settings of the daemon instance (task 364): read with `patch` empty, else the patch `{field: value}` is checked and
+/// written by the daemon itself under its service account; `base` is the revision the owner saw.
+export fn daemon_instance_settings(endpoint DaemonEndpoint, patch Option[JsonObject], base str) Net Time -> Result[JsonObject, DaemonFault] {
+    ro writing = patch.is_some()
+    mut body = request_for(RelayAgent { endpoint, thread: "", owner: "", instance: "" }, if writing { "instance_settings_set" } else { "instance_settings" })
+    if writing {
+        put(body, "base", JsonValue.str(base))
+        put(body, "value", JsonValue.object(patch.unwrap()))
+    }
+    ro reply = match exchange(endpoint, body) {
+        Ok(value) => value
+        Err(reason) => return Err(DaemonFault { code: "daemon_unavailable", message: reason })
+    }
+    ro failure = text(reply, "error")
+    if failure != "" { return Err(DaemonFault { code: failure, message: text(reply, "message") }) }
+    if number(reply, "version") != Some(VERSION) { return Err(DaemonFault { code: "daemon_unavailable", message: "invalid daemon settings response" }) }
+    match (reply.get("settings") ?? JsonValue.null()).object() {
+        Some(settings) => Ok(settings)
+        None => Err(DaemonFault { code: "daemon_unavailable", message: "invalid daemon settings response" })
+    }
+}
+
 fn workspace_rpc(endpoint DaemonEndpoint, op str, cwd str, thread str = "") -> JsonObject {
     mut body = request_for(RelayAgent { endpoint, thread, owner: "", instance: "" }, op)
     put(body, "cwd", JsonValue.str(cwd))
