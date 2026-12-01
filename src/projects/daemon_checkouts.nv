@@ -1,7 +1,7 @@
 module canopus.projects
 
 import std.encoding.json.{JsonObject, JsonValue}
-import std.fs.{Fs, Path, create_dir_all, read_dir, read_text, try_exists, write_atomic}
+import std.fs.{Fs, File, Path, create_dir_all, read_dir, read_text, remove_file, try_exists, write_atomic}
 
 fn checkout_records(root str, project str) -> Path =>
     Path.from_bytes(root.bytes()).join("daemon-checkouts").join(project)
@@ -15,12 +15,37 @@ fn checkout_id(id str) -> bool {
     true
 }
 
-export fn project_checkout_save(root str, project str, daemon str, path str) Fs -> Result[(), str] {
-    if !valid_project_id(project) || !checkout_id(daemon) { return Err("Неверный идентификатор проекта или демона.") }
+export fn project_checkout_save(root str, project str, daemon str, path str, only_legacy bool = false) Fs -> Result[(), str] {
     ro actual = normalize_folder_path(path)?
+    write_checkout_record(root, project, daemon, actual, only_legacy)
+}
+
+/// An empty record masks both file configuration and the original project folder fallback.
+export fn project_checkout_remove(root str, project str, daemon str) Fs -> Result[(), str] {
+    write_checkout_record(root, project, daemon, "", false)
+}
+
+fn write_checkout_record(root str, project str, daemon str, actual str, only_legacy bool) Fs -> Result[(), str] {
+    if !valid_project_id(project) || !checkout_id(daemon) { return Err("Неверный идентификатор проекта или демона.") }
     ro dir = checkout_records(root, project)
     create_dir_all(dir).map_err(|_| "Не удалось создать каталог привязок checkout.")?
-    write_atomic(dir.join("daemon-${daemon}.path"), actual.bytes()).map_err(|_| "Не удалось сохранить привязку checkout.")
+    ro lock_path = dir.join("daemon-${daemon}.lock")
+    consume lock = match File.create_new(lock_path) {
+        Ok(consume handle) => handle
+        Err(_) => return Err("Привязку уже меняет другой запрос. Повторите после обновления.")
+    }
+    ro closed = lock.close()
+    ro outcome = save_checkout_record(dir.join("daemon-${daemon}.path"), actual, only_legacy)
+    ro removed = remove_file(lock_path)
+    if closed.is_err() || removed.is_err() { return Err("Не удалось освободить замок привязки.") }
+    outcome
+}
+
+fn save_checkout_record(record Path, actual str, only_legacy bool) Fs -> Result[(), str] {
+    if only_legacy && try_exists(record).map_err(|_| "Не удалось проверить реестр checkout.")? {
+        return Err("Привязка уже менялась. Обновите список перед переносом.")
+    }
+    write_atomic(record, actual.bytes()).map_err(|_| "Не удалось сохранить привязку checkout.")
 }
 
 fn project_checkout_overlay(root str, project str, mut sources JsonObject) Fs -> Result[JsonObject, str] {
@@ -35,7 +60,26 @@ fn project_checkout_overlay(root str, project str, mut sources JsonObject) Fs ->
         ro id = name[7..name.byte_len() - 5]
         if !checkout_id(id) { continue }
         ro value = read_text(dir.join(name)).map_err(|_| "Не удалось прочитать привязку checkout для демона ${id}.")?
-        jput(sources, id, JsonValue.str(normalize_folder_path(value)?))
+        if value == "" {
+            ro dropped = sources.remove(id)
+        } else {
+            jput(sources, id, JsonValue.str(normalize_folder_path(value)?))
+        }
     }
     Ok(sources)
+}
+
+export fn project_checkout_registered(root str, project str, daemon str) Fs -> Result[bool, str] {
+    if !valid_project_id(project) || !checkout_id(daemon) { return Ok(false) }
+    try_exists(checkout_records(root, project).join("daemon-${daemon}.path")).map_err(|_| "Не удалось прочитать реестр checkout.")
+}
+
+/// None means no registry record. Some("") is an explicit removal.
+export fn project_local_checkout(root str, project str) Fs -> Result[Option[str], str] {
+    if !valid_project_id(project) { return Err("Неверный ID проекта.") }
+    ro record = checkout_records(root, project).join("daemon-local.path")
+    if !try_exists(record).map_err(|_| "Не удалось проверить привязку на машине хаба.")? { return Ok(None) }
+    ro path = read_text(record).map_err(|_| "Не удалось прочитать привязку на машине хаба.")?
+    if path == "" { return Ok(Some("")) }
+    Ok(Some(normalize_folder_path(path)?))
 }

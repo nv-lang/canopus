@@ -336,6 +336,15 @@ test "checkout bindings follow the project and daemon pair and keep the legacy l
     assert(primary.get("daemon-2").unwrap().str() == Some("/work/copy-b"))
     assert(secondary.get("daemon-1").unwrap().str() == Some("C:/work/second"))
     assert(secondary.get("daemon-2").is_none())
+    with Fs = real_fs() {
+        assert(project_checkout_remove(root, first.id, "local").is_ok())
+        assert(project_checkout_remove(root, first.id, "daemon-1").is_ok())
+    }
+    ro removed_checkout = project_daemon_sources(first, "", data_dir: root).unwrap()
+    assert(!removed_checkout.contains("local"))
+    assert(!removed_checkout.contains("daemon-1"))
+    assert(removed_checkout.contains("daemon-2"))
+    with Fs = real_fs() { assert(project_local_checkout(root, first.id).unwrap() == Some("")) }
     with Fs = real_fs() { ro removed = remove_dir_all(Path.from_bytes(root.bytes())) }
 }
 

@@ -2012,3 +2012,11 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-main > [role="status"] { min-height: 1.4em; margin: 0; }
 .settings-agent summary + * { margin-top: 6px; }
 .settings-reset { justify-self: end; }
+
+.settings-checkouts { display: grid; gap: 8px; min-width: 0; }
+.settings-checkouts p { margin: 0; }
+.settings-checkouts table { width: 100%; border-collapse: collapse; text-align: left; }
+.settings-checkouts :is(th, td) { padding: 6px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.settings-checkout-actions { text-align: right; }
+.settings-checkout-editor { display: flex; flex-wrap: wrap; gap: 8px; }
+.settings-checkout-editor input { flex: 1; min-width: 12rem; }

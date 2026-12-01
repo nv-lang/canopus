@@ -78,8 +78,10 @@ export function createProjectsApi(fetchFn, failText = 'Нет связи с се
       const r = await call('GET', `/api/daemons/${encodeURIComponent(daemonId)}/checkout?path=${encodeURIComponent(path)}`);
       return r.ok ? { ok: true, path: normalizePath(r.body && r.body.path) || path } : r;
     },
-    saveCheckout(projectId, daemonId, path, repository) {
-      return call('PUT', checkoutUrl(projectId, daemonId), { path, repository });
+    checkouts(projectId) { return call('GET', `/api/projects/${encodeURIComponent(projectId)}/checkouts`); },
+    removeCheckout(projectId, daemonId) { return call('DELETE', checkoutUrl(projectId, daemonId)); },
+    saveCheckout(projectId, daemonId, path, repository, adopt = false) {
+      return call('PUT', checkoutUrl(projectId, daemonId), { path, repository, ...(adopt ? { adopt } : {}) });
     },
     async daemonGit(projectId, daemonId, existing = '') {
       const response = await call('GET', '/api/projects/' + encodeURIComponent(projectId) +

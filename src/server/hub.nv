@@ -27,7 +27,7 @@ import canopus.process.{ShellRaw}
 import canopus.config.{pick_prompt, ConfigLayout, load_presets, preset_named, preset_family, DEFAULT_PRESET, presets_reply}
 import canopus.config.{PoolEntry, ModelPool, parse_agent_source, preset_pick_weight, pick_source_json, pool_level_ok, resolve_pool_pinned}
 import canopus.config.{load_roles, role_of}
-import canopus.projects.{EnvEntry, projects_get, parse_dotenv, normalize_folder_path, project_has_folder, project_default_daemon, project_daemon_sources, valid_project_id}
+import canopus.projects.{EnvEntry, projects_get, parse_dotenv, normalize_folder_path, project_has_folder, project_local_checkout, project_default_daemon, project_daemon_sources, valid_project_id}
 import canopus.storage.{read_thread_index, secret_redact, remove_thread_dir, open_data_dir, file_journal, file_replay_journal, replay_history, file_store, list_threads, valid_thread_name, thread_file_made, migrate_flat_threads, image_ext, decode_image, save_image, find_image, replace_file, replace_file_parts}
 import canopus.pgstore.{PgWorld, pg_journal, pg_store}
 import canopus.pgdb.{pg_list}
@@ -1286,15 +1286,21 @@ type Launch { folder str, env []EnvEntry }
 
 // The folder and the variables of a project for a new session: the folder is the one asked for (it must belong to the project)
 // or the first one of the project. `Err` says in words why the session cannot be made; no value of a variable is in a reason.
-fn Hub @launch_for(project_id str, folder str) -> Result[Launch, str] {
+fn Hub @launch_for(project_id str, folder str, use_local_checkout bool = false) -> Result[Launch, str] {
     if project_id.byte_len() == 0 { return Ok(Launch { folder: "", env: []EnvEntry.new() }) }
     if !valid_project_id(project_id) { return Err("the project was not found") }
     ro project = match projects_get(@settings.layout.data, project_id) {
         Ok(p) => p
         Err(f) => return Err(if f.status == 404 { "the project was not found" } else { "the projects cannot be read" })
     }
+    ro registered = if use_local_checkout {
+        with Fs = real_fs() { project_local_checkout(@settings.layout.data, project_id) }?
+    } else { None }
     mut chosen = ""
-    if folder.byte_len() == 0 {
+    if registered.is_some() {
+        chosen = registered.unwrap()
+        if chosen == "" { return Err("Для проекта снята привязка на машине хаба.") }
+    } else if folder.byte_len() == 0 {
         if project.folders.len() > 0 { chosen = project.folders[0].path }
     } else {
         ro normal = match normalize_folder_path(folder) {
@@ -1316,8 +1322,12 @@ fn Hub @launch_for(project_id str, folder str) -> Result[Launch, str] {
 // in its folder, and the log says so (without a value).
 fn Hub mut @env_of(s Dialog) -> []EnvEntry {
     if s.project_id.byte_len() == 0 { return []EnvEntry.new() }
-    match @launch_for(s.project_id, s.folder) {
-        Ok(launch) => launch.env
+    ro env = match projects_get(@settings.layout.data, s.project_id) {
+        Ok(project) => parse_dotenv(project.env)
+        Err(reason) => Err(reason.message)
+    }
+    match env {
+        Ok(entries) => entries
         Err(reason) => {
             @say_log("the session ${s.id} starts without the variables of its project: ${reason}")
             []EnvEntry.new()
@@ -2156,8 +2166,9 @@ fn Hub mut @create(conn int, trace str, input JsonObject, side_chat Option[JsonO
     ro fork_at = @find(fork_from)
     if fork_at >= 0 { inherited = Some(@threads[fork_at].daemon_id) }
     ro began = now_millis()
-    ro launch = @launch_for(project_id, jtext(input, "folder"))
-    ro selected = if launch.is_ok() && @settings.agent(agent).is_some() { @new_thread_daemon(project_id, jtext(input, "daemon_id"), inherited) } else { Ok("") }
+    ro selected = if @settings.agent(agent).is_some() { @new_thread_daemon(project_id, jtext(input, "daemon_id"), inherited) } else { Ok("") }
+    ro picked = selected ?? ""
+    ro launch = @launch_for(project_id, jtext(input, "folder"), use_local_checkout: selected.is_ok() && (picked == "" || picked == "local"))
     ro folder = match launch { Ok(l) => l.folder, Err(_) => "" }
     ro daemon_id = match selected { Ok(id) => id, Err(_) => "" }
     mut source_seq_end = 0

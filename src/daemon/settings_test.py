@@ -249,75 +249,56 @@ def run(binary):
         project_id = made["id"]
         status, project_doc = settings("project", project=project_id)
         assert status == 200 and project_doc["target"]["file"] == str(project / ".canopus" / "config.json"), (status, project_doc)
-        assert entry(project_doc, "default_daemon")["set"] is False and entry(project_doc, "default_daemon")["restart_required"] is False
-        status, project_new = settings("project", dict(key="default_daemon", value=selectel, base=project_doc["revision"]), project=project_id)
-        assert status == 200 and entry(project_new, "default_daemon")["value"] == selectel, (status, project_new)
-        assert json.loads((project / ".canopus" / "config.json").read_text()) == {"default_daemon": selectel}
-        status, project_bad = settings("project", dict(key="default_daemon", value="missing", base=project_new["revision"]), project=project_id)
-        assert status == 200
-        status, scoped = settings("hub", dict(key="default_daemon", value=selectel, base=raw_hub["revision"]))
-        assert status == 400 and scoped["code"] == "invalid_scope", (status, scoped)
-        status, with_project = call(hub, f"settings/agents?project={project_id}")
-        assert status == 200 and with_project["project"] == project_id
-        ok("project: the file of the project is read and written; a key of the project is refused in the hub file")
-
+        assert {item["key"] for item in project_doc["entries"]} == {"default_daemon"}
+        assert not project_doc["restart_required"]
         config_path = project / ".canopus" / "config.json"
-        legacy = dict(default_daemon="missing", daemon_sources={"local": str(project), laptop: str(root / "laptop")})
+        legacy = dict(daemon_sources={"local": str(project), laptop: str(root / "laptop")}, voice=False)
         config_path.write_text(json.dumps(legacy))
+        status, project_doc = settings("project", project=project_id)
+        assert status == 200 and project_doc["config"] == {}
+        status, invalid_raw = settings("project", dict(config=legacy, base=project_doc["revision"]), project=project_id)
+        assert status == 400 and invalid_raw["code"] == "invalid_key"
+        status, default = settings("project", dict(config=dict(default_daemon=laptop), base=project_doc["revision"]), project=project_id)
+        assert status == 200 and default["config"] == {"default_daemon": laptop}
+        assert json.loads(config_path.read_text()) == dict(legacy, default_daemon=laptop)
+        status, forbidden = settings("project", dict(key="daemon_sources", value={}, base=default["revision"]), project=project_id)
+        assert status == 400 and forbidden["code"] == "invalid_key"
+        ok("project form and JSON expose only project settings and preserve historical file fields")
 
-        def bindings():
-            status, listed = call(hub, "projects")
-            assert status == 200
-            return next(row["daemon_sources"] for row in listed["projects"] if row["id"] == project_id)
+        route = f"projects/{project_id}"
+        status, original = call(hub, route + "/checkouts")
+        assert status == 200 and original["local"] == dict(path=str(project), registered=False)
+        status, adopted = call(hub, route + "/daemons/local/checkout", dict(path=str(project), adopt=True), "PUT")
+        assert status == 200 and adopted["path"] == str(project)
+        assert call(hub, route + "/checkouts")[1]["local"]["registered"]
+        status, replaced = call(hub, route + "/daemons/local/checkout", dict(path=str(root)), "PUT")
+        assert status == 200 and replaced["path"] == str(root)
+        assert call(hub, route + "/checkouts")[1]["local"]["path"] == str(root)
+        assert call(hub, route + "/daemons/local/checkout", dict(path=str(project), adopt=True), "PUT")[0] == 409
+        assert call(hub, route + "/checkouts")[1]["local"]["path"] == str(root)
+        assert call(hub, route + "/daemons/local/checkout", method="DELETE")[0] == 200
+        assert "local" not in call(hub, route + "/checkouts")[1]
+        assert json.loads(config_path.read_text()) == dict(legacy, default_daemon=laptop)
+        assert project.is_dir()
+        config_path.write_text(json.dumps(dict(default_daemon=laptop)))
+        assert "local" not in call(hub, route + "/checkouts")[1]
+        assert call(hub, route + "/daemons/local/checkout", dict(path=str(project)), "PUT")[0] == 200
+        assert call(hub, route + "/checkouts")[1]["local"] == dict(path=str(project), registered=True)
+        ok("local checkout migration, replacement, removal masks the legacy binding and the first-folder fallback, re-add")
 
-        status, legacy_doc = settings("project", project=project_id)
-        assert status == 200 and bindings() == legacy["daemon_sources"]
-        assert json.loads(config_path.read_text()) == legacy
-        assert entry(legacy_doc, "daemon_sources")["value"]["hub"] == str(project)
-        status, written = settings("project", dict(key="daemon_sources", value=legacy["daemon_sources"],
-                                                  base=legacy_doc["revision"]), project=project_id)
-        assert status == 200 and written["config"]["daemon_sources"] == {"hub": str(project), laptop: str(root / "laptop")}
-        assert bindings() == legacy["daemon_sources"]
-
-        conflicting = dict(daemon_sources={"local": str(project), "hub": str(root)})
-        status, conflict = settings("project", dict(config=conflicting, base=written["revision"]), project=project_id)
-        assert status == 400 and "разные папки" in conflict["error"]
-        assert json.loads(config_path.read_text()) == written["config"]
-        config_path.write_text(json.dumps(conflicting))
-        status, broken_project = settings("project", project=project_id)
-        assert status == 200 and "разные папки" in broken_project["binding_problem"]
-        assert bindings() == {}
-        identical = dict(daemon_sources={"local": str(root), "hub": str(root), laptop: str(root / "laptop")})
-        status, migrated = settings("project", dict(config=identical, base=broken_project["revision"]), project=project_id)
-        assert status == 200 and migrated["config"] == {"daemon_sources": {"hub": str(root), laptop: str(root / "laptop")}}
-        assert bindings() == {"local": str(root), laptop: str(root / "laptop")}
-        status, removed = settings("project", dict(key="daemon_sources", value=None, base=migrated["revision"]), project=project_id)
-        assert status == 200 and removed["config"] == {} and bindings() == {"local": str(project)}
-        ok("project source alias: legacy read without rewriting, canonical form and JSON, conflict and reset")
-
-        # A registered daemon named hub keeps its own binding, even with a legacy local key.
         enroll(stack, hub, ingress_port, root / "remote-hub", "hub", [shared])
         subprocess.run(["git", "init", "-q", str(root / "remote-hub")], check=True)
-        separate = {"local": str(project), "hub": str(root / "remote-hub"), laptop: str(root / "laptop")}
-        config_path.write_text(json.dumps(dict(daemon_sources=separate)))
-        status, reserved = settings("project", project=project_id)
-        assert status == 200 and reserved["hub_source_collision"] and bindings() == separate
-        status, preserved = settings("project", dict(config=reserved["config"], base=reserved["revision"]), project=project_id)
-        assert status == 200 and preserved["config"]["daemon_sources"] == separate and bindings() == separate
-        status, checked = call(hub, f"projects/{project_id}/daemons/hub/git")
+        config_path.write_text(json.dumps(dict(daemon_sources={"hub": str(root / "remote-hub")})))
+        status, checked = call(hub, route + "/daemons/hub/git")
         assert status == 200 and checked["path"] == str(root / "remote-hub"), (status, checked)
-        status, remote_project = call(hub, "projects", dict(name="Remote project 364", folders=[]))
-        assert status == 201, (status, remote_project)
-        remote_id = remote_project["id"]
-        remote_route = f"projects/{remote_id}/daemons/hub"
-        status, checkout = call(hub, remote_route + "/checkout", dict(path=str(root / "remote-hub"), repository=""), "PUT")
-        assert status == 200, (status, checkout)
-        status, chosen = call(hub, remote_route + "/git")
-        assert status == 200 and chosen["path"] == str(root / "remote-hub"), (status, chosen)
-        ok("remote ID hub keeps its configured checkout and can be selected when creating a remote project")
+        remote_checkout = route + "/daemons/hub/checkout"
+        assert call(hub, remote_checkout, dict(path=str(root / "remote-hub")), "PUT")[0] == 200
+        assert call(hub, route + "/checkouts")[1]["hub"]["registered"]
+        assert call(hub, remote_checkout, method="DELETE")[0] == 200
+        assert "hub" not in call(hub, route + "/checkouts")[1]
+        assert call(hub, route + "/daemons/hub/git")[0] == 404
+        ok("remote ID hub keeps checkout identity and removal masks its historical configuration")
 
-        status, project_json = settings("project", dict(config={}, base=preserved["revision"]), project=project_id)
-        assert status == 200 and project_json["config"] == {}, (status, project_json)
         (project / "fixture.txt").write_text("keep")
         status, deleted = call(hub, f"projects/{project_id}", method="DELETE")
         assert status == 200 and deleted["ok"] and (project / "fixture.txt").read_text() == "keep"

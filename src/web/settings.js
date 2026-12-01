@@ -146,13 +146,13 @@ export function agentRows(value) {
 const KEY_LABEL = {
   'key.port': 'key.port', 'key.store': 'key.store', 'key.voice.language': 'key.voice.language', 'key.voice.model': 'key.voice.model',
   'key.parent_notifications': 'key.parent_notifications', 'key.agents': 'key.agents', 'key.default_daemon': 'key.default_daemon',
-  'key.daemon_sources': 'key.daemon_sources', 'key.worktree_root': 'key.worktree_root', 'key.project_env': 'key.project_env', 'key.voice': 'key.voice',
+  'key.worktree_root': 'key.worktree_root', 'key.project_env': 'key.project_env', 'key.voice': 'key.voice',
 };
 
 const KEY_HINT = {
   'key.port': 'hint.port', 'key.store': 'hint.store', 'key.voice.language': 'hint.voice.language', 'key.voice.model': 'hint.voice.model',
   'key.parent_notifications': 'hint.parent_notifications', 'key.agents': 'hint.agents', 'key.default_daemon': 'hint.default_daemon',
-  'key.daemon_sources': 'hint.daemon_sources', 'key.worktree_root': 'hint.worktree_root', 'key.project_env': 'hint.project_env', 'key.voice': 'hint.voice',
+  'key.worktree_root': 'hint.worktree_root', 'key.project_env': 'hint.project_env', 'key.voice': 'hint.voice',
 };
 
 export function entryLabel(key) { return t(KEY_LABEL[`key.${key}`] ?? 'settings.key_unknown'); }
@@ -231,6 +231,8 @@ export function createSettings(doc, deps) {
 
   let selected = 'hub';
   let current = null;
+  let checkoutResult = null;
+  let checkoutWrite = null;
   let catalog = null;
   let draft = null;
   let stale = null;
@@ -282,7 +284,6 @@ export function createSettings(doc, deps) {
     head.replaceChildren(...kids(
       h(doc, 'h4', { text: sections().find((section) => section.id === selected)?.label ?? '' }),
       target ? h(doc, 'p', { class: 'muted', text: target.file }) : null,
-      current?.binding_problem ? h(doc, 'p', { class: 'plate', text: current.binding_problem }) : null,
       target && !target.writable ? h(doc, 'p', { class: 'plate', text: target.reason || t('settings.readonly') }) : null,
       restart ? h(doc, 'p', { class: 'muted', text: t(current?.scope === 'daemon' ? 'settings.restart_hint_daemon' : current?.scope === 'project' ? 'settings.restart_hint_project' : 'settings.restart_hint') }) : null,
     ));
@@ -390,22 +391,11 @@ export function createSettings(doc, deps) {
       control = agentsEditor(entry, value, writable);
     } else if (entry.kind === 'a' || entry.kind === 'o') {
       control = h(doc, 'textarea', { rows: 3, spellcheck: 'false' });
-      control.value = entry.key === 'project_env' || entry.key === 'daemon_sources' ? formatList(value) : JSON.stringify(value ?? {}, null, 1);
-      if (entry.key === 'daemon_sources' && value && typeof value === 'object' && !Array.isArray(value)) {
-        control.value = Object.entries(value).map(([id, path]) => `${id}=${path}`).join('\n');
-      }
+      control.value = entry.key === 'project_env' ? formatList(value) : JSON.stringify(value ?? {}, null, 1);
       control.addEventListener('input', () => {
         let parsed = null;
         if (entry.key === 'project_env') parsed = parseList(control.value);
-        else if (entry.key === 'daemon_sources') {
-          const sources = Object.create(null);
-          parsed = sources;
-          for (const line of control.value.split('\n')) {
-            const at = line.indexOf('=');
-            if (at > 0 && line.slice(0, at).trim()) sources[line.slice(0, at).trim()] = line.slice(at + 1).trim();
-            else if (line.trim()) parsed = null;
-          }
-        } else { try { parsed = JSON.parse(control.value); } catch { parsed = null; } }
+        else { try { parsed = JSON.parse(control.value); } catch { parsed = null; } }
         control.setAttribute('aria-invalid', parsed === null ? 'true' : 'false');
         touchWith(parsed);
       });
@@ -460,16 +450,13 @@ export function createSettings(doc, deps) {
       });
     }
     const hint = entryHint(entry.key);
-    const bindingHint = entry.key === 'daemon_sources'
-      ? t(current.hub_source_collision === true ? 'hint.daemon_sources_collision'
-        : current.hub_source_collision === false ? 'hint.daemon_sources_hub' : 'hint.daemon_sources_legacy') : '';
     const path = settingsJsonPath(entry.key.split('.'));
     const keyLabel = h(doc, 'code', { class: 'set-source', text: path, title: path });
     keyLabels.set(entry.key, keyLabel);
     return h(doc, 'div', { class: 'set-row', 'data-key': entry.key },
       h(doc, 'div', { class: 'set-info' },
         h(doc, 'strong', { text: entryLabel(entry.key) }),
-        h(doc, 'div', { class: 'muted', text: bindingHint ? `${hint} ${bindingHint}` : hint }),
+        h(doc, 'div', { class: 'muted', text: hint }),
         keyLabel,
         source),
       h(doc, 'div', { class: 'set-control' }, control, reset));
@@ -569,6 +556,92 @@ export function createSettings(doc, deps) {
     rows.replaceChildren(h(doc, 'p', { class: 'muted', text: t('settings.json_hint') }), editor, save);
   }
 
+  function checkoutPanel(project) {
+    const panel = h(doc, 'section', { class: 'settings-checkouts', 'aria-label': t('settings.checkouts') },
+      h(doc, 'strong', { text: t('settings.checkouts') }),
+      h(doc, 'p', { class: 'muted', text: t('settings.checkouts_hint') }));
+    if (!checkoutResult?.ok) {
+      panel.append(h(doc, 'p', { class: 'plate', text: checkoutResult?.error ?? t('settings.loading') }));
+      return panel;
+    }
+
+    const bindings = checkoutResult.body ?? {};
+    const machines = new Map(daemons().filter((machine) => !['revoked', 'expired'].includes(machine.status)).map((machine) => [machine.id, machine]));
+    machines.set('local', { id: 'local', update_mode: 'hub-binary' });
+    const label = (id) => daemonDisplayName(machines.get(id) ?? { id });
+    const editor = h(doc, 'form', { class: 'settings-checkout-editor' });
+    const feedback = h(doc, 'p', { role: 'status' });
+    const table = h(doc, 'table', {});
+    table.append(h(doc, 'thead', {}, h(doc, 'tr', {},
+      h(doc, 'th', { scope: 'col', text: t('settings.checkout_machine') }),
+      h(doc, 'th', { scope: 'col', text: t('settings.checkout_folder') }),
+      h(doc, 'td'))));
+    const body = h(doc, 'tbody');
+    table.append(body);
+    const button = (text, action, className = 'link-btn') => {
+      const control = h(doc, 'button', { type: 'button', class: className, text });
+      control.addEventListener('click', action);
+      return control;
+    };
+
+    async function change(daemon, path, adopt = false) {
+      if (checkoutWrite || transitioning) return;
+      const at = generation;
+      panel.inert = true;
+      feedback.textContent = t('settings.saving');
+      const write = async () => {
+        const result = await deps.changeCheckout(project, daemon, path, adopt);
+        if (!result.ok) {
+          feedback.textContent = result.error;
+          return;
+        }
+        const updated = await deps.checkouts(project);
+        if (at === generation && panel.isConnected) {
+          checkoutResult = updated;
+          panel.replaceWith(checkoutPanel(project));
+          notice.textContent = t('settings.saved');
+        }
+      };
+      checkoutWrite = write();
+      try { await checkoutWrite; } finally { checkoutWrite = null; panel.inert = false; }
+    }
+
+    function edit(id = '') {
+      const select = h(doc, 'select', { required: true, 'aria-label': t('settings.checkout_machine') },
+        ...[...machines.keys()].filter((key) => key === id || (!id && !Object.hasOwn(bindings, key))).map((key) =>
+          h(doc, 'option', { value: key, text: label(key) })));
+      if (id) { select.value = id; select.disabled = true; }
+      const input = h(doc, 'input', { required: true, 'aria-label': t('settings.checkout_folder'), autocomplete: 'off' });
+      input.value = bindings[id]?.path ?? '';
+      editor.onsubmit = (event) => {
+        event.preventDefault();
+        if (input.value.trim()) change(id || select.value, input.value.trim());
+      };
+      editor.replaceChildren(select, input, h(doc, 'button', { type: 'submit', text: t('settings.save') }),
+        button(t('settings.checkout_cancel'), () => editor.replaceChildren()));
+      input.focus();
+    }
+
+    for (const [id, binding] of Object.entries(bindings)) {
+      const actions = [button(t('settings.checkout_replace'), () => edit(id))];
+      if (!binding.registered) actions.unshift(button(t('settings.checkout_adopt'), () => {
+        if (win.confirm(t('settings.checkout_confirm_adopt', { machine: label(id), path: binding.path }))) change(id, binding.path, true);
+      }));
+      actions.push(button(t('settings.checkout_remove'), () => {
+        if (win.confirm(t('settings.checkout_confirm_remove', { machine: label(id), path: binding.path }))) change(id, null);
+      }, 'link-btn danger'));
+      body.append(h(doc, 'tr', {}, h(doc, 'th', { scope: 'row', text: label(id) }),
+        h(doc, 'td', {}, h(doc, 'code', { text: binding.path }),
+          binding.registered ? null : h(doc, 'div', { class: 'muted', text: t('settings.checkout_legacy') })),
+        h(doc, 'td', { class: 'settings-checkout-actions' }, ...actions)));
+    }
+    panel.append(table);
+    if (!Object.keys(bindings).length) panel.append(h(doc, 'p', { class: 'muted', text: t('settings.checkout_empty') }));
+    if ([...machines.keys()].some((id) => !Object.hasOwn(bindings, id))) panel.append(button(t('settings.checkout_add'), () => edit()));
+    panel.append(editor, feedback);
+    return panel;
+  }
+
   function render() {
     renderNav();
     renderDraftBar();
@@ -600,18 +673,17 @@ export function createSettings(doc, deps) {
         modes.append(button);
       }
     }
-    if (selected.startsWith('project:') && current && deps.removeProject) {
+    if (selected.startsWith('project:') && deps.removeProject) {
       const button = h(doc, 'button', { type: 'button', class: 'danger', text: t('settings.remove_project') });
       button.addEventListener('click', removeProject);
       modes.append(button);
     }
     if (mode === 'json' && current?.config) { renderJson(); return; }
-    const entries = [...(current?.entries ?? [])];
-    if (current?.scope === 'project') {
-      const projectKey = (entry) => ['default_daemon', 'daemon_sources'].includes(entry.key);
-      entries.sort((a, b) => Number(projectKey(b)) - Number(projectKey(a)));
-    }
-    rows.replaceChildren(...(entries.length ? entries.map(renderRow) : [h(doc, 'p', { class: 'muted', text: t('settings.empty') })]));
+    const isProject = selected.startsWith('project:');
+    const entries = (current?.entries ?? []).filter((entry) => !isProject || entry.key === 'default_daemon');
+    const panel = isProject && deps.checkouts ? checkoutPanel(askOf(selected).project) : null;
+    rows.replaceChildren(...kids(...entries.map(renderRow), panel,
+      !entries.length && !panel ? h(doc, 'p', { class: 'muted', text: t('settings.empty') }) : null));
     updateRowMetadata();
     applyFilter();
   }
@@ -706,11 +778,17 @@ export function createSettings(doc, deps) {
     transitioning = true;
     rows.inert = true;
     await flush();
+    if (checkoutWrite) await checkoutWrite;
     if (at !== generation) return;
     notice.textContent = t('settings.loading');
-    const result = await (id === 'agents' ? api.catalog() : api.read(askOf(id)));
+    const ask = askOf(id);
+    const [result, checkouts] = await Promise.all([
+      id === 'agents' ? api.catalog() : api.read(ask),
+      ask.scope === 'project' && deps.checkouts ? deps.checkouts(ask.project) : null,
+    ]);
     if (at !== generation || !dialog.open) return;
     selected = id;
+    checkoutResult = checkouts;
     rejected.clear();
     current = id !== 'agents' && result.ok ? result.body : null;
     catalog = id === 'agents' && result.ok ? result.body : null;
@@ -734,11 +812,12 @@ export function createSettings(doc, deps) {
     transitioning = true;
     rows.inert = true;
     await flush();
+    if (checkoutWrite) await checkoutWrite;
     if (at === generation) dialog.close();
   }
 
   async function removeProject() {
-    if (transitioning) return;
+    if (transitioning || checkoutWrite) return;
     const { project } = askOf(selected);
     const name = projects().find((item) => item.id === project)?.name || project;
     if (!win.confirm(t('settings.confirm_project', { name }))) return;
