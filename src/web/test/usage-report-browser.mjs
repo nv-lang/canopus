@@ -65,59 +65,75 @@ try {
   const dialog = page.getByRole('dialog', { name: /Расход/ });
   const capture = name => page.screenshot({ path: join(output, `${name}.png`) });
 
+  // The hub runs its own service turns in an open task (task decisions, letters to the parent); they carry no tokens,
+  // so the token sums are fixed and the turn counts are read from the page.
+  const coverage = String.raw`\d+ из \d+ ход(ов|а)`;
+  const covered = () => card.getByText(/\d+ из \d+ ход(ов|а)/).first().waitFor();
+  const taskSelect = dialog.getByLabel('Задача');
+
   await page.goto(origin + '/#s=root');
-  await card.getByText('2 из 3 ходов').waitFor();
-  await assertText(card, /Собственный[\s\S]*174 121[\s\S]*2 из 2 ходов[\s\S]*С дочерними[\s\S]*174 121[\s\S]*2 из 3 ходов/);
+  await covered();
+  await assertText(card, new RegExp(`Собственный[\\s\\S]*174 121[\\s\\S]*${coverage}[\\s\\S]*С дочерними[\\s\\S]*174 121[\\s\\S]*${coverage}`));
   await capture('01-thread');
   await reportButton.click();
   await assertText(dialog.getByRole('heading', { name: /Расход потока/ }), /Root/);
   await dialog.getByLabel('Период').selectOption('7');
   await dialog.getByLabel('Период').selectOption('all');
   await dialog.getByLabel('Состав').selectOption('own');
-  await dialog.getByRole('heading', { name: 'Ходы · 2' }).waitFor();
+  await dialog.getByRole('heading', { name: /Ходы · [1-9]\d*/ }).waitFor();
+  // Own composition: every row of the table is the thread itself.
+  for (const cell of await dialog.locator('tbody tr td:nth-child(2)').allInnerTexts()) assert.match(cell, /Root/);
   await dialog.getByLabel('Токены на графике').selectOption('output');
   await dialog.getByRole('heading', { name: 'Токены по времени · Выход' }).waitFor();
   await dialog.getByLabel('Токены на графике').selectOption('total');
   await dialog.getByLabel('Состав').selectOption('tree');
-  await dialog.getByRole('heading', { name: 'Ходы · 3' }).waitFor();
+  await dialog.getByRole('heading', { name: /Ходы · [1-9]\d*/ }).waitFor();
+  // The tree adds the child branch to the table and offers it as a filter.
+  assert.equal(await dialog.getByLabel('Поток').locator('option[value="branch:thread-kid"]').count(), 1);
   await dialog.getByRole('button', { name: 'Закрыть' }).click();
 
   await page.goto(origin + '/#s=task-home');
   await page.reload();
   await page.getByRole('tab', { name: 'Задача' }).click();
-  await card.getByText('2 из 2 ходов').waitFor();
-  await assertText(card, /Собственный[\s\S]*27[\s\S]*1 из 1 хода[\s\S]*С дочерними[\s\S]*61[\s\S]*2 из 2 ходов/);
+  await covered();
+  await assertText(card, new RegExp(`Собственный[\\s\\S]*27[\\s\\S]*${coverage}[\\s\\S]*С дочерними[\\s\\S]*61[\\s\\S]*${coverage}`));
   await capture('02-task');
   await reportButton.click();
-  await dialog.getByRole('heading', { name: 'Расход задачи 101' }).waitFor();
+  await dialog.getByRole('heading', { name: /Расход задачи \d+/ }).waitFor();
   await dialog.getByRole('heading', { name: 'По моделям' }).waitFor();
   await dialog.getByRole('heading', { name: 'По дочерним ветвям' }).waitFor();
+  // An absent part of the report leaves no text behind.
+  assert.doesNotMatch(await dialog.innerText(), /false|undefined/);
   await capture('03-report');
 
   await dialog.getByLabel('Модель').selectOption(JSON.stringify(['second', 'fake-model']));
-  await dialog.getByRole('heading', { name: 'Ходы · 1' }).waitFor();
+  await dialog.getByRole('heading', { name: /Ходы · [1-9]\d*/ }).waitFor();
+  for (const cell of await dialog.locator('tbody tr td:nth-child(3)').allInnerTexts()) assert.match(cell, /second/);
   await dialog.getByLabel('Модель').selectOption('');
-  await dialog.getByLabel('Задача').selectOption('branch:102');
-  await dialog.getByRole('heading', { name: 'Ходы · 1' }).waitFor();
-  const bar = dialog.locator('.usage-bar:enabled');
+  // The only child branch of the task is the task of the second agent.
+  const branch = await taskSelect.locator('option[value^="branch:"]').first().getAttribute('value');
+  assert.ok(branch);
+  await taskSelect.selectOption(branch);
+  await dialog.getByRole('heading', { name: /Ходы · [1-9]\d*/ }).waitFor();
+  // One interval of the chart holds the 34 tokens of the separately metered attempts.
+  const bar = dialog.locator('.usage-bar[aria-label*="· 34 токенов"]');
   assert.equal(await bar.count(), 1);
-  await assertText(dialog.locator('.usage-content .usage-totals'), /34[\s\S]*1 из 1 хода/);
-  assert.match(await bar.getAttribute('aria-label'), /34 токенов/);
+  await assertText(dialog.locator('.usage-content .usage-totals'), new RegExp(`34[\\s\\S]*${coverage}`));
   await bar.click();
   await dialog.getByRole('button', { name: 'Сбросить интервал графика' }).waitFor();
-  const rows = dialog.locator('tbody tr');
-  assert.equal(await rows.count(), 1);
-  await assertText(rows.first(), /Task child[\s\S]*34[\s\S]*—/);
-  await rows.getByText('Попытки (2)').click();
-  await rows.getByText('retry-1 · 11 токенов').waitFor();
-  await rows.getByText('retry-2 · 23 токенов').waitFor();
+  const row = dialog.locator('tbody tr').filter({ hasText: 'Попытки (2)' });
+  assert.equal(await row.count(), 1);
+  await assertText(row, /Task child[\s\S]*34[\s\S]*—/);
+  await row.getByText('Попытки (2)').click();
+  await row.getByText('retry-1 · 11 токенов').waitFor();
+  await row.getByText('retry-2 · 23 токенов').waitFor();
   await capture('04-chart-selection');
-  await rows.getByRole('button', { name: 'Task child' }).click();
+  await row.getByRole('button', { name: 'Task child' }).click();
   await page.locator('[data-usage-target]').getByText('usage-attempts').waitFor();
   await assertText(page.locator('[data-usage-target]'), /usage-attempts/);
   const targetTurn = await page.locator('[data-usage-target]').getAttribute('data-turn');
   assert.ok(targetTurn);
-  await page.locator('[data-turn]').filter({ hasText: 'Операция из хода' }).first().waitFor({ state: 'attached' });
+  await page.locator(`[data-turn="${targetTurn}"]`).filter({ hasText: 'Операция из хода' }).first().waitFor({ state: 'attached' });
   await capture('05-turn');
   assert.deepEqual(errors, []);
   console.log('PASS browser: thread and task cards, period and tree filters, chart → attempts → exact history turn');

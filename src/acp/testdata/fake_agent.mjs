@@ -220,7 +220,6 @@ async function prompt(id, params) {
       const result = separate
         ? { stopReason: "end_turn", usage: { totalTokens: 23 }, _meta: { canopusUsage: { attemptId: "retry-2" } } }
         : { stopReason: "end_turn", usage: { totalTokens: 27 } };
-      respond(id, result);
       return respond(id, result);
     }
     case "model-change": {

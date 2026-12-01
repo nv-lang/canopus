@@ -1,20 +1,30 @@
 module canopus.server
 
-import alula.engine.{Incoming}
 import std.encoding.json.{JsonValue, JsonObject}
+import std.fs.{real_fs}
 
-fn fixture_task(mut rig Rig, thread str, task str, parent str = "") Time -> () {
+// Reserves a real shared task through the hub, as a confirmed proposal does, and opens it in the
+// thread: the folder and the state exist, so a turn in it is allowed. `ok` is false when it is not reserved.
+fn fixture_task(mut rig Rig, thread str, title str, parent str = "") Proc Detach Time -> TaskMade {
+    ro allocated = rig.hub.route_make_task(thread, "fast", title, false)
+    if !allocated.ok { return allocated }
+    mut task = JsonObject.new()
+    js(task, "id", allocated.id)
+    js(task, "number", allocated.number)
+    js(task, "dir", allocated.dir)
+    js(task, "shown", allocated.shown)
+    js(task, "title", title)
+    js(task, "pno", parent)
+    fixture_open(rig, thread, task)
+    allocated
+}
+
+// The task is set "ready", not "active": an active task of the step-less mode lets the hub remind
+// the agent after every turn that does not close it, and those service turns are not the subject here.
+fn fixture_open(mut rig Rig, thread str, task JsonObject) Proc Detach Time -> () {
     ro at = rig.hub.find(thread)
-    mut s = rig.hub.threads[at]
-    mut input = JsonObject.new()
-    js(input, "op", "open")
-    js(input, "id", "task-${task}")
-    js(input, "number", task)
-    js(input, "pno", parent)
-    ro text = JsonValue.object(input).to_str()
-    accept_in(rig.hub.settings.store == "pg", rig.hub.settings.data_dir, s, Incoming.signal("route_task", text))
-    s.rt.apply("route_task", text)
-    rig.hub.drain(at)
+    rig.hub.rt_task_op(at, "open", task)
+    rig.hub.rt_state(at, "ready", "")
 }
 
 fn fixture_usage(mut rig Rig, thread str, scope str) Proc Detach Time -> []JsonValue {
@@ -30,10 +40,71 @@ fn fixture_usage(mut rig Rig, thread str, scope str) Proc Detach Time -> []JsonV
     result
 }
 
-fn fixture_turn(mut rig Rig, thread str, text str, client str) Proc Detach Time -> bool {
+// Sends the message and waits for the end of the turn that carries it. The hub also runs its own
+// service turns in an open task; their ends are not the one asked for. Returns the id of the turn, "" when it did not end.
+fn fixture_turn(mut rig Rig, thread str, text str, client str, id str = "") Proc Detach Time -> str {
     rig.forget()
-    rig.page(1, "user_message", thread, "{\"text\":\"${text}\",\"client_id\":\"${client}\"}")
-    rig.until("\"kind\":\"agent_done\"", 15000)
+    ro input = "{\"text\":\"${text}\",\"client_id\":\"${client}\"}"
+    // A fixed `id` is the identity of the page event: the same event can be delivered again.
+    if id == "" { rig.page(1, "user_message", thread, input) } else { rig.page_id(1, "user_message", thread, input, id) }
+    ro deadline = Time.now().unix_millis() + 60000
+    mut turn = ""
+    while Time.now().unix_millis() < deadline {
+        with Fs = real_fs() { rig.hub.pump() }
+        rig.collect()
+        for line in rig.lines_for(1) {
+            if line_field(line, "trace") != thread { continue }
+            if line_field(line, "kind") == "user_message" && turn == "" && line_input(line, "text") == text { turn = line_input(line, "turn") }
+            if turn != "" && line_input(line, "turn") == turn && ["agent_done", "error"].contains(line_field(line, "kind")) {
+                return if line_field(line, "kind") == "agent_done" { turn } else { "" }
+            }
+        }
+        10.to_millis().sleep()
+    }
+    ""
+}
+
+// The last lines of the thread and the flags of its route, for the text of a failed check.
+fn fixture_tail(rig Rig, thread str) -> str {
+    ro at = rig.hub.find(thread)
+    ro rt = if at >= 0 { rig.hub.threads[at].rt } else { route_thread_new() }
+    mut tail = "running=${rt.running} awaiting=${rt.awaiting} reviewing=${rt.reviewing} job=${rt.job} task=${rt.number}"
+    if at >= 0 {
+        for line in rig.hub.page_lines(thread) {
+            ro kind = line_field(line, "kind")
+            if kind == "user_message" || kind == "error" || kind == "agent_done" || kind == "session_setup" || kind == "session_first_request" || kind == "agent_refused" || kind == "no_answer_in_time" {
+                ro text = if kind == "user_message" { line_input(line, "text") } else { jtext(jobject(line) ?? JsonObject.new(), "input") }
+                mut label = "${text.byte_len()}"
+                for known in ["Решение по задаче", "Продолжение после сбоя", "Шаг режима", "Письмо от", "Автопилот", "usage-sampled", "usage-attempts", "tools"] {
+                    if text.contains(known) { label = "${label}:${known}" }
+                }
+                tail = "${tail} [@${kind} ${line_field(line, "step")} turn=${line_input(line, "turn")} ${label}]"
+            }
+        }
+    }
+    tail
+}
+
+// The rows of the given turns, in the order of the report.
+fn fixture_facts(rows []JsonValue, turns []str) -> []JsonValue {
+    mut facts = []JsonValue.new()
+    for row in rows {
+        ro o = row.object() ?? JsonObject.new()
+        if turns.contains(jtext(o, "turn")) { facts.push(row) }
+    }
+    facts
+}
+
+// No turn of any thread is counted twice.
+fn fixture_single(rows []JsonValue) -> bool {
+    mut seen = []str.new()
+    for row in rows {
+        ro o = row.object() ?? JsonObject.new()
+        ro key = "${jtext(o, "thread")}/${jtext(o, "turn")}"
+        if seen.contains(key) { return false }
+        seen.push(key)
+    }
+    true
 }
 
 fn fixture_usage_row(rows []JsonValue, thread str, task str) -> JsonObject {
@@ -44,54 +115,86 @@ fn fixture_usage_row(rows []JsonValue, thread str, task str) -> JsonObject {
     JsonObject.new()
 }
 
-export fn scenario_usage_report(base ServerSettings) Proc Detach Time Net Fs Os -> str {
+export fn scenario_usage_report(settings ServerSettings) Proc Detach Time Net Fs Os -> str {
     mut c = Check { failures: []str.new() }
+    // The letters of a child to its parent are turns of the parent; they are switched off, as is the autopilot continuation,
+    // so that the report changes only by the turns named here.
+    mut off = ServerSettings { ...settings, task_check_continue_attempts: 0 }
+    off.parent_notifications = "off"
+    ro base = off
     mut rig = rig_open(base)
     rig.attach(1)
-    rig.page(1, "session_created", "root", "{\"name\":\"Root\",\"agent\":\"opencode\"}")
-    rig.page(1, "session_created", "thread-kid", "{\"name\":\"Thread child\",\"agent\":\"opencode\",\"parent\":\"root\"}")
-    rig.page(1, "session_created", "task-kid", "{\"name\":\"Task child\",\"agent\":\"second\"}")
-    rig.page(1, "session_created", "task-home", "{\"name\":\"Task 101\",\"agent\":\"opencode\"}")
+    rig.page(1, "session_created", "root", "{\"name\":\"Root\",\"route\":\"interactive\",\"agent\":\"opencode\"}")
+    rig.page(1, "session_created", "thread-kid", "{\"name\":\"Thread child\",\"route\":\"interactive\",\"agent\":\"opencode\",\"parent\":\"root\"}")
+    rig.page(1, "session_created", "task-kid", "{\"name\":\"Task child\",\"route\":\"interactive\",\"agent\":\"second\"}")
+    rig.page(1, "session_created", "task-home", "{\"name\":\"Task home\",\"route\":\"interactive\",\"agent\":\"opencode\"}")
     if rig.hub.thread_ids().len() != 4 { rig.shut(); return "test threads were not created" }
-    fixture_task(rig, "root", "101")
-    fixture_task(rig, "thread-kid", "103")
-    fixture_task(rig, "task-kid", "102", parent: "101")
-    fixture_task(rig, "task-home", "101")
-    c.expect(fixture_turn(rig, "root", "usage-sampled", "first"), "cumulative usage plus final")
-    c.expect(fixture_turn(rig, "thread-kid", "tools", "unknown"), "a turn with context usage only")
-    c.expect(fixture_turn(rig, "task-kid", "usage-attempts", "attempts"), "separately metered attempts")
-    fixture_task(rig, "root", "104")
-    c.expect(fixture_turn(rig, "root", "usage", "second"), "turn after moving to another task")
+    ro own_made = fixture_task(rig, "root", "Usage root")
+    ro thread_made = fixture_task(rig, "thread-kid", "Usage thread child")
+    ro task_made = fixture_task(rig, "task-kid", "Usage task child", parent: own_made.number)
+    // The second thread of the root task asks for the task report.
+    mut home_task = JsonObject.new()
+    js(home_task, "id", own_made.id)
+    js(home_task, "number", own_made.number)
+    js(home_task, "dir", own_made.dir)
+    js(home_task, "shown", own_made.shown)
+    js(home_task, "title", "Usage root")
+    fixture_open(rig, "task-home", home_task)
+    ro own = own_made.number
+    ro thread_child = thread_made.number
+    ro task_child = task_made.number
+    ro reserved = own_made.ok && thread_made.ok && task_made.ok
+    c.expect(reserved, "the three tasks are reserved through the hub: ${own} ${thread_child} ${task_child}")
+    if !reserved { rig.shut(); return c.report() }
+    ro first_turn = fixture_turn(rig, "root", "usage-sampled", "first")
+    ro context_turn = fixture_turn(rig, "thread-kid", "tools", "unknown")
+    ro attempts_turn = fixture_turn(rig, "task-kid", "usage-attempts", "attempts")
+    c.expect(first_turn != "" && context_turn != "" && attempts_turn != "", "the three turns end: ${first_turn} ${context_turn} ${attempts_turn} ||| root ${fixture_tail(rig, "root")} ||| kid ${fixture_tail(rig, "task-kid")}")
+    ro moved_made = fixture_task(rig, "root", "Usage moved")
+    ro moved = moved_made.number
+    c.expect(moved_made.ok, "the fourth task is reserved through the hub: ${moved}")
+    ro second_turn = if moved_made.ok { fixture_turn(rig, "root", "usage", "second", id: "usage-second") } else { "" }
+    ro tail = fixture_tail(rig, "root")
+    c.expect(second_turn != "", "the turn after moving to another task ends: ${second_turn} ${tail}")
+    mut mine = []str.new()
+    for turn in [first_turn, context_turn, attempts_turn, second_turn] { if turn != "" { mine.push(turn) } }
 
-    ro threads = fixture_usage(rig, "root", "thread")
-    ro tasks = fixture_usage(rig, "task-home", "task")
-    c.expect(threads.len() == 3 && tasks.len() == 2, "one fact per turn through the correct trees")
-    ro first = fixture_usage_row(threads, "root", "101")
+    ro thread_rows = fixture_usage(rig, "root", "thread")
+    ro task_rows = fixture_usage(rig, "task-home", "task")
+    c.expect(fixture_single(thread_rows) && fixture_single(task_rows), "no turn is counted twice: ${JsonValue.array(thread_rows).to_str()} ||| ${JsonValue.array(task_rows).to_str()}")
+    ro threads = fixture_facts(thread_rows, mine)
+    ro tasks = fixture_facts(task_rows, mine)
+    c.expect(threads.len() == 3 && tasks.len() == 2, "one fact per turn through the correct trees: ${threads.len()} thread rows, ${tasks.len()} task rows")
+    ro first = fixture_usage_row(threads, "root", own)
     ro first_attempts = jlist(first, "attempts")
     c.expect(first_attempts.len() == 1, "the final supersedes cumulative and repeated updates")
     if first_attempts.len() == 1 {
         ro sample = first_attempts[0].object() ?? JsonObject.new()
         c.expect(jnumber(sample, "total") == 27 && !sample.contains("new"), "the authoritative total has unknown breakdown")
     }
-    c.expect(jtext(first, "turn") != "" && jtext(first, "branch") == "" && jnumber(first, "ended") >= jnumber(first, "started") && jnumber(first, "started") > 0, "own row contains a history link and a dispatch interval")
+    c.expect(jtext(first, "turn") == first_turn && jtext(first, "branch") == "" && jnumber(first, "ended") > jnumber(first, "started") && jnumber(first, "started") > 0, "own row contains a history link and a dispatch interval")
     c.expect(jtext(first, "agent") == "opencode" && jtext(first, "model") == "fake-model", "the dispatch identifies the real agent and model")
-    ro child_thread = fixture_usage_row(threads, "thread-kid", "103")
-    c.expect(jtext(child_thread, "branch") == "thread-kid" && jlist(child_thread, "attempts").len() == 0, "context and cost do not count as billed usage")
-    ro child_task = fixture_usage_row(tasks, "task-kid", "102")
+    ro child_thread = fixture_usage_row(threads, "thread-kid", thread_child)
+    c.expect(jtext(child_thread, "turn") == context_turn && jtext(child_thread, "branch") == "thread-kid" && jlist(child_thread, "attempts").len() == 0, "context and cost do not count as billed usage")
+    ro child_task = fixture_usage_row(tasks, "task-kid", task_child)
     ro attempts = jlist(child_task, "attempts")
-    c.expect(jtext(child_task, "branch") == "102" && attempts.len() == 2, "the task can descend without a thread ancestry")
+    c.expect(jtext(child_task, "turn") == attempts_turn && jtext(child_task, "branch") == task_child && attempts.len() == 2, "the task can descend without a thread ancestry")
     mut billed = 0
     for value in attempts { billed += jnumber(value.object() ?? JsonObject.new(), "total") }
     c.expect(billed == 34, "the separately reported retry costs 11 + 23")
-    c.expect(JsonValue.object(first).to_str() == JsonValue.object(fixture_usage_row(tasks, "root", "101")).to_str(), "moving the thread preserves historical task ownership")
-    rig.page(1, "user_message", "root", "{\"text\":\"usage\",\"client_id\":\"second\"}")
-    c.expect(JsonValue.array(fixture_usage(rig, "root", "thread")).to_str() == JsonValue.array(threads).to_str(), "repeating the delivery does not create a fact")
+    c.expect(JsonValue.object(first).to_str() == JsonValue.object(fixture_usage_row(tasks, "root", own)).to_str(), "moving the thread preserves historical task ownership")
+    c.expect(fixture_usage_row(tasks, "root", moved).keys().len() == 0, "the task report keeps the turn out of the task the thread moved to")
+    rig.page_id(1, "user_message", "root", "{\"text\":\"usage\",\"client_id\":\"second\"}", "usage-second")
+    ro again = fixture_usage(rig, "root", "thread")
+    c.expect(JsonValue.array(again).to_str() == JsonValue.array(thread_rows).to_str(), "repeating the delivery does not create a fact: ${JsonValue.array(again).to_str()}")
     rig.shut()
 
     mut restarted = rig_open(base)
     restarted.attach(1)
-    c.expect(JsonValue.array(fixture_usage(restarted, "root", "thread")).to_str() == JsonValue.array(threads).to_str(), "restart rebuilds the thread index from committed history")
-    c.expect(JsonValue.array(fixture_usage(restarted, "task-home", "task")).to_str() == JsonValue.array(tasks).to_str(), "restart rebuilds the task index from committed history")
+    ro rebuilt = fixture_facts(fixture_usage(restarted, "root", "thread"), mine)
+    ro rebuilt_tasks = fixture_facts(fixture_usage(restarted, "task-home", "task"), mine)
+    c.expect(JsonValue.array(rebuilt).to_str() == JsonValue.array(threads).to_str(), "restart rebuilds the thread index from committed history: ${JsonValue.array(rebuilt).to_str()}")
+    c.expect(JsonValue.array(rebuilt_tasks).to_str() == JsonValue.array(tasks).to_str(), "restart rebuilds the task index from committed history: ${JsonValue.array(rebuilt_tasks).to_str()}")
     restarted.shut()
     c.report()
 }

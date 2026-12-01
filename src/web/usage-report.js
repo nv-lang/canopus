@@ -14,6 +14,8 @@ const tokens = value => known(value) ? number.format(value) : unknown;
 const modelKey = row => JSON.stringify([row.agent, row.model]);
 const modelName = row => [row.agent, row.model || 'модель неизвестна'].filter(Boolean).join(' · ');
 const groupName = row => row.group || 'Собственный расход';
+// Native replaceChildren prints `false` as text; an absent part is dropped here.
+const kids = (...nodes) => nodes.filter(node => node !== false && node !== null && node !== undefined);
 const groupKey = row => row.branch ? `branch:${row.branch}` : 'own';
 
 function duration(ms) {
@@ -148,7 +150,7 @@ export function createUsageReport(doc, { openTurn }) {
     const rows = detailReport.rows;
     const models = new Map(rows.map(row => [modelKey(row), modelName(row)]));
     const groups = new Map(rows.filter(row => row.branch).map(row => [groupKey(row), groupName(row)]));
-    controls.replaceChildren(
+    controls.replaceChildren(...kids(
       select('Период', [['all', 'Всё время'], ['7', 'Последние 7 дней'], ['30', 'Последние 30 дней'], ['custom', 'Выбрать даты']], period,
         value => { period = value; changeFilters(); }),
       period === 'custom' && dateInput('С даты', customFrom, value => { customFrom = value; changeFilters(); }),
@@ -158,7 +160,7 @@ export function createUsageReport(doc, { openTurn }) {
       select('Модель', [['', 'Все модели'], ...models], model, value => { model = value; changeFilters(); }),
       select('Токены на графике', fields, plotted, value => { plotted = value; renderDetails(); }),
       scope === 'tree' && groups.size > 0 && select(current.scope === 'task' ? 'Задача' : 'Поток',
-        [['', 'Все ветви'], ['own', 'Собственный расход'], ...groups], branch, value => { branch = value; changeFilters(); }));
+        [['', 'Все ветви'], ['own', 'Собственный расход'], ...groups], branch, value => { branch = value; changeFilters(); })));
   }
 
   function changeFilters() {
@@ -273,7 +275,7 @@ export function createUsageReport(doc, { openTurn }) {
     const total = usageTotals(selected);
     const reset = h(doc, 'button', { type: 'button', class: 'link-btn', text: 'Сбросить интервал графика' });
     reset.addEventListener('click', () => chooseBucket(bucket));
-    content.replaceChildren(
+    content.replaceChildren(...kids(
       totals('Итог за выбранный период', total),
       h(doc, 'p', { class: 'usage-muted', text: 'Токены отнесены к началу хода. Время рассчитано по завершённым ходам. Активность объединяет пересекающиеся интервалы.' }),
       h(doc, 'dl', { class: 'usage-parts' }, ...fields.map(([key, label]) => {
@@ -286,7 +288,7 @@ export function createUsageReport(doc, { openTurn }) {
       h(doc, 'div', { class: 'usage-breakdowns' },
         breakdown('По моделям', selected, modelKey, modelName, key => { model = key; changeFilters(); }),
         scope === 'tree' && breakdown('По дочерним ветвям', selected, groupKey, groupName, key => { branch = key; changeFilters(); })),
-      usageTable(selected));
+      usageTable(selected)));
   }
 
   more.addEventListener('click', () => {
