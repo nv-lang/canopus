@@ -1864,7 +1864,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .groups :is(.session, .group-head):has(> .menu) { z-index: 1001; }
 
 /* Настройки (задача 364): диалог в две колонки — разделы слева, плотные строки «подпись · источник · поле» справа. */
-.dialog.modal.settings { display: flex; flex-direction: column; width: min(980px, 100%); max-height: calc(100dvh - 32px); overflow: hidden; color: var(--fg); }
+.dialog.modal.settings { display: flex; flex-direction: column; width: min(980px, 100%); height: calc(100dvh - 32px); max-height: none; overflow: hidden; color: var(--fg); }
 /* закрытый диалог не занимает место и не ловит клики: `display: flex` выше перекрыл бы браузерное `dialog:not([open])` */
 .dialog.modal.settings:not([open]) { display: none; }
 .dialog.modal.settings::backdrop { background: var(--scrim); }
@@ -1904,7 +1904,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-cannot { color: var(--fg-muted); }
 .dialog.modal.settings > .actions { flex: none; margin-top: 12px; }
 @media (max-width: 720px) {
-  .settings-body { grid-template-columns: 1fr; }
+  .settings-body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
   .settings-nav { border-right: 0; border-bottom: 1px solid var(--border); padding: 0 0 8px; max-height: 30vh; }
   .settings-nav-group { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .settings-nav-group > :only-child { grid-column: 1 / -1; }
@@ -2005,13 +2005,9 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 
 .settings-modes { display: flex; flex-wrap: wrap; gap: 6px; }
 .settings-modes [aria-pressed="true"] { font-weight: 700; }
-.dialog.modal.settings:has(.settings-json) { height: min(740px, calc(100dvh - 32px)); }
 .settings-rows:has(> .settings-json) { min-height: 0; grid-template-rows: auto minmax(6rem, 1fr); align-content: stretch; }
 .settings-json-hint { margin: 0; }
 .settings-json { width: 100%; min-height: 0; resize: none; font-family: var(--font-mono); }
-@media (max-width: 720px) {
-  .settings-body:has(.settings-json) { grid-template-rows: auto minmax(0, 1fr); }
-}
 @media (max-width: 720px) and (max-height: 640px) {
   .settings-body:has(.settings-json) { gap: 8px; }
   .settings-body:has(.settings-json) .settings-nav { max-height: 96px; }

@@ -23,6 +23,10 @@ try {
   const projectB = projects.find((project) => project.name === 'Проект Бета');
   assert.ok(projectA && projectB, 'use only the isolated test fixture');
 
+  let releaseInitialRead;
+  const initialRead = new Promise((resolve) => { releaseInitialRead = resolve; });
+  const heldRead = async (route) => { await initialRead; await route.continue(); };
+  await page.route('**/api/settings', heldRead);
   await page.goto(origin);
   const open = page.getByRole('button', { name: 'Настройки', exact: true });
   await open.click();
@@ -32,7 +36,13 @@ try {
   const status = (text) => dialog.getByRole('status').filter({ hasText: text }).waitFor();
   const close = () => dialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
   const drop = () => dialog.locator('.settings-draft-bar .link-btn').click();
+  await status('Читаем настройки…');
+  const loadingSize = await dialog.boundingBox();
+  assert.equal(await dialog.getByText('Нет данных.', { exact: true }).count(), 0);
+  releaseInitialRead();
   await row('port').waitFor();
+  await page.unroute('**/api/settings', heldRead);
+  assert.deepEqual(await dialog.boundingBox(), loadingSize);
   await shot('01-hub');
 
   const settingsA = `/api/settings?scope=project&project=${projectA.id}`;

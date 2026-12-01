@@ -753,7 +753,7 @@ export function createSettings(doc, deps) {
     return [...groups].map(([title, children]) => settingsGroup(title, children));
   }
 
-  function render() {
+  function render(loading = false) {
     renderNav();
     renderDraftBar();
     modes.replaceChildren();
@@ -761,7 +761,7 @@ export function createSettings(doc, deps) {
     resetButtons.clear();
     sourceLabels.clear();
     keyLabels.clear();
-    if (selected === 'agents') { renderCatalog(); return; }
+    if (selected === 'agents') { renderCatalog(loading); return; }
     renderHead(current?.target ?? null, current?.restart_required ?? false);
     search.hidden = mode === 'json' || !current;
     if (current?.target?.writable && current.config && api.replace) {
@@ -800,7 +800,7 @@ export function createSettings(doc, deps) {
     const entries = (current?.entries ?? []).filter((entry) => !isProject || entry.key === 'default_daemon');
     const panel = isProject && deps.checkouts ? checkoutPanel(askOf(selected).project) : null;
     rows.replaceChildren(...kids(...parameterGroups(entries), panel, danger,
-      !entries.length && !panel ? h(doc, 'p', { class: 'muted', text: t('settings.empty') }) : null));
+      !loading && !entries.length && !panel ? h(doc, 'p', { class: 'muted', text: t('settings.empty') }) : null));
     updateRowMetadata();
     applyFilter();
   }
@@ -816,7 +816,7 @@ export function createSettings(doc, deps) {
     }
   }
 
-  function renderCatalog() {
+  function renderCatalog(loading) {
     renderHead(null, false);
     search.hidden = true;
     const hub = h(doc, 'button', { type: 'button', class: 'link-btn', text: t('settings.scope_hub') });
@@ -839,7 +839,7 @@ export function createSettings(doc, deps) {
       });
       top.push(settingsRow(doc, { class: 'settings-agent-row', 'data-agent': agent.id }, info, statuses));
     }
-    if (!catalog) top.push(h(doc, 'p', { class: 'muted', text: t('settings.empty') }));
+    if (!catalog && !loading) top.push(h(doc, 'p', { class: 'muted', text: t('settings.empty') }));
     rows.replaceChildren(top[0], settingsGroup(null, top.slice(1)));
   }
 
@@ -976,11 +976,11 @@ export function createSettings(doc, deps) {
       if (dialog.open) return;
       selected = id;
       current = catalog = draft = null;
-      notice.textContent = '';
+      notice.textContent = t('settings.loading');
       filter = '';
       search.value = '';
+      render(true);
       dialog.showModal();
-      render();
       select(id).then(() => {
         if (!section || !dialog.open || selected !== id) return;
         const fields = [...rows.querySelectorAll('[data-key]')];
