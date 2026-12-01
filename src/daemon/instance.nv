@@ -3,7 +3,7 @@
 module canopus.daemon
 
 import canopus.acp.{acp_launch_env}
-import canopus.config.{resolve_install_program}
+import canopus.config.{resolve_install_program, public_settings, replace_public_settings}
 import canopus.projects.{EnvEntry, parse_dotenv, normalize_folder_path}
 import canopus.process.{command_run_timed}
 import std.crypto.sha256.{Sha256}
@@ -198,13 +198,17 @@ fn instance_row(text str) -> Result[JsonObject, str] {
 }
 
 /// The fields the owner may read and change, with the catalog as it is probed now.
-fn instance_view(row JsonObject, raw str, instance DaemonInstance) -> JsonObject {
+fn instance_view(root str, row JsonObject, raw str, instance DaemonInstance) -> JsonObject {
     mut view = JsonObject.new()
     put(view, "revision", JsonValue.str(instance_revision(raw)))
+    put(view, "file", JsonValue.str(instance_file(root).display()))
+    ro visible = public_settings(row)
+    put(view, "config", JsonValue.object(visible))
     put(view, "managed", JsonValue.bool(instance.managed))
     put(view, "restart_required", JsonValue.bool(true))
     put(view, "worktree_root", JsonValue.str(instance.worktree_root))
-    put(view, "project_env", JsonValue.array(instance_list(row, "project_env")))
+    put(view, "project_env", JsonValue.array(instance_list(visible, "project_env")))
+    if row.contains("agents") && !visible.contains("agents") { return view }
     mut entries = []JsonValue.new()
     if row.get("agents").is_some() {
         for item in (row.get("agents") ?? JsonValue.null()).array() ?? []JsonValue.new() { entries.push(item) }
@@ -244,7 +248,7 @@ fn instance_settings_read(root str, managed bool) Fs Proc Time -> Result[JsonObj
     ro text = instance_raw(root)?
     ro row = instance_row(text)?
     ro instance = instance_from_row(row, root, managed)?
-    Ok(instance_view(row, text, instance))
+    Ok(instance_view(root, row, text, instance))
 }
 
 /// The candidate object of a change: only the editable fields are taken from the request, everything else stays as it is.
@@ -256,7 +260,10 @@ fn instance_patch(row JsonObject, patch JsonObject) -> Result[JsonObject, str] {
         match touched.next() {
             Some((key, value)) => {
                 if key != "worktree_root" && key != "agents" && key != "project_env" { return Err("invalid_value: the field ${key} is not a setting of the instance") }
-                put(next, key, value)
+                if value.is_null() {
+                    if key == "worktree_root" { return Err("invalid_value: worktree_root is required") }
+                    ro old = next.remove(key)
+                } else { put(next, key, value) }
             }
             None => { break }
         }
@@ -266,7 +273,7 @@ fn instance_patch(row JsonObject, patch JsonObject) -> Result[JsonObject, str] {
 
 /// `instance_settings_set`: the candidate is checked by the rules of the file and probed under the service account before it
 /// replaces the file. `base` is the revision the owner saw: a file changed since then is not overwritten.
-fn instance_settings_write(root str, managed bool, body JsonObject) Fs Proc Time Random -> Result[JsonObject, str] {
+fn instance_settings_write(root str, managed bool, body JsonObject, replace bool) Fs Proc Time Random -> Result[JsonObject, str] {
     if managed { return Err("managed_by_hub: the agents of this daemon are the agents of the hub; change them in the hub settings") }
     ro patch = match body.get("value") {
         Some(value) => match value.object() { Some(o) => o, None => return Err("invalid_value: the value must be an object") }
@@ -279,13 +286,13 @@ fn instance_settings_write(root str, managed bool, body JsonObject) Fs Proc Time
         Err(e) => return Err("settings_busy: another writer holds instance.json")
     }
     ro closed = held.close()
-    ro outcome = instance_settings_locked(root, base, patch)
+    ro outcome = instance_settings_locked(root, base, patch, replace)
     ro removed = remove_file(lock)
     if closed.is_err() || removed.is_err() { return Err("io: cannot release the settings lock; inspect ${root}/instance.json.lock") }
     outcome
 }
 
-fn instance_settings_locked(root str, base str, patch JsonObject) Fs Proc Time Random -> Result[JsonObject, str] {
+fn instance_settings_locked(root str, base str, patch JsonObject, replace bool) Fs Proc Time Random -> Result[JsonObject, str] {
     ro before = match instance_raw(root) {
         Ok(text) => text
         Err(e) => return Err("io: ${e}")
@@ -295,14 +302,19 @@ fn instance_settings_locked(root str, base str, patch JsonObject) Fs Proc Time R
         Ok(value) => value
         Err(e) => return Err("io: ${e}")
     }
-    ro next = instance_patch(row, patch)?
+    ro next = if replace {
+        replace_public_settings(row, patch).map_err(|reason| "invalid_value: ${reason}")?
+    } else {
+        ro public = instance_patch(public_settings(row), patch)?
+        replace_public_settings(row, public).map_err(|reason| "invalid_value: ${reason}")?
+    }
     ro candidate = match instance_from_row(next, root, false) {
         Ok(value) => value
         Err(e) => return Err("invalid_value: ${e}")
     }
     ro text = "${JsonValue.object(next).to_str_pretty()}\n"
     match write_private(instance_file(root), text) {
-        Ok(done) => Ok(instance_view(next, text, candidate))
+        Ok(done) => Ok(instance_view(root, next, text, candidate))
         Err(reason) => Err("io: cannot save instance.json")
     }
 }

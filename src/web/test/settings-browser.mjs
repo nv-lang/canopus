@@ -1,91 +1,157 @@
-// Скрины экрана настроек на живом изолированном хабе (задача 364).
-// Usage: node test/settings-browser.mjs <playwright-module> <chrome-executable> <hub-origin> <out-dir>
+// Проверка и скриншоты двупроектного изолированного контура задачи 364.
+// node src/web/test/settings-browser.mjs <playwright-module> <chrome> <hub-origin> <out-dir>
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const [playwrightPath, chromePath, origin, outDir] = process.argv.slice(2);
-assert.ok(playwrightPath && chromePath && origin && outDir, 'pass the Playwright module, Chrome, the hub origin and the folder of the pictures');
+assert.ok(playwrightPath && chromePath && origin && outDir);
 const { chromium } = await import(pathToFileURL(path.resolve(playwrightPath)).href);
+const browser = await chromium.launch({ executablePath: chromePath, headless: true });
 fs.mkdirSync(outDir, { recursive: true });
-const browser = await chromium.launch({ executablePath: chromePath, headless: true, args: ['--no-proxy-server'] });
-const errors = [];
-const shot = async (page, name) => {
-  await page.screenshot({ path: path.join(outDir, `${name}.png`) });
-  console.log(`screen ${name}.png`);
-};
+
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+  const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
-  await page.goto(`${origin}/`, { waitUntil: 'load' });
-  await page.getByRole('button', { name: 'Настройки', exact: true }).click();
+  const shot = (name) => page.screenshot({ path: path.join(outDir, name + '.png') });
+  const response = await page.request.get(origin + '/api/projects');
+  const payload = await response.json();
+  const projects = Array.isArray(payload) ? payload : payload.projects;
+  const projectA = projects.find((project) => project.name === 'Проект Альфа');
+  const projectB = projects.find((project) => project.name === 'Проект Бета');
+  assert.ok(projectA && projectB, 'use only the isolated test fixture');
+
+  await page.goto(origin);
+  const open = page.getByRole('button', { name: 'Настройки', exact: true });
+  await open.click();
   const dialog = page.getByRole('dialog', { name: 'Настройки' });
-  await dialog.locator('.set-row[data-key="port"]').waitFor();
-  await shot(page, 'settings-hub');
+  const row = (key) => dialog.locator(`[data-key="${key}"]`);
+  const nav = (id) => dialog.locator(`.settings-nav-item[data-id="${id}"]`);
+  const status = (text) => dialog.getByRole('status').filter({ hasText: text }).waitFor();
+  const close = () => dialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
+  const drop = () => dialog.locator('.settings-draft-bar .link-btn').click();
+  await row('port').waitFor();
+  await shot('01-hub');
 
-  // правка параметра хаба: значение → подтверждение с областью записи и перезапуском → результат
-  const row = dialog.locator('.set-row[data-key="parent_notifications"]');
-  // значение берётся не то, что в файле: повторный прогон на том же хабе тоже правит
-  const before = await row.locator('select').inputValue();
-  const chosen = before === 'off' ? 'stuck' : 'off';
-  await row.locator('select').selectOption(chosen);
-  page.once('dialog', (confirm) => confirm.accept());
-  await row.locator('.primary').click();
-  await dialog.locator('[role="status"]:has-text("Сохранено")').waitFor();
-  await shot(page, 'settings-hub-saved');
-  assert.equal(await row.locator('select').inputValue(), chosen);
+  const settingsA = `/api/settings?scope=project&project=${projectA.id}`;
+  let release;
+  let started;
+  const waiting = new Promise((resolve) => { started = resolve; });
+  const delayed = new Promise((resolve) => { release = resolve; });
+  await page.route('**/api/settings?scope=project&project=' + projectA.id, async (route) => {
+    started();
+    await delayed;
+    // Use the real response, but deliver it after the other project has loaded.
+    await route.continue();
+  }, { times: 1 });
+  await nav('project:' + projectA.id).click();
+  await waiting;
+  assert.ok(await row('port').isVisible());
+  await nav('project:' + projectB.id).click();
+  await row('default_daemon').waitFor();
+  const late = page.waitForResponse('**' + settingsA);
+  release();
+  await late;
+  assert.equal(await nav('project:' + projectB.id).getAttribute('aria-current'), 'page');
 
-  // неверное значение: причина на экране, черновик цел
-  const port = dialog.locator('.set-row[data-key="port"]');
-  const errorsBeforeInvalid = errors.length;
-  await port.locator('input').fill('70000');
-  page.once('dialog', (confirm) => confirm.accept());
-  await port.locator('.primary').click();
-  await dialog.locator('[role="status"]:has-text("не прошло проверку")').waitFor();
-  assert.equal(await port.locator('input').inputValue(), '70000');
-  await shot(page, 'settings-hub-invalid');
-  // единственная запись в консоли — ожидаемый 400 сервера на неверное значение
-  assert.deepEqual(errors.slice(errorsBeforeInvalid), ['Failed to load resource: the server responded with a status of 400 (Bad Request)']);
-  errors.length = errorsBeforeInvalid;
-  await dialog.locator('.settings-draft-bar .link-btn').click();
+  await nav('project:' + projectA.id).click();
+  await dialog.locator(`.settings-nav-item[data-id="project:${projectA.id}"][aria-current="page"]`).waitFor();
+  const defaultDaemon = row('default_daemon').locator('input');
+  const sources = row('daemon_sources').locator('textarea');
+  const writes = [];
+  page.on('request', (request) => {
+    if (request.method() === 'PUT' && request.url().endsWith(settingsA)) writes.push(request.postDataJSON());
+  });
+  const snapshot = await (await page.request.get(origin + settingsA)).json();
+  await defaultDaemon.fill('qa-worker');
+  await sources.fill('qa-worker=/tmp');
+  await sources.evaluate((node) => { window.settingsField = node; });
+  await status('Сохранено');
+  await page.waitForFunction(() => !document.querySelector('.settings-draft-bar').textContent);
+  assert.deepEqual(writes.map((write) => write.key), ['default_daemon', 'daemon_sources']);
+  assert.equal(writes[0].base, snapshot.revision);
+  assert.notEqual(writes[1].base, snapshot.revision);
+  assert.ok(await sources.evaluate((node) => node === window.settingsField && node === document.activeElement));
+  await shot('02-project');
+  page.once('dialog', (prompt) => prompt.accept());
+  await row('daemon_sources').getByRole('button', { name: 'Удалить настройку из файла' }).click();
+  await status('Сохранено');
+  assert.ok(!Object.hasOwn((await (await page.request.get(origin + settingsA)).json()).config, 'daemon_sources'));
+  await defaultDaemon.fill('qa-local');
+  await sources.fill('qa-worker=/tmp');
+  await close();
+  await dialog.waitFor({ state: 'hidden' });
+  const projectAfterClose = await (await page.request.get(origin + settingsA)).json();
+  assert.equal(projectAfterClose.config.default_daemon, 'qa-local');
+  assert.deepEqual(projectAfterClose.config.daemon_sources, { 'qa-worker': '/tmp' });
 
-  // проект: файл проекта, ключи демона по умолчанию и папок
-  await dialog.locator('.settings-nav-item', { hasText: 'Канопус' }).click();
-  await dialog.locator('.set-row[data-key="default_daemon"]').waitFor();
-  assert.match(await dialog.locator('.settings-head').textContent(), /Запись: \/tmp\/c364\/project-a\/\.canopus\/config\.json/);
-  const daemon = dialog.locator('.set-row[data-key="default_daemon"]');
-  const daemonBefore = await daemon.locator('input').inputValue();
-  const daemonChosen = daemonBefore === 'local' ? 'worker-364' : 'local';
-  await daemon.locator('input').fill(daemonChosen);
-  page.once('dialog', (confirm) => confirm.accept());
-  await daemon.locator('.primary').click();
-  await dialog.locator('[role="status"]:has-text("Сохранено.")').waitFor();
-  await shot(page, 'settings-project-saved');
+  await open.click();
+  await row('port').waitFor();
+  const port = row('port').locator('input');
+  await port.fill('70000');
+  await status('не прошло проверку');
+  assert.equal(await port.inputValue(), '70000');
+  await shot('03-invalid');
+  await drop();
+  await page.waitForFunction(() => document.querySelector('[data-key="port"] input')?.value !== '70000');
 
-  // демон хаба: каталог агентов, только для чтения
-  await dialog.locator('.settings-nav-item', { hasText: 'Демон local' }).click();
-  await dialog.locator('.set-row[data-key="agents"]').waitFor();
-  await shot(page, 'settings-daemon');
+  const hubUrl = origin + '/api/settings';
+  const hub = await (await page.request.get(hubUrl)).json();
+  const next = hub.config.parent_notifications === 'off' ? 'stuck' : 'off';
+  assert.equal((await page.request.put(hubUrl, { data: { key: 'parent_notifications', value: next, base: hub.revision } })).status(), 200);
+  await port.fill('8123');
+  await status('изменился после чтения');
+  await nav('project:' + projectA.id).click();
+  await row('default_daemon').waitFor();
+  await nav('hub').click();
+  await status('изменился после чтения');
+  assert.equal(await port.inputValue(), '8123');
+  await shot('04-conflict');
+  await drop();
 
-  // каталог агентов
-  await dialog.locator('.settings-nav-item', { hasText: 'Агенты' }).click();
+  await nav('daemon:qa-worker').click();
+  await row('worktree_root').waitFor();
+  await shot('05-daemon');
+  await dialog.getByRole('button', { name: 'JSON', exact: true }).click();
+  const editor = dialog.getByRole('textbox', { name: 'JSON', exact: true });
+  const config = JSON.parse(await editor.inputValue());
+  config.project_env = ['SETTINGS_FIXTURE'];
+  await editor.fill(JSON.stringify(config, null, 2));
+  await dialog.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await status('Сохранено');
+  assert.deepEqual((await (await page.request.get(origin + '/api/settings?scope=daemon&daemon=qa-worker')).json()).config.project_env, ['SETTINGS_FIXTURE']);
+  await shot('06-json');
+
+  await dialog.getByRole('button', { name: 'Форма', exact: true }).click();
+  await row('worktree_root').waitFor();
+  assert.equal(await row('worktree_root').locator('.danger').count(), 0);
+  const former = row('agents').locator('details').filter({ hasText: 'broken' });
+  await former.locator('summary').click();
+  page.once('dialog', (prompt) => prompt.dismiss());
+  await former.getByRole('button', { name: 'Удалить агента' }).click();
+  assert.ok(await former.isVisible());
+  page.once('dialog', (prompt) => prompt.accept());
+  await former.getByRole('button', { name: 'Удалить агента' }).click();
+  await status('Сохранено');
+  const daemonAfterRemoval = await (await page.request.get(origin + '/api/settings?scope=daemon&daemon=qa-worker')).json();
+  assert.deepEqual(daemonAfterRemoval.config.agents.map((agent) => agent.id), ['fixture']);
+
+  await nav('agents').click();
   await dialog.locator('.settings-agent-row').first().waitFor();
-  await shot(page, 'settings-agents');
-
-  // после нового открытия значения на месте
-  await dialog.locator('.actions button', { hasText: 'Закрыть' }).click();
-  await page.getByRole('button', { name: 'Настройки', exact: true }).click();
-  await dialog.locator('.set-row[data-key="parent_notifications"]').waitFor();
-  assert.equal(await dialog.locator('.set-row[data-key="parent_notifications"] select').inputValue(), chosen);
-  await dialog.locator('.settings-nav-item', { hasText: 'Канопус' }).click();
-  await dialog.locator('.set-row[data-key="default_daemon"]').waitFor();
-  assert.equal(await dialog.locator('.set-row[data-key="default_daemon"] input').inputValue(), daemonChosen);
-  await shot(page, 'settings-reopened');
-
+  await shot('07-availability');
+  await nav('project:' + projectB.id).click();
+  await row('default_daemon').waitFor();
+  page.once('dialog', async (prompt) => {
+    assert.match(prompt.message(), /Проект Бета.*История и папка/);
+    await prompt.accept();
+  });
+  await dialog.getByRole('button', { name: 'Удалить проект', exact: true }).click();
+  await status('Регистрация проекта удалена');
+  assert.equal((await page.request.get(origin + '/api/projects/' + projectB.id)).status(), 404);
   assert.deepEqual(errors, []);
-  console.log('PASS: the settings screen in the browser');
+  console.log('PASS: navigation race, autosave queue, stable input, close flush, validation, conflict, daemon JSON, key and agent removal, project deletion');
 } finally {
   await browser.close();
 }

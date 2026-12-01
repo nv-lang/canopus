@@ -1,9 +1,3 @@
-// settings.js — единый экран настроек пульта (задача 364): области «Экземпляр хаба», «Проект», «Демон» и каталог агентов.
-// Что делает: читает документ области (действующее значение, источник, область записи, нужен ли перезапуск), держит черновик
-// правок в localStorage (черновик переживает перезагрузку, отказ проверки и недоступного демона), пишет один ключ с ревизией,
-// которую прочли, и не даёт устаревшему черновику затереть более свежую правку (409 settings_changed показывает свежий документ,
-// черновик остаётся). Чего не делает: не знает секретов (сервер их не выдаёт) и не пишет ничего без подтверждения владельца.
-// Образец навигации и плотности — настройки BB; оформление — Канопуса.
 import { h } from './dom.js';
 import { t } from './strings.js';
 
@@ -22,6 +16,10 @@ export function settingsUrl(ask = {}) {
 /** Ключ области в навигации и в хранилище черновиков: у каждой области свой черновик. */
 export function settingsKey(ask = {}) {
   return [ask.scope ?? 'hub', ask.project ?? '', ask.daemon ?? ''].join(':');
+}
+
+function hasDraft(draft) {
+  return draft && (Object.keys(draft.values).length || Object.keys(draft.invalid ?? {}).length || draft.raw !== undefined);
 }
 
 export const DRAFT_PREFIX = 'canopus.settings.draft.';
@@ -43,6 +41,9 @@ export function createSettingsApi(fetcher, fallback) {
   return {
     read: (ask) => call(settingsUrl(ask), { cache: 'no-store' }),
     catalog: (project = '') => call(project ? `/api/settings/agents?project=${encodeURIComponent(project)}` : '/api/settings/agents', { cache: 'no-store' }),
+    replace: (ask, config, base) => call(settingsUrl(ask), {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ config, base }),
+    }),
     change: (ask, key, value, base) => call(settingsUrl(ask), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key, value, base }),
     }),
@@ -51,18 +52,24 @@ export function createSettingsApi(fetcher, fallback) {
 
 /** Черновик в localStorage: { base, values: {ключ: значение} }; хранилище недоступно — черновик живёт до закрытия страницы. */
 export function createDraftStore(storage) {
+  const fallback = new Map();
   const read = (key) => {
+    if (fallback.has(key)) return fallback.get(key);
     try {
       const text = storage?.getItem(DRAFT_PREFIX + key);
       const draft = text ? JSON.parse(text) : null;
-      return draft && typeof draft === 'object' && draft.values && typeof draft.values === 'object' ? { base: draft.base ?? '', values: draft.values } : null;
+      return draft && typeof draft === 'object' && draft.values && typeof draft.values === 'object' ? { ...draft, base: draft.base ?? '', values: draft.values } : null;
     } catch { return null; }
   };
   const write = (key, draft) => {
     try {
-      if (draft && Object.keys(draft.values).length) storage?.setItem(DRAFT_PREFIX + key, JSON.stringify(draft));
-      else storage?.removeItem(DRAFT_PREFIX + key);
-    } catch { /* приватный режим: черновик держится в памяти */ }
+      if (storage && hasDraft(draft)) storage.setItem(DRAFT_PREFIX + key, JSON.stringify(draft));
+      else if (storage) storage.removeItem(DRAFT_PREFIX + key);
+      else fallback.set(key, hasDraft(draft) ? structuredClone(draft) : null);
+      if (storage) fallback.delete(key);
+    } catch {
+      fallback.set(key, hasDraft(draft) ? structuredClone(draft) : null);
+    }
   };
   return { read, write };
 }
@@ -70,10 +77,6 @@ export function createDraftStore(storage) {
 /** Действующее значение с учётом черновика: черновик новее документа, пока не записан или не сброшен. */
 export function shownValue(entry, draft) {
   return draft && Object.prototype.hasOwnProperty.call(draft.values, entry.key) ? draft.values[entry.key] : entry.value;
-}
-
-export function entryIsDirty(entry, draft) {
-  return draft ? Object.prototype.hasOwnProperty.call(draft.values, entry.key) && JSON.stringify(draft.values[entry.key]) !== JSON.stringify(entry.value) : false;
 }
 
 /** Значение поля по типу ключа; что не разбирается — null, и поле подсвечивается. */
@@ -111,8 +114,8 @@ export function agentsFromInputs(inputs, scope) {
     const agent = {};
     for (const [name] of AGENT_FIELDS) {
       const value = row[name];
-      if (value === undefined || value === null || value === '') { if (name === 'id' || name === 'program') problems.push([at, name]); continue; }
-      if (name === 'args' || name === 'probe_args') { const list = parseList(value); if (list.length) agent[name] = list; }
+      if (value === undefined || value === null || value === '') { if (name === 'id' || name === 'program' || (scope === 'daemon' && name === 'label')) problems.push([at, name]); continue; }
+      if (name === 'args' || name === 'probe_args') { const list = value.split('\n').filter((arg) => arg !== ''); if (list.length) agent[name] = list; }
       else agent[name] = value;
     }
     if (scope !== 'daemon') delete agent.probe_args;
@@ -185,7 +188,8 @@ function agentInputs(doc, scope) {
   for (const [name] of AGENT_FIELDS) {
     item[name] = name === 'ask' && scope !== 'daemon'
       ? h(doc, 'select', {}, ...ASK_OPTIONS.map((value) => h(doc, 'option', { value, text: enumLabel(value) })))
-      : h(doc, 'input', { autocomplete: 'off', spellcheck: 'false' });
+      : ['args', 'probe_args'].includes(name) ? h(doc, 'textarea', { rows: 2, spellcheck: 'false' })
+        : h(doc, 'input', { autocomplete: 'off', spellcheck: 'false' });
   }
   return item;
 }
@@ -198,7 +202,9 @@ function agentValues(inputs, scope) {
 export function createSettings(doc, deps) {
   const win = doc.defaultView;
   const { api, projects = () => [], daemons = () => [] } = deps;
-  const drafts = deps.drafts || createDraftStore(win.localStorage);
+  let storage;
+  try { storage = win.localStorage; } catch { /* use the in-memory draft store */ }
+  const drafts = deps.drafts || createDraftStore(storage);
   const dialog = h(doc, 'dialog', { class: 'dialog modal settings', 'aria-labelledby': 'settings-title' });
   const nav = h(doc, 'nav', { class: 'settings-nav', 'aria-label': t('settings.nav') });
   const head = h(doc, 'div', { class: 'settings-head' });
@@ -207,9 +213,12 @@ export function createSettings(doc, deps) {
   const notice = h(doc, 'p', { role: 'status', 'aria-live': 'polite' });
   const reload = h(doc, 'button', { type: 'button', text: t('settings.reload') });
   const close = h(doc, 'button', { type: 'button', text: t('daemon.close') });
-  close.addEventListener('click', () => dialog.close());
+  const modes = h(doc, 'div', { class: 'settings-modes' });
+  const draftBar = h(doc, 'div', { class: 'settings-draft-bar' });
+  close.addEventListener('click', closeSettings);
+  dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeSettings(); });
   dialog.append(h(doc, 'h3', { id: 'settings-title', text: t('settings.title') }),
-    h(doc, 'div', { class: 'settings-body' }, nav, h(doc, 'div', { class: 'settings-main' }, head, search, rows, notice)),
+    h(doc, 'div', { class: 'settings-body' }, nav, h(doc, 'div', { class: 'settings-main' }, head, modes, search, rows, draftBar, notice)),
     h(doc, 'div', { class: 'actions' }, reload, close));
   doc.body.append(dialog);
 
@@ -218,7 +227,14 @@ export function createSettings(doc, deps) {
   let catalog = null;
   let draft = null;
   let stale = null;
-  let busy = false;
+  let pending = null;
+  let timer;
+  let blocked = false;
+  let transitioning = false;
+  let mode = 'form';
+  const rejected = new Map();
+  const resetButtons = new Map();
+  const sourceLabels = new Map();
   let generation = 0;
   let filter = '';
 
@@ -232,7 +248,10 @@ export function createSettings(doc, deps) {
   function sections() {
     const list = [{ id: 'hub', label: t('settings.scope_hub') }];
     for (const project of projects()) list.push({ id: `project:${project.id}`, label: project.name || project.id });
-    for (const machine of daemons()) list.push({ id: `daemon:${machine.id}`, label: t('settings.scope_daemon', { id: machine.id }) });
+    const currentDaemons = daemons().filter((item) => !['revoked', 'expired'].includes(item.status));
+    for (const id of new Set(currentDaemons.map((item) => item.id))) {
+      list.push({ id: `daemon:${id}`, label: t('settings.scope_daemon', { id }) });
+    }
     list.push({ id: 'agents', label: t('settings.scope_agents') });
     return list;
   }
@@ -244,7 +263,7 @@ export function createSettings(doc, deps) {
         'aria-current': section.id === selected ? 'page' : 'false',
       }, section.label);
       const saved = section.id !== 'agents' ? drafts.read(settingsKey(askOf(section.id))) : null;
-      if (saved && Object.keys(saved.values).length) button.append(h(doc, 'span', { class: 'settings-dirty', title: t('settings.has_draft') }));
+      if (hasDraft(saved)) button.append(h(doc, 'span', { class: 'settings-dirty', title: t('settings.has_draft') }));
       button.addEventListener('click', () => select(section.id));
       return button;
     }));
@@ -253,14 +272,14 @@ export function createSettings(doc, deps) {
   function renderHead(target, restart) {
     head.replaceChildren(...kids(
       h(doc, 'h4', { text: sections().find((section) => section.id === selected)?.label ?? '' }),
-      target ? h(doc, 'p', { class: 'muted', text: t('settings.write_to', { file: target.file, origin: originLabel(target.origin) }) }) : null,
+      target ? h(doc, 'p', { class: 'muted', text: target.file }) : null,
       target && !target.writable ? h(doc, 'p', { class: 'plate', text: target.reason || t('settings.readonly') }) : null,
-      restart ? h(doc, 'p', { class: 'muted', text: t(current?.scope === 'daemon' ? 'settings.restart_hint_daemon' : 'settings.restart_hint') }) : null,
+      restart ? h(doc, 'p', { class: 'muted', text: t(current?.scope === 'daemon' ? 'settings.restart_hint_daemon' : current?.scope === 'project' ? 'settings.restart_hint_project' : 'settings.restart_hint') }) : null,
     ));
   }
 
   /** Редактор списка агентов: значение пересобирается из полей при каждом изменении. */
-  function agentsEditor(entry, value, save) {
+  function agentsEditor(entry, value, writable) {
     const scope = askOf(selected).scope;
     const box = h(doc, 'div', { class: 'settings-agents' });
     const inputs = [];
@@ -268,14 +287,36 @@ export function createSettings(doc, deps) {
       const built = agentValues(inputs, scope);
       for (const item of inputs) for (const [name] of AGENT_FIELDS) item[name].setAttribute('aria-invalid', 'false');
       for (const [at, name] of built.problems) inputs[at]?.[name]?.setAttribute('aria-invalid', 'true');
-      touch(entry, built.problems.length ? null : built.agents, save);
+      const fields = inputs.map((item) => Object.fromEntries(AGENT_FIELDS.map(([name]) => [name, item[name].value])));
+      const previous = Array.isArray(value) ? value : [];
+      const agents = built.agents.map((agent) => {
+        const original = previous.find((item) => item?.id === agent.id) ?? {};
+        const extra = Object.fromEntries(Object.entries(original).filter(([key]) => {
+          if (key === (scope === 'daemon' ? 'ask' : 'probe_args')) return true;
+          return !AGENT_FIELDS.some(([field]) => field === key) && !['available', 'reason', 'resolved'].includes(key);
+        }));
+        return { ...extra, ...agent };
+      });
+      touch(entry, built.problems.length ? null : agents, fields);
     };
     const draw = () => {
       box.replaceChildren(...inputs.map((item, at) => {
-        const row = h(doc, 'div', { class: 'settings-agent' });
+        const row = h(doc, 'details', { class: 'settings-agent' });
+        const id = h(doc, 'span', { text: item.id.value || t('settings.agent_add') });
+        const summary = h(doc, 'summary', {}, id);
+        const program = h(doc, 'code', { class: 'settings-agent-command', text: [item.program.value, ...item.args.value.split('\n')].filter(Boolean).join(' · ') });
+        summary.append(program);
+        row.append(summary);
+        const updateSummary = () => {
+          id.textContent = item.id.value || t('settings.agent_add');
+          program.textContent = [item.program.value, ...item.args.value.split('\n')].filter(Boolean).join(' · ');
+        };
+        for (const field of [item.id, item.program, item.args]) field.oninput = updateSummary;
+        if (!item.id.value || !item.program.value) row.open = true;
         for (const [name, labelKey, required] of AGENT_FIELDS) {
           if (scope === 'daemon' && name === 'ask') continue;
           if (scope !== 'daemon' && name === 'probe_args') continue;
+          item[name].disabled = !writable;
           row.append(h(doc, 'label', { class: 'field' }, t(labelKey), item[name], required ? h(doc, 'span', { class: 'muted', text: ' *' }) : null));
         }
         const known = (Array.isArray(value) ? value : []).find((agent) => agent && agent.id === item.id.value);
@@ -283,8 +324,13 @@ export function createSettings(doc, deps) {
           row.append(h(doc, 'p', { class: 'muted', text: known.available ? t('settings.agent_available') : `${t('settings.agent_unavailable')}: ${probeLabel(known.reason)}` }));
         }
         const remove = h(doc, 'button', { type: 'button', class: 'danger', text: t('settings.agent_remove') });
-        remove.addEventListener('click', () => { inputs.splice(at, 1); draw(); publish(); });
-        row.append(remove);
+        remove.addEventListener('click', () => {
+          if (!win.confirm(t('settings.confirm_agent', { id: item.id.value || '—' }))) return;
+          inputs.splice(at, 1);
+          draw();
+          publish();
+        });
+        if (writable) row.append(remove);
         return row;
       }));
       const add = h(doc, 'button', { type: 'button', text: t('settings.agent_add') });
@@ -298,9 +344,9 @@ export function createSettings(doc, deps) {
         draw();
         publish();
       });
-      box.append(add);
+      if (writable) box.append(add);
     };
-    for (const row of agentRows(value)) {
+    for (const row of draft?.invalid?.[entry.key] ?? agentRows(value)) {
       const item = agentInputs(doc, scope);
       for (const [name] of AGENT_FIELDS) {
         item[name].value = row[name];
@@ -315,13 +361,13 @@ export function createSettings(doc, deps) {
 
   function renderRow(entry) {
     const value = shownValue(entry, draft);
-    const writable = Boolean(current?.target?.writable);
-    const save = h(doc, 'button', { type: 'button', class: 'primary', text: t('settings.save') });
-    const reset = entry.set && entry.editable && writable ? h(doc, 'button', { type: 'button', class: 'link-btn', text: t('settings.reset') }) : null;
+    const writable = Boolean(current?.target?.writable && entry.editable);
+    const reset = writable && entry.optional && entry.key !== 'agents'
+      ? h(doc, 'button', { type: 'button', class: 'danger link-btn settings-reset', text: t('settings.reset'), title: t('settings.reset_hint') }) : null;
     let control;
-    const touchWith = (next) => touch(entry, next, save);
+    const touchWith = (next) => touch(entry, next, control.value);
     if (entry.key === 'agents') {
-      control = agentsEditor(entry, value, save);
+      control = agentsEditor(entry, value, writable);
     } else if (entry.kind === 'a' || entry.kind === 'o') {
       control = h(doc, 'textarea', { rows: 3, spellcheck: 'false' });
       control.value = entry.key === 'project_env' || entry.key === 'daemon_sources' ? formatList(value) : JSON.stringify(value ?? {}, null, 1);
@@ -332,10 +378,11 @@ export function createSettings(doc, deps) {
         let parsed = null;
         if (entry.key === 'project_env') parsed = parseList(control.value);
         else if (entry.key === 'daemon_sources') {
-          parsed = {};
+          const sources = Object.create(null);
+          parsed = sources;
           for (const line of control.value.split('\n')) {
             const at = line.indexOf('=');
-            if (at > 0 && line.slice(0, at).trim()) parsed[line.slice(0, at).trim()] = line.slice(at + 1).trim();
+            if (at > 0 && line.slice(0, at).trim()) sources[line.slice(0, at).trim()] = line.slice(at + 1).trim();
             else if (line.trim()) parsed = null;
           }
         } else { try { parsed = JSON.parse(control.value); } catch { parsed = null; } }
@@ -351,7 +398,7 @@ export function createSettings(doc, deps) {
       control.checked = value === true;
       control.addEventListener('change', () => touchWith(control.checked));
     } else if (entry.kind === 'i') {
-      control = h(doc, 'input', { type: 'number', autocomplete: 'off' });
+      control = h(doc, 'input', { type: 'text', inputmode: 'numeric', autocomplete: 'off' });
       control.value = controlText('i', value);
       control.addEventListener('input', () => touchWith(parseControl('i', control.value)));
     } else if (entry.kind === 's') {
@@ -361,60 +408,180 @@ export function createSettings(doc, deps) {
     } else {
       control = h(doc, 'span', { class: 'muted', text: value === false ? t('settings.value_off') : JSON.stringify(value) });
     }
-    if (entry.editable && !writable) control.setAttribute('disabled', 'true');
-    const source = entry.set ? originLabel(entry.origin) : t('settings.not_set', { source: originLabel(entry.origin) });
-    const row = h(doc, 'div', { class: 'set-row', 'data-key': entry.key },
+    if (!writable && 'disabled' in control) control.disabled = true;
+    if (typeof draft?.invalid?.[entry.key] === 'string') {
+      control.value = draft.invalid[entry.key];
+      control.setAttribute('aria-invalid', 'true');
+    }
+    const source = h(doc, 'div', { class: 'muted' });
+    sourceLabels.set(entry.key, source);
+    if (reset) {
+      resetButtons.set(entry.key, reset);
+      reset.addEventListener('click', () => {
+        if (win.confirm(t('settings.reset_hint'))) {
+          touch(entry, null, null, true);
+          flush();
+        }
+      });
+    }
+    return h(doc, 'div', { class: 'set-row', 'data-key': entry.key },
       h(doc, 'div', { class: 'set-info' },
         h(doc, 'strong', { text: entryLabel(entry.key) }),
         h(doc, 'div', { class: 'muted', text: entryHint(entry.key) }),
-        h(doc, 'div', { class: 'muted set-source', text: [source, entry.file].filter(Boolean).join(' · ') }),
-        entry.restart_required ? h(doc, 'span', { class: 'chip', text: t('settings.restart_badge') }) : null),
-      h(doc, 'div', { class: 'set-control' }, control, h(doc, 'div', { class: 'set-actions' }, reset, save)));
-    save.disabled = !entryIsDirty(entry, draft) || !entry.editable || !writable || busy;
-    reset?.addEventListener('click', () => change(entry, null, reset));
-    save.addEventListener('click', () => {
-      const file = current?.target?.file ?? '';
-      const restart = entry.restart_required ? t('settings.restart_yes') : t('settings.restart_no');
-      if (win.confirm(t('settings.confirm', { key: entryLabel(entry.key), file, restart }))) change(entry, shownValue(entry, draft), save);
-    });
-    return row;
+        h(doc, 'code', { class: 'set-source', text: '$' + entry.key.split('.').map((part) => '[' + JSON.stringify(part) + ']').join('') }),
+        source),
+      h(doc, 'div', { class: 'set-control' }, control, reset));
   }
 
-  /** Правка в черновике: то же значение, что в файле, — черновик пустеет; неразобранное поле не сохраняется. */
-  function touch(entry, value, button) {
-    if (!current) return;
-    if (value === null && entry.kind !== 's') { button.disabled = true; return; }
-    draft ||= { base: current.revision, values: {} };
-    if (JSON.stringify(value) === JSON.stringify(entry.value)) delete draft.values[entry.key];
-    else draft.values[entry.key] = value;
+  function persist() {
     drafts.write(settingsKey(askOf(selected)), draft);
-    renderNav();
-    button.disabled = !entryIsDirty(entry, draft) || busy;
+    renderDraftBar();
+  }
+
+  function editDraft() {
+    draft ||= { base: current.revision, values: {}, invalid: {} };
+    draft.invalid ||= {};
+    return draft;
+  }
+
+  function touch(entry, value, raw, removing = false) {
+    if (!current?.target?.writable || !entry.editable || transitioning) return;
+    editDraft();
+    rejected.delete(entry.key);
+    if (value === null && !removing) {
+      delete draft.values[entry.key];
+      draft.invalid[entry.key] = raw;
+    } else {
+      delete draft.invalid[entry.key];
+      const saved = current.entries.find((item) => item.key === entry.key)?.value;
+      if (!pending && !removing && JSON.stringify(saved) === JSON.stringify(value)) delete draft.values[entry.key];
+      else draft.values[entry.key] = value;
+    }
+    persist();
+    if (stale) return;
+    blocked = false;
+    notice.textContent = value === null && !removing ? t('settings.invalid_value') : t('settings.waiting');
+    clearTimeout(timer);
+    timer = setTimeout(flush, 650);
+  }
+
+  function updateRowMetadata() {
+    for (const [key, label] of sourceLabels) {
+      const entry = current.entries.find((item) => item.key === key);
+      const local = entry?.file === current.target.file || (current.scope === 'daemon' && entry?.origin === 'daemon');
+      label.hidden = !entry || local;
+      label.textContent = entry && !local ? originLabel(entry.origin) : '';
+    }
+    for (const [key, button] of resetButtons) {
+      const entry = current.entries.find((item) => item.key === key);
+      button.hidden = !(entry?.set && (entry.file === current.target.file || current.scope === 'daemon'));
+    }
+  }
+
+  function renderDraftBar() {
+    draftBar.replaceChildren();
+    if (!hasDraft(draft)) return;
+    const drop = h(doc, 'button', { type: 'button', class: 'link-btn', text: t('settings.drop_draft') });
+    drop.addEventListener('click', () => {
+      if (pending || transitioning) return;
+      clearTimeout(timer);
+      draft = null;
+      stale = null;
+      blocked = false;
+      persist();
+      select(selected, true);
+    });
+    draftBar.append(h(doc, 'span', { text: t('settings.draft_bar') }), drop);
+  }
+
+  function renderJson() {
+    const editor = h(doc, 'textarea', { class: 'settings-json', spellcheck: 'false', 'aria-label': 'JSON' });
+    editor.value = draft?.raw ?? JSON.stringify(current.config, null, 2);
+    editor.addEventListener('input', () => {
+      editDraft().raw = editor.value;
+      persist();
+      if (!stale) notice.textContent = t('settings.json_unsaved');
+    });
+    const save = h(doc, 'button', { type: 'button', class: 'primary', text: t('settings.save') });
+    save.addEventListener('click', async () => {
+      if (pending || stale || transitioning || draft?.raw === undefined) return;
+      let config;
+      try {
+        config = JSON.parse(draft.raw);
+        if (!config || Array.isArray(config) || typeof config !== 'object') throw new Error();
+      } catch {
+        notice.textContent = t('settings.json_invalid');
+        editor.setAttribute('aria-invalid', 'true');
+        return;
+      }
+      editor.removeAttribute('aria-invalid');
+      const raw = draft.raw;
+      await runWrite(() => api.replace(askOf(selected), config, draft.base), () => {
+        if (draft.raw === raw) delete draft.raw;
+      });
+    });
+    rows.replaceChildren(h(doc, 'p', { class: 'muted', text: t('settings.json_hint') }), editor, save);
   }
 
   function render() {
     renderNav();
+    renderDraftBar();
+    modes.replaceChildren();
+    resetButtons.clear();
+    sourceLabels.clear();
     if (selected === 'agents') { renderCatalog(); return; }
     renderHead(current?.target ?? null, current?.restart_required ?? false);
-    search.hidden = false;
-    const entries = (current?.entries ?? []).filter((entry) => !filter
-      || entryLabel(entry.key).toLowerCase().includes(filter) || entry.key.toLowerCase().includes(filter));
-    const top = [];
-    if (stale) top.push(h(doc, 'div', { class: 'plate', text: t('settings.changed_outside', { file: current?.target?.file ?? '' }) }));
-    if (draft && Object.keys(draft.values).length) {
-      const drop = h(doc, 'button', { type: 'button', class: 'link-btn', text: t('settings.drop_draft') });
-      drop.addEventListener('click', () => { draft = null; drafts.write(settingsKey(askOf(selected)), null); render(); });
-      top.push(h(doc, 'div', { class: 'settings-draft-bar' }, h(doc, 'span', { text: t('settings.draft_bar') }), drop));
+    search.hidden = mode === 'json' || !current;
+    if (current?.target?.writable && current.config && api.replace) {
+      for (const choice of ['form', 'json']) {
+        const button = h(doc, 'button', { type: 'button', 'aria-pressed': String(mode === choice),
+          text: choice === 'form' ? t('settings.form') : 'JSON' });
+        button.addEventListener('click', async () => {
+          if (mode === choice || transitioning) return;
+          transitioning = true;
+          rows.inert = true;
+          await flush();
+          transitioning = false;
+          rows.inert = false;
+          if (Object.keys(draft?.values ?? {}).length || Object.keys(draft?.invalid ?? {}).length || draft?.raw !== undefined) {
+            notice.textContent = t('settings.finish_draft');
+            return;
+          }
+          mode = choice;
+          render();
+        });
+        modes.append(button);
+      }
     }
-    rows.replaceChildren(...top, ...entries.map(renderRow));
-    if (!current && !draft) rows.append(h(doc, 'p', { class: 'muted', text: t('settings.empty') }));
-    else if (!entries.length) rows.append(h(doc, 'p', { class: 'muted', text: t('settings.nothing_found') }));
+    if (selected.startsWith('project:') && current && deps.removeProject) {
+      const button = h(doc, 'button', { type: 'button', class: 'danger', text: t('settings.remove_project') });
+      button.addEventListener('click', removeProject);
+      modes.append(button);
+    }
+    if (mode === 'json' && current?.config) { renderJson(); return; }
+    const entries = [...(current?.entries ?? [])];
+    if (current?.scope === 'project') {
+      const projectKey = (entry) => ['default_daemon', 'daemon_sources'].includes(entry.key);
+      entries.sort((a, b) => Number(projectKey(b)) - Number(projectKey(a)));
+    }
+    rows.replaceChildren(...(entries.length ? entries.map(renderRow) : [h(doc, 'p', { class: 'muted', text: t('settings.empty') })]));
+    updateRowMetadata();
+    applyFilter();
+  }
+
+  function applyFilter() {
+    for (const row of rows.querySelectorAll('[data-key]')) {
+      const key = row.getAttribute('data-key');
+      row.hidden = Boolean(filter && !entryLabel(key).toLowerCase().includes(filter) && !key.toLowerCase().includes(filter));
+    }
   }
 
   function renderCatalog() {
     renderHead(null, false);
     search.hidden = true;
-    const top = [h(doc, 'p', { class: 'muted', text: t('settings.agents_hint') })];
+    const hub = h(doc, 'button', { type: 'button', class: 'link-btn', text: t('settings.scope_hub') });
+    hub.addEventListener('click', () => select('hub'));
+    const top = [h(doc, 'div', {}, h(doc, 'p', { class: 'muted', text: t('settings.agents_hint') }), hub)];
     for (const agent of catalog?.agents ?? []) {
       top.push(h(doc, 'div', { class: 'set-row settings-agent-row', 'data-agent': agent.id },
         h(doc, 'div', { class: 'set-info' },
@@ -423,87 +590,142 @@ export function createSettings(doc, deps) {
           agent.in_hub ? null : h(doc, 'span', { class: 'chip', text: t('settings.not_in_hub') })),
         h(doc, 'div', { class: 'set-control' }, ...(agent.daemons ?? []).map((item) => h(doc, 'div', {
           class: item.can_start ? 'settings-can' : 'settings-cannot',
-          text: item.can_start ? t('settings.can_start', { id: item.id }) : `${item.id} — ${reasonLabel(item.reason)}`,
+          text: item.can_start ? t('settings.can_start', { id: item.id })
+            : `${item.id} — ${item.archived ? t('settings.archive') + ' · ' : ''}${reasonLabel(item.reason)}`,
         })))));
     }
     if (!catalog) top.push(h(doc, 'p', { class: 'muted', text: t('settings.empty') }));
     rows.replaceChildren(...top);
   }
 
-  async function change(entry, value, button) {
-    if (busy || !current) return;
-    busy = true;
-    const ask = askOf(selected);
-    const at = generation;
-    notice.textContent = '';
-    const result = await api.change(ask, entry.key, value, draft?.base ?? current.revision);
-    busy = false;
-    if (at !== generation || !dialog.open) return;
-    if (result.ok) {
-      // записан один ключ: он уходит из черновика, остальные правки этой области остаются
-      current = result.body;
-      stale = null;
-      if (draft) { delete draft.values[entry.key]; draft.base = current.revision; }
-      drafts.write(settingsKey(ask), draft);
-      // нужен ли перезапуск, говорит сохранённый ключ, а не область целиком
-      notice.textContent = entry.restart_required
-        ? t(current.scope === 'daemon' ? 'settings.saved_restart_daemon' : 'settings.saved_restart', { file: current.target.file })
-        : t('settings.saved');
-    } else if (result.code === 'settings_changed') {
-      stale = result.current;
-      notice.textContent = t('settings.changed_outside', { file: current.target.file });
-    } else if (result.code === 'daemon_unavailable' || result.code === 'daemon_updating') {
-      notice.textContent = `${t('settings.draft_kept')} ${result.error}`;
-    } else {
-      notice.textContent = `${t('settings.invalid_value')} ${result.error}`;
+  async function runWrite(request, committed, invalid) {
+    notice.textContent = t('settings.saving');
+    const write = async () => {
+      const result = await request();
+      if (result.ok) {
+        current = result.body;
+        committed();
+        draft.base = current.revision;
+        persist();
+        if (mode === 'form') updateRowMetadata();
+        const problem = [...rejected.values()][0];
+        notice.textContent = problem || Object.keys(draft.invalid ?? {}).length ? `${t('settings.invalid_value')} ${problem ?? ''}` : t('settings.saved');
+      } else {
+        if (result.code === 'invalid_value' && invalid) invalid(result.error);
+        else blocked = true;
+        stale = result.code === 'settings_changed';
+        notice.textContent = stale ? t('settings.changed_outside', { file: current.target.file })
+          : `${result.code === 'invalid_value' ? t('settings.invalid_value') : t('settings.draft_kept')} ${result.error}`;
+      }
+      return result.ok;
+    };
+    pending = write();
+    try { return await pending; } finally { pending = null; }
+  }
+
+  async function flush() {
+    clearTimeout(timer);
+    if (pending) await pending;
+    if (blocked || stale || !current?.target?.writable || mode !== 'form') return;
+    while (!pending && !blocked) {
+      const change = Object.entries(draft?.values ?? {}).find(([key]) => !rejected.has(key));
+      if (!change) break;
+      const [key, value] = change;
+      await runWrite(() => api.change(askOf(selected), key, value, draft.base), () => {
+        if (draft.values[key] === value) delete draft.values[key];
+        if (value === null && !Object.hasOwn(draft.values, key) && !draft.invalid?.[key] && !transitioning) {
+          const saved = current.entries.find((entry) => entry.key === key);
+          const row = Array.from(rows.children).find((node) => node.getAttribute('data-key') === key);
+          if (saved && row) {
+            const updated = renderRow(saved);
+            row.replaceChildren(...updated.children);
+          }
+        }
+      }, (error) => {
+        if (draft.values[key] === value) rejected.set(key, error);
+      });
     }
-    render();
   }
 
-  async function load() {
-    const at = generation;
-    const result = await api.read(askOf(selected));
+  async function select(id, refresh = false) {
+    if (!refresh && selected === id && current && !transitioning) return;
+    const at = ++generation;
+    transitioning = true;
+    rows.inert = true;
+    await flush();
     if (at !== generation) return;
-    current = result.ok ? result.body : null;
-    stale = null;
-    if (!result.ok) notice.textContent = result.code === 'daemon_unavailable' ? `${t('settings.draft_kept')} ${result.error}` : `${t('settings.load_failed')} ${result.error}`;
-    render();
-  }
-
-  async function loadCatalog() {
-    const at = generation;
-    const result = await api.catalog();
-    if (at !== generation) return;
-    catalog = result.ok ? result.body : null;
-    if (!result.ok) notice.textContent = `${t('settings.load_failed')} ${result.error}`;
-    render();
-  }
-
-  async function select(id) {
+    notice.textContent = t('settings.loading');
+    const result = await (id === 'agents' ? api.catalog() : api.read(askOf(id)));
+    if (at !== generation || !dialog.open) return;
     selected = id;
-    notice.textContent = '';
-    current = null;
-    catalog = null;
-    stale = null;
+    rejected.clear();
+    current = id !== 'agents' && result.ok ? result.body : null;
+    catalog = id === 'agents' && result.ok ? result.body : null;
     draft = id === 'agents' ? null : drafts.read(settingsKey(askOf(id)));
+    mode = draft?.raw !== undefined && current?.config ? 'json' : 'form';
+    stale = Boolean(current && hasDraft(draft) && draft.base !== current.revision);
+    blocked = !refresh;
+    transitioning = false;
+    rows.inert = false;
+    notice.textContent = !result.ok ? `${hasDraft(draft) ? t('settings.draft_kept') : t('settings.load_failed')} ${result.error}` :
+      stale ? t('settings.changed_outside', { file: current.target.file }) :
+      hasDraft(draft) ? t('settings.draft_kept') : '';
     render();
-    await (id === 'agents' ? loadCatalog() : load());
+    if (refresh) flush();
   }
 
-  search.addEventListener('input', () => { filter = search.value.trim().toLowerCase(); render(); });
-  reload.addEventListener('click', () => {
-    if (busy) return;
-    if (selected === 'agents') loadCatalog(); else load();
-  });
-  dialog.addEventListener('close', () => { generation += 1; });
+  async function closeSettings() {
+    if (close.disabled) return;
+    const at = ++generation;
+    transitioning = true;
+    rows.inert = true;
+    await flush();
+    if (at === generation) dialog.close();
+  }
+
+  async function removeProject() {
+    if (transitioning) return;
+    const { project } = askOf(selected);
+    const name = projects().find((item) => item.id === project)?.name || project;
+    if (!win.confirm(t('settings.confirm_project', { name }))) return;
+    transitioning = true;
+    rows.inert = true;
+    nav.inert = true;
+    close.disabled = reload.disabled = true;
+    try {
+      await flush();
+      if (hasDraft(draft)) {
+        notice.textContent = t('settings.finish_draft');
+        return;
+      }
+      const result = await deps.removeProject(project);
+      if (result.ok) {
+        drafts.write(settingsKey(askOf(selected)), null);
+        draft = null;
+        current = null;
+        await select('hub', true);
+        notice.textContent = t('settings.project_removed');
+      } else notice.textContent = result.error;
+    } finally {
+      transitioning = false;
+      rows.inert = nav.inert = false;
+      close.disabled = reload.disabled = false;
+    }
+  }
+
+  search.addEventListener('input', () => { filter = search.value.trim().toLowerCase(); applyFilter(); });
+  reload.addEventListener('click', () => select(selected, true));
 
   return {
     open(id = 'hub') {
       if (dialog.open) return;
+      selected = id;
+      current = catalog = draft = null;
       notice.textContent = '';
       filter = '';
       search.value = '';
       dialog.showModal();
+      render();
       select(id);
     },
     render,

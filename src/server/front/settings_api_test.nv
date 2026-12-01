@@ -52,8 +52,8 @@ fn instance364(name str) -> str {
     ro root = tmp364(name)
     put364(root, "config.json", "{\"port\":59999,\"store\":\"files\",\"voice\":{\"language\":\"ru\"},\"parent_notifications\":\"auto\"}")
     // the marker is glued together so that the file holds no address with credentials
-    ro at_sign = "@"
-    put364(root, "secrets.json", "{\"database_url\":\"postgresql://u:${SENTINEL}${at_sign}127.0.0.1/x\",\"zai\":{\"api_key\":\"${SENTINEL}\"}}")
+    ro address = "@127.0.0.1/x"
+    put364(root, "secrets.json", "{\"database_url\":\"postgresql://u:${SENTINEL}${address}\",\"zai\":{\"api_key\":\"${SENTINEL}\"}}")
     root
 }
 
@@ -64,13 +64,14 @@ fn settings_router(root str) -> Router {
     ro reg = Chan[Reg].new(4)
     ro stt_asks = Chan[SttAsk].new(1)
     ro stt_mgr = Chan[SttMgrAsk].new(1)
+    ro model_asks = Chan[SttModelAsk].new(1)
     ro layout = layout_in(root, "")
     ro diff_source = ReviewSource { data: root, state: layout.state, store: "files",
         pg: { host: "", port: 0, database: "", user: "", password: "" } }
     mut agents = []AgentChoice.new()
     agents.push(AgentChoice { id: "opencode", label: "OpenCode", program: "opencode", args: []str.new() })
     agents.push(AgentChoice { id: "codex", label: "Codex", program: "codex-acp", args: []str.new() })
-    match build_router(root, 59999, admin.tx, hub.tx, reg.tx, agents, "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, root, 1024, layout, "default", []str.new(), None, root, diff_source) {
+    match build_router(root, 59999, admin.tx, hub.tx, reg.tx, agents, "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, model_asks.tx, root, 1024, layout, "default", []str.new(), None, root, diff_source) {
         Ok(router) => router
         Err(e) => panic("the router of the test did not build: ${e}")
     }

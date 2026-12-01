@@ -228,9 +228,10 @@ export fn DaemonFault @unavailable() -> DaemonFault => { code: "daemon_unavailab
 
 /// The settings of the daemon instance (task 364): read with `patch` empty, else the patch `{field: value}` is checked and
 /// written by the daemon itself under its service account; `base` is the revision the owner saw.
-export fn daemon_instance_settings(endpoint DaemonEndpoint, patch Option[JsonObject], base str) Net Time -> Result[JsonObject, DaemonFault] {
+export fn daemon_instance_settings(endpoint DaemonEndpoint, patch Option[JsonObject], base str, replace bool = false) Net Time -> Result[JsonObject, DaemonFault] {
     ro writing = patch.is_some()
-    mut body = request_for(RelayAgent { endpoint, thread: "", owner: "", instance: "" }, if writing { "instance_settings_set" } else { "instance_settings" })
+    ro op = if !writing { "instance_settings" } else if replace { "instance_settings_replace" } else { "instance_settings_set" }
+    mut body = request_for(RelayAgent { endpoint, thread: "", owner: "", instance: "" }, op)
     if writing {
         put(body, "base", JsonValue.str(base))
         put(body, "value", JsonValue.object(patch.unwrap()))

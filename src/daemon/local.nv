@@ -688,11 +688,11 @@ fn workspace_request(verb str, body JsonObject, cwd str, mode str, choice str, t
     result
 }
 
-/// `instance_settings` and `instance_settings_set` (task 364): the daemon is the only reader and writer of its instance.json.
+/// The daemon owns reads, per-key changes and replacement of its public settings document (task 364).
 /// An error of the change is `code: reason`; the wire error carries both.
 fn instance_request_reply(verb str, body JsonObject, root str, managed bool) Fs Proc Time Random -> str {
     if root == "" { return error("command_unknown", "the daemon has no instance settings") }
-    ro outcome = if verb == "instance_settings" { instance_settings_read(root, managed) } else { instance_settings_write(root, managed, body) }
+    ro outcome = if verb == "instance_settings" { instance_settings_read(root, managed) } else { instance_settings_write(root, managed, body, verb == "instance_settings_replace") }
     match outcome {
         Ok(view) => {
             mut reply = JsonObject.new()
@@ -793,7 +793,7 @@ fn drive(inbox ChanRx[DaemonRequest], initial_key str, daemon_id str, key_file P
                         Err(reason) => { ro told = request.reply.try_send(error("command_storage", reason)); continue }
                     }
                 }
-                if verb == "instance_settings" || verb == "instance_settings_set" {
+                if verb == "instance_settings" || verb == "instance_settings_set" || verb == "instance_settings_replace" {
                     // The settings of the instance (task 364): in the loop, not in a detached fiber - the probe of the catalog goes
                     // through the file system and the analyzer of fiber safety refuses that chain in a `detach` body. The loop
                     // stands while the agents of the instance are probed (seconds, rarely).
@@ -876,7 +876,7 @@ fn request_timeout(body JsonObject) -> int {
     ro mode = text(body, "mode")
     if op == "project_worktree_lifecycle" || op == "project_checkout" { return 120000 }
     // every agent of the instance is probed (3 s each, at most 32)
-    if op == "instance_settings" || op == "instance_settings_set" { return 100000 }
+    if op == "instance_settings" || op == "instance_settings_set" || op == "instance_settings_replace" { return 100000 }
     if op == "project_plugin" { return 35000 }
     if op == "project_snapshot" || op == "project_worktree_remove" || op == "project_diff" || op == "project_diff_review" ||
         (op == "project_workspace" && (mode == "worktree" || mode == "owned_worktree")) {

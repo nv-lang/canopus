@@ -15,8 +15,12 @@ import os
 from pathlib import Path
 import re
 import secrets
+import signal
+import socket
+import subprocess
 import sys
 import tempfile
+import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -56,11 +60,10 @@ def enroll(stack, hub, ingress, directory, instance, agents):
             "--id", instance, "--enroll-key-file", directory / "token")
     (directory / "token").unlink()
     log = stack.enter_context((directory / "daemon.log").open("wb"))
-    process = __import__("subprocess").Popen(
+    process = subprocess.Popen(
         [hub.binary, "daemon", "start", "--instance", directory], env=hub.env, cwd=directory,
-        stdout=log, stderr=log, stdin=__import__("subprocess").DEVNULL)
+        stdout=log, stderr=log, stdin=subprocess.DEVNULL)
     stack.callback(stop_process, process)
-    return process
 
     def online():
         assert process.poll() is None, (directory / "daemon.log").read_text(errors="replace")
@@ -68,6 +71,7 @@ def enroll(stack, hub, ingress, directory, instance, agents):
                    for m in json.loads(hub.api("daemons"))["machines"])
 
     wait_for(online, 40)
+    return process
 
 
 def run(binary):
@@ -185,6 +189,27 @@ def run(binary):
         assert json.loads((root / "laptop" / "instance.json").read_text()) == saved
         ok("daemon: a wrong catalog, a stale revision and a field that is not a setting are refused; the file is as it was")
 
+        # Editing the public JSON on the selected daemon leaves hidden values and the other daemon alone.
+        instance_path = root / "laptop" / "instance.json"
+        instance = json.loads(instance_path.read_text())
+        instance["integration"] = {"label": "fixture", "api_key": SENTINEL}
+        instance_path.write_text(json.dumps(instance))
+        status, raw = settings("daemon", daemon=laptop)
+        assert status == 200 and raw["config"]["integration"] == {"label": "fixture"}, raw
+        replacement = dict(raw["config"], project_env=["BUILD_FLAG"])
+        status, replaced = settings("daemon", dict(config=replacement, base=raw["revision"]), daemon=laptop)
+        assert status == 200 and replaced["config"] == replacement, (status, replaced)
+        assert json.loads(instance_path.read_text())["integration"]["api_key"] == SENTINEL
+        status, stale_raw = settings("daemon", dict(config=replacement, base=raw["revision"]), daemon=laptop)
+        assert status == 409 and stale_raw["code"] == "settings_changed", (status, stale_raw)
+        invalid = dict(replacement)
+        invalid.pop("worktree_root")
+        status, invalid_raw = settings("daemon", dict(config=invalid, base=replaced["revision"]), daemon=laptop)
+        assert status == 400 and invalid_raw["code"] == "invalid_value", (status, invalid_raw)
+        status, other = settings("daemon", daemon=selectel)
+        assert other["revision"] == second["revision"] and "project_env" not in other["config"]
+        ok("daemon JSON: schema, revision, full replacement, private field preservation and isolation")
+
         status, managed_doc = settings("daemon", daemon=managed)
         assert status == 200 and not managed_doc["target"]["writable"], (status, managed_doc)
         status, denied = settings("daemon", dict(key="agents", value=[], base=managed_doc["revision"]), daemon=managed)
@@ -205,6 +230,18 @@ def run(binary):
         assert status == 403 and secret["code"] == "secret_key", (status, secret)
         status, foreign = call(hub, "settings?scope=hub", dict(key="port", value=1, base="x"), "PUT")
         ok("hub: read, one key written with the rest of the file kept, a wrong value and a secret key refused")
+        hidden_hub = dict(saved_hub, pg={"password": SENTINEL}, web_dir="src/web")
+        hub.config.write_text(json.dumps(hidden_hub))
+        status, public_hub = settings("hub")
+        assert status == 200 and "password" not in public_hub["config"].get("pg", {}), public_hub
+        updated_hub = dict(public_hub["config"], parent_notifications="stuck")
+        status, raw_hub = settings("hub", dict(config=updated_hub, base=public_hub["revision"]))
+        assert status == 200 and raw_hub["config"]["web_dir"] == "src/web", (status, raw_hub)
+        assert json.loads(hub.config.read_text())["pg"]["password"] == SENTINEL
+        status, raw_invalid = settings("hub", dict(config=dict(updated_hub, port=0), base=raw_hub["revision"]))
+        assert status == 400 and raw_invalid["code"] == "invalid_value", (status, raw_invalid)
+        ok("hub JSON: shared validation, legacy fields and private values survive")
+
         project = root / "project"
         (project / ".canopus").mkdir(parents=True)
         status, made = call(hub, "projects", dict(name="Проект 364", folders=[dict(path=str(project))]))
@@ -218,11 +255,19 @@ def run(binary):
         assert json.loads((project / ".canopus" / "config.json").read_text()) == {"default_daemon": selectel}
         status, project_bad = settings("project", dict(key="default_daemon", value="missing", base=project_new["revision"]), project=project_id)
         assert status == 200
-        status, scoped = settings("hub", dict(key="default_daemon", value=selectel, base=hub_new["revision"]))
+        status, scoped = settings("hub", dict(key="default_daemon", value=selectel, base=raw_hub["revision"]))
         assert status == 400 and scoped["code"] == "invalid_scope", (status, scoped)
         status, with_project = call(hub, f"settings/agents?project={project_id}")
         assert status == 200 and with_project["project"] == project_id
         ok("project: the file of the project is read and written; a key of the project is refused in the hub file")
+
+        status, project_json = settings("project", dict(config={}, base=project_bad["revision"]), project=project_id)
+        assert status == 200 and project_json["config"] == {}, (status, project_json)
+        (project / "fixture.txt").write_text("keep")
+        status, deleted = call(hub, f"projects/{project_id}", method="DELETE")
+        assert status == 200 and deleted["ok"] and (project / "fixture.txt").read_text() == "keep"
+        assert call(hub, f"projects/{project_id}")[0] == 404
+        ok("project JSON and registration removal preserve the folder and configuration")
 
         # --- an unavailable daemon is named, the draft is not lost by the page (the contract: a reason, not a silent empty)
         stop_process(selectel_process)
@@ -261,7 +306,7 @@ def run(binary):
         ok("a foreign origin and a foreign host are 403")
 
         logs = [root / "hub" / "hub.log", root / "laptop" / "daemon.log", root / "selectel" / "daemon.log"]
-        leaks = [str(path) for path in logs + [hub.config, root / "laptop" / "instance.json"]
+        leaks = [str(path) for path in logs
                  if path.exists() and SENTINEL in path.read_text(errors="replace")]
         leaks += [text for text in answers if SENTINEL in text]
         assert not leaks, leaks
@@ -270,8 +315,39 @@ def run(binary):
         return report
 
 
+def serve_fixture(binary, root):
+    """Leave a fresh hub and daemon running for the browser test or an acceptance session."""
+    root.mkdir(mode=0o700)
+    home = root / "home"
+    home.mkdir()
+    env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+    env.pop("CANOPUS_DAEMON_ID", None)
+    fixture = dict(id="fixture", label="Тестовый агент", program="true", probe_args=["--version"])
+    ingress = free_port()
+    with ExitStack() as stack:
+        hub = Hub(binary, root / "hub", "qa-local", env, "", ingress=ingress)
+        hub.config.write_text(json.dumps(dict(
+            port=hub.port, store="files", voice=False, parent_notifications="auto",
+            agents=[fixture, dict(id="hub-only", label="Агент хаба", program="true")])))
+        stack.callback(stop_daemon, binary, env, "qa-local")
+        process = hub.launch(stack, "hub")
+        hub.ready(process, "hub")
+        enroll(stack, hub, ingress, root / "worker", "qa-worker", [
+            fixture, dict(id="broken", label="Агент без программы", program="missing-settings-fixture")])
+        for key, name in (("alpha", "Проект Альфа"), ("beta", "Проект Бета")):
+            project = root / key
+            (project / ".canopus").mkdir(parents=True)
+            status, result = call(hub, "projects", dict(name=name, folders=[dict(path=str(project))]))
+            assert status == 201, (status, result)
+        (root / "port").write_text(str(hub.port))
+        print(f"http://127.0.0.1:{hub.port}/", flush=True)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        while process.poll() is None:
+            time.sleep(1)
+        raise RuntimeError(f"fixture hub exited with code {process.returncode}")
+
+
 def free_port():
-    import socket
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
@@ -280,6 +356,11 @@ def free_port():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary")
+    parser.add_argument("--serve", type=Path, help="start browser fixtures in a new directory")
     args = parser.parse_args()
-    lines = run(str(Path(args.binary).resolve()))
-    print(f"PASS: {len(lines)} checks", flush=True)
+    binary = str(Path(args.binary).resolve())
+    if args.serve:
+        serve_fixture(binary, args.serve.resolve())
+    else:
+        lines = run(binary)
+        print(f"PASS: {len(lines)} checks", flush=True)

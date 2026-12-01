@@ -1889,10 +1889,8 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .set-control textarea { font-family: var(--font-mono); font-size: 12px; resize: vertical; }
 .set-control select { width: 100%; }
 .set-control input[type="checkbox"] { width: auto; justify-self: start; }
-.set-actions { display: flex; gap: 8px; justify-content: flex-end; }
-.set-actions .link-btn { margin-right: auto; }
 .settings-agents { display: grid; gap: 8px; }
-.settings-agent { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.settings-agent { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .settings-agent p { grid-column: 1 / -1; margin: 0; font-size: 12px; }
 .settings-agent .danger { grid-column: 1 / -1; justify-self: end; min-height: var(--hit); }
 .settings-draft-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border: 1px solid var(--warn); border-radius: var(--radius); background: var(--warn-soft); font-size: 13px; }
@@ -1998,3 +1996,19 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .usage-table small { display: block; color: var(--fg-muted); }
 .usage-table td button { text-align: left; padding: 0; }
 .item[data-usage-target] { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+
+.settings-modes { display: flex; flex-wrap: wrap; gap: 6px; }
+.settings-modes [aria-pressed="true"] { font-weight: 700; }
+.settings-modes .danger { margin-inline-start: auto; }
+.settings-json { width: 100%; min-height: 19rem; font-family: var(--font-mono); }
+.settings .danger { color: var(--danger); }
+.settings [hidden] { display: none; }
+.settings-draft-bar:empty { display: none; }
+.set-row[data-key="agents"] { grid-template-columns: minmax(0, 1fr); }
+.settings-agent summary { cursor: pointer; font-weight: 600; }
+.settings-agent-command { display: block; color: var(--fg-muted); overflow-wrap: anywhere; }
+.settings-agent .field { margin-top: 6px; }
+.settings-rows { flex: 1; }
+.settings-main > [role="status"] { min-height: 1.4em; margin: 0; }
+.settings-agent summary + * { margin-top: 6px; }
+.settings-reset { justify-self: end; }

@@ -1,10 +1,11 @@
 // Экран настроек (задача 364): области, черновик, запись с ревизией, отказы, каталог агентов.
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import { createSettings, createSettingsApi, createDraftStore, settingsUrl, settingsKey, agentsFromInputs, agentRows, parseList, shownValue } from '../settings.js';
 import { createFakeDocument, event, settle } from './fake-dom.mjs';
 
-const entry = (key, value, extra = {}) => ({ key, kind: 's', value, origin: 'user', file: '/hub/config.json', set: true, editable: true, restart_required: true, ...extra });
+const entry = (key, value, extra = {}) => ({ key, kind: 's', value, origin: 'user', file: '/hub/config.json', set: true, editable: true, optional: true, restart_required: true, ...extra });
 const hubDoc = (revision = 'r1') => ({
   scope: 'hub', revision, target: { origin: 'user', file: '/hub/config.json', writable: true, reason: '' }, restart_required: true,
   files: [], project: '', entries: [entry('port', 8099, { kind: 'i' }), entry('store', 'files'), entry('parent_notifications', 'auto', { kind: 'parent_notifications' }), entry('agents', [{ id: 'opencode', label: 'OpenCode', program: 'opencode', args: ['acp'] }], { kind: 'a' })],
@@ -33,7 +34,7 @@ function setup(answers = {}) {
     async catalog() { calls.push(['catalog']); return answers.catalog ? answers.catalog() : { ok: true, status: 200, body: { agents: [] } }; },
     async change(ask, key, value, base) { calls.push(['change', ask, key, value, base]); return answers.change ? answers.change(ask, key, value, base) : { ok: true, status: 200, body: hubDoc('r2') }; },
   };
-  const ui = createSettings(doc, { api, projects: () => [{ id: 'p1', name: 'Проект' }], daemons: () => [{ id: 'worker' }], drafts: createDraftStore(storage) });
+  const ui = createSettings(doc, { api, projects: () => [{ id: 'p1', name: 'Проект' }, { id: 'p2', name: 'Второй проект' }], daemons: () => [{ id: 'worker' }], drafts: createDraftStore(storage) });
   const dialog = doc.body.querySelector('dialog');
   dialog.showModal = () => { dialog.open = true; };
   dialog.close = () => { dialog.open = false; };
@@ -91,46 +92,65 @@ test('экран: выбор области читает её документ, 
   s.ui.open();
   await settle();
   assert.deepEqual(s.calls[0], ['read', { scope: 'hub' }]);
-  assert.equal(s.all('.settings-nav-item').map((b) => b.getAttribute('data-id')).join(','), 'hub,project:p1,daemon:worker,agents');
-  assert.match(s.q('.settings-head').textContent, /Запись: \/hub\/config\.json/);
+  assert.equal(s.all('.settings-nav-item').map((b) => b.getAttribute('data-id')).join(','), 'hub,project:p1,project:p2,daemon:worker,agents');
+  assert.match(s.q('.settings-head').textContent, /\/hub\/config\.json/);
   assert.match(s.row('port').textContent, /Порт пульта/);
-  assert.match(s.row('port').textContent, /нужен перезапуск/);
+  assert.match(s.row('port').textContent, /\$\["port"\]/);
+  assert.doesNotMatch(s.row('port').textContent, /перезапуск|config\.json/);
   assert.equal(s.row('port').querySelector('input').value, '8099');
-  assert.equal(s.row('port').querySelector('.primary').disabled, true);
+  assert.equal(s.row('port').querySelector('.primary'), null);
   assert.equal(s.row('parent_notifications').querySelector('select').value, 'auto');
   assert.equal(s.row('agents').querySelectorAll('.settings-agent').length, 1);
 });
 
-test('экран: правка уходит в черновик, сохранение — с ревизией, которую прочли; после записи черновик области пуст', async () => {
-  const s = setup();
+function input(node, value) {
+  node.value = value;
+  node.dispatchEvent(event('input'));
+}
+
+test('две быстрые правки записываются с последовательными ревизиями, активное поле сохраняется', async () => {
+  const s = setup({ change: async (ask, key) => {
+    await delay(20);
+    return { ok: true, body: hubDoc(key === 'port' ? 'r2' : 'r3') };
+  } });
   s.ui.open();
   await settle();
   const port = s.row('port').querySelector('input');
-  port.value = '9000';
-  port.dispatchEvent(event('input'));
-  assert.deepEqual(JSON.parse(s.storage.getItem('canopus.settings.draft.hub::')), { base: 'r1', values: { port: 9000 } });
-  assert.equal(s.row('port').querySelector('.primary').disabled, false);
-  s.row('port').querySelector('.primary').click();
-  await settle();
-  assert.deepEqual(s.calls.at(-1), ['change', { scope: 'hub' }, 'port', 9000, 'r1']);
-  assert.match(s.confirms[0], /Записать «Порт пульта» в \/hub\/config\.json\?/);
-  assert.match(s.confirms[0], /перезапуск обязателен/);
-  assert.match(s.q('[role="status"]').textContent, /Сохранено в \/hub\/config\.json/);
+  input(port, '9000');
+  input(s.row('store').querySelector('input'), 'pg');
+  assert.equal(s.calls.filter(([kind]) => kind === 'change').length, 0);
+  await delay(800);
+  assert.deepEqual(s.calls.slice(1), [
+    ['change', { scope: 'hub' }, 'port', 9000, 'r1'],
+    ['change', { scope: 'hub' }, 'store', 'pg', 'r2'],
+  ]);
+  assert.equal(s.row('port').querySelector('input'), port);
+  assert.equal(port.value, '9000');
   assert.equal(s.storage.getItem('canopus.settings.draft.hub::'), null);
-  assert.equal(s.row('port').querySelector('input').value, '8099');
 });
 
-test('экран: подтверждение не дано — запроса нет, черновик остаётся', async () => {
-  const s = setup({ confirm: false });
+test('при переходе поле остаётся до загрузки, отставший ответ не меняет выбранный проект', async () => {
+  let finish;
+  const s = setup({ read: (ask) => {
+    if (ask.project === 'p1') return new Promise((resolve) => { finish = resolve; });
+    const body = hubDoc();
+    if (ask.project === 'p2') body.target.file = '/two/config.json';
+    return { ok: true, body };
+  } });
   s.ui.open();
   await settle();
-  const store = s.row('store').querySelector('input');
-  store.value = 'pg';
-  store.dispatchEvent(event('input'));
-  s.row('store').querySelector('.primary').click();
+  input(s.row('port').querySelector('input'), '8123');
+  const nav = () => s.all('.settings-nav-item');
+  nav()[1].click();
   await settle();
-  assert.equal(s.calls.filter((c) => c[0] === 'change').length, 0);
-  assert.ok(s.storage.getItem('canopus.settings.draft.hub::'));
+  assert.equal(s.row('port').querySelector('input').value, '8123');
+  assert.equal(s.calls[1][0], 'change');
+  nav()[2].click();
+  await settle();
+  assert.match(s.q('.settings-head').textContent, /two/);
+  finish({ ok: true, body: hubDoc() });
+  await settle();
+  assert.match(s.q('.settings-head').textContent, /two/);
 });
 
 test('экран: неверное значение — причина на экране, черновик сохранён, значение не потеряно', async () => {
@@ -140,8 +160,7 @@ test('экран: неверное значение — причина на эк
   const port = s.row('port').querySelector('input');
   port.value = '70000';
   port.dispatchEvent(event('input'));
-  s.row('port').querySelector('.primary').click();
-  await settle();
+  await delay(725);
   assert.match(s.q('[role="status"]').textContent, /Значение не прошло проверку, черновик сохранён: the port must be 1 to 65535/);
   assert.equal(s.row('port').querySelector('input').value, '70000');
   assert.equal(shownValue(entry('port', 8099), createDraftStore(s.storage).read('hub::')), 70000);
@@ -156,10 +175,9 @@ test('экран: параллельная правка — 409 показыва
   const port = s.row('port').querySelector('input');
   port.value = '9000';
   port.dispatchEvent(event('input'));
-  s.row('port').querySelector('.primary').click();
-  await settle();
+  await delay(725);
   assert.deepEqual(s.calls.at(-1), ['change', { scope: 'hub' }, 'port', 9000, 'r1']);
-  assert.match(s.q('.plate').textContent, /\/hub\/config\.json изменился после чтения/);
+  assert.match(s.q('[role="status"]').textContent, /\/hub\/config\.json изменился после чтения/);
   assert.equal(s.row('port').querySelector('input').value, '9000');
   const drop = s.q('.settings-draft-bar .link-btn');
   assert.ok(drop);
@@ -174,7 +192,7 @@ test('экран: недоступный демон показывает при�
     : { ok: true, status: 200, body: hubDoc() }) });
   s.ui.open('daemon:worker');
   await settle();
-  assert.match(s.q('[role="status"]').textContent, /Черновик сохранён\. Демон worker недоступен: daemon_offline\./);
+  assert.match(s.q('[role="status"]').textContent, /Демон worker недоступен: daemon_offline\./);
   assert.equal(s.all('.set-row').length, 0);
 });
 
@@ -190,8 +208,7 @@ test('экран: у демона агенты с причиной недост�
   await settle();
   agents.querySelector('.settings-agent .danger').click();
   await settle();
-  s.row('agents').querySelector('.primary').click();
-  await settle();
+  await delay(725);
   const change = s.calls.find((c) => c[0] === 'change');
   assert.deepEqual(change.slice(0, 3), ['change', { scope: 'daemon', daemon: 'worker' }, 'agents']);
   assert.deepEqual(change[3], []);
@@ -200,7 +217,7 @@ test('экран: у демона агенты с причиной недост�
 
 test('экран: каталог агентов — кто может запустить и почему нет; агент не из хаба помечен', async () => {
   const s = setup({ catalog: async () => ({ ok: true, status: 200, body: { project: '', agents: [
-    { id: 'opencode', label: 'OpenCode', in_hub: true, daemons: [{ id: 'local', can_start: true, reason: '' }, { id: 'worker', can_start: false, reason: 'agent_unavailable' }] },
+    { id: 'opencode', label: 'OpenCode', in_hub: true, daemons: [{ id: 'local', can_start: true, reason: '' }, { id: 'worker', can_start: false, reason: 'agent_unavailable' }, { id: 'worker', archived: true, can_start: false, reason: 'daemon_revoked' }] },
     { id: 'kimi', label: 'Kimi', in_hub: false, daemons: [{ id: 'worker', can_start: false, reason: 'daemon_offline' }] },
   ] } }) });
   s.ui.open('agents');
@@ -210,6 +227,7 @@ test('экран: каталог агентов — кто может запус
   assert.equal(rows.length, 2);
   assert.match(rows[0].textContent, /local — может запустить/);
   assert.match(rows[0].textContent, /worker — программа агента недоступна на демоне/);
+  assert.match(rows[0].textContent, /worker — архив подключения/);
   assert.match(rows[1].textContent, /нет в настройках хаба/);
   assert.match(rows[1].textContent, /worker — демон не на связи/);
 });
@@ -218,12 +236,12 @@ test('экран: убирание ключа из файла — запрос �
   const s = setup({ change: async (ask, key, value) => ({ ok: true, status: 200, body: hubDoc('r3') }) });
   s.ui.open();
   await settle();
-  s.row('store').querySelector('.link-btn').click();
+  s.row('store').querySelector('.danger').click();
   await settle();
   assert.deepEqual(s.calls.find((c) => c[0] === 'change').slice(1, 4), [{ scope: 'hub' }, 'store', null]);
   const locked = setup({ read: async () => { const doc = hubDoc(); doc.target.writable = false; doc.target.reason = 'агенты этого демона — агенты хаба'; return { ok: true, status: 200, body: doc }; } });
   locked.ui.open();
   await settle();
-  assert.equal(locked.row('port').querySelector('input').getAttribute('disabled'), 'true');
+  assert.equal(locked.row('port').querySelector('input').disabled, true);
   assert.match(locked.q('.plate').textContent, /агенты этого демона — агенты хаба/);
 });

@@ -1208,6 +1208,11 @@ async function start() {
   function openSettings(id) {
     settings ||= createSettings(document, {
       api: createSettingsApi(() => fetch, t('settings.load_failed')),
+      async removeProject(id) {
+        const result = await projectsApi.remove(id);
+        if (result.ok) await loadProjects();
+        return result;
+      },
       projects: () => ui.projects ?? [],
       daemons: () => ui.daemonMachines ?? [],
     });
