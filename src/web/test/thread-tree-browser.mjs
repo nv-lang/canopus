@@ -137,13 +137,32 @@ try {
   assert.equal(menuBox.x, point.x);
   assert.equal(menuBox.y, point.y);
   assert.equal(await menu.locator('.menu-item').first().evaluate(el => getComputedStyle(el).fontSize), '13px');
+  const move = menu.locator('[aria-haspopup="menu"]');
+  await move.focus();
+  await page.keyboard.press('ArrowRight');
+  const submenu = menu.locator('.thread-project-submenu');
+  const subBox = await submenu.boundingBox();
+  assert.ok(subBox.x >= menuBox.x + menuBox.width);
+  assert.equal(await submenu.locator('[aria-checked="true"]').count(), 1);
+  assert.equal(await submenu.locator('[aria-checked="true"] .menu-end .icon').count(), 1);
+  assert.equal(await submenu.locator(':focus').getAttribute('role'), 'menuitemradio');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await submenu.count(), 0);
+  assert.equal(await move.evaluate(el => el === document.activeElement), true);
   await page.keyboard.press('Escape');
   assert.equal(await menu.count(), 0);
 
-  await item.dispatchEvent('contextmenu', { clientX: 1275, clientY: 895, button: 2 });
+  await item.evaluate(el => el.dispatchEvent(new MouseEvent('contextmenu', {
+    bubbles: true, clientX: 1275, clientY: 895, button: 2,
+  })));
   const edgeBox = await menu.boundingBox();
   assert.ok(edgeBox.x >= 6 && edgeBox.x + edgeBox.width <= 1274);
   assert.ok(edgeBox.y >= 6 && edgeBox.y + edgeBox.height <= 894);
+  await move.click();
+  const flippedBox = await submenu.boundingBox();
+  assert.ok(flippedBox.x + flippedBox.width <= edgeBox.x, JSON.stringify({ flippedBox, edgeBox }));
+  await page.keyboard.press('Escape');
+  assert.equal(await submenu.count(), 0);
   await page.keyboard.press('Escape');
 
   await item.click({ button: 'right' });

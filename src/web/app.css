@@ -394,7 +394,7 @@ input, select, textarea {
 .dot[data-state="refused"], .dot[data-state="error"] { background: var(--danger); }
 .dot[data-state="cancelled"] { background: var(--fg-muted); }
 .session { position: relative; border-radius: 8px; }
-.menu.session-menu {
+.menu.session-menu, .menu.thread-project-submenu {
   top: calc(100% - 2px);
   bottom: auto;
   right: 4px;
@@ -402,9 +402,12 @@ input, select, textarea {
   max-width: min(280px, calc(100vw - 12px));
   padding: 4px;
   border-radius: 8px;
+  box-shadow: var(--shadow-soft);
   font-size: 13px;
 }
-.menu.session-menu[data-pointer-menu] {
+.menu.thread-project-submenu { min-width: min(174px, calc(100vw - 12px)); }
+.menu.session-menu[data-pointer-menu],
+.menu.thread-project-submenu {
   position: fixed;
   inset: auto;
   z-index: 40;
@@ -420,6 +423,10 @@ input, select, textarea {
   line-height: 1.35;
 }
 .session-menu .menu-sep { margin: 3px 4px; }
+.session-menu .menu-item[aria-expanded="true"] { background: var(--hover); }
+.thread-project-submenu .menu-end { flex: 0 0 14px; }
+.thread-project-submenu .menu-end .icon { width: 14px; height: 14px; }
+.thread-project-submenu .menu-label { overflow-wrap: anywhere; }
 .session-menu .is-danger { color: var(--danger); }
 .session-menu .menu-end { margin-left: auto; color: var(--fg-muted); }
 .task-no { flex: none; color: var(--fg-muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }

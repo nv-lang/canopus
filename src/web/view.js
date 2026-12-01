@@ -367,6 +367,7 @@ export function createView(doc, refs, deps) {
     const item = sideKit.isRenaming(s.id) ? sideKit.renameField(s) : h(doc, 'button', {
       type: 'button',
       class: 'session-item',
+      'data-thread-menu-id': s.id,
       'data-attn': attn.state,
       'data-blink': attn.blink ? 'true' : false,
       'data-merge': merge ? merge.kind : false,
@@ -817,6 +818,7 @@ export function createView(doc, refs, deps) {
     if (!headCtx) { headMenu.replaceChildren(); return; }
     const open = sideKit.menuFor(headCtx.session, { pinned: headCtx.pinned, unread: headCtx.unread, rename: startRename }, 'head');
     headMenu.replaceChildren(...[sideKit.headButton(headCtx.session), open].filter(Boolean));
+    sideKit.positionMenus(headMenu);
   }
   const titleBlock = h(doc, 'div', { class: 'title-block', hidden: true }, title, headMenu);
   const railButton = h(doc, 'button', { type: 'button', class: 'icon-btn', 'aria-label': t('rail.toggle'), title: t('rail.toggle'), 'aria-pressed': 'true' }, icon(doc, 'i-panel'));

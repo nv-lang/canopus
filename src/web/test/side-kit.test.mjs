@@ -119,12 +119,12 @@ test('задача 261: повторный клик, Esc и клик снару�
   move.click();
   assert.equal(s.doc.body.querySelectorAll('.session-menu').length, 1, 'submenu — то же одно меню, не дубликат');
   assert.equal(s.row().querySelector('.session-menu'), null, 'submenu не появляется у строки');
-  assert.deepEqual(labels(s.head.querySelector('.session-menu')), ['Назад', 'Один', 'Два', 'Без проекта']);
-  s.head.querySelectorAll('.menu-item')[0].click();
-  assert.deepEqual(labels(s.head.querySelector('.session-menu')), ['Закрепить', 'Отметить непрочитанным', 'Переименовать', 'Скопировать ссылку', 'Переместить в проект', 'Удалить'], '«Назад» вернуло корневое меню у шапки');
-  const to = [...s.head.querySelectorAll('.menu-item')].find((r) => r.textContent.trim() === 'Переместить в проект');
-  to.click();
-  s.head.querySelectorAll('.menu-item')[2].click();
+  const submenu = () => s.head.querySelector('.thread-project-submenu');
+  assert.equal(submenu().querySelectorAll('[role="menuitemradio"]').length, 3);
+  s.doc.dispatchEvent(key('Escape'));
+  assert.equal(submenu(), null);
+  s.head.querySelector('.session-menu').querySelector('[aria-haspopup="menu"]').click();
+  submenu().querySelectorAll('.menu-item')[1].click();
   assert.deepEqual(s.calls, [['move', 'a', 'p2']], 'действие один раз над той сессией');
   assert.equal(s.doc.body.querySelectorAll('.session-menu').length, 0, 'после выбора меню закрыто');
 });
@@ -155,18 +155,20 @@ test('«Переместить в проект»: список проектов 
   const s = setup();
   s.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu'));
   s.row('a').querySelectorAll('.menu-item')[4].click();
-  assert.deepEqual(labels(s.row('a').querySelector('.session-menu')), ['Назад', 'Один', 'Два', 'Без проекта']);
-  const items = s.row('a').querySelectorAll('.menu-item');
-  assert.equal(items[1].getAttribute('aria-checked'), 'true');
-  items[1].click();
-  assert.deepEqual(s.calls, [], 'в тот же проект — ничего не уходит');
+  const submenu = () => s.row('a').querySelector('.thread-project-submenu');
+  const items = submenu().querySelectorAll('.menu-item');
+  assert.equal(items.length, 3);
+  assert.equal(items[0].getAttribute('aria-checked'), 'true');
+  assert.equal(items[1].getAttribute('aria-checked'), 'false');
+  items[0].click();
+  assert.deepEqual(s.calls, []);
   const toProject = (n) => {
     s.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu'));
     s.row('a').querySelectorAll('.menu-item')[4].click();
-    s.row('a').querySelectorAll('.menu-item')[n].click();
+    submenu().querySelectorAll('.menu-item')[n].click();
   };
+  toProject(1);
   toProject(2);
-  toProject(3);
   assert.deepEqual(s.calls, [['move', 'a', 'p2'], ['move', 'a', '']]);
 });
 

@@ -35,11 +35,20 @@ export function createSideKit(doc, deps) {
     render();
   }
 
-  function menuRow({ label, iconId, onPick, danger = false, arrow = false, checked = false }) {
-    const row = h(doc, 'button', { type: 'button', class: danger ? 'menu-item is-danger' : 'menu-item', role: 'menuitem', 'aria-checked': checked ? 'true' : false },
-      h(doc, 'span', { class: 'menu-check' }, iconId ? icon(doc, iconId) : false, checked ? icon(doc, 'i-check') : false),
+  function menuRow({ label, iconId, onPick, danger = false, expanded, checked }) {
+    const row = h(doc, 'button', {
+      type: 'button', class: danger ? 'menu-item is-danger' : 'menu-item',
+      role: checked === undefined ? 'menuitem' : 'menuitemradio',
+      tabindex: -1,
+      'aria-checked': checked === undefined ? undefined : String(checked),
+      'aria-haspopup': expanded === undefined ? undefined : 'menu',
+      'aria-expanded': expanded === undefined ? undefined : String(expanded),
+    },
+      h(doc, 'span', { class: 'menu-check' }, iconId ? icon(doc, iconId) : false),
       h(doc, 'span', { class: 'menu-label' }, h(doc, 'span', { text: label })),
-      arrow ? h(doc, 'span', { class: 'menu-end' }, icon(doc, 'i-chevron-right')) : false);
+      expanded !== undefined || checked
+        ? h(doc, 'span', { class: 'menu-end' }, icon(doc, checked ? 'i-check' : 'i-chevron-right'))
+        : false);
     row.addEventListener('click', (e) => { e.stopPropagation(); onPick(); });
     return row;
   }
@@ -86,22 +95,21 @@ export function createSideKit(doc, deps) {
     if (!menu || menu.id !== session.id || menu.at !== at) return null;
     const attrs = { class: 'menu session-menu', role: 'menu', 'data-side': 'right' };
     if (menu.point) attrs['data-pointer-menu'] = 'true';
-    if (menu.sub === 'move') {
-      const list = projects() ?? [];
-      const rows = [
-        menuRow({ label: t('menu.back'), iconId: 'i-back', onPick: () => { menu = { ...menu, sub: '' }; render(); } }),
-        separator(),
-        ...list.map((p) => menuRow({
-          label: p.name, iconId: 'i-folder', checked: p.id === session.projectId,
-          onPick: () => { menu = null; render(); if (p.id !== session.projectId) handlers.onMoveThread(session.id, p.id); },
-        })),
-        menuRow({
-          label: t('sessions.no_project'), checked: !session.projectId,
-          onPick: () => { menu = null; render(); if (session.projectId) handlers.onMoveThread(session.id, ''); },
-        }),
-      ];
-      return h(doc, 'div', attrs, ...rows);
-    }
+    const moveOpen = menu.sub === 'move';
+    const move = menuRow({
+      label: t('session.menu_move'), iconId: 'i-folder', expanded: moveOpen,
+      onPick: () => changeMoveMenu(!moveOpen),
+    });
+    const destination = (name, id) => {
+      const current = (session.projectId || '') === id;
+      return menuRow({
+        label: name, iconId: 'i-folder', checked: current,
+        onPick: () => { closeMenu(); if (!current) handlers.onMoveThread(session.id, id); },
+      });
+    };
+    const submenu = moveOpen ? h(doc, 'div', {
+      class: 'menu thread-project-submenu', role: 'menu', 'aria-label': t('session.menu_move'),
+    }, ...(projects() ?? []).map(p => destination(p.name, p.id)), destination(t('sessions.no_project'), '')) : false;
     return h(doc, 'div', attrs,
       menuRow({
         label: ctx.pinned ? t('session.menu_unpin') : t('session.menu_pin'), iconId: 'i-pin',
@@ -127,7 +135,7 @@ export function createSideKit(doc, deps) {
         label: t('session.menu_link'), iconId: 'i-copy',
         onPick: () => { menu = null; render(); handlers.onCopy(linkFor(session.id)); },
       }),
-      menuRow({ label: t('session.menu_move'), iconId: 'i-folder', arrow: true, onPick: () => { menu = { ...menu, sub: 'move' }; render(); } }),
+      move, submenu,
       separator(),
       ...(session.workspaceBase && !session.workspaceState && handlers.onWorktreeLifecycle ? [menuRow({
         label: t('session.worktree_close'), iconId: 'i-folder',
@@ -153,13 +161,14 @@ export function createSideKit(doc, deps) {
       : rect && { x: rect.left, y: rect.bottom };
     menu = { id: session.id, sub: '', at: 'row', point };
     render();
+    doc.body.querySelector('.session-menu .menu-item')?.focus({ preventScroll: true });
   }
 
   function positionPointerMenu(root) {
     if (!menu?.point) return;
     const popup = root.querySelector('[data-pointer-menu]');
     const viewport = doc.documentElement;
-    if (!popup || !viewport) return;
+    if (!popup?.getBoundingClientRect || !viewport) return;
     if (typeof popup.showPopover === 'function') {
       popup.setAttribute('popover', 'manual');
       popup.showPopover();
@@ -175,8 +184,37 @@ export function createSideKit(doc, deps) {
     popup.style.top = `${Math.max(inset, Math.min(top, bottom - height))}px`;
   }
 
+  function positionMenus(root) {
+    positionPointerMenu(root);
+    const parent = root.querySelector('.session-menu');
+    const popup = parent?.querySelector('.thread-project-submenu');
+    const viewport = doc.documentElement;
+    if (!popup?.getBoundingClientRect || !viewport) return;
+    if (typeof popup.showPopover === 'function') {
+      popup.setAttribute('popover', 'manual');
+      popup.showPopover();
+    }
+    const anchor = parent.querySelector('[aria-haspopup="menu"]').getBoundingClientRect();
+    const bounds = parent.getBoundingClientRect();
+    const { width, height } = popup.getBoundingClientRect();
+    const inset = 6;
+    const right = viewport.clientWidth - inset;
+    const bottom = viewport.clientHeight - inset;
+    const gap = 4;
+    const left = bounds.right + gap + width <= right ? bounds.right + gap : bounds.left - gap - width;
+    popup.style.left = `${Math.max(inset, Math.min(left, right - width))}px`;
+    const top = left >= inset ? anchor.top : anchor.bottom + gap;
+    popup.style.top = `${Math.max(inset, Math.min(top, bottom - height))}px`;
+  }
+
+  function changeMoveMenu(open) {
+    menu = { ...menu, sub: open ? 'move' : '' };
+    render();
+    doc.body.querySelector(open ? '.thread-project-submenu [role="menuitemradio"]' : '.session-menu [aria-haspopup="menu"]')?.focus({ preventScroll: true });
+  }
+
   doc.defaultView?.addEventListener?.('resize', () => {
-    if (menu?.point) closeMenu();
+    if (menu) closeMenu();
   });
 
   /** Кнопка, открывающая меню сессии в своём месте (at): повторный клик закрывает, другая кнопка переносит меню к себе. */
@@ -184,12 +222,13 @@ export function createSideKit(doc, deps) {
     const label = t('session.menu', { name: session.name });
     const open = menu !== null && menu.id === session.id && menu.at === at;
     const button = h(doc, 'button', {
-      type: 'button', class: cls, 'aria-label': label, title: label, 'aria-haspopup': 'menu', 'aria-expanded': String(open),
+      type: 'button', class: cls, 'data-thread-menu-id': session.id, 'aria-label': label, title: label, 'aria-haspopup': 'menu', 'aria-expanded': String(open),
     }, glyph);
     button.addEventListener('click', (e) => {
       e.stopPropagation();
       menu = open ? null : { id: session.id, sub: '', at };
       render();
+      if (!open) doc.body.querySelector('.session-menu .menu-item')?.focus({ preventScroll: true });
     });
     return button;
   }
@@ -199,7 +238,38 @@ export function createSideKit(doc, deps) {
     if (e.composedPath().some((n) => n && n.classList && n.classList.contains('session-menu'))) return;
     closeMenu();
   });
-  doc.addEventListener('keydown', (e) => { if (e.key === 'Escape' && menu) closeMenu(); });
+  doc.addEventListener('keydown', (e) => {
+    if (!menu) return;
+    const parent = doc.body.querySelector('.session-menu');
+    const submenu = parent?.querySelector('.thread-project-submenu');
+    const trigger = parent?.querySelector('[aria-haspopup="menu"]');
+    if (e.key === 'Escape' || (e.key === 'ArrowLeft' && submenu?.contains(e.target))) {
+      e.preventDefault();
+      if (submenu) changeMoveMenu(false);
+      else {
+        const { id, at } = menu;
+        closeMenu();
+        const selector = at === 'head' ? '.head-menu-btn' : '.session-item';
+        [...doc.body.querySelectorAll(selector)]
+          .find(el => el.getAttribute('data-thread-menu-id') === id)?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (e.key === 'ArrowRight' && e.target === trigger) {
+      e.preventDefault();
+      changeMoveMenu(true);
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+    const currentMenu = submenu?.contains(e.target) ? submenu : parent;
+    if (!currentMenu?.contains(e.target)) return;
+    const items = [...currentMenu.children].filter(el => el.classList.contains('menu-item'));
+    const index = items.indexOf(e.target);
+    const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
+      : e.key === 'ArrowDown' ? (index + 1) % items.length : (index - 1 + items.length) % items.length;
+    e.preventDefault();
+    items[next]?.focus({ preventScroll: true });
+  });
 
   // ---------------------------------------------------------------- переименование на месте
 
@@ -228,7 +298,7 @@ export function createSideKit(doc, deps) {
 
   /** После перерисовки списка: поле переименования получает фокус (при первом показе — с выделенным названием). */
   function afterRender(root) {
-    positionPointerMenu(root);
+    positionMenus(root);
     if (!renaming) return;
     const input = root.querySelector('.session-rename');
     if (!input) return;
@@ -392,7 +462,7 @@ export function createSideKit(doc, deps) {
   }
 
   return {
-    menuFor, openRowMenu, headButton, renameField, afterRender, rowDnd, projectDnd, sectionDnd,
+    menuFor, openRowMenu, headButton, positionMenus, renameField, afterRender, rowDnd, projectDnd, sectionDnd,
     isRenaming: (id) => renaming !== null && renaming.id === id,
     isDragging: () => drag !== null,
     /** Перерисовку отложили, пока тащат: после броска она выполнится сама. */
