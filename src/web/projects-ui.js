@@ -585,7 +585,7 @@ export function createProjectsUi(doc, deps) {
       h(doc, 'label', { class: 'check' }, existing, 'Подключить существующую папку'),
       remoteField,
       h(doc, 'label', { class: 'field' }, h(doc, 'span', { text: 'Путь на демоне' }), path),
-      browse, progress, error, h(doc, 'footer', { class: 'dialog-actions' }, cancel, save));
+      browse, progress, error, h(doc, 'footer', { class: 'actions' }, cancel, save));
     const layer = pushLayer(dialogShell('checkout-title', 'proj-editor',
       h(doc, 'h3', { id: 'checkout-title', text: ['Подключение проекта', project.name, daemon].filter(Boolean).join(' · ') }), form));
     const machine = () => target?.value || daemon;
@@ -736,7 +736,7 @@ export function createProjectsUi(doc, deps) {
         : h(doc, 'p', { class: 'field-error', role: 'alert', text: t('project.new_no_machine') }),
       browserHost,
       h(doc, 'label', { class: 'field' }, h(doc, 'span', { text: t('project.new_name') }), name),
-      progress, error, h(doc, 'footer', { class: 'dialog-actions' }, cancel, save));
+      progress, error, h(doc, 'footer', { class: 'actions' }, cancel, save));
     const layer = pushLayer(dialogShell('project-new-title', 'proj-editor',
       h(doc, 'h3', { id: 'project-new-title', text: t('project.new_title') }),
       h(doc, 'p', { class: 'muted project-new-hint', text: t('project.new_hint') }), form), { cancelValue: null, scrimClose: true });

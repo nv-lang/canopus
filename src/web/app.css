@@ -313,8 +313,7 @@ input, select, textarea {
   background: var(--surface);
   color: var(--fg-muted);
 }
-.search { border-radius: 14px; box-shadow: var(--shadow-card); }
-.search:focus-within { outline: none; border-color: color-mix(in srgb, var(--fg) 30%, var(--border)); box-shadow: var(--shadow-card-focus); }
+.search:focus-within { outline: 2px solid var(--fg-muted); outline-offset: 1px; border-color: color-mix(in srgb, var(--fg) 30%, var(--border)); }
 .search-input {
   flex: 1;
   min-width: 0;
@@ -1655,15 +1654,14 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .delivery-actions button:disabled { opacity: .6; cursor: not-allowed; }
 .delivery-error summary { cursor: pointer; margin-top: 8px; }
 
-/* Text fields use the same surface and focus treatment as the message composer. */
+/* Text fields share a surface and a visible focus ring. */
 :is(.menu-search, .menu-family-filter, .project-search, .picker-search, .picker-path-row input, .field input, .env-text, .title-input, .session-rename) {
-  border-radius: 14px;
   background: var(--surface);
-  box-shadow: var(--shadow-card);
+  box-shadow: none;
 }
 :is(.menu-search, .menu-family-filter, .project-search, .picker-search, .picker-path-row input, .field input, .env-text, .title-input, .session-rename):focus {
-  outline: none;
-  box-shadow: var(--shadow-card-focus);
+  outline: 2px solid var(--fg-muted);
+  outline-offset: 1px;
 }
 :is(.menu-search, .menu-family-filter, .project-search, .picker-search, .picker-path-row input, .field input, .env-text, .title-input, .session-rename):focus:not([aria-invalid="true"]) {
   border-color: color-mix(in srgb, var(--fg) 30%, var(--border));

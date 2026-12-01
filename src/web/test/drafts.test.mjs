@@ -122,10 +122,10 @@ test('заголовок: переименование на месте — по�
   assert.equal(t('chat.rename'), 'Переименовать');
 });
 
-test('поиск по сессиям: как поле ввода сообщения, без синей рамки и без второй рамки внутри; окно настроек проекта шире', () => {
-  assert.match(cssSrc, /\.search \{ border-radius: 14px; box-shadow: var\(--shadow-card\); \}/);
+test('поиск по сессиям: без тени и с видимым фокусом; окно настроек проекта шире', () => {
+  assert.doesNotMatch(cssSrc, /\.search \{[^}]*box-shadow:/);
   const focus = cssSrc.match(/\.search:focus-within \{([^}]*)\}/)[1];
-  assert.ok(!/accent/.test(focus) && /outline: none/.test(focus));
+  assert.ok(!/accent|box-shadow/.test(focus) && /outline: 2px solid/.test(focus));
   assert.match(cssSrc, /\.search-input \{[^}]*border: 0;[^}]*box-shadow: none;/);
   assert.match(cssSrc, /\.dialog\.modal \{ width: min\(640px, 100%\);/);
 });
