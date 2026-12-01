@@ -255,6 +255,7 @@ export function createSettings(doc, deps) {
   const modes = h(doc, 'div', { class: 'settings-modes' });
   const draftBar = h(doc, 'div', { class: 'settings-draft-bar' });
   const speechPanel = h(doc, 'div', { class: 'settings-danger-row settings-speech-model' });
+  const speechSwitch = h(doc, 'div');
   const speechNotice = h(doc, 'p', { class: 'settings-speech-notice', role: 'status', hidden: true });
   let speechNoticeTimer;
   const speechStates = new Map();
@@ -306,6 +307,32 @@ export function createSettings(doc, deps) {
     speechChoice.value = speechSelected;
   }
 
+  function drawSpeechSwitch(id, phase, model) {
+    if (current?.scope !== 'hub' || !current.config) return;
+    const focused = speechSwitch.contains(doc.activeElement);
+    const off = current.config.voice === false;
+    const toggle = uiSwitch(doc, {
+      label: t('settings.speech_enabled'), checked: !off,
+      disabled: !current.target.writable || (off && (phase !== 'ready' || !model.engine)),
+      stateText: t(off ? 'settings.speech_no' : 'settings.speech_yes'),
+      async onChange(input) {
+        input.checked = !off;
+        if (id !== speechSelected || transitioning || pending || stale || hasDraft(draft)) return;
+        input.disabled = true;
+        const config = { ...current.config, voice: off ? { model: id } : false };
+        const base = current.revision;
+        editDraft();
+        if (await runWrite(() => api.replace({ scope: 'hub' }, config, base), () => {})) {
+          speechBeforeEnable = off ? '' : id;
+          render();
+        } else drawSpeech();
+        speechSwitch.querySelector('.ui-switch-control')?.focus();
+      },
+    });
+    speechSwitch.replaceChildren(toggle);
+    if (focused) toggle.querySelector('.ui-switch-control')?.focus();
+  }
+
   function drawSpeech() {
     showSpeechOptions();
     const id = speechSelected;
@@ -343,26 +370,6 @@ export function createSettings(doc, deps) {
       children.push(download);
     }
     if (current?.scope === 'hub' && current.target.writable && current.config) {
-      const off = current.config.voice === false;
-      const toggle = uiSwitch(doc, {
-        label: t('key.voice'), checked: !off,
-        disabled: off && (phase !== 'ready' || !model.engine),
-        stateText: t(off ? 'settings.value_off' : 'settings.value_on'),
-        async onChange(input) {
-          input.checked = !off;
-          if (id !== speechSelected || transitioning || pending || stale || hasDraft(draft)) return;
-          input.disabled = true;
-          const config = { ...current.config, voice: off ? { model: id } : false };
-          const base = current.revision;
-          editDraft();
-          if (await runWrite(() => api.replace({ scope: 'hub' }, config, base), () => {})) {
-            speechBeforeEnable = off ? '' : id;
-            render();
-          } else drawSpeech();
-          speechPanel.querySelector('.ui-switch-control')?.focus();
-        },
-      });
-      children.push(toggle);
       if (['ready', 'remove_failed', 'busy', 'in_use'].includes(phase)) {
         const remove = h(doc, 'button', { type: 'button', class: 'danger', disabled: model.in_use || speechRequests.has(id),
           text: t('settings.speech_remove') });
@@ -379,6 +386,7 @@ export function createSettings(doc, deps) {
       children.push(h(doc, 'small', { class: 'muted', text: t('settings.speech_restart') }));
     }
     speechPanel.replaceChildren(...children);
+    drawSpeechSwitch(id, phase, model);
   }
 
   close.addEventListener('click', closeSettings);
@@ -962,7 +970,9 @@ export function createSettings(doc, deps) {
           refreshSpeech(speechSelected);
         });
         const voice = t('settings.group_voice');
-        groups.set(voice, [renderRow(entry, speechChoice), speechPanel, ...(groups.get(voice) ?? [])]);
+        const enabled = uiRow(doc, { 'data-key': 'voice' },
+          [h(doc, 'strong', { text: t('settings.speech_enabled') })], [speechSwitch]);
+        groups.set(voice, [renderRow(entry, speechChoice), speechPanel, ...(groups.get(voice) ?? []), enabled]);
         drawSpeech();
         if (!speechTimers.has(speechSelected)) refreshSpeech(speechSelected);
       }
@@ -1040,7 +1050,7 @@ export function createSettings(doc, deps) {
     renderHead(null, false);
     searchField.hidden = true;
     const local = sections().find(({ id }) => id === 'daemon:local');
-    const hub = h(doc, 'button', { type: 'button', class: 'link-btn', text: local ? t('settings.diagnostics_local_config') : t('settings.scope_hub') });
+    const hub = h(doc, 'button', { type: 'button', class: 'link-btn settings-diagnostics-link', text: local ? t('settings.diagnostics_local_config') : t('settings.scope_hub') });
     hub.addEventListener('click', () => select(local?.id ?? 'hub'));
     const top = [h(doc, 'div', {}, h(doc, 'p', { class: 'muted', text: t('settings.agents_hint') }), hub)];
     const agents = catalog?.agents ?? [];

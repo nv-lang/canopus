@@ -2110,6 +2110,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .dialog.picker .picker-body { position: relative; }
 .dialog.picker .picker-content { display: grid; gap: 8px; min-height: 16rem; }
 
+.settings-diagnostics-link.link-btn { padding-inline-start: 0; }
 .settings-diagnostics-cards { display: none; }
 .settings-diagnostics-matrix .ui-section-body { overflow: auto; }
 .settings-diagnostics-matrix table { border-collapse: collapse; width: 100%; }
