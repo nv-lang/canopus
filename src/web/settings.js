@@ -261,14 +261,15 @@ export function createSettings(doc, deps) {
     const currentDaemons = daemons().filter((item) => !['revoked', 'expired'].includes(item.status));
     for (const machine of new Map(currentDaemons.map((item) => [item.id, item])).values()) {
       const name = daemonDisplayName(machine);
-      list.push({ id: `daemon:${machine.id}`, label: machine.update_mode === 'hub-binary' ? name : t('settings.scope_daemon', { id: name }) });
+      list.push({ id: `daemon:${machine.id}`, label: machine.update_mode === 'hub-binary' ? t('settings.scope_hub_daemon') : t('settings.scope_daemon', { id: name }) });
     }
     list.push({ id: 'agents', label: t('settings.scope_agents') });
     return list;
   }
 
   function renderNav() {
-    nav.replaceChildren(...sections().map((section) => {
+    const groups = [[], [], []];
+    for (const section of sections()) {
       const button = h(doc, 'button', {
         type: 'button', class: 'settings-nav-item', 'data-id': section.id,
         'aria-current': section.id === selected ? 'page' : 'false',
@@ -276,8 +277,11 @@ export function createSettings(doc, deps) {
       const saved = section.id !== 'agents' ? drafts.read(settingsKey(askOf(section.id))) : null;
       if (hasDraft(saved)) button.append(h(doc, 'span', { class: 'settings-dirty', title: t('settings.has_draft') }));
       button.addEventListener('click', () => select(section.id));
-      return button;
-    }));
+      const group = section.id === 'agents' ? 2 : section.id.startsWith('daemon:') ? 1 : 0;
+      groups[group].push(button);
+    }
+    nav.replaceChildren(...groups.filter((group) => group.length).map((group, index) =>
+      h(doc, 'div', { class: 'settings-nav-group', 'data-divider': groups[1].length > 0 && index > 0 ? 'true' : null }, ...group)));
   }
 
   function renderHead(target, restart) {
@@ -318,22 +322,45 @@ export function createSettings(doc, deps) {
     const draw = () => {
       box.replaceChildren(...inputs.map((item, at) => {
         const row = h(doc, 'details', { class: 'settings-agent' });
-        const id = h(doc, 'span', { text: item.id.value || t('settings.agent_add') });
-        const summary = h(doc, 'summary', {}, id);
-        const program = h(doc, 'code', { class: 'settings-agent-command', text: [item.program.value, ...item.args.value.split('\n')].filter(Boolean).join(' · ') });
-        summary.append(program);
+        const name = h(doc, 'strong');
+        const id = h(doc, 'code', { class: 'settings-agent-id' });
+        const program = h(doc, 'div', { class: 'settings-agent-command' });
+        const summary = h(doc, 'summary', {},
+          h(doc, 'span', { class: 'settings-agent-identity' }, name, id), program);
         row.append(summary);
         const updateSummary = () => {
-          id.textContent = item.id.value || t('settings.agent_add');
-          program.textContent = [item.program.value, ...item.args.value.split('\n')].filter(Boolean).join(' · ');
+          name.textContent = item.label.value || item.id.value || t('settings.agent_add');
+          id.textContent = item.id.value;
+          id.hidden = !item.label.value || !item.id.value;
+          program.textContent = item.program.value ? t('settings.agent_command_summary', { command: item.program.value }) : '';
+          program.hidden = !item.program.value;
         };
-        for (const field of [item.id, item.program, item.args]) field.oninput = updateSummary;
+        updateSummary();
+        for (const field of [item.id, item.label, item.program]) field.oninput = updateSummary;
         if (!item.id.value || !item.program.value) row.open = true;
-        for (const [name, labelKey, required] of AGENT_FIELDS) {
-          if (scope === 'daemon' && name === 'ask') continue;
-          if (scope !== 'daemon' && name === 'probe_args') continue;
-          item[name].disabled = !writable;
-          row.append(h(doc, 'label', { class: 'field' }, t(labelKey), item[name], required ? h(doc, 'span', { class: 'muted', text: ' *' }) : null));
+
+        const identity = h(doc, 'div', { class: 'settings-agent-fields settings-agent-pair' });
+        const launch = h(doc, 'div', { class: 'settings-agent-fields' });
+        const options = h(doc, 'fieldset', { class: 'settings-agent-options' },
+          h(doc, 'legend', { text: t('settings.agent_options') }));
+        for (const [field, labelKey, required] of AGENT_FIELDS) {
+          if (scope === 'daemon' && field === 'ask') continue;
+          if (scope !== 'daemon' && field === 'probe_args') continue;
+          const mandatory = required || (scope === 'daemon' && field === 'label');
+          item[field].disabled = !writable;
+          if (mandatory) item[field].setAttribute('aria-required', 'true');
+          const label = h(doc, 'label', { class: 'field' },
+            h(doc, 'span', {}, t(labelKey), mandatory ? h(doc, 'small', { class: 'muted', text: t('settings.agent_required') }) : null),
+            item[field]);
+          if (field === 'id' || field === 'label') identity.append(label);
+          else if (field === 'program' || field === 'args') launch.append(label);
+          else options.append(label);
+        }
+        row.append(identity, launch, options);
+        if (scope === 'daemon') {
+          row.append(h(doc, 'fieldset', { class: 'settings-agent-options' },
+            h(doc, 'legend', { text: t('settings.agent_environment') }),
+            h(doc, 'p', { class: 'muted', text: t('settings.agent_environment_hint') })));
         }
         const known = (Array.isArray(value) ? value : []).find((agent) => agent && agent.id === item.id.value);
         if (known && Object.prototype.hasOwnProperty.call(known, 'available')) {
