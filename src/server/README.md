@@ -67,6 +67,24 @@ The original Oracle 0.1.0 compiler conflict between nova-postgres and Polaris is
 both dependencies together from the public revisions pinned in `nova.lock.toml`, with a fresh
 dependency cache and no `nova.override.toml`.
 
+## Расход по задачам и потокам (362)
+
+Пульт запрашивает `usage_report_get` с `scope: "thread"` или
+`scope: "task"` для выбранного потока. Ответ `usage_report` содержит
+корень отчёта и ходы с идентификаторами, фактическим агентом и моделью,
+началом и концом работы, задачей на момент приёма хода и известными
+токенами. Отчёт по задаче берёт связи задач из журнала, отчёт по
+потоку следует связям родительских потоков. История, унаследованная при
+копировании, остаётся расходом исходного потока.
+
+Хаб обновляет индекс из принятых событий и восстанавливает его из
+того же журнала при старте. Это одинаково для файлов и PostgreSQL.
+Для старой истории без отметки запуска подтверждённый ход начинается
+с отметки принятого сообщения. Для новых ходов начало берётся из
+подтверждённой отправки запроса. Подробный отчёт относит ходы к периоду
+по времени запуска, суммирует длительности завершённых ходов и отдельно
+объединяет их активные интервалы.
+
 ## Connections of the front (task 192)
 
 Polaris counts every open connection against `max_inflight` (16 by default): an idle keep-alive socket of a browser for 60 s, a WebSocket of a page for good. A few tabs used it up, and the 17th request got a `503` or a reset, so a module of the page did not load and the page stayed blank (`node repro-conns.mjs`: 16 idle sockets and `GET /` was reset). The front sets `max_inflight` to 1024, serves ONE request per connection (`max_requests_per_conn(1)`: the response carries `Connection: close` and the server closes the socket cleanly; there is no `Keep-Alive` header; the idle deadline is 10 min), and pings every page twice a minute (about every 25 s): a page that is gone without a word (a sleeping computer) fails at the write and gives its permit back. `index.html` asks for all modules at once (`modulepreload`, the list is checked against the import graph by `src/web/test/graph.test.mjs`), and `boot-guard.js` reloads a start that hung (no `data-booted` in 15 s) once with a new address. Why one request per connection: a keep-alive socket idle over the old deadline (60 s) was dropped by the server with a reset, and the browser (Chromium ignores `Keep-Alive: timeout`) sent the next request into the dead socket - `/api/fs/list` failed the first time after a pause, and the page hung after a long idle. A WebSocket is an upgrade and is not touched. `node src/server/test/idle-conn.mjs [port] [pause_seconds]` checks it against a running front (66 s pause by default).

@@ -199,24 +199,38 @@ fn first_int(v JsonValue, keys []str) -> int {
     -1
 }
 
-/// The tokens a turn used (task 192), from the `usage` of the answer of `session/prompt`: the event `turn_usage` with `{new, cached, output, total, reason}`
-/// (`new` - the input that was not read from the cache, `cached` - read from the cache, `output`, `total` as the agent counts it; a number the agent
-/// did not give is absent, and `reason` is the stop reason). No `usage`, or none of the four numbers in it: None - nothing is shown, nothing made up.
-export fn turn_usage_projection(result JsonValue, reason str) -> Option[Projection] {
-    ro usage = get_of(result, "usage")?
+// ACP's prompt result is a whole-turn final unless the adapter identifies a
+// billed attempt. The Canopus extension carries cumulative per-turn/attempt
+// samples. Ordinary ACP usage_update stays a context-window signal.
+fn usage_tokens(usage JsonValue, reason str, meta JsonValue, final_sample bool) -> Option[Projection] {
     if !usage.is_object() { return None }
+    mut o = JsonObject.new()
     ro fresh = first_int(usage, ["inputTokens", "input_tokens"])
     ro cached = first_int(usage, ["cachedReadTokens", "cached_read_tokens", "cachedInputTokens"])
+    ro written = first_int(usage, ["cachedWriteTokens", "cached_write_tokens"])
     ro output = first_int(usage, ["outputTokens", "output_tokens"])
+    ro thought = first_int(usage, ["thoughtTokens", "thought_tokens", "reasoningTokens"])
     ro total = first_int(usage, ["totalTokens", "total_tokens"])
-    if fresh < 0 && cached < 0 && output < 0 && total < 0 { return None }
-    mut o = JsonObject.new()
     if fresh >= 0 { put(o, "new", JsonValue.int(fresh)) }
     if cached >= 0 { put(o, "cached", JsonValue.int(cached)) }
+    if written >= 0 { put(o, "cache_write", JsonValue.int(written)) }
     if output >= 0 { put(o, "output", JsonValue.int(output)) }
+    if thought >= 0 { put(o, "thought", JsonValue.int(thought)) }
     if total >= 0 { put(o, "total", JsonValue.int(total)) }
-    put(o, "reason", JsonValue.str(reason))
-    Some(proj("turn_usage", JsonValue.object(o).to_str()))
+    if o.keys().len() == 0 { return None }
+    ro attempt = text_field(meta, "attemptId") ?? ""
+    if attempt != "" { put(o, "attempt", JsonValue.str(attempt)) }
+    ro sequence = first_int(meta, ["sequence"])
+    if !final_sample && sequence < 0 { return None }
+    if sequence >= 0 { put(o, "sequence", JsonValue.int(sequence)) }
+    if final_sample { put(o, "reason", JsonValue.str(reason)) }
+    Some(proj(if final_sample { "turn_usage" } else { "turn_usage_sample" }, JsonValue.object(o).to_str()))
+}
+
+export fn turn_usage_projection(result JsonValue, reason str) -> Option[Projection] {
+    ro usage = get_of(result, "usage")?
+    ro meta = get_of(get_of(result, "_meta") ?? JsonValue.null(), "canopusUsage") ?? JsonValue.null()
+    usage_tokens(usage, reason, meta, true)
 }
 
 /// The `update` of a `session/update` as the name and the input of an engine event. What is not in the table is
@@ -240,6 +254,10 @@ export fn project_update(update JsonValue) -> Projection {
         return proj("plan", JsonValue.object(o).to_str())
     }
     if kind == "compaction_update" { return compaction_projection(update) }
+    if kind == "_canopus_turn_usage" {
+        ro usage = get_of(update, "usage") ?? JsonValue.null()
+        return usage_tokens(usage, "", update, false) ?? skipped("turn usage: invalid sample")
+    }
     if kind == "usage_update" { return usage_projection(update) }
     if kind == "config_option_update" {
         ro options = match get_of(update, "configOptions") {

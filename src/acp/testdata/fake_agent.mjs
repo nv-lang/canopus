@@ -203,6 +203,26 @@ async function prompt(id, params) {
       chunk("counted");
       return respond(id, { stopReason: "end_turn", usage: { inputTokens: 662, outputTokens: 120, cachedReadTokens: 173312, totalTokens: 174094 } });
     }
+    case "usage-sampled":
+    case "usage-attempts": {
+      const sample = (sequence, totalTokens, attemptId) => update({
+        sessionUpdate: "_canopus_turn_usage", sequence, attemptId, usage: { totalTokens },
+      });
+      const separate = word === "usage-attempts";
+      const attemptId = separate ? "retry-1" : undefined;
+      sample(1, 5, attemptId);
+      sample(2, 11, attemptId);
+      sample(2, 11, attemptId);
+      sample(1, 5, attemptId);
+      update({ sessionUpdate: "usage_update", used: 800, size: 1000 });
+      update({ sessionUpdate: "tool_call", toolCallId: "usage-operation", title: "Операция из хода", kind: "read", status: "completed" });
+      chunk("Расход учтён");
+      const result = separate
+        ? { stopReason: "end_turn", usage: { totalTokens: 23 }, _meta: { canopusUsage: { attemptId: "retry-2" } } }
+        : { stopReason: "end_turn", usage: { totalTokens: 27 } };
+      respond(id, result);
+      return respond(id, result);
+    }
     case "model-change": {
       update({ sessionUpdate: "config_option_update", configOptions: [{ id: "model", category: "model", type: "select", currentValue: "fake-model-2", options: [{ value: "fake-model-2", name: "Second Model" }] }] });
       chunk("model changed");

@@ -1,0 +1,8 @@
+module canopus.server_live
+
+import canopus.server.{kit_files, scenario_usage_report}
+
+test "files: usage report and journal recovery" {
+    ro report = scenario_usage_report(kit_files("usage-report", 30000))
+    if report != "" { panic(report) }
+}

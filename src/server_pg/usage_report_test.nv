@@ -1,0 +1,11 @@
+module canopus.server_pg
+
+import canopus.server.{kit_pg, scenario_usage_report}
+import canopus.pgdb.{new_test_db, drop_test_db}
+
+test "pg: usage report and journal recovery" {
+    ro db = new_test_db("hub_usage")
+    ro report = scenario_usage_report(kit_pg("pgusage", 30000, db.app))
+    drop_test_db(db)
+    if report != "" { panic(report) }
+}

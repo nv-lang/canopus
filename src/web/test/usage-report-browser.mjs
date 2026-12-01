@@ -1,0 +1,131 @@
+// Run after the file-backed usage report scenario. Pass its isolated data directory.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const [playwright, binary, fixture, output, chromiumPath] = process.argv.slice(2);
+assert.ok(output, 'Expected Playwright, Canopus, fixture data directory and screenshot directory');
+const repo = fileURLToPath(new URL('../../../', import.meta.url));
+const { chromium } = await import(pathToFileURL(resolve(playwright)).href);
+const root = await mkdtemp(join(tmpdir(), 'canopus-usage-browser-'));
+const probe = createServer().listen(0, '127.0.0.1');
+await once(probe, 'listening');
+const { port } = probe.address();
+await new Promise((resolve, reject) => probe.close(error => error ? reject(error) : resolve()));
+const configPath = join(root, 'config.json');
+const profile = join(root, 'profile');
+const data = join(root, 'data', 'threads');
+await mkdir(join(root, 'data'));
+await cp(resolve(fixture), data, { recursive: true, filter: source =>
+  !source.endsWith('history-preview.json') && !source.endsWith('threads-index.json') });
+await mkdir(profile);
+await mkdir(output, { recursive: true });
+await writeFile(configPath, JSON.stringify({
+  port, store: 'files', voice: false,
+  agents: [{ id: 'opencode', program: 'node', args: [join(repo, 'src/acp/testdata/fake_agent.mjs'), '--live'] }],
+}));
+await writeFile(join(root, 'local-daemon.json'), JSON.stringify({ id: 'usage-browser' }));
+const env = { ...process.env, HOME: profile, USERPROFILE: profile };
+delete env.CANOPUS_DAEMON_ID;
+const front = spawn(resolve(binary), ['hub', 'start', '--config', configPath], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] });
+let log = '';
+for (const pipe of [front.stdout, front.stderr]) pipe.on('data', chunk => { log = (log + chunk).slice(-6000); });
+let browser;
+
+async function waitForHub(origin) {
+  for (let count = 0; count < 200; count++) {
+    if ((await fetch(origin).catch(() => null))?.ok) return;
+    if (front.exitCode !== null) break;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error(`The isolated hub did not start\n${log}`);
+}
+
+async function assertText(locator, expected) {
+  const text = await locator.innerText();
+  assert.match(text.replace(/[\u00a0\u202f]/g, ' '), expected);
+}
+
+try {
+  const origin = `http://127.0.0.1:${port}`;
+  await waitForHub(origin);
+  browser = await chromium.launch({ executablePath: chromiumPath, headless: true });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  page.setDefaultTimeout(20000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('console', message => { if (message.text().includes('Content Security Policy')) errors.push(message.text()); });
+  const reportButton = page.getByRole('button', { name: 'Подробнее о расходе' });
+  const card = page.locator('.usage-card');
+  const dialog = page.getByRole('dialog', { name: /Расход/ });
+  const capture = name => page.screenshot({ path: join(output, `${name}.png`) });
+
+  await page.goto(origin + '/#s=root');
+  await card.getByText('2 из 3 ходов').waitFor();
+  await assertText(card, /Собственный[\s\S]*174 121[\s\S]*2 из 2 ходов[\s\S]*С дочерними[\s\S]*174 121[\s\S]*2 из 3 ходов/);
+  await capture('01-thread');
+  await reportButton.click();
+  await assertText(dialog.getByRole('heading', { name: /Расход потока/ }), /Root/);
+  await dialog.getByLabel('Период').selectOption('7');
+  await dialog.getByLabel('Период').selectOption('all');
+  await dialog.getByLabel('Состав').selectOption('own');
+  await dialog.getByRole('heading', { name: 'Ходы · 2' }).waitFor();
+  await dialog.getByLabel('Токены на графике').selectOption('output');
+  await dialog.getByRole('heading', { name: 'Токены по времени · Выход' }).waitFor();
+  await dialog.getByLabel('Токены на графике').selectOption('total');
+  await dialog.getByLabel('Состав').selectOption('tree');
+  await dialog.getByRole('heading', { name: 'Ходы · 3' }).waitFor();
+  await dialog.getByRole('button', { name: 'Закрыть' }).click();
+
+  await page.goto(origin + '/#s=task-home');
+  await page.reload();
+  await page.getByRole('tab', { name: 'Задача' }).click();
+  await card.getByText('2 из 2 ходов').waitFor();
+  await assertText(card, /Собственный[\s\S]*27[\s\S]*1 из 1 хода[\s\S]*С дочерними[\s\S]*61[\s\S]*2 из 2 ходов/);
+  await capture('02-task');
+  await reportButton.click();
+  await dialog.getByRole('heading', { name: 'Расход задачи 101' }).waitFor();
+  await dialog.getByRole('heading', { name: 'По моделям' }).waitFor();
+  await dialog.getByRole('heading', { name: 'По дочерним ветвям' }).waitFor();
+  await capture('03-report');
+
+  await dialog.getByLabel('Модель').selectOption(JSON.stringify(['second', 'fake-model']));
+  await dialog.getByRole('heading', { name: 'Ходы · 1' }).waitFor();
+  await dialog.getByLabel('Модель').selectOption('');
+  await dialog.getByLabel('Задача').selectOption('branch:102');
+  await dialog.getByRole('heading', { name: 'Ходы · 1' }).waitFor();
+  const bar = dialog.locator('.usage-bar:enabled');
+  assert.equal(await bar.count(), 1);
+  await assertText(dialog.locator('.usage-content .usage-totals'), /34[\s\S]*1 из 1 хода/);
+  assert.match(await bar.getAttribute('aria-label'), /34 токенов/);
+  await bar.click();
+  await dialog.getByRole('button', { name: 'Сбросить интервал графика' }).waitFor();
+  const rows = dialog.locator('tbody tr');
+  assert.equal(await rows.count(), 1);
+  await assertText(rows.first(), /Task child[\s\S]*34[\s\S]*—/);
+  await rows.getByText('Попытки (2)').click();
+  await rows.getByText('retry-1 · 11 токенов').waitFor();
+  await rows.getByText('retry-2 · 23 токенов').waitFor();
+  await capture('04-chart-selection');
+  await rows.getByRole('button', { name: 'Task child' }).click();
+  await page.locator('[data-usage-target]').getByText('usage-attempts').waitFor();
+  await assertText(page.locator('[data-usage-target]'), /usage-attempts/);
+  const targetTurn = await page.locator('[data-usage-target]').getAttribute('data-turn');
+  assert.ok(targetTurn);
+  await page.locator('[data-turn]').filter({ hasText: 'Операция из хода' }).first().waitFor({ state: 'attached' });
+  await capture('05-turn');
+  assert.deepEqual(errors, []);
+  console.log('PASS browser: thread and task cards, period and tree filters, chart → attempts → exact history turn');
+} finally {
+  await browser?.close();
+  if (front.exitCode === null) {
+    front.kill();
+    await once(front, 'exit');
+  }
+  await rm(root, { recursive: true, force: true });
+}

@@ -123,6 +123,7 @@ event"); "-" means that the page has no kind for it and `page_event` gives None.
 | `tool_call_update` | Progress / `tool_call_update` / `{id, status?, detail?}` (only the fields that came) | `tool_call_update` the same object |
 | `plan` | Progress / `plan` / `{entries}` | - |
 | `usage_update` | Progress / `usage_update` / `{used, size, cost?}` (`cost` as it came) | `usage_update` the same object |
+| `_canopus_turn_usage` | Progress / `turn_usage_sample` / накопительные токены хода или отдельной попытки | Индекс расхода |
 | `config_option_update` with `configOptions` | `agent_model` / `{model}`; Progress during a turn, otherwise Input; first `category:"model"` select, current value resolved through its advertised flat/grouped options | `session_model` `{model}`; empty when model selector/value is absent |
 | `current_mode_update` (task 192) | `agent_model` / the summary of the choices (below) | `session_model`, the same object |
 | any other `sessionUpdate` (`user_message_chunk`, `available_commands_update`, `config_option_update`, `session_info_update`, ...) and a missing one | Progress / `acp_skipped` / the name of the update | - |
@@ -241,3 +242,23 @@ TLS или расположения домашнего каталога откл
 причину. Описания, аргументы и окружение способа входа и детали ACP-отказа с
 авторизацией удаляются перед записью. Учётными данными управляет провайдер.
 Протокол режима описан в [ACP v1](https://agentclientprotocol.com/protocol/v1/authentication).
+
+
+## Учёт токенов хода
+
+Хаб принимает итог `usage` ответа `session/prompt`. Поля
+`inputTokens`, `cachedReadTokens`, `cachedWriteTokens`, `outputTokens`,
+`thoughtTokens` и `totalTokens` сохраняются по мере наличия. Адаптер,
+который передаёт расход до завершения хода, может отправить
+`session/update` с `sessionUpdate: "_canopus_turn_usage"`, объектом
+`usage` в том же формате и неотрицательным целым `sequence`.
+Это накопительные значения с начала хода, а при наличии `attemptId`
+с начала указанной попытки. Порядок задаётся `sequence` в пределах
+этой области. Повтор снимка учитывается один раз.
+
+Итог ответа заменяет промежуточный снимок. По умолчанию он относится
+ко всему ходу и уже включает все попытки. Если адаптер передаёт расходы
+попыток раздельно, в итоговом ответе он указывает
+`_meta.canopusUsage.attemptId`. Тогда сохраняются данные других
+отдельно учтённых попыток. Обычный `usage_update` описывает контекст
+и стоимость, а поля квоты остаются в протоколе провайдера.

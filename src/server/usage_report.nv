@@ -1,0 +1,228 @@
+module canopus.server
+
+import alula.engine.{Incoming, EventKind}
+import std.encoding.json.{JsonValue, JsonObject}
+
+// Materialized from accepted events, both live and during journal recovery.
+// The file and PostgreSQL journals remain the durable source of the index.
+type UsageIndex {
+    task str,
+    agent str,
+    model str,
+    parent str,
+    parents JsonObject,
+    turns []UsageTurn,
+    turn_ids IndexMap[str, int],
+    requests IndexMap[str, int],
+    current int
+}
+
+type UsageTurn {
+    id str,
+    task str,
+    accepted int,
+    started int,
+    ended int,
+    dispatched bool,
+    agent str,
+    model str,
+    samples JsonObject
+}
+
+fn new_usage_index() -> UsageIndex => {
+    task: "", agent: "", model: "", parent: "", parents: JsonObject.new(),
+    turns: []UsageTurn.new(), turn_ids: IndexMap[str, int].new(), requests: IndexMap[str, int].new(), current: -1
+}
+
+fn UsageIndex mut @accept_usage(e Incoming) -> () {
+    if e.kind == EventKind.Input {
+        if e.name == "user_message" {
+            if @turn_ids.get(e.id).is_some() { return }
+            @current = @turns.len()
+            ro previous = @turn_ids.insert(e.id, @current)
+            @turns.push(UsageTurn { id: e.id, @task, accepted: e.at, started: 0, ended: 0, dispatched: false,
+                @agent, @model, samples: JsonObject.new() })
+        } else if ["session_created", "route_task", "agent_switched", "agent_model", "cancel_request", "cancel"].contains(e.name) {
+            ro input = jobject(e.input) ?? JsonObject.new()
+            if e.name == "session_created" {
+                @parent = jtext(input, "parent")
+                @agent = jtext(input, "agent")
+            } else if e.name == "route_task" {
+                ro op = jtext(input, "op")
+                if op == "open" {
+                    @task = jtext(input, "number")
+                    ro parent = jtext(input, "pno")
+                    if @task != "" && parent != "" && parent != @task { js(@parents, @task, parent) }
+                } else if op == "new" { @task = "" }
+            } else if e.name == "agent_switched" {
+                @agent = jtext(input, "to")
+                @model = jtext(input, "model")
+            } else if e.name == "agent_model" {
+                @model = jtext(input, "model_id")
+            } else if @current >= 0 {
+                @turns[@current].finish_usage(e.at)
+            }
+        }
+        return
+    }
+
+    if e.name == "agent_model" {
+        @model = jtext(jobject(e.input) ?? JsonObject.new(), "model_id")
+        return
+    }
+    ro request = e.request ?? ""
+    ro known = @requests.get(request)
+    ro at = known ?? @current
+    if at < 0 { return }
+    if known.is_none() && @turns[at].dispatched && e.name != "agent_actual" { return }
+    mut turn = @turns[at]
+    if e.kind == EventKind.Progress && e.name == "agent_actual" {
+        if request != "" {
+            ro previous = @requests.insert(request, at)
+        }
+        ro actual = jobject(e.input) ?? JsonObject.new()
+        if !turn.dispatched {
+            turn.dispatched = true
+            turn.started = e.at
+            ro family = jtext(actual, "family")
+            if family != "" { turn.agent = family }
+            turn.model = jtext(actual, "model")
+        }
+    } else if e.kind == EventKind.Progress && ["turn_usage", "turn_usage_sample", "agent_chunk", "tool_call"].contains(e.name) {
+        // Older journals have no dispatch snapshot. A provider event is evidence
+        // of execution and the accepted user message is the historical start.
+        if turn.started == 0 { turn.started = turn.accepted }
+        if e.name != "agent_chunk" && e.name != "tool_call" {
+            turn.usage_sample(jobject(e.input) ?? JsonObject.new(), e.name == "turn_usage")
+        }
+    } else if e.kind == EventKind.Answered || e.kind == EventKind.Refused || e.kind == EventKind.Expired {
+        if e.name == "agent_done" && turn.started == 0 { turn.started = turn.accepted }
+        turn.finish_usage(e.at)
+    }
+    @turns[at] = turn
+}
+
+fn UsageTurn mut @finish_usage(at int) -> () {
+    if @ended == 0 { @ended = if at >= @started { at } else { @started } }
+}
+
+fn UsageTurn mut @usage_sample(input JsonObject, final_sample bool) -> () {
+    // Each adapter sample is cumulative within its reported attempt.
+    // The final result supersedes earlier snapshots for the same scope.
+    ro attempt = jtext(input, "attempt")
+    ro key = if attempt == "" { "turn" } else { "attempt:${attempt}" }
+    ro previous = jchild(@samples, key) ?? JsonObject.new()
+    ro sequence = jnumber(input, "sequence")
+    if !final_sample && (jflag(previous, "final") || sequence < jnumber(previous, "sequence")) { return }
+    mut sample = JsonObject.new()
+    for field in ["new", "cached", "cache_write", "output", "thought", "total"] {
+        match input.get(field) {
+            Some(value) => {
+                if (value.int() ?? -1) >= 0 { jput(sample, field, value) }
+            }
+            None => ()
+        }
+    }
+    if sample.keys().len() == 0 { return }
+    js(sample, "attempt", attempt)
+    ji(sample, "sequence", sequence)
+    jput(sample, "final", JsonValue.bool(final_sample))
+    jput(@samples, key, JsonValue.object(sample))
+}
+
+fn UsageTurn @usage_row(thread str, name str, branch str, group str) -> JsonValue {
+    mut row = JsonObject.new()
+    js(row, "thread", thread)
+    js(row, "name", name)
+    js(row, "turn", @id)
+    js(row, "task", @task)
+    js(row, "branch", branch)
+    js(row, "group", group)
+    js(row, "agent", @agent)
+    js(row, "model", @model)
+    ji(row, "started", @started)
+    ji(row, "ended", @ended)
+    mut samples = []JsonValue.new()
+    ro whole = jchild(@samples, "turn")
+    if whole.is_some() && (jflag(whole.unwrap(), "final") || @samples.keys().len() == 1) {
+        samples.push(JsonValue.object(whole.unwrap()))
+    } else {
+        for (key, value) in @samples {
+            if key != "turn" { samples.push(value) }
+        }
+    }
+    jput(row, "attempts", JsonValue.array(samples))
+    JsonValue.object(row)
+}
+
+// Map descendants to the first branch below the root. Visit each node once.
+fn usage_branches(root str, children IndexMap[str, []str]) -> IndexMap[str, str] {
+    mut branches = IndexMap[str, str].new()
+    if root == "" { return branches }
+    mut todo = [root]
+    ro initial = branches.insert(root, root)
+    mut cursor = 0
+    while cursor < todo.len() {
+        ro node = todo[cursor]
+        ro branch = branches.get(node) ?? root
+        for child in (children.get(node) ?? []str.new()) {
+            if branches.get(child).is_none() {
+                ro previous = branches.insert(child, if node == root { child } else { branch })
+                todo.push(child)
+            }
+        }
+        cursor += 1
+    }
+    branches
+}
+
+fn usage_add_child(mut children IndexMap[str, []str], parent str, child str) -> () {
+    if parent == "" || parent == child { return }
+    mut siblings = children.get(parent) ?? []str.new()
+    if siblings.contains(child) { return }
+    siblings.push(child)
+    ro previous = children.insert(parent, siblings)
+}
+
+fn Hub mut @send_usage_report(conn int, trace str, scope str) Time -> () {
+    ro at = @find(trace)
+    if at < 0 { return }
+    ro selected = @threads[at]
+    ro by_task = scope == "task"
+    mut root = if by_task { selected.usage_index.task } else { trace }
+    if by_task && root == "" {
+        ro tasks = jchild(@index_tasks, selected.folder) ?? JsonObject.new()
+        ro attached = jnumber(jchild(tasks, trace) ?? JsonObject.new(), "n")
+        if attached > 0 { root = task_number_text(attached) }
+    }
+    mut children = IndexMap[str, []str].new()
+    mut names = JsonObject.new()
+    for s in @threads {
+        if by_task {
+            for (child, parent) in s.usage_index.parents { usage_add_child(children, parent.str() ?? "", child) }
+        } else {
+            usage_add_child(children, s.usage_index.parent, s.id)
+            js(names, s.id, s.name)
+        }
+    }
+    ro branches = usage_branches(root, children)
+    mut rows = []JsonValue.new()
+    for s in @threads {
+        if !by_task && branches.get(s.id).is_none() { continue }
+        for turn in s.usage_index.turns {
+            if turn.started == 0 { continue }
+            ro key = if by_task { turn.task } else { s.id }
+            match branches.get(key) {
+                Some(branch) => rows.push(turn.usage_row(s.id, s.name, if branch == root { "" } else { branch },
+                    if branch == root { "" } else if by_task { branch } else { jtext(names, branch) }))
+                None => ()
+            }
+        }
+    }
+    mut input = JsonObject.new()
+    js(input, "scope", scope)
+    js(input, "root", root)
+    jput(input, "rows", JsonValue.array(rows))
+    @serial += 1
+    @send(conn, event_line("srv-${@serial}", trace, @serial, "usage_report", input, now_millis()))
+}

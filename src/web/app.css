@@ -1907,3 +1907,94 @@ input[aria-invalid="true"] { border-color: var(--danger); }
   .set-row { grid-template-columns: 1fr; }
 }
 
+
+.usage-card .usage-summary { display: grid; gap: 12px; margin-block: 10px; }
+.usage-totals h4 { margin: 0 0 6px; font-size: 13px; }
+.usage-totals dl, .usage-parts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.usage-metric { min-width: 0; }
+.usage-metric dt, .usage-metric small, .usage-muted { color: var(--fg-muted); font-size: 12px; }
+.usage-metric dd { margin: 3px 0; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.usage-dialog {
+  width: min(1040px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: clamp(14px, 3vw, 28px);
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.usage-dialog::backdrop { background: var(--scrim); }
+.usage-dialog header, .usage-controls, .usage-axis, .usage-breakdown li, .usage-selection { display: flex; gap: 12px; }
+.usage-dialog header { justify-content: space-between; align-items: center; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.usage-dialog h2 { font-size: 20px; margin: 0; }
+.usage-dialog h3 { font-size: 14px; margin: 0 0 8px; }
+.usage-dialog .link-btn { margin-left: 0; }
+.usage-controls { flex-wrap: wrap; margin-block: 16px; }
+.usage-controls label { display: grid; gap: 4px; color: var(--fg-muted); font-size: 12px; }
+.usage-controls :is(select, input) {
+  max-width: min(65vw, 245px);
+  min-height: 34px;
+  padding-inline: 8px;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 13px;
+}
+.usage-content { display: grid; gap: 16px; }
+.usage-content > .usage-muted { margin: -8px 0 0; }
+.usage-content .usage-totals { padding: 14px; border: 1px solid var(--border); border-radius: 8px; }
+.usage-content .usage-totals dd { font-size: clamp(15px, 3vw, 24px); }
+.usage-parts { grid-template-columns: repeat(auto-fit, minmax(100px, 1fr)); gap: 10px; }
+.usage-bars {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  height: 110px;
+  padding-top: 5px;
+  border-bottom: 1px solid var(--border);
+  background: repeating-linear-gradient(to top, transparent 0 24%, var(--border) 24% 25%);
+}
+.usage-bar {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.usage-bar-fill {
+  position: absolute;
+  inset: auto 2px 0;
+  height: var(--height, 0%);
+  border-radius: 3px 3px 0 0;
+  background: var(--accent);
+}
+.usage-bar.unknown .usage-bar-fill { background: var(--fg-muted); }
+.usage-bar:is(:hover, [aria-pressed="true"]):not(:disabled) { background: var(--accent-soft); }
+.usage-bar[aria-pressed="true"] .usage-bar-fill { outline: 1px solid var(--fg); }
+.usage-chart-head { display: flex; justify-content: space-between; gap: 12px; }
+.usage-chart-head span { color: var(--fg-muted); font-size: 12px; }
+.usage-axis { justify-content: space-between; color: var(--fg-muted); padding-top: 4px; font-size: 12px; }
+.usage-selection { align-items: center; flex-wrap: wrap; font-size: 13px; }
+.usage-breakdowns { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.usage-breakdowns:empty { display: none; }
+.usage-breakdown { margin: 0; padding: 0; list-style: none; }
+.usage-breakdown li { align-items: baseline; justify-content: space-between; border-bottom: 1px solid var(--border); }
+.usage-breakdown button { text-align: left; overflow-wrap: anywhere; }
+.usage-table-wrap { overflow: auto; }
+.usage-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.usage-table :is(td, th) { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--border); vertical-align: top; }
+.usage-table :is(td, th):nth-child(n + 5) { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.usage-table td:nth-child(2) { min-width: 125px; }
+.usage-table small { display: block; color: var(--fg-muted); }
+.usage-table td button { text-align: left; padding: 0; }
+.item[data-usage-target] { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }

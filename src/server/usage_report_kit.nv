@@ -1,0 +1,97 @@
+module canopus.server
+
+import alula.engine.{Incoming}
+import std.encoding.json.{JsonValue, JsonObject}
+
+fn fixture_task(mut rig Rig, thread str, task str, parent str = "") Time -> () {
+    ro at = rig.hub.find(thread)
+    mut s = rig.hub.threads[at]
+    mut input = JsonObject.new()
+    js(input, "op", "open")
+    js(input, "id", "task-${task}")
+    js(input, "number", task)
+    js(input, "pno", parent)
+    ro text = JsonValue.object(input).to_str()
+    accept_in(rig.hub.settings.store == "pg", rig.hub.settings.data_dir, s, Incoming.signal("route_task", text))
+    s.rt.apply("route_task", text)
+    rig.hub.drain(at)
+}
+
+fn fixture_usage(mut rig Rig, thread str, scope str) Proc Detach Time -> []JsonValue {
+    rig.forget()
+    rig.page(1, "usage_report_get", thread, if scope == "task" { "{\"scope\":\"task\"}" } else { "{\"scope\":\"thread\"}" })
+    if !rig.until("\"kind\":\"usage_report\"", 5000) { return []JsonValue.new() }
+    mut result = []JsonValue.new()
+    for line in rig.lines_for(1) {
+        if line_field(line, "kind") == "usage_report" {
+            result = jlist(jchild(jobject(line) ?? JsonObject.new(), "input") ?? JsonObject.new(), "rows")
+        }
+    }
+    result
+}
+
+fn fixture_turn(mut rig Rig, thread str, text str, client str) Proc Detach Time -> bool {
+    rig.forget()
+    rig.page(1, "user_message", thread, "{\"text\":\"${text}\",\"client_id\":\"${client}\"}")
+    rig.until("\"kind\":\"agent_done\"", 15000)
+}
+
+fn fixture_usage_row(rows []JsonValue, thread str, task str) -> JsonObject {
+    for row in rows {
+        ro o = row.object() ?? JsonObject.new()
+        if jtext(o, "thread") == thread && jtext(o, "task") == task { return o }
+    }
+    JsonObject.new()
+}
+
+export fn scenario_usage_report(base ServerSettings) Proc Detach Time Net Fs Os -> str {
+    mut c = Check { failures: []str.new() }
+    mut rig = rig_open(base)
+    rig.attach(1)
+    rig.page(1, "session_created", "root", "{\"name\":\"Root\",\"agent\":\"opencode\"}")
+    rig.page(1, "session_created", "thread-kid", "{\"name\":\"Thread child\",\"agent\":\"opencode\",\"parent\":\"root\"}")
+    rig.page(1, "session_created", "task-kid", "{\"name\":\"Task child\",\"agent\":\"second\"}")
+    rig.page(1, "session_created", "task-home", "{\"name\":\"Task 101\",\"agent\":\"opencode\"}")
+    if rig.hub.thread_ids().len() != 4 { rig.shut(); return "test threads were not created" }
+    fixture_task(rig, "root", "101")
+    fixture_task(rig, "thread-kid", "103")
+    fixture_task(rig, "task-kid", "102", parent: "101")
+    fixture_task(rig, "task-home", "101")
+    c.expect(fixture_turn(rig, "root", "usage-sampled", "first"), "cumulative usage plus final")
+    c.expect(fixture_turn(rig, "thread-kid", "tools", "unknown"), "a turn with context usage only")
+    c.expect(fixture_turn(rig, "task-kid", "usage-attempts", "attempts"), "separately metered attempts")
+    fixture_task(rig, "root", "104")
+    c.expect(fixture_turn(rig, "root", "usage", "second"), "turn after moving to another task")
+
+    ro threads = fixture_usage(rig, "root", "thread")
+    ro tasks = fixture_usage(rig, "task-home", "task")
+    c.expect(threads.len() == 3 && tasks.len() == 2, "one fact per turn through the correct trees")
+    ro first = fixture_usage_row(threads, "root", "101")
+    ro first_attempts = jlist(first, "attempts")
+    c.expect(first_attempts.len() == 1, "the final supersedes cumulative and repeated updates")
+    if first_attempts.len() == 1 {
+        ro sample = first_attempts[0].object() ?? JsonObject.new()
+        c.expect(jnumber(sample, "total") == 27 && !sample.contains("new"), "the authoritative total has unknown breakdown")
+    }
+    c.expect(jtext(first, "turn") != "" && jtext(first, "branch") == "" && jnumber(first, "ended") >= jnumber(first, "started") && jnumber(first, "started") > 0, "own row contains a history link and a dispatch interval")
+    c.expect(jtext(first, "agent") == "opencode" && jtext(first, "model") == "fake-model", "the dispatch identifies the real agent and model")
+    ro child_thread = fixture_usage_row(threads, "thread-kid", "103")
+    c.expect(jtext(child_thread, "branch") == "thread-kid" && jlist(child_thread, "attempts").len() == 0, "context and cost do not count as billed usage")
+    ro child_task = fixture_usage_row(tasks, "task-kid", "102")
+    ro attempts = jlist(child_task, "attempts")
+    c.expect(jtext(child_task, "branch") == "102" && attempts.len() == 2, "the task can descend without a thread ancestry")
+    mut billed = 0
+    for value in attempts { billed += jnumber(value.object() ?? JsonObject.new(), "total") }
+    c.expect(billed == 34, "the separately reported retry costs 11 + 23")
+    c.expect(JsonValue.object(first).to_str() == JsonValue.object(fixture_usage_row(tasks, "root", "101")).to_str(), "moving the thread preserves historical task ownership")
+    rig.page(1, "user_message", "root", "{\"text\":\"usage\",\"client_id\":\"second\"}")
+    c.expect(JsonValue.array(fixture_usage(rig, "root", "thread")).to_str() == JsonValue.array(threads).to_str(), "repeating the delivery does not create a fact")
+    rig.shut()
+
+    mut restarted = rig_open(base)
+    restarted.attach(1)
+    c.expect(JsonValue.array(fixture_usage(restarted, "root", "thread")).to_str() == JsonValue.array(threads).to_str(), "restart rebuilds the thread index from committed history")
+    c.expect(JsonValue.array(fixture_usage(restarted, "task-home", "task")).to_str() == JsonValue.array(tasks).to_str(), "restart rebuilds the task index from committed history")
+    restarted.shut()
+    c.report()
+}

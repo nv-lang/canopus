@@ -32,6 +32,7 @@ import { createAttachUi } from './attach-ui.js';
 import { createViewer } from './viewer-ui.js';
 import { createMachinesPanel } from './machines-ui.js';
 import { createRequestPanel } from './request-ui.js';
+import { createUsageReport } from './usage-report.js';
 import { createCanopusTaskUi } from './canopus-task-ui.js';
 import { subWaitsText } from './canopus-task.js';
 import { labelOf } from './labels-ru.js';
@@ -3588,6 +3589,20 @@ export function createView(doc, refs, deps) {
     });
     for (const [key, entry] of nodes) if (!alive.has(key)) { entry.node.remove(); nodes.delete(key); }
     if (!followTail && changed) unseen = true;
+    if (usageTarget?.trace === session.id && !awaitingHistory) {
+      const match = [...nodes.values()].find(entry => entry.item.type === 'user' && entry.item.turn === usageTarget.turn);
+      usageTarget = undefined;
+      if (match) {
+        thread.querySelector('[data-usage-target]')?.removeAttribute('data-usage-target');
+        match.node.setAttribute('data-usage-target', '');
+        match.node.setAttribute('tabindex', '-1');
+        match.node.focus({ preventScroll: true });
+        match.node.scrollIntoView?.({ block: 'center' });
+        followTail = false;
+      } else {
+        handlers.onNotice?.('Ход недоступен в истории потока.');
+      }
+    }
   }
 
   // ---------------------------------------------------------------- правая колонка
@@ -3912,6 +3927,41 @@ export function createView(doc, refs, deps) {
   railTabMachines.addEventListener('click', () => pickRailTab('machines'));
   railTabRequest.addEventListener('click', () => pickRailTab('request'));
 
+  let usageContext;
+  let usageResponse;
+  let usageNext = 0;
+  let usageTarget;
+  const usage = createUsageReport(doc, {
+    openTurn(trace, turn) {
+      usageTarget = { trace, turn };
+      if (!win?.matchMedia?.(WIDE_QUERY).matches) {
+        railOpen = false;
+        refs.app.dataset.rail = 'closed';
+      }
+      handlers.onSelect(trace);
+    },
+  });
+  refs.app.append(usage.dialog);
+
+  function requestUsage() {
+    if (!usageContext || usage.dialog.open || now() < usageNext ||
+        current.ui?.pane !== 'chat' || refs.rail.offsetWidth === 0 || !handlers.onUsageReportGet) return;
+    if (handlers.onUsageReportGet(usageContext.trace, usageContext.scope)) usageNext = now() + 15000;
+  }
+
+  function showUsage(session, task) {
+    const scope = railTab === 'task' ? 'task' : 'thread';
+    const available = session && !session.draft && (railTab === 'info' || (railTab === 'task' && task));
+    const key = available ? JSON.stringify([session.id, scope, scope === 'task' ? task.number : '']) : '';
+    if (key !== (usageContext?.key || '')) {
+      usageContext = key ? { key, scope, trace: session.id, name: session.name, task: task?.number } : undefined;
+      usageResponse = undefined;
+      usageNext = 0;
+      usage.update(usageContext, undefined);
+    }
+    return available ? usage.compact : false;
+  }
+
   let railSig = '';
   let requestedTask = '';
   function environmentAgent(s) {
@@ -3931,6 +3981,7 @@ export function createView(doc, refs, deps) {
     // при смене семьи правая панель называет уже новую (задача 192o)
     const session = raw ? { ...raw, agent: familyOf(raw) } : raw;
     if (!session) {
+      showUsage();
       requestedTask = '';
       if (railSig !== 'none') { railSig = 'none'; refs.rail.replaceChildren(h(doc, 'p', { class: 'rail-pick', text: t('rail.pick') })); }
       return;
@@ -3939,6 +3990,7 @@ export function createView(doc, refs, deps) {
     const taskInfo = sidebarTask(session);
     if (railTab === 'task' && !taskInfo) railTab = 'info';
     railTabTask.hidden = !taskInfo;
+    const usageCard = showUsage(session, taskInfo);
     const task = session.routeState?.task;
     const needsDetails = task?.number && (railTab === 'task' || !session.routeState.steps.some(step => step.state === 'running'));
     const taskKey = needsDetails || (railTab === 'task' && taskInfo) ? `${session.id}:${taskInfo?.number}:${session.state}` : '';
@@ -3957,11 +4009,11 @@ export function createView(doc, refs, deps) {
       b.setAttribute('aria-selected', String(on));
       b.classList.toggle('on', on);
     }
-    const cards = railTab === 'task' ? [taskDetailsCard(session)] : railTab === 'machines'
+    const cards = railTab === 'task' ? [usageCard, taskDetailsCard(session)].filter(Boolean) : railTab === 'machines'
       ? machinesPanel.render(session, queued)
       : railTab === 'request'
         ? requestPanel.render(session)
-        : [envCard(session, project, agent), canopusUi.panel(session), subtasksCard(session), contextCard(session), outputsCard(session), tasksCard(session)].filter(Boolean);
+        : [envCard(session, project, agent), usageCard, canopusUi.panel(session), subtasksCard(session), contextCard(session), outputsCard(session), tasksCard(session)].filter(Boolean);
     refs.rail.replaceChildren(railTabs, ...cards);
   }
 
@@ -4422,6 +4474,7 @@ export function createView(doc, refs, deps) {
 
   /** Обновить «идёт 1 мин 36 с» и «5 мин назад», не трогая остальное: вызывается раз в секунду. */
   function tick() {
+    requestUsage();
     for (const node of doc.querySelectorAll('[data-delivery-loading]')) {
       const at = now();
       if (!node.dataset.changedAt) node.dataset.changedAt = String(at);
@@ -4483,6 +4536,16 @@ export function createView(doc, refs, deps) {
     authData(trace, input) { auth.write(trace, input); },
     authClose(trace) { auth.dispose(trace); },
     authDisconnect() { auth.disconnect(); },
+    usageReceived(trace, data, time) {
+      if (!data || usageContext?.trace !== trace || usageContext.scope !== data.scope || !Array.isArray(data.rows) ||
+          (data.scope === 'task' && data.root !== usageContext.task)) return;
+      if (usageResponse && time < usageResponse.time) return;
+      const signature = JSON.stringify(data.rows);
+      if (signature !== usageResponse?.signature) {
+        usageResponse = { ...data, time, signature };
+        usage.update(usageContext, usageResponse);
+      }
+    },
     /** Десятые доли в «Агент работает N.N с» — чаще секундного тика (вызывается отдельным таймером). */
     tickElapsed() {
       for (const node of doc.querySelectorAll('.elapsed[data-since]')) {

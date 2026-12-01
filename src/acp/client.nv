@@ -588,6 +588,10 @@ fn AcpClient mut @on_result(id JsonValue, result JsonValue) -> () {
                 @cancelling = true
                 @active = ""
                 @prompt_rpc = -1
+                match turn_usage_projection(result, reason) {
+                    Some(used) => @push(progress_event(request, used))
+                    None => ()
+                }
                 @push(stop_event(request, reason))
                 return
             }
@@ -728,6 +732,7 @@ fn AcpClient mut @on_update(params JsonValue) -> () {
         }
         if text_update { return }
     }
+    if projected.name == "turn_usage_sample" && @active == "" { return }
     if projected.name == "agent_chunk" && @active.byte_len() > 0 {
         // task 192.9: the fallback marker `[[canopus_task_list]] {json}` is cut out of the answer and given as an event of its own
         @push_answer_part(@active, marker_feed(@marker, projected.input, false))
