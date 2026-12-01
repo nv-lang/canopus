@@ -465,7 +465,7 @@ input, select, textarea {
 .confirm-dialog { max-width: 420px; }
 .confirm-text { margin: 0 0 16px; }
 .confirm-dialog .actions { display: flex; gap: 8px; justify-content: flex-end; }
-.confirm-ok { border-color: var(--danger); background: var(--danger); color: var(--surface); }
+.dialog .confirm-ok.danger { border-color: var(--danger); background: var(--danger); color: var(--surface); }
 
 .empty { padding: 20px 16px; color: var(--fg-muted); }
 
@@ -2039,7 +2039,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-rows { flex: 1; }
 .settings-main > [role="status"] { min-height: 1.4em; margin: 0; }
 .settings-agent summary + .ui-field-group { margin-block-start: var(--ui-field-gap); }
-.settings-reset { justify-self: end; }
+.settings-reset { justify-self: end; min-height: 24px; padding-block: 0; }
 
 .settings-checkouts { display: grid; gap: 8px; min-width: 0; }
 .settings-checkouts p { margin: 0; }
@@ -2091,3 +2091,36 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-agent-launch, .settings-agent-advanced, .settings-agent-environment { margin-block-start: var(--ui-group-gap); }
 .settings-agent-status { display: grid; gap: 2px; padding-block: 4px; }
 .settings-agent-status .link-btn { justify-self: start; min-height: 0; padding: 0; }
+
+/* Inputs take a slightly different surface from the enclosing dialog. */
+:is(.settings, .dialog.picker, .dialog.proj-editor) :is(input:not([type="checkbox"], [type="radio"], .search-input), select, textarea),
+.settings .settings-search { background: color-mix(in srgb, var(--surface) 94%, var(--fg)); }
+.settings-head .settings-restart-hint { margin-block-start: var(--ui-field-gap); }
+.settings-restart-help { margin-block-start: var(--ui-field-gap); font-size: 13px; overflow-wrap: anywhere; }
+.settings-restart-help summary { color: var(--fg-muted); cursor: pointer; }
+.settings-danger-row p { margin: 0 0 var(--ui-field-gap); }
+.ui-switch { display: inline-flex; gap: 8px; align-items: center; min-height: var(--hit); }
+.ui-switch input.ui-switch-control { appearance: none; position: relative; flex: none; width: 40px; height: 24px; margin: 0; padding: 0;
+  border-radius: 999px; background: var(--surface-2); border: 1px solid var(--fg-muted); cursor: pointer; }
+.ui-switch-control::before { content: ''; position: absolute; inset-block-start: 3px; inset-inline-start: 3px;
+  width: 16px; height: 16px; border-radius: 50%; background: var(--fg-muted); }
+.ui-switch input.ui-switch-control:checked { background: var(--accent); border-color: var(--accent); }
+.ui-switch-control:checked::before { inset-inline-start: 19px; background: var(--accent-fg); }
+.ui-switch-control:disabled { opacity: .5; cursor: default; }
+.dialog.picker .picker-body { position: relative; }
+.dialog.picker .picker-content { display: grid; gap: 8px; min-height: 16rem; }
+
+.settings-diagnostics-cards { display: none; }
+.settings-diagnostics-matrix .ui-section-body { overflow: auto; }
+.settings-diagnostics-matrix table { border-collapse: collapse; width: 100%; }
+.settings-diagnostics-matrix :is(th, td) { min-width: 9rem; padding: 8px 12px; text-align: start; vertical-align: top; }
+.settings-diagnostics-matrix thead th { background: var(--surface-2); }
+.settings-diagnostics-matrix tbody tr { border-top: 1px solid var(--border); }
+.settings-diagnostics-matrix small { display: block; color: var(--fg-muted); }
+.settings-diagnostics-matrix tbody th { font-weight: normal; }
+.settings-agent-more { justify-self: start; margin-block-start: var(--ui-field-gap); min-height: 24px; padding: 0; }
+.settings-agent-extra .settings-agent-advanced { margin-block-start: var(--ui-field-gap); }
+@media (max-width: 900px) {
+  .settings-diagnostics-matrix { display: none; }
+  .settings-diagnostics-cards { display: block; }
+}

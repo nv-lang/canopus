@@ -3,24 +3,49 @@ module canopus.server.front
 import canopus.config.{install_paths, work_dir_now}
 import canopus.process.{acquire_workspace_lock, release_workspace_lock, command_run_timed}
 import std.encoding.json.{Json, JsonObject, JsonValue}
-import std.fs.{Fs, metadata, read_text, write_text, remove_file, create_dir_all, try_exists}
+import std.fs.{Fs, metadata, read_text, write_text, canonicalize, remove_file, create_dir_all, try_exists}
 import std.os.{Command}
+import std.prelude.effects.{real_random}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
 import polaris.{ServerRequest, ServerResponse}
 
-type SttModels { dir str, manifest str, helper str, model str, engine str, active bool }
-type SttModelAsk { start bool, remove bool, model str, reply ChanTx[str] }
+type SttModels { dir str, manifest str, helper str, model str, engine str, state str, active bool }
+type SttModelAsk { start bool, remove bool, model str, directory str, reply ChanTx[str] }
 
-fn stt_models_config(configured_dir str, model str, active bool) Fs Os -> SttModels {
+fn stt_models_config(configured_dir str, model str, state str, active bool) Fs Os -> SttModels {
     ro path = stt_path(configured_dir)
     ro dir = if path.is_absolute() { path.normalize().display() } else { stt_path(work_dir_now()).join_path(path).normalize().display() }
     ro installed = install_paths()
     ro engine = stt_engine_path(dir, installed.bin)
     ro source = "${installed.root}/src/server/stt-model-download.mjs"
     if (try_exists(stt_path(source)) ?? false) {
-        return { dir, model, engine, active, manifest: "${installed.root}/tools/stt/manifest.json", helper: source }
+        return { dir, model, engine, state, active, manifest: "${installed.root}/tools/stt/manifest.json", helper: source }
     }
-    { dir, model, engine, active, manifest: "${installed.bin}/stt-manifest.json", helper: "${installed.bin}/stt-model-download.mjs" }
+    { dir, model, engine, state, active, manifest: "${installed.bin}/stt-manifest.json", helper: "${installed.bin}/stt-model-download.mjs" }
+}
+
+fn stt_location_file(cfg SttModels, model str) -> str => "${cfg.state}/stt-model-${model}-directory.json"
+
+fn stt_model_directory(cfg SttModels, model str) Fs -> str {
+    ro text = read_text(stt_path(stt_location_file(cfg, model))) ?? ""
+    ro directory = (Json.parse(text) ?? JsonValue.null()).str() ?? ""
+    if directory != "" && stt_path(directory).is_absolute() { directory } else { "${cfg.dir}/models" }
+}
+
+fn stt_file_in(directory str, model str) -> str => stt_path(directory).join("ggml-${model}.bin").display()
+
+fn stt_save_directory(cfg SttModels, model str, directory str) Fs -> bool {
+    ro path = stt_path(directory)
+    if !path.is_absolute() { return false }
+    ro normal = match canonicalize(path) { Ok(value) => value, Err(_) => return false }
+    match metadata(normal) { Ok(info) => { if !info.is_dir() { return false } }, Err(_) => return false }
+    with Random = real_random() {
+        write_settings(stt_location_file(cfg, model), JsonValue.str(normal.display()).to_str()).is_ok()
+    }
+}
+
+fn stt_directory_there(directory str) Fs -> bool {
+    match metadata(stt_path(directory)) { Ok(info) => info.is_dir(), Err(_) => false }
 }
 
 fn stt_size(path str) Fs -> int {
@@ -36,11 +61,12 @@ fn stt_model_catalog(manifest str) Fs -> JsonObject {
     (root.get("models") ?? JsonValue.null()).object() ?? JsonObject.new()
 }
 
-fn stt_model_status(cfg SttModels, model str, dest str, catalog JsonObject, phase str, total int, downloaded int) Fs -> str {
+fn stt_model_status(cfg SttModels, model str, dest str, directory str, catalog JsonObject, phase str, total int, downloaded int, in_use bool) Fs -> str {
     mut result = JsonObject.new()
     ro m = result.insert("model", JsonValue.str(model))
     ro d = result.insert("path", JsonValue.str(dest))
-    ro a = result.insert("in_use", JsonValue.bool(cfg.active && cfg.model == model))
+    ro a = result.insert("in_use", JsonValue.bool(in_use))
+    ro folder = result.insert("directory", JsonValue.str(directory))
     mut models = []JsonValue.new()
     for name in catalog.keys() { models.push(JsonValue.str(name)) }
     ro options = result.insert("models", JsonValue.array(models))
@@ -65,6 +91,8 @@ fn stt_model_worker(cfg SttModels, model str, dest str, part str, failure str, l
 }
 
 fn stt_models_manage(cfg SttModels, asks ChanRx[SttModelAsk]) Fs Proc Time Detach -> () {
+    ro active_file = stt_file_in(stt_model_directory(cfg, cfg.model), cfg.model)
+    ro running = cfg.active && stt_size(active_file) > 0
     while true {
         ro ask = match asks.recv() {
             Some(value) => value
@@ -74,15 +102,42 @@ fn stt_models_manage(cfg SttModels, asks ChanRx[SttModelAsk]) Fs Proc Time Detac
         ro catalog = stt_model_catalog(cfg.manifest)
         ro spec = (catalog.get(model) ?? JsonValue.null()).object() ?? JsonObject.new()
         ro total = (spec.get("size") ?? JsonValue.null()).int() ?? 0
-        ro dest = stt_model_path(cfg.dir, model)
+        mut directory = stt_model_directory(cfg, model)
+        mut dest = stt_file_in(directory, model)
+        ro in_use = running && dest == active_file
+        if ask.directory != "" {
+            mut changed = false
+            mut phase = "directory_failed"
+            if total > 0 && !in_use && stt_size(dest) != total {
+                // Check the old directory's worker lease before changing where requests go.
+                if (try_exists(stt_path(directory)) ?? false) {
+                    match acquire_workspace_lock("${dest}.lock", "download_in_progress") {
+                        Ok(lease) => {
+                            if stt_size(dest) != total { changed = stt_save_directory(cfg, model, ask.directory) }
+                            release_workspace_lock(lease)
+                        }
+                        Err(_) => { phase = "busy" }
+                    }
+                } else {
+                    changed = stt_save_directory(cfg, model, ask.directory)
+                }
+            }
+            if !changed {
+                ro told = ask.reply.send(stt_model_status(cfg, model, dest, directory, catalog, phase, total, 0, in_use))
+                continue
+            }
+            directory = stt_model_directory(cfg, model)
+            dest = stt_file_in(directory, model)
+        }
+        ro selected_in_use = running && dest == active_file
         ro part = "${dest}.part"
         ro failure = "${dest}.failed"
         mut phase = "missing"
         mut downloaded = 0
         ro installed = if stt_model_ok(model) { stt_size(dest) } else { 0 }
-        if ask.remove && cfg.active && cfg.model == model {
+        if ask.remove && selected_in_use {
             phase = "in_use"
-        } else if ask.remove && installed > 0 {
+        } else if ask.remove && installed > 0 && (installed == total || total == 0) {
             match acquire_workspace_lock("${dest}.lock", "download_in_progress") {
                 Err(_) => { phase = "busy" }
                 Ok(lease) => {
@@ -94,11 +149,15 @@ fn stt_models_manage(cfg SttModels, asks ChanRx[SttModelAsk]) Fs Proc Time Detac
         } else if installed > 0 && (installed == total || total == 0) {
             phase = "ready"
             downloaded = installed
+        } else if (try_exists(stt_path(dest)) ?? false) {
+            phase = "occupied"
         } else if total == 0 || !stt_model_ok(model) {
             phase = "unsupported"
-        } else if ask.start && create_dir_all(stt_path(cfg.dir).join("models")).is_err() {
+        } else if ask.start && directory != "${cfg.dir}/models" && !stt_directory_there(directory) {
+            phase = "directory_failed"
+        } else if ask.start && directory == "${cfg.dir}/models" && create_dir_all(stt_path(directory)).is_err() {
             phase = "failed"
-        } else if (try_exists(stt_path(cfg.dir).join("models")) ?? false) {
+        } else if (try_exists(stt_path(directory)) ?? false) {
             match acquire_workspace_lock("${dest}.lock", "download_in_progress") {
                 Err(reason) => {
                     phase = if reason == "download_in_progress" { "downloading" } else { "failed" }
@@ -110,9 +169,13 @@ fn stt_models_manage(cfg SttModels, asks ChanRx[SttModelAsk]) Fs Proc Time Detac
                         phase = "ready"
                         downloaded = complete
                         release_workspace_lock(lease)
+                    } else if (try_exists(stt_path(dest)) ?? false) {
+                        phase = "occupied"
+                        release_workspace_lock(lease)
                     } else if ask.start {
                         phase = "downloading"
-                        detach { stt_model_worker(cfg, model, dest, part, failure, lease) }
+                        ro target = dest
+                        detach { stt_model_worker(cfg, model, target, part, failure, lease) }
                     } else {
                         if stt_size(failure) > 0 { phase = "failed" }
                         release_workspace_lock(lease)
@@ -120,11 +183,11 @@ fn stt_models_manage(cfg SttModels, asks ChanRx[SttModelAsk]) Fs Proc Time Detac
                 }
             }
         }
-        ro sent = ask.reply.send(stt_model_status(cfg, model, dest, catalog, phase, total, downloaded))
+        ro sent = ask.reply.send(stt_model_status(cfg, model, dest, directory, catalog, phase, total, downloaded, selected_in_use))
     }
 }
 
-fn stt_model_route(asks ChanTx[SttModelAsk], port int, start_download bool, remove_download bool = false) -> fn(ServerRequest) -> ServerResponse {
+fn stt_model_route(asks ChanTx[SttModelAsk], port int, start_download bool, remove_download bool = false, change_directory bool = false) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         if !owner_allowed(req, port) { return owner_refusal(req, port) }
         ro reply = Chan[str].new(1)
@@ -134,7 +197,15 @@ fn stt_model_route(asks ChanTx[SttModelAsk], port int, start_download bool, remo
         if (remove_requested && chosen == "") || (chosen != "" && !stt_model_ok(chosen)) {
             return json_reply(400, "{\"error\":\"invalid model\"}")
         }
-        if !asks.try_send(SttModelAsk { start: start_requested, remove: remove_requested, model: chosen, reply: reply.tx }) {
+        mut directory = ""
+        if change_directory {
+            ro payload = (Json.parse(req.body_bytes().to_str_lossy()) ?? JsonValue.null()).object() ?? JsonObject.new()
+            directory = (payload.get("directory") ?? JsonValue.null()).str() ?? ""
+            if chosen == "" || directory == "" {
+                return json_reply(400, "{\"error\":\"model and directory are required\"}")
+            }
+        }
+        if !asks.try_send(SttModelAsk { start: start_requested, remove: remove_requested, model: chosen, directory, reply: reply.tx }) {
             return json_reply(503, "{\"error\":\"model status unavailable\"}")
         }
         match reply.rx.recv() {

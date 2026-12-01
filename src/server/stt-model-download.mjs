@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createWriteStream } from 'node:fs';
-import { readFile, rename, rm } from 'node:fs/promises';
+import { lstat, readFile, rename, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -37,6 +37,11 @@ export async function downloadModel(model, destination, temporary, fetchModel = 
       if (received !== model.size || hash.digest('hex') !== model.sha256) {
         throw new Error('Model integrity check failed');
       }
+      const occupied = await lstat(destination).then(() => true, (error) => {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      });
+      if (occupied) throw new Error('Model destination is occupied');
       await rename(temporary, destination);
       return;
     }

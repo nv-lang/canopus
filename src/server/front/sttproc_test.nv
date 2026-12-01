@@ -191,7 +191,7 @@ test "voice disabled: the actual manager refuses foreign probing and child manag
         ro reply = Chan[str].new(1)
         ro queued = asks.tx.send(SttMgrAsk { reply: reply.tx })
         asks.tx.close()
-        stt_manage(SttConfig { managed, dir: "", engine: "", model: "small", language: "auto", url: "", pid_file: "" }, asks.rx)
+        stt_manage(SttConfig { managed, dir: "", engine: "", model_file: "", model: "small", language: "auto", url: "", pid_file: "" }, asks.rx)
         assert(reply.rx.recv() == Some("disabled"))
     }
 }

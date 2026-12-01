@@ -122,15 +122,20 @@ export function createProjectsUi(doc, deps) {
     const cancel = h(doc, 'button', { type: 'button', text: t('picker.cancel') });
     const choose = h(doc, 'button', { type: 'button', class: 'primary', text: t('picker.choose') });
     const form = h(doc, 'form', { class: 'picker-path-row', novalidate: true }, pathInput, goButton);
+    const cover = h(doc, 'div', { class: 'settings-loading-cover', role: 'status', 'aria-label': t('picker.loading'), hidden: true },
+      h(doc, 'span', { class: 'spinner', 'aria-hidden': 'true' }));
+    const content = h(doc, 'div', { class: 'picker-content' }, form, searchInput,
+        h(doc, 'div', { class: 'picker-bar' }, backButton, upButton, rootsButton, favoriteButton, h(doc, 'span', { class: 'muted picker-hint', text: t('picker.hint') })),
+        breadcrumbs, listTitle, list, note, recentBox, errorBox);
     const dialog = dialogShell('picker-title', 'picker',
       h(doc, 'h3', { id: 'picker-title', text: [t('picker.title'), machine].filter(Boolean).join(' · ') }),
-      h(doc, 'div', { class: 'picker-body' }, form, searchInput,
-        h(doc, 'div', { class: 'picker-bar' }, backButton, upButton, rootsButton, favoriteButton, h(doc, 'span', { class: 'muted picker-hint', text: t('picker.hint') })),
-        breadcrumbs, listTitle, list, note, recentBox, errorBox),
-      h(doc, 'div', { class: 'actions' }, cancel, choose));
+      h(doc, 'div', { class: 'picker-body' }, content, cover),
+      uiActions(doc, cancel, choose));
     const layer = pushLayer(dialog, { cancelValue: null, scrimClose: true });
 
     function paint() {
+      cover.hidden = !state.loading;
+      content.inert = state.loading;
       const atRoots = state.path === '';
       listTitle.textContent = atRoots ? t('picker.roots') : state.path;
       rootsButton.disabled = atRoots || state.loading;
@@ -149,7 +154,7 @@ export function createProjectsUi(doc, deps) {
       errorBox.hidden = state.error === '';
       errorBox.textContent = state.error;
       const entries = state.entries.filter((e) => e.name.toLocaleLowerCase().includes((state.search || '').trim().toLocaleLowerCase()));
-      note.textContent = state.loading ? t('picker.loading')
+      note.textContent = state.loading ? ''
         : state.entries.length === 0 && !state.error ? t('picker.empty')
         : entries.length === 0 && !state.error ? t('picker.no_matches') : '';
       list.replaceChildren(...entries.map((e) => {

@@ -43,3 +43,13 @@ test('wrong size or hash leaves no published model and allows a retry', async (t
   await downloadModel(model, destination, temporary, async () => new Response(content));
   assert.deepEqual(await readFile(destination), content);
 });
+
+test('a different file at the chosen destination survives a model download', async (t) => {
+  const [destination, temporary] = await fixture(t);
+  const old = Buffer.from('keep this file');
+  const { writeFile } = await import('node:fs/promises');
+  await writeFile(destination, old);
+  await assert.rejects(downloadModel(model, destination, temporary, async () => new Response(content)), /occupied/);
+  assert.deepEqual(await readFile(destination), old);
+  await assert.rejects(readFile(temporary), { code: 'ENOENT' });
+});

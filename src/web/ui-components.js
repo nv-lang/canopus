@@ -62,3 +62,12 @@ export function uiSection(doc, label, children, { className = '', accessibleName
     ...(framed ? [h(doc, 'div', { class: contentClass ? `ui-section-body ${contentClass}` : 'ui-section-body' }, ...children)] : children));
 }
 
+
+
+// Native checkbox supplies keyboard interaction and state announcement.
+export function uiSwitch(doc, { label, checked, disabled, stateText, onChange }) {
+  const input = h(doc, 'input', { type: 'checkbox', role: 'switch', class: 'ui-switch-control',
+    'aria-label': label, checked, disabled });
+  input.addEventListener('change', () => onChange(input));
+  return h(doc, 'label', { class: 'ui-switch' }, input, h(doc, 'span', { text: stateText }));
+}

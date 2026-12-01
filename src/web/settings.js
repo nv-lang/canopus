@@ -1,6 +1,6 @@
 import { h, icon } from './dom.js';
 import { createProjectsUi } from './projects-ui.js';
-import { uiActions, uiField, uiFieldGroup, uiFieldWithAction, uiRow, uiSection } from './ui-components.js';
+import { uiActions, uiField, uiFieldGroup, uiFieldWithAction, uiRow, uiSection, uiSwitch } from './ui-components.js';
 import { t } from './strings.js';
 import { daemonDisplayName } from './daemon-settings.js';
 
@@ -49,7 +49,10 @@ export function createSettingsApi(fetcher, fallback) {
   }
   return {
     read: (ask) => call(settingsUrl(ask), { cache: 'no-store' }),
-    speechModel: (model, method = 'GET') => call(`/api/stt/model?model=${encodeURIComponent(model)}`, { method, cache: 'no-store' }),
+    speechModel: (model, method = 'GET', directory) => call(`/api/stt/model?model=${encodeURIComponent(model)}`, {
+      method, cache: 'no-store',
+      ...(directory ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ directory }) } : {}),
+    }),
     catalog: (project = '') => call(project ? `/api/settings/agents?project=${encodeURIComponent(project)}` : '/api/settings/agents', { cache: 'no-store' }),
     replace: (ask, config, base) => call(settingsUrl(ask), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ config, base }),
@@ -202,6 +205,8 @@ const SPEECH_STATUS = {
   in_use: 'settings.speech_in_use',
   busy: 'settings.speech_busy',
   remove_failed: 'settings.speech_remove_failed',
+  occupied: 'settings.speech_occupied',
+  directory_failed: 'settings.speech_directory_failed',
 };
 
 const ASK_OPTIONS = ['native', 'mcp', 'off'];
@@ -260,16 +265,21 @@ export function createSettings(doc, deps) {
   let speechSelected = '';
   let speechBeforeEnable = '';
 
-  async function refreshSpeech(id, method = 'GET') {
+  async function refreshSpeech(id, method = 'GET', directory) {
     if (!id || speechRequests.has(id)) return;
     clearTimeout(speechTimers.get(id));
     speechTimers.delete(id);
     speechRequests.add(id);
     if (speechSelected === id) drawSpeech();
-    const result = await api.speechModel(id, method);
+    const result = await api.speechModel(id, method, directory);
     speechRequests.delete(id);
     const previous = speechStates.get(id)?.phase;
     if (result.ok && result.body.model === id) {
+      if (method === 'PUT' && ['directory_failed', 'busy'].includes(result.body.phase)) {
+        notice.textContent = t(SPEECH_STATUS[result.body.phase]);
+        refreshSpeech(id);
+        return;
+      }
       speechStates.set(id, result.body);
       if (Array.isArray(result.body.models)) speechCatalog = result.body.models;
       if ((previous === 'downloading' || method === 'POST') && result.body.phase === 'ready') {
@@ -319,6 +329,14 @@ export function createSettings(doc, deps) {
     if (model?.engine === false) {
       children.push(h(doc, 'small', { class: 'muted', text: t('settings.speech_engine_missing') }));
     }
+    if (dialogs && model?.directory && model.total > 0 && !model.in_use && ['missing', 'failed', 'occupied', 'directory_failed'].includes(phase)) {
+      const chooseDirectory = h(doc, 'button', { type: 'button', disabled: speechRequests.has(id), text: t('settings.speech_directory') });
+      chooseDirectory.addEventListener('click', async () => {
+        const directory = await browseFolder('local', model.directory);
+        if (directory && id === speechSelected) await refreshSpeech(id, 'PUT', directory);
+      });
+      children.push(chooseDirectory);
+    }
     if (['missing', 'failed'].includes(phase)) {
       const download = h(doc, 'button', { type: 'button', disabled: speechRequests.has(id), text: t('settings.speech_download') });
       download.addEventListener('click', () => { download.disabled = true; refreshSpeech(id, 'POST'); });
@@ -326,18 +344,23 @@ export function createSettings(doc, deps) {
     }
     if (current?.scope === 'hub' && current.target.writable && current.config) {
       const off = current.config.voice === false;
-      const toggle = h(doc, 'button', { type: 'button', disabled: off && (phase !== 'ready' || !model.engine),
-        text: t(off ? 'settings.speech_enable' : 'settings.speech_disable') });
-      toggle.addEventListener('click', async () => {
-        if (id !== speechSelected || transitioning || pending || stale || hasDraft(draft)) return;
-        toggle.disabled = true;
-        const config = { ...current.config, voice: off ? { model: id } : false };
-        const base = current.revision;
-        editDraft();
-        if (await runWrite(() => api.replace({ scope: 'hub' }, config, base), () => {})) {
-          speechBeforeEnable = off ? '' : id;
-          render();
-        } else drawSpeech();
+      const toggle = uiSwitch(doc, {
+        label: t('key.voice'), checked: !off,
+        disabled: off && (phase !== 'ready' || !model.engine),
+        stateText: t(off ? 'settings.value_off' : 'settings.value_on'),
+        async onChange(input) {
+          input.checked = !off;
+          if (id !== speechSelected || transitioning || pending || stale || hasDraft(draft)) return;
+          input.disabled = true;
+          const config = { ...current.config, voice: off ? { model: id } : false };
+          const base = current.revision;
+          editDraft();
+          if (await runWrite(() => api.replace({ scope: 'hub' }, config, base), () => {})) {
+            speechBeforeEnable = off ? '' : id;
+            render();
+          } else drawSpeech();
+          speechPanel.querySelector('.ui-switch-control')?.focus();
+        },
       });
       children.push(toggle);
       if (['ready', 'remove_failed', 'busy', 'in_use'].includes(phase)) {
@@ -434,11 +457,22 @@ export function createSettings(doc, deps) {
         notice.textContent = t('chat.copy_failed');
       }
     });
+    const machine = askOf(selected).daemon;
+    const daemon = daemons().find((item) => item.id === machine);
+    const platform = daemon?.platform;
+    const localDaemon = machine === 'local' || daemon?.update_mode === 'hub-binary';
+    const restartCommand = platform === 'windows' ? `Restart-Service -Name 'CanopusDaemon_${machine}'`
+      : platform === 'linux' ? `systemctl --user restart canopus-daemon-${machine}.service` : '';
+    const restartHelp = restart && current?.scope === 'daemon' ? h(doc, 'details', { class: 'settings-restart-help' },
+      h(doc, 'summary', { text: t('settings.restart_help') }),
+      h(doc, 'p', { class: 'muted', text: t(localDaemon ? 'settings.restart_local' : 'settings.restart_remote') }),
+      !localDaemon && restartCommand ? h(doc, 'code', { text: restartCommand }) : null) : null;
     head.replaceChildren(...kids(
       h(doc, 'h4', { text: sections().find((section) => section.id === selected)?.label ?? '' }),
+      restart ? h(doc, 'p', { class: 'muted settings-restart-hint', text: t(current?.scope === 'daemon' ? 'settings.restart_hint_daemon' : current?.scope === 'project' ? 'settings.restart_hint_project' : 'settings.restart_hint') }) : null,
       path,
+      restartHelp,
       target && !target.writable ? h(doc, 'p', { class: 'plate', text: target.reason || t('settings.readonly') }) : null,
-      restart ? h(doc, 'p', { class: 'muted', text: t(current?.scope === 'daemon' ? 'settings.restart_hint_daemon' : current?.scope === 'project' ? 'settings.restart_hint_project' : 'settings.restart_hint') }) : null,
     ));
   }
 
@@ -491,7 +525,7 @@ export function createSettings(doc, deps) {
 
         const identity = uiFieldGroup(doc, { columns: true });
         const launch = uiFieldGroup(doc, { legend: t('settings.agent_launch'), className: 'settings-agent-launch' });
-        const options = uiFieldGroup(doc, { legend: t('settings.agent_options'), className: 'settings-agent-advanced' });
+        const options = uiFieldGroup(doc, { legend: t('settings.agent_probe'), className: 'settings-agent-advanced' });
         for (const [field, labelKey, required] of AGENT_FIELDS) {
           if (scope === 'daemon' && field === 'ask') continue;
           if (scope !== 'daemon' && field === 'probe_args') continue;
@@ -511,11 +545,15 @@ export function createSettings(doc, deps) {
           item.probe_args.setAttribute('aria-describedby', hintId);
           options.append(h(doc, 'p', { id: hintId, class: 'muted', text: t('settings.agent_probe_hint') }));
         }
-        row.append(identity, launch, options);
-        if (scope === 'daemon') {
-          row.append(uiFieldGroup(doc, { legend: t('settings.agent_environment'), className: 'settings-agent-environment' },
-            h(doc, 'p', { class: 'muted', text: t('settings.agent_environment_hint') })));
-        }
+        const advanced = h(doc, 'div', { class: 'settings-agent-extra', hidden: true }, options,
+          scope === 'daemon' ? uiFieldGroup(doc, { legend: t('settings.agent_environment'), className: 'settings-agent-environment' },
+            h(doc, 'p', { class: 'muted', text: t('settings.agent_environment_hint') })) : null);
+        const more = h(doc, 'button', { type: 'button', class: 'link-btn settings-agent-more', 'aria-expanded': 'false', text: t('settings.agent_options') });
+        more.addEventListener('click', () => {
+          advanced.hidden = !advanced.hidden;
+          more.setAttribute('aria-expanded', String(!advanced.hidden));
+        });
+        row.append(identity, launch, more, advanced);
         const known = (Array.isArray(value) ? value : []).find((agent) => agent && agent.id === item.id.value);
         if (known && Object.prototype.hasOwnProperty.call(known, 'available')) {
           row.append(h(doc, 'p', { class: 'muted', text: known.available ? t('settings.agent_available') : `${t('settings.agent_unavailable')}: ${probeLabel(known.reason)}` }));
@@ -605,7 +643,7 @@ export function createSettings(doc, deps) {
     } else if (entry.key === 'store' || entry.key === 'default_agent') {
       const options = entry.key === 'store'
         ? [['files', t('settings.store_files')], ['pg', 'PostgreSQL']]
-        : [['', t('settings.agent_inherit')], ...agentChoices.map((agent) => [agent.id, agent.label && agent.label !== agent.id ? `${agent.label} · ${agent.id}` : agent.id])];
+        : [['', t(current?.scope === 'project' ? 'settings.agent_inherit_hub' : 'settings.agent_default_hub')], ...agentChoices.map((agent) => [agent.id, agent.label && agent.label !== agent.id ? `${agent.label} · ${agent.id}` : agent.id])];
       if (value && !options.some(([id]) => id === value)) options.push([value, value]);
       control = h(doc, 'select', {}, ...options.map(([id, label]) => h(doc, 'option', { value: id, text: label })));
       control.value = String(value ?? '');
@@ -686,8 +724,12 @@ export function createSettings(doc, deps) {
     const keyLabel = h(doc, 'code', { class: 'set-source', text: path, title: path });
     keyLabels.set(entry.key, keyLabel);
     const title = field.caption ?? (entry.key === 'agents' ? null : h(doc, 'strong', { text: entryLabel(entry.key) }));
+    const docs = entry.key === 'voice.language' ? h(doc, 'a', {
+      href: 'https://github.com/ggml-org/whisper.cpp/blob/d1be6fde11ac6e0407606b4e42fe72d34add8037/src/whisper.cpp#L286',
+      target: '_blank', rel: 'noopener noreferrer', text: t('settings.whisper_languages'),
+    }) : null;
     return uiRow(doc, { 'data-key': entry.key },
-      [title, field.description, projectEnv ? h(doc, 'p', { class: 'muted', text: t('settings.project_env_explanation') }) : null, keyLabel, source], [chooser, field.message, reset]);
+      [title, field.description, docs, projectEnv ? h(doc, 'p', { class: 'muted', text: t('settings.project_env_explanation') }) : null, keyLabel, source], [chooser, field.message, reset]);
   }
 
   function persist() {
@@ -737,7 +779,9 @@ export function createSettings(doc, deps) {
       const fallback = entry?.fallback ?? (key === 'project_env' ? [] : '');
       const value = typeof fallback === 'boolean' ? t(fallback ? 'settings.value_on' : 'settings.value_off')
         : Array.isArray(fallback) ? (fallback.join(', ') || t('settings.reset_empty'))
-          : (fallback === '' ? t('settings.reset_empty') : enumLabel(fallback));
+          : (fallback === '' && key === 'default_agent'
+            ? t(current.scope === 'project' ? 'settings.agent_inherit_hub' : 'settings.agent_default_hub')
+            : (fallback === '' ? t('settings.reset_empty') : enumLabel(fallback)));
       button.hidden = !undo && !isLocal(entry);
       button.classList.toggle('settings-restore', undo);
       button.textContent = undo ? t('settings.restore_previous') : t('settings.reset_value', { value });
@@ -911,7 +955,7 @@ export function createSettings(doc, deps) {
     const groups = new Map();
     for (const entry of entries) {
       const key = entry.key;
-      if (selected === 'hub' && key === 'voice.model' && api.speechModel) continue;
+      if (selected === 'hub' && ['voice', 'voice.model'].includes(key) && api.speechModel) continue;
       const title = key === 'agents' ? t('key.agents')
         : key === 'voice' || key.startsWith('voice.') ? t('settings.group_voice')
           : key === 'port' || key === 'store' ? t('settings.group_connection')
@@ -979,7 +1023,8 @@ export function createSettings(doc, deps) {
     if (isProject && deps.removeProject) {
       const button = h(doc, 'button', { type: 'button', class: 'danger', text: t('settings.remove_project') });
       button.addEventListener('click', removeProject);
-      danger = uiSection(doc, t('settings.group_danger'), [h(doc, 'div', { class: 'settings-danger-row' }, button)]);
+      danger = uiSection(doc, t('settings.group_danger'), [h(doc, 'div', { class: 'settings-danger-row' },
+        h(doc, 'p', { class: 'muted', text: t('settings.remove_project_hint') }), button)]);
     }
     if (mode === 'json' && current?.config) {
       renderJson();
@@ -1013,31 +1058,48 @@ export function createSettings(doc, deps) {
     const hub = h(doc, 'button', { type: 'button', class: 'link-btn', text: local ? t('settings.diagnostics_local_config') : t('settings.scope_hub') });
     hub.addEventListener('click', () => select(local?.id ?? 'hub'));
     const top = [h(doc, 'div', {}, h(doc, 'p', { class: 'muted', text: t('settings.agents_hint') }), hub)];
-    for (const agent of catalog?.agents ?? []) {
-      const info = [
+    const agents = catalog?.agents ?? [];
+    const keyOf = (item) => `${item.id}:${item.archived ? item.status : 'current'}`;
+    const machineName = (item) => daemonDisplayName((!item.archived && daemons().find((candidate) => candidate.id === item.id)) || item);
+    const columns = [...new Map(agents.flatMap((agent) => (agent.daemons ?? []).map((item) => [keyOf(item), item]))).values()];
+    function agentInfo(agent) {
+      return [
         h(doc, 'strong', { text: agent.label || agent.id }),
         h(doc, 'div', { class: 'muted', text: agent.id }),
         agent.in_hub ? null : h(doc, 'span', { class: 'chip', text: t('settings.not_in_hub') }),
       ];
-      const statuses = (agent.daemons ?? []).map((item) => {
-        const machine = !item.archived && daemons().find((candidate) => candidate.id === item.id);
-        const name = daemonDisplayName(machine || item);
-        const section = `daemon:${item.id}`;
-        const details = item.probe ? probeLabel(item.probe) : reasonLabel(item.reason);
-        const open = !item.can_start && !item.archived && sections().some(({ id }) => id === section)
-          ? h(doc, 'button', { type: 'button', class: 'link-btn', text: t('settings.diagnostics_edit') }) : null;
-        open?.addEventListener('click', () => select(section));
-        return h(doc, 'div', { class: 'settings-agent-status' },
-          h(doc, 'strong', { text: name }),
-          h(doc, 'span', { class: item.can_start ? 'settings-can' : 'settings-cannot',
-            text: item.can_start ? t('settings.can_start')
-              : `${item.archived ? t('settings.archive') + ' · ' : ''}${details}` }),
-          open);
-      });
-      top.push(uiRow(doc, { class: 'settings-agent-row', 'data-agent': agent.id }, info, statuses));
     }
-    if (!catalog && !loading) top.push(h(doc, 'p', { class: 'muted', text: t('settings.empty') }));
-    rows.replaceChildren(top[0], uiSection(doc, null, top.slice(1)));
+    function machineState(item, showMachine) {
+      if (!item) return h(doc, 'span', { class: 'muted', text: t('settings.diagnostics_unreported') });
+      const section = `daemon:${item.id}`;
+      const details = item.probe ? probeLabel(item.probe) : reasonLabel(item.reason);
+      const open = !item.can_start && !item.archived && sections().some(({ id }) => id === section)
+        ? h(doc, 'button', { type: 'button', class: 'link-btn', text: t('settings.diagnostics_edit') }) : null;
+      open?.addEventListener('click', () => select(section));
+      return h(doc, 'div', { class: 'settings-agent-status' },
+        showMachine ? h(doc, 'strong', { text: machineName(item) }) : null,
+        h(doc, 'span', { class: item.can_start ? 'settings-can' : 'settings-cannot',
+          text: item.can_start ? t('settings.can_start')
+            : `${item.archived ? t('settings.archive') + ' · ' : ''}${details}` }),
+        open);
+    }
+    if (!agents.length) {
+      rows.replaceChildren(top[0], !loading ? h(doc, 'p', { class: 'muted', text: t('settings.empty') }) : h(doc, 'div'));
+      return;
+    }
+    const matrix = h(doc, 'table', { 'aria-label': t('settings.scope_agents') },
+      h(doc, 'thead', {}, h(doc, 'tr', {}, h(doc, 'th', { scope: 'col', text: t('settings.diagnostics_agent') }),
+        ...columns.map((item) => h(doc, 'th', { scope: 'col' }, machineName(item),
+          item.archived ? h(doc, 'small', { text: t('settings.archive') }) : null)))),
+      h(doc, 'tbody', {}, ...agents.map((agent) => {
+        const states = new Map((agent.daemons ?? []).map((item) => [keyOf(item), item]));
+        return h(doc, 'tr', {}, h(doc, 'th', { scope: 'row' }, ...agentInfo(agent)),
+          ...columns.map((item) => h(doc, 'td', {}, machineState(states.get(keyOf(item)), false))));
+      })));
+    const cards = agents.map((agent) => uiRow(doc, { class: 'settings-agent-row', 'data-agent': agent.id },
+      agentInfo(agent), (agent.daemons ?? []).map((item) => machineState(item, true))));
+    rows.replaceChildren(top[0], uiSection(doc, null, [matrix], { className: 'settings-diagnostics-matrix' }),
+      uiSection(doc, null, cards, { className: 'settings-diagnostics-cards' }));
   }
 
   async function runWrite(request, committed, invalid) {

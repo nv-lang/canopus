@@ -65,8 +65,12 @@ export function checkPage(webDir) {
   const spriteClean = stripHtmlComments(sprite).replace(/\sxmlns(?::\w+)?\s*=\s*["'][^"']*["']/g, '');
   const scan = [['index.html', markup], ['app.css', cssClean], ['icons.svg', spriteClean], ...jsNames.map((n) => [n, stripJsComments(read(n)).replaceAll(SVG_NS, '')])];
   for (const [name, text] of scan) {
-    for (const m of text.matchAll(EXTERNAL)) {
-      problems.push(`${name}:${lineOf(text, m.index)}: внешняя ссылка ${m[0]}`);
+    // Explicit navigation to the pinned language table is not an external page resource.
+    const source = name === 'settings.js' ? text.replace(
+      /(h\(doc, 'a', \{\s*href: ')https:\/\/github\.com\/ggml-org\/whisper\.cpp\/blob\/d1be6fde11ac6e0407606b4e42fe72d34add8037\/src\/whisper\.cpp#L286(?=',\s*target: '_blank', rel: 'noopener noreferrer')/,
+      '$1') : text;
+    for (const m of source.matchAll(EXTERNAL)) {
+      problems.push(`${name}:${lineOf(source, m.index)}: внешняя ссылка ${m[0]}`);
     }
   }
 

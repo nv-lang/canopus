@@ -56,6 +56,11 @@ test('проба: значок из модуля без символа в спр
   assert.ok(problems.some((p) => p.includes('i-ghost-icon')), problems.join('\n'));
 });
 
+test('ссылка на коды Whisper допускается только как явный внешний переход', () => {
+  const problems = withCopy((d) => edit(d, 'settings.js', (s) => s.replace("rel: 'noopener noreferrer'", "rel: 'noopener'")));
+  assert.ok(problems.some((p) => p.includes('внешняя ссылка')), problems.join('\n'));
+});
+
 test('проба: внешняя ссылка внутри icons.svg — краснеет, пространство имён xmlns — нет', () => {
   const problems = withCopy((d) => edit(d, 'icons.svg', (s) => s.replace('</svg>', '<use href="https://cdn.example.com/x.svg#a"/></svg>')));
   assert.ok(problems.some((p) => p.includes('внешняя ссылка')), problems.join('\n'));

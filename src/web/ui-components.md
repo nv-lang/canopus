@@ -13,6 +13,7 @@
 | `uiRow(doc, attributes, info, controls)` | Строка с двумя массивами узлов. Информация слева, контролы справа. На узком экране части идут в колонку. Атрибуты строки задаёт экран. |
 | `uiSection(doc, title, children, options)` | Заголовок над группой с границей. `heading` выбирает уровень заголовка, `intro` добавляет пояснение, `framed: false` убирает обрамление. Есть `accessibleName`, `className` и `contentClass`. |
 | `uiActions(doc, ...buttons)` | Строка действий диалога. Кнопки сохраняют нативное поведение. Для основного действия используйте обычный `button.primary`. |
+| `uiSwitch(doc, options)` | Нативный checkbox с ролью `switch`. `label` задаёт доступное имя, `checked` и `disabled` — состояние, `stateText` — видимую подпись состояния. `onChange` получает контрол. |
 
 ```js
 import { h } from './dom.js';

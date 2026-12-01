@@ -48,7 +48,7 @@ try {
   await page.getByRole('button', { name: 'Настройки голосового ввода', exact: true }).click();
   await page.getByText('Настройки распознавания на Хабе', { exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Настройки', exact: true });
-  const enable = dialog.getByRole('button', { name: 'Включить распознавание' });
+  const enable = dialog.getByRole('switch', { name: 'Распознавание голоса' });
   const choice = dialog.getByRole('combobox', { name: 'Модель распознавания' });
   await dialog.getByText('/fixture/whisper/models/ggml-small.bin', { exact: true }).waitFor();
   await choice.selectOption('medium');
@@ -69,7 +69,7 @@ try {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole('button', { name: 'Настройки', exact: true }).click();
   await enable.click();
-  await enable.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.querySelector('.ui-switch-control')?.checked === true);
   assert.equal(saved.base, hub.revision);
   assert.deepEqual(saved.config.voice, { model: 'medium' });
   await dialog.getByText('Для применения изменений перезапустите Хаб.').waitFor();

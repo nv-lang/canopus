@@ -938,6 +938,7 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
     model_route.get(strict_query(["model"], stt_model_route(stt_models, port, false)))
     model_route.post(strict_query(["model"], stt_model_route(stt_models, port, true)))
     model_route.delete(strict_query(["model"], stt_model_route(stt_models, port, false, remove_download: true)))
+    model_route.put(strict_query(["model"], stt_model_route(stt_models, port, false, change_directory: true)))
     ro model_added = router.route("/api/stt/model", model_route)?
     ro r4c = router.post("/api/session-image/{id}", strict_query([]str.new(), image_put_route(data_dir, image_limit, port)))?
     ro r4d = router.get("/api/session-image/{id}/{n}", strict_query([]str.new(), image_get_route(data_dir)))?
@@ -1033,10 +1034,10 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
     detach { stt_prober(settings.stt_url, stt_asks.rx) }
     // the recognizer is a part of the panel (task 192l): started here, ended with the front (sttproc.nv)
     ro stt_mgr = Chan[SttMgrAsk].new(16)
-    ro model_cfg = stt_models_config(settings.stt_dir, settings.stt_model, settings.stt_url != "")
+    ro model_cfg = stt_models_config(settings.stt_dir, settings.stt_model, settings.layout.state, settings.stt_url != "")
     ro model_asks = Chan[SttModelAsk].new(16)
     detach { stt_models_manage(model_cfg, model_asks.rx) }
-    ro stt_cfg = SttConfig { engine: model_cfg.engine, managed: settings.stt_managed, dir: settings.stt_dir, model: settings.stt_model, language: settings.stt_language, url: settings.stt_url, pid_file: "${settings.layout.state}/stt.pid" }
+    ro stt_cfg = SttConfig { engine: model_cfg.engine, model_file: stt_file_in(stt_model_directory(model_cfg, model_cfg.model), model_cfg.model), managed: settings.stt_managed, dir: settings.stt_dir, model: settings.stt_model, language: settings.stt_language, url: settings.stt_url, pid_file: "${settings.layout.state}/stt.pid" }
     detach { stt_manage(stt_cfg, stt_mgr.rx) }
     ro daemon_admin = Chan[DaemonAdminRequest].new(32)
     // Legacy enrollment and authenticated internal dispatch remain on loopback.
