@@ -523,7 +523,11 @@ export fn daemon_launch_pending(endpoint DaemonEndpoint, inbox str) Fs -> bool {
 }
 
 export fn clear_daemon_launch(endpoint DaemonEndpoint, inbox str) Fs -> () {
-    if endpoint.direct && inbox != "" { ro removed = remove_file(launch_path(inbox)) }
+    if endpoint.direct { clear_launch_file(inbox) }
+}
+
+fn clear_launch_file(inbox str) Fs -> () {
+    if inbox != "" { ro removed = remove_file(launch_path(inbox)) }
 }
 
 fn daemon_launch(endpoint DaemonEndpoint, inbox str) Fs Random -> Result[DaemonLaunch, str] {
@@ -572,9 +576,11 @@ export fn connect_daemon(endpoint DaemonEndpoint, agent_id str, program str, arg
         variables.push(JsonValue.object(item))
     }
     put(body, "env", JsonValue.array(variables))
+    // The exchange takes the endpoint; the cleanup after a refusal needs only its mode.
+    ro direct = endpoint.direct
     ro result = exchange(endpoint, body)?
-    if text(result, "error") != "" && !["command_unknown", "command_storage", "command_conflict"].contains(text(result, "error")) {
-        with Fs = real_fs() { clear_daemon_launch(endpoint, inbox) }
+    if direct && text(result, "error") != "" && !["command_unknown", "command_storage", "command_conflict"].contains(text(result, "error")) {
+        with Fs = real_fs() { clear_launch_file(inbox) }
     }
     ro started = checked_reply(agent, result)?
     agent.instance = text(started, "instance")
