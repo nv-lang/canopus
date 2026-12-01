@@ -40,8 +40,8 @@ try {
       await jsonMode.click();
       await hint.getByText(projectAgent ? /демон и агент по умолчанию/ : /демон по умолчанию/).waitFor();
 
-      await dialog.getByRole('button', { name: 'Доступность агентов', exact: true }).click();
-      await dialog.getByRole('button', { name: 'Проверить снова', exact: true }).waitFor();
+      await dialog.getByRole('button', { name: 'Диагностика запуска агентов', exact: true }).click();
+      await dialog.getByRole('button', { name: 'Перечитать статусы демонов', exact: true }).waitFor();
       await page.screenshot({ path: join(outDir, `components-diagnostic-${theme}-${width}.png`) });
       await dialog.getByRole('button', { name: 'Демон на машине Хаба', exact: true }).click();
       const env = dialog.getByRole('textbox', { name: 'Разрешённые имена переменных окружения', exact: true });

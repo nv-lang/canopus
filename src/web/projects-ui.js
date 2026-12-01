@@ -25,7 +25,7 @@ export function envSummary(n) {
  * @param deps { api, onChanged(), onNotice(text, tone) } — api из projects-api.js
  */
 export function createProjectsUi(doc, deps) {
-  const { api, onChanged, onNotice } = deps;
+  const { api, onChanged, onNotice, overlayHost = doc.body } = deps;
   const layers = []; // от нижнего к верхнему: { root, dialog, opener, close }
 
   // ---------------------------------------------------------------- слои
@@ -50,7 +50,7 @@ export function createProjectsUi(doc, deps) {
     layer.close = (value) => closeLayer(layer, value === undefined ? cancelValue : value);
     if (scrimClose) root.addEventListener('mousedown', (e) => { if (e.target === root) layer.close(); });
     layers.push(layer);
-    doc.body.append(root);
+    overlayHost.append(root);
     return layer;
   }
 
@@ -493,9 +493,9 @@ export function createProjectsUi(doc, deps) {
   }
 
   /** Окно подтверждения: { title, text, ok, cancel } -> Promise<boolean>; Esc и «Отмена» — false, фокус сначала на «Отмена». */
-  function confirm({ title, text, ok, cancel }) {
+  function confirm({ title, text, ok, cancel, destructive = true }) {
     const cancelButton = h(doc, 'button', { type: 'button', class: 'confirm-cancel', text: cancel });
-    const okButton = h(doc, 'button', { type: 'button', class: 'confirm-ok danger', text: ok });
+    const okButton = h(doc, 'button', { type: 'button', class: destructive ? 'confirm-ok danger' : 'confirm-ok primary', text: ok });
     const dialog = dialogShell('confirm-title', 'confirm-dialog',
       h(doc, 'h3', { id: 'confirm-title', text: title }),
       h(doc, 'p', { class: 'confirm-text', text }),

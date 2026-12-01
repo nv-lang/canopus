@@ -8,19 +8,19 @@ import std.os.{Command}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
 import polaris.{ServerRequest, ServerResponse}
 
-type SttModels { dir str, manifest str, helper str, model str, engine str }
-type SttModelAsk { start bool, model str, reply ChanTx[str] }
+type SttModels { dir str, manifest str, helper str, model str, engine str, active bool }
+type SttModelAsk { start bool, remove bool, model str, reply ChanTx[str] }
 
-fn stt_models_config(configured_dir str, model str) Fs Os -> SttModels {
+fn stt_models_config(configured_dir str, model str, active bool) Fs Os -> SttModels {
     ro path = stt_path(configured_dir)
     ro dir = if path.is_absolute() { path.normalize().display() } else { stt_path(work_dir_now()).join_path(path).normalize().display() }
     ro installed = install_paths()
     ro engine = stt_engine_path(dir, installed.bin)
     ro source = "${installed.root}/src/server/stt-model-download.mjs"
     if (try_exists(stt_path(source)) ?? false) {
-        return { dir, model, engine, manifest: "${installed.root}/tools/stt/manifest.json", helper: source }
+        return { dir, model, engine, active, manifest: "${installed.root}/tools/stt/manifest.json", helper: source }
     }
-    { dir, model, engine, manifest: "${installed.bin}/stt-manifest.json", helper: "${installed.bin}/stt-model-download.mjs" }
+    { dir, model, engine, active, manifest: "${installed.bin}/stt-manifest.json", helper: "${installed.bin}/stt-model-download.mjs" }
 }
 
 fn stt_size(path str) Fs -> int {
@@ -40,6 +40,7 @@ fn stt_model_status(cfg SttModels, model str, dest str, catalog JsonObject, phas
     mut result = JsonObject.new()
     ro m = result.insert("model", JsonValue.str(model))
     ro d = result.insert("path", JsonValue.str(dest))
+    ro a = result.insert("in_use", JsonValue.bool(cfg.active && cfg.model == model))
     mut models = []JsonValue.new()
     for name in catalog.keys() { models.push(JsonValue.str(name)) }
     ro options = result.insert("models", JsonValue.array(models))
@@ -79,7 +80,18 @@ fn stt_models_manage(cfg SttModels, asks ChanRx[SttModelAsk]) Fs Proc Time Detac
         mut phase = "missing"
         mut downloaded = 0
         ro installed = if stt_model_ok(model) { stt_size(dest) } else { 0 }
-        if installed > 0 && (installed == total || total == 0) {
+        if ask.remove && cfg.active && cfg.model == model {
+            phase = "in_use"
+        } else if ask.remove && installed > 0 {
+            match acquire_workspace_lock("${dest}.lock", "download_in_progress") {
+                Err(_) => { phase = "busy" }
+                Ok(lease) => {
+                    if remove_file(stt_path(dest)).is_err() { phase = "remove_failed" }
+                    else { ro cleared = remove_file(stt_path(failure)) }
+                    release_workspace_lock(lease)
+                }
+            }
+        } else if installed > 0 && (installed == total || total == 0) {
             phase = "ready"
             downloaded = installed
         } else if total == 0 || !stt_model_ok(model) {
@@ -112,16 +124,17 @@ fn stt_models_manage(cfg SttModels, asks ChanRx[SttModelAsk]) Fs Proc Time Detac
     }
 }
 
-fn stt_model_route(asks ChanTx[SttModelAsk], port int, start_download bool) -> fn(ServerRequest) -> ServerResponse {
+fn stt_model_route(asks ChanTx[SttModelAsk], port int, start_download bool, remove_download bool = false) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         if !owner_allowed(req, port) { return owner_refusal(req, port) }
         ro reply = Chan[str].new(1)
         ro start_requested = start_download
+        ro remove_requested = remove_download
         ro chosen = req.query_param("model") ?? ""
-        if chosen != "" && !stt_model_ok(chosen) {
+        if (remove_requested && chosen == "") || (chosen != "" && !stt_model_ok(chosen)) {
             return json_reply(400, "{\"error\":\"invalid model\"}")
         }
-        if !asks.try_send(SttModelAsk { start: start_requested, model: chosen, reply: reply.tx }) {
+        if !asks.try_send(SttModelAsk { start: start_requested, remove: remove_requested, model: chosen, reply: reply.tx }) {
             return json_reply(503, "{\"error\":\"model status unavailable\"}")
         }
         match reply.rx.recv() {

@@ -36,7 +36,7 @@ try {
   const status = (text) => dialog.getByRole('status').filter({ hasText: text }).waitFor();
   const close = () => dialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
   const drop = () => dialog.locator('.settings-draft-bar .link-btn').click();
-  await status('Читаем настройки…');
+  await dialog.getByRole('status', { name: 'Читаем настройки…' }).waitFor();
   const loadingSize = await dialog.boundingBox();
   assert.equal(await dialog.getByText('Нет данных.', { exact: true }).count(), 0);
   releaseInitialRead();
@@ -93,21 +93,23 @@ try {
 
   const checkouts = dialog.getByRole('region', { name: 'Папки проекта по машинам' });
   assert.equal(await dialog.locator('[data-key="port"],[data-key="store"],[data-key="agents"]').count(), 0);
-  assert.match(await checkouts.textContent(), /Действует прежняя привязка/);
-  page.once('dialog', (prompt) => prompt.accept());
-  await checkouts.getByRole('button', { name: 'Перенести в реестр' }).click();
-  await checkouts.getByRole('button', { name: 'Перенести в реестр' }).waitFor({ state: 'hidden' });
-  await checkouts.getByRole('button', { name: 'Заменить' }).click();
+  assert.match(await checkouts.textContent(), /Путь прочитан из старых настроек проекта/);
+  await checkouts.getByRole('button', { name: 'Сохранить эту папку в Хабе', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Сохранить эту папку в Хабе', exact: true })
+    .getByRole('button', { name: 'Сохранить эту папку в Хабе', exact: true }).click();
+  await checkouts.getByRole('button', { name: 'Сохранить эту папку в Хабе' }).waitFor({ state: 'hidden' });
+  await checkouts.getByRole('button', { name: 'Изменить папку' }).click();
   await checkouts.getByRole('textbox', { name: 'Папка проекта' }).fill('/tmp');
   await checkouts.getByRole('button', { name: 'Сохранить', exact: true }).click();
   await checkouts.getByText('/tmp', { exact: true }).waitFor();
   assert.equal((await localThread('session_created')).folder, '/tmp');
   await shot('02-project');
-  page.once('dialog', (prompt) => prompt.accept());
-  await checkouts.getByRole('button', { name: 'Удалить привязку' }).click();
-  await checkouts.getByText('Привязок нет.', { exact: true }).waitFor();
+  await checkouts.getByRole('button', { name: 'Убрать папку из проекта', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Убрать папку из проекта', exact: true })
+    .getByRole('button', { name: 'Убрать папку из проекта', exact: true }).click();
+  await checkouts.getByText('У проекта пока нет папок.', { exact: true }).waitFor();
   assert.match((await localThread('error')).message, /нет рабочей папки|снята привязка/);
-  await checkouts.getByRole('button', { name: 'Добавить привязку' }).click();
+  await checkouts.getByRole('button', { name: 'Добавить папку проекта' }).click();
   await checkouts.getByRole('combobox', { name: 'Машина' }).selectOption('local');
   await checkouts.getByRole('textbox', { name: 'Папка проекта' }).fill('/tmp');
   await checkouts.getByRole('button', { name: 'Сохранить', exact: true }).click();

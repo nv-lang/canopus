@@ -124,7 +124,9 @@ test('две быстрые правки записываются с после�
   await settle();
   const port = s.row('port').querySelector('input');
   input(port, '9000');
-  input(s.row('store').querySelector('input'), 'pg');
+  const store = s.row('store').querySelector('select');
+  store.value = 'pg';
+  store.dispatchEvent(event('change'));
   assert.equal(s.calls.filter(([kind]) => kind === 'change').length, 0);
   await delay(800);
   assert.deepEqual(s.calls.slice(1), [
@@ -232,20 +234,29 @@ test('экран: каталог агентов — кто может запус
   assert.deepEqual(s.calls[0], ['catalog']);
   const rows = s.all('.settings-agent-row');
   assert.equal(rows.length, 2);
-  assert.match(rows[0].textContent, /На машине хаба — может запустить/);
-  assert.match(rows[0].textContent, /worker — программа агента недоступна на демоне/);
-  assert.match(rows[0].textContent, /worker — архив подключения/);
+  assert.match(rows[0].textContent, /На машине хабаГотов к запуску/);
+  assert.match(rows[0].textContent, /workerДемон не смог запустить программу проверки/);
+  assert.match(rows[0].textContent, /workerархив подключения/);
   assert.match(rows[1].textContent, /нет в настройках хаба/);
-  assert.match(rows[1].textContent, /worker — демон не на связи/);
+  assert.match(rows[1].textContent, /workerдемон не на связи/);
 });
 
 test('экран: убирание ключа из файла — запрос с null; файл только для чтения — поле выключено', async () => {
-  const s = setup({ change: async (ask, key, value) => ({ ok: true, status: 200, body: hubDoc('r3') }) });
+  const s = setup({ change: async (_ask, key, value) => {
+    const body = hubDoc(value === null ? 'r2' : 'r3');
+    if (value === null) Object.assign(body.entries.find((item) => item.key === key), { set: false, origin: 'default', file: '' });
+    return { ok: true, status: 200, body };
+  } });
   s.ui.open();
   await settle();
   s.row('port').querySelector('.settings-reset').click();
   await settle();
   assert.deepEqual(s.calls.find((c) => c[0] === 'change').slice(1, 4), [{ scope: 'hub' }, 'port', null]);
+  const restore = s.row('port').querySelector('.settings-restore');
+  assert.match(restore.textContent, /Вернуть предыдущее значение/);
+  restore.click();
+  await settle();
+  assert.deepEqual(s.calls.filter(([kind]) => kind === 'change').at(-1), ['change', { scope: 'hub' }, 'port', 8099, 'r2']);
   const locked = setup({ read: async () => { const doc = hubDoc(); doc.target.writable = false; doc.target.reason = 'агенты этого демона — агенты хаба'; return { ok: true, status: 200, body: doc }; } });
   locked.ui.open();
   await settle();
@@ -254,22 +265,25 @@ test('экран: убирание ключа из файла — запрос �
 });
 
 test('очистка текста ждёт ухода с поля, затем показывает унаследованное значение', async () => {
-  const s = setup({ change: () => {
+  const initial = hubDoc();
+  initial.entries.push(entry('voice.language', 'ru'));
+  const s = setup({ read: () => ({ ok: true, body: initial }), change: () => {
     const body = hubDoc('r2');
-    Object.assign(body.entries.find((item) => item.key === 'store'), { set: false, origin: 'default', file: '' });
+    body.entries.push(entry('voice.language', 'auto'));
+    Object.assign(body.entries.find((item) => item.key === 'voice.language'), { set: false, origin: 'default', file: '' });
     return { ok: true, body };
   } });
   s.ui.open();
   await settle();
-  const field = s.row('store').querySelector('input');
+  const field = s.row('voice.language').querySelector('input');
   input(field, '');
   await delay(725);
   assert.equal(s.calls.filter(([kind]) => kind === 'change').length, 0);
   field.dispatchEvent(event('blur'));
   await settle();
-  assert.deepEqual(s.calls.at(-1), ['change', { scope: 'hub' }, 'store', null, 'r1']);
-  assert.equal(s.row('store').querySelector('input').placeholder, 'files');
-  assert.equal(s.row('store').querySelector('code').hidden, true);
+  assert.deepEqual(s.calls.at(-1), ['change', { scope: 'hub' }, 'voice.language', null, 'r1']);
+  assert.equal(s.row('voice.language').querySelector('input').placeholder, 'auto');
+  assert.equal(s.row('voice.language').querySelector('code').hidden, true);
 });
 
 test('пустое обязательное поле не записывается, явные false и 0 отправляются', async () => {

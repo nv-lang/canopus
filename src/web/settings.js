@@ -1,5 +1,6 @@
-import { h } from './dom.js';
-import { uiActions, uiField, uiFieldGroup, uiRow, uiSection } from './ui-components.js';
+import { h, icon } from './dom.js';
+import { createProjectsUi } from './projects-ui.js';
+import { uiActions, uiField, uiFieldGroup, uiFieldWithAction, uiRow, uiSection } from './ui-components.js';
 import { t } from './strings.js';
 import { daemonDisplayName } from './daemon-settings.js';
 
@@ -48,7 +49,7 @@ export function createSettingsApi(fetcher, fallback) {
   }
   return {
     read: (ask) => call(settingsUrl(ask), { cache: 'no-store' }),
-    speechModel: (model, start = false) => call(`/api/stt/model?model=${encodeURIComponent(model)}`, { method: start ? 'POST' : 'GET', cache: 'no-store' }),
+    speechModel: (model, method = 'GET') => call(`/api/stt/model?model=${encodeURIComponent(model)}`, { method, cache: 'no-store' }),
     catalog: (project = '') => call(project ? `/api/settings/agents?project=${encodeURIComponent(project)}` : '/api/settings/agents', { cache: 'no-store' }),
     replace: (ask, config, base) => call(settingsUrl(ask), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ config, base }),
@@ -163,7 +164,7 @@ const KEY_HINT = {
 };
 
 export function entryLabel(key) { return t(KEY_LABEL[`key.${key}`] ?? 'settings.key_unknown'); }
-export function entryHint(key) { return t(KEY_HINT[`key.${key}`] ?? 'settings.hint_unknown'); }
+export function entryHint(key) { return t(key === 'default_agent' ? 'hint.default_agent' : KEY_HINT[`key.${key}`] ?? 'settings.hint_unknown'); }
 
 const ORIGIN_LABEL = {
   default: 'settings.origin_default', user: 'settings.origin_user', project: 'settings.origin_project', daemon: 'settings.origin_daemon', policy: 'settings.origin_default',
@@ -198,6 +199,9 @@ const SPEECH_STATUS = {
   ready: 'settings.speech_ready',
   failed: 'settings.speech_failed',
   unsupported: 'settings.speech_unsupported',
+  in_use: 'settings.speech_in_use',
+  busy: 'settings.speech_busy',
+  remove_failed: 'settings.speech_remove_failed',
 };
 
 const ASK_OPTIONS = ['native', 'mcp', 'off'];
@@ -232,7 +236,12 @@ export function createSettings(doc, deps) {
   const dialog = h(doc, 'dialog', { class: 'dialog modal settings', 'aria-labelledby': 'settings-title' });
   const nav = h(doc, 'nav', { class: 'settings-nav', 'aria-label': t('settings.nav') });
   const head = h(doc, 'div', { class: 'settings-head' });
+  const dialogs = deps.projectsApi && createProjectsUi(doc, { api: deps.projectsApi, overlayHost: dialog });
+  const loadingCover = h(doc, 'div', { class: 'settings-loading-cover', role: 'status', 'aria-label': t('settings.loading'), hidden: true },
+    h(doc, 'span', { class: 'spinner', 'aria-hidden': 'true' }));
   const search = h(doc, 'input', { type: 'search', placeholder: t('settings.search'), 'aria-label': t('settings.search'), autocomplete: 'off' });
+  const searchField = h(doc, 'label', { class: 'search settings-search' }, icon(doc, 'i-search'), search);
+  search.className = 'search-input';
   const rows = h(doc, 'div', { class: 'settings-rows' });
   const notice = h(doc, 'p', { role: 'status', 'aria-live': 'polite' });
   const reload = h(doc, 'button', { type: 'button', text: t('settings.reload') });
@@ -251,19 +260,19 @@ export function createSettings(doc, deps) {
   let speechSelected = '';
   let speechBeforeEnable = '';
 
-  async function refreshSpeech(id, start = false) {
+  async function refreshSpeech(id, method = 'GET') {
     if (!id || speechRequests.has(id)) return;
     clearTimeout(speechTimers.get(id));
     speechTimers.delete(id);
     speechRequests.add(id);
-    if (speechSelected === id && !start) drawSpeech();
-    const result = await api.speechModel(id, start);
+    if (speechSelected === id) drawSpeech();
+    const result = await api.speechModel(id, method);
     speechRequests.delete(id);
     const previous = speechStates.get(id)?.phase;
     if (result.ok && result.body.model === id) {
       speechStates.set(id, result.body);
       if (Array.isArray(result.body.models)) speechCatalog = result.body.models;
-      if ((previous === 'downloading' || start) && result.body.phase === 'ready') {
+      if ((previous === 'downloading' || method === 'POST') && result.body.phase === 'ready') {
         speechNotice.hidden = false;
         speechNotice.textContent = t('settings.speech_ready', { model: id });
         clearTimeout(speechNoticeTimer);
@@ -294,6 +303,10 @@ export function createSettings(doc, deps) {
     const phase = model?.phase ?? 'loading';
     const text = h(doc, 'div', { role: 'status', text: t(SPEECH_STATUS[phase] ?? SPEECH_STATUS.unavailable, { model: id }) });
     const children = [text];
+    if (model?.total > 0) {
+      const decimal = new Intl.NumberFormat('ru', { maximumFractionDigits: 1 });
+      children.push(h(doc, 'small', { class: 'muted', text: t('settings.speech_size', { size: decimal.format(model.total / 1e6) }) }));
+    }
     if (model?.path) {
       children.push(h(doc, 'small', { class: 'muted settings-speech-path' },
         t('settings.speech_path'), ' ', h(doc, 'code', { text: model.path })));
@@ -308,24 +321,36 @@ export function createSettings(doc, deps) {
     }
     if (['missing', 'failed'].includes(phase)) {
       const download = h(doc, 'button', { type: 'button', disabled: speechRequests.has(id), text: t('settings.speech_download') });
-      download.addEventListener('click', () => { download.disabled = true; refreshSpeech(id, true); });
+      download.addEventListener('click', () => { download.disabled = true; refreshSpeech(id, 'POST'); });
       children.push(download);
     }
-    if (current?.scope === 'hub' && current.target.writable && current.config?.voice === false) {
-      const enable = h(doc, 'button', { type: 'button', disabled: phase !== 'ready' || !model.engine, text: t('settings.speech_enable') });
-      enable.addEventListener('click', async () => {
+    if (current?.scope === 'hub' && current.target.writable && current.config) {
+      const off = current.config.voice === false;
+      const toggle = h(doc, 'button', { type: 'button', disabled: off && (phase !== 'ready' || !model.engine),
+        text: t(off ? 'settings.speech_enable' : 'settings.speech_disable') });
+      toggle.addEventListener('click', async () => {
         if (id !== speechSelected || transitioning || pending || stale || hasDraft(draft)) return;
-        enable.disabled = true;
-        const config = { ...current.config, voice: { model: id } };
+        toggle.disabled = true;
+        const config = { ...current.config, voice: off ? { model: id } : false };
         const base = current.revision;
         editDraft();
         if (await runWrite(() => api.replace({ scope: 'hub' }, config, base), () => {})) {
-          speechBeforeEnable = '';
+          speechBeforeEnable = off ? '' : id;
           render();
-        }
-        else drawSpeech();
+        } else drawSpeech();
       });
-      children.push(enable);
+      children.push(toggle);
+      if (['ready', 'remove_failed', 'busy', 'in_use'].includes(phase)) {
+        const remove = h(doc, 'button', { type: 'button', class: 'danger', disabled: model.in_use || speechRequests.has(id),
+          text: t('settings.speech_remove') });
+        remove.addEventListener('click', async () => {
+          if (await confirmSettings('settings.speech_remove', t('settings.speech_remove_confirm', { model: id, path: model.path }))) {
+            await refreshSpeech(id, 'DELETE');
+          }
+        });
+        children.push(remove);
+        if (model.in_use) children.push(h(doc, 'small', { class: 'muted', text: t('settings.speech_in_use') }));
+      }
     }
     if (phase === 'ready' && model.engine) {
       children.push(h(doc, 'small', { class: 'muted', text: t('settings.speech_restart') }));
@@ -336,7 +361,7 @@ export function createSettings(doc, deps) {
   close.addEventListener('click', closeSettings);
   dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeSettings(); });
   dialog.append(h(doc, 'h3', { id: 'settings-title', text: t('settings.title') }),
-    h(doc, 'div', { class: 'settings-body' }, nav, h(doc, 'div', { class: 'settings-main' }, head, modes, search, rows, draftBar, notice)),
+    h(doc, 'div', { class: 'settings-body' }, nav, h(doc, 'div', { class: 'settings-main' }, head, modes, searchField, rows, draftBar, notice, loadingCover)),
     actions);
   doc.body.append(dialog, speechNotice);
 
@@ -354,6 +379,8 @@ export function createSettings(doc, deps) {
   let mode = 'form';
   const rejected = new Map();
   const resetButtons = new Map();
+  const resetHistory = new Map();
+  let agentChoices = [];
   const sourceLabels = new Map();
   const keyLabels = new Map();
   let generation = 0;
@@ -396,9 +423,20 @@ export function createSettings(doc, deps) {
   }
 
   function renderHead(target, restart) {
+    const path = target?.file ? h(doc, 'button', { type: 'button', class: 'settings-file link-btn',
+      title: t('settings.copy_path'), 'aria-label': `${t('settings.copy_path')}: ${target.file}` },
+      h(doc, 'span', { text: target.file }), icon(doc, 'i-copy')) : null;
+    path?.addEventListener('click', async () => {
+      try {
+        await win.navigator.clipboard.writeText(target.file);
+        notice.textContent = t('chat.copied');
+      } catch {
+        notice.textContent = t('chat.copy_failed');
+      }
+    });
     head.replaceChildren(...kids(
       h(doc, 'h4', { text: sections().find((section) => section.id === selected)?.label ?? '' }),
-      target ? h(doc, 'p', { class: 'muted', text: target.file }) : null,
+      path,
       target && !target.writable ? h(doc, 'p', { class: 'plate', text: target.reason || t('settings.readonly') }) : null,
       restart ? h(doc, 'p', { class: 'muted', text: t(current?.scope === 'daemon' ? 'settings.restart_hint_daemon' : current?.scope === 'project' ? 'settings.restart_hint_project' : 'settings.restart_hint') }) : null,
     ));
@@ -452,12 +490,13 @@ export function createSettings(doc, deps) {
         if (!item.id.value || !item.program.value) row.open = true;
 
         const identity = uiFieldGroup(doc, { columns: true });
-        const launch = uiFieldGroup(doc);
-        const options = uiFieldGroup(doc, { legend: t('settings.agent_options') });
+        const launch = uiFieldGroup(doc, { legend: t('settings.agent_launch'), className: 'settings-agent-launch' });
+        const options = uiFieldGroup(doc, { legend: t('settings.agent_options'), className: 'settings-agent-advanced' });
         for (const [field, labelKey, required] of AGENT_FIELDS) {
           if (scope === 'daemon' && field === 'ask') continue;
           if (scope !== 'daemon' && field === 'probe_args') continue;
           item[field].disabled = !writable;
+          if (field === 'probe_args') item[field].placeholder = '--version';
           const layout = uiField(doc, item[field], {
             label: t(labelKey), required: required || (scope === 'daemon' && field === 'label'),
           });
@@ -466,9 +505,15 @@ export function createSettings(doc, deps) {
           else if (field === 'program' || field === 'args') launch.append(layout.caption);
           else options.append(layout.caption);
         }
+        launch.append(h(doc, 'p', { class: 'muted', text: t('settings.agent_launch_hint') }));
+        if (scope === 'daemon') {
+          const hintId = `settings-probe-args-${at}-hint`;
+          item.probe_args.setAttribute('aria-describedby', hintId);
+          options.append(h(doc, 'p', { id: hintId, class: 'muted', text: t('settings.agent_probe_hint') }));
+        }
         row.append(identity, launch, options);
         if (scope === 'daemon') {
-          row.append(uiFieldGroup(doc, { legend: t('settings.agent_environment') },
+          row.append(uiFieldGroup(doc, { legend: t('settings.agent_environment'), className: 'settings-agent-environment' },
             h(doc, 'p', { class: 'muted', text: t('settings.agent_environment_hint') })));
         }
         const known = (Array.isArray(value) ? value : []).find((agent) => agent && agent.id === item.id.value);
@@ -516,10 +561,22 @@ export function createSettings(doc, deps) {
       (current.scope === 'daemon' && entry.origin === 'daemon')));
   }
 
+  function confirmSettings(label, text, destructive = true) {
+    return dialogs ? dialogs.confirm({ title: t(label), text, ok: t(label), cancel: t('settings.checkout_cancel'), destructive })
+      : Promise.resolve(win.confirm(text));
+  }
+
+  function browseFolder(machine, path) {
+    return dialogs.pickFolder(path, {
+      machine,
+      listFolders: machine === 'local' ? deps.projectsApi.fsList : (folder) => deps.projectsApi.daemonFolders(machine, folder),
+    });
+  }
+
   function renderRow(entry, customControl) {
     const value = shownValue(entry, draft);
     const writable = Boolean(current?.target?.writable && entry.editable);
-    const reset = writable && entry.optional && (entry.kind !== 's' || customControl) && entry.key !== 'agents' &&
+    const reset = writable && entry.optional && entry.key !== 'agents' &&
       !(customControl && current.config?.voice === false)
       ? h(doc, 'button', { type: 'button', class: 'link-btn settings-reset', text: t('settings.reset'), title: t('settings.reset_hint') }) : null;
     let control;
@@ -545,6 +602,14 @@ export function createSettings(doc, deps) {
         touchWith(parsed);
         if (projectEnv && parsed === null) notice.textContent = validationError;
       });
+    } else if (entry.key === 'store' || entry.key === 'default_agent') {
+      const options = entry.key === 'store'
+        ? [['files', t('settings.store_files')], ['pg', 'PostgreSQL']]
+        : [['', t('settings.agent_inherit')], ...agentChoices.map((agent) => [agent.id, agent.label && agent.label !== agent.id ? `${agent.label} · ${agent.id}` : agent.id])];
+      if (value && !options.some(([id]) => id === value)) options.push([value, value]);
+      control = h(doc, 'select', {}, ...options.map(([id, label]) => h(doc, 'option', { value: id, text: label })));
+      control.value = String(value ?? '');
+      control.addEventListener('change', () => control.value ? touchWith(control.value) : resetValue());
     } else if (entry.kind === 'parent_notifications') {
       control = h(doc, 'select', {}, ...NOTIFICATION_OPTIONS.map((name) => h(doc, 'option', { value: name, text: enumLabel(name) })));
       control.value = String(value ?? 'auto');
@@ -571,8 +636,7 @@ export function createSettings(doc, deps) {
         if (!entry.optional || control.value !== '' || draft?.invalid?.[entry.key] !== '') return;
         const saved = current.entries.find((item) => item.key === entry.key);
         if (isLocal(saved) || pending) {
-          touch(entry, null, null, true);
-          flush();
+          resetValue();
         } else {
           delete draft.invalid[entry.key];
           persist();
@@ -594,20 +658,36 @@ export function createSettings(doc, deps) {
     }
     const source = h(doc, 'div', { class: 'muted' });
     sourceLabels.set(entry.key, source);
+    const historyKey = `${settingsKey(askOf(selected))}:${entry.key}`;
+    async function resetValue() {
+      const previous = shownValue(entry, draft);
+      touch(entry, null, null, true);
+      resetHistory.set(historyKey, previous);
+      updateRowMetadata();
+      await flush();
+      if (control.isConnected && !Object.hasOwn(draft?.values ?? {}, entry.key)) render();
+    }
     if (reset) {
-      resetButtons.set(entry.key, reset);
+      resetButtons.set(entry.key, { button: reset, historyKey });
       reset.addEventListener('click', async () => {
-        touch(entry, null, null, true);
+        if (!resetHistory.has(historyKey)) { await resetValue(); return; }
+        const previous = resetHistory.get(historyKey);
+        resetHistory.delete(historyKey);
+        touch(entry, previous, previous);
+        updateRowMetadata();
         await flush();
-        if (customControl && control.isConnected && !Object.hasOwn(draft?.values ?? {}, entry.key)) render();
+        if (control.isConnected) render();
       });
     }
+    const chooser = entry.key === 'worktree_root' && writable && dialogs
+      ? uiFieldWithAction(doc, control, folderButton(askOf(selected).daemon || 'local', control),
+        { label: entryLabel(entry.key), nameOnly: true }) : control;
     const path = settingsJsonPath(entry.key.split('.'));
     const keyLabel = h(doc, 'code', { class: 'set-source', text: path, title: path });
     keyLabels.set(entry.key, keyLabel);
     const title = field.caption ?? (entry.key === 'agents' ? null : h(doc, 'strong', { text: entryLabel(entry.key) }));
     return uiRow(doc, { 'data-key': entry.key },
-      [title, field.description, keyLabel, source], [control, field.message, reset]);
+      [title, field.description, projectEnv ? h(doc, 'p', { class: 'muted', text: t('settings.project_env_explanation') }) : null, keyLabel, source], [chooser, field.message, reset]);
   }
 
   function persist() {
@@ -625,6 +705,7 @@ export function createSettings(doc, deps) {
     if (!current?.target?.writable || !entry.editable || transitioning) return;
     editDraft();
     rejected.delete(entry.key);
+    if (!removing) resetHistory.delete(`${settingsKey(askOf(selected))}:${entry.key}`);
     if (value === null && !removing) {
       delete draft.values[entry.key];
       draft.invalid[entry.key] = raw;
@@ -650,9 +731,16 @@ export function createSettings(doc, deps) {
       label.hidden = !entry || local || key === 'project_env';
       label.textContent = !label.hidden ? originLabel(entry.origin) : '';
     }
-    for (const [key, button] of resetButtons) {
+    for (const [key, { button, historyKey }] of resetButtons) {
       const entry = current.entries.find((item) => item.key === key);
-      button.hidden = !isLocal(entry);
+      const undo = resetHistory.has(historyKey);
+      const fallback = entry?.fallback ?? (key === 'project_env' ? [] : '');
+      const value = typeof fallback === 'boolean' ? t(fallback ? 'settings.value_on' : 'settings.value_off')
+        : Array.isArray(fallback) ? (fallback.join(', ') || t('settings.reset_empty'))
+          : (fallback === '' ? t('settings.reset_empty') : enumLabel(fallback));
+      button.hidden = !undo && !isLocal(entry);
+      button.classList.toggle('settings-restore', undo);
+      button.textContent = undo ? t('settings.restore_previous') : t('settings.reset_value', { value });
     }
   }
 
@@ -716,6 +804,18 @@ export function createSettings(doc, deps) {
     actions.append(save);
   }
 
+  function folderButton(machine, input) {
+    const browse = h(doc, 'button', { type: 'button', text: t('settings.browse_folder') });
+    browse.addEventListener('click', async () => {
+      const path = await browseFolder(typeof machine === 'function' ? machine() : machine, input.value);
+      if (!path || !input.isConnected) return;
+      input.value = path;
+      input.dispatchEvent(new win.Event('input', { bubbles: true }));
+      input.focus();
+    });
+    return browse;
+  }
+
   function checkoutPanel(project) {
     const title = t('settings.checkouts');
     const intro = h(doc, 'p', { class: 'muted', text: t('settings.checkouts_hint') });
@@ -772,25 +872,27 @@ export function createSettings(doc, deps) {
           h(doc, 'option', { value: key, text: label(key) })));
       if (id) { select.value = id; select.disabled = true; }
       const input = h(doc, 'input', { autocomplete: 'off' });
-      uiField(doc, select, { label: t('settings.checkout_machine'), required: true, nameOnly: true });
-      uiField(doc, input, { label: t('settings.checkout_folder'), required: true, nameOnly: true });
+      const machine = uiField(doc, select, { label: t('settings.checkout_machine'), required: true }).caption;
       input.value = bindings[id]?.path ?? '';
       editor.onsubmit = (event) => {
         event.preventDefault();
         if (input.value.trim()) change(id || select.value, input.value.trim());
       };
-      editor.replaceChildren(select, input, h(doc, 'button', { type: 'submit', text: t('settings.save') }),
+      const folder = dialogs ? uiFieldWithAction(doc, input, folderButton(() => id || select.value, input),
+        { label: t('settings.checkout_folder'), required: true })
+        : uiField(doc, input, { label: t('settings.checkout_folder'), required: true }).caption;
+      editor.replaceChildren(machine, folder, h(doc, 'button', { type: 'submit', text: t('settings.save') }),
         button(t('settings.checkout_cancel'), () => editor.replaceChildren()));
       input.focus();
     }
 
     for (const [id, binding] of Object.entries(bindings)) {
       const actions = [button(t('settings.checkout_replace'), () => edit(id))];
-      if (!binding.registered) actions.unshift(button(t('settings.checkout_adopt'), () => {
-        if (win.confirm(t('settings.checkout_confirm_adopt', { machine: label(id), path: binding.path }))) change(id, binding.path, true);
+      if (!binding.registered) actions.unshift(button(t('settings.checkout_adopt'), async () => {
+        if (await confirmSettings('settings.checkout_adopt', t('settings.checkout_confirm_adopt', { machine: label(id), path: binding.path }), false)) change(id, binding.path, true);
       }));
-      actions.push(button(t('settings.checkout_remove'), () => {
-        if (win.confirm(t('settings.checkout_confirm_remove', { machine: label(id), path: binding.path }))) change(id, null);
+      actions.push(button(t('settings.checkout_remove'), async () => {
+        if (await confirmSettings('settings.checkout_remove', t('settings.checkout_confirm_remove', { machine: label(id), path: binding.path }))) change(id, null);
       }, 'link-btn danger'));
       body.append(h(doc, 'tr', {}, h(doc, 'th', { scope: 'row', text: label(id) }),
         h(doc, 'td', {}, h(doc, 'code', { text: binding.path }),
@@ -850,7 +952,7 @@ export function createSettings(doc, deps) {
     keyLabels.clear();
     if (selected === 'agents') { renderCatalog(loading); return; }
     renderHead(current?.target ?? null, current?.restart_required ?? false);
-    search.hidden = mode === 'json' || !current;
+    searchField.hidden = mode === 'json' || !current;
     if (current?.target?.writable && current.config && api.replace) {
       for (const choice of ['form', 'json']) {
         const button = h(doc, 'button', { type: 'button', 'aria-pressed': String(mode === choice),
@@ -906,9 +1008,10 @@ export function createSettings(doc, deps) {
 
   function renderCatalog(loading) {
     renderHead(null, false);
-    search.hidden = true;
-    const hub = h(doc, 'button', { type: 'button', class: 'link-btn', text: t('settings.scope_hub') });
-    hub.addEventListener('click', () => select('hub'));
+    searchField.hidden = true;
+    const local = sections().find(({ id }) => id === 'daemon:local');
+    const hub = h(doc, 'button', { type: 'button', class: 'link-btn', text: local ? t('settings.diagnostics_local_config') : t('settings.scope_hub') });
+    hub.addEventListener('click', () => select(local?.id ?? 'hub'));
     const top = [h(doc, 'div', {}, h(doc, 'p', { class: 'muted', text: t('settings.agents_hint') }), hub)];
     for (const agent of catalog?.agents ?? []) {
       const info = [
@@ -919,11 +1022,17 @@ export function createSettings(doc, deps) {
       const statuses = (agent.daemons ?? []).map((item) => {
         const machine = !item.archived && daemons().find((candidate) => candidate.id === item.id);
         const name = daemonDisplayName(machine || item);
-        return h(doc, 'div', {
-          class: item.can_start ? 'settings-can' : 'settings-cannot',
-          text: item.can_start ? t('settings.can_start', { id: name })
-            : `${name} — ${item.archived ? t('settings.archive') + ' · ' : ''}${reasonLabel(item.reason)}`,
-        });
+        const section = `daemon:${item.id}`;
+        const details = item.probe ? probeLabel(item.probe) : reasonLabel(item.reason);
+        const open = !item.can_start && !item.archived && sections().some(({ id }) => id === section)
+          ? h(doc, 'button', { type: 'button', class: 'link-btn', text: t('settings.diagnostics_edit') }) : null;
+        open?.addEventListener('click', () => select(section));
+        return h(doc, 'div', { class: 'settings-agent-status' },
+          h(doc, 'strong', { text: name }),
+          h(doc, 'span', { class: item.can_start ? 'settings-can' : 'settings-cannot',
+            text: item.can_start ? t('settings.can_start')
+              : `${item.archived ? t('settings.archive') + ' · ' : ''}${details}` }),
+          open);
       });
       top.push(uiRow(doc, { class: 'settings-agent-row', 'data-agent': agent.id }, info, statuses));
     }
@@ -984,6 +1093,8 @@ export function createSettings(doc, deps) {
   async function select(id, refresh = false) {
     if (!refresh && selected === id && current && !transitioning) return;
     const keepJsonMode = refresh && selected === id && mode === 'json';
+    loadingCover.hidden = false;
+    for (const element of [head, modes, searchField, draftBar]) element.inert = true;
     if (rows.contains?.(doc.activeElement)) doc.activeElement.blur();
     const at = ++generation;
     transitioning = true;
@@ -991,15 +1102,18 @@ export function createSettings(doc, deps) {
     await flush();
     if (checkoutWrite) await checkoutWrite;
     if (at !== generation) return;
-    notice.textContent = t('settings.loading');
     const ask = askOf(id);
-    const [result, checkouts] = await Promise.all([
+    const [result, checkouts, choices] = await Promise.all([
       id === 'agents' ? api.catalog() : api.read(ask),
       ask.scope === 'project' && deps.checkouts ? deps.checkouts(ask.project) : null,
+      id !== 'agents' && (ask.scope === 'hub' || ask.scope === 'project') && deps.projectsApi ? api.catalog() : null,
     ]);
     if (at !== generation || !dialog.open) return;
     selected = id;
     checkoutResult = checkouts;
+    agentChoices = choices?.body?.agents ?? [];
+    loadingCover.hidden = true;
+    for (const element of [head, modes, searchField, draftBar]) element.inert = false;
     rejected.clear();
     current = id !== 'agents' && result.ok ? result.body : null;
     catalog = id === 'agents' && result.ok ? result.body : null;
@@ -1065,7 +1179,7 @@ export function createSettings(doc, deps) {
       if (dialog.open) return;
       selected = id;
       current = catalog = draft = null;
-      notice.textContent = t('settings.loading');
+      notice.textContent = '';
       filter = '';
       search.value = '';
       render(true);

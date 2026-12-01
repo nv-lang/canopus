@@ -272,13 +272,21 @@ fn file_doc(scope FileScope) Fs -> Result[JsonObject, SettingsFault] {
     mut entries = []JsonValue.new()
     mut seen_agents = false
     mut seen_default = false
+    mut inherited_layers = []Layer.new()
+    for layer in scope.layers { if layer.file != scope.file { inherited_layers.push(layer) } }
+    mut inherited = JsonObject.new()
+    for item in effective_entries(inherited_layers) {
+        if shown_key(item.key) && !private_settings_value(item.value) { put(inherited, item.key, item.value) }
+    }
     for e in effective_entries(scope.layers) {
         if scope.scope == "project" && (e.file != scope.file || !project_key(e.key)) { continue }
         if e.key == "agents" { seen_agents = true }
         if e.key == "default_daemon" { seen_default = true }
         if !shown_key(e.key) || private_settings_value(e.value) { continue }
         ro origin = if e.origin == "policy" { "default" } else { e.origin }
-        entries.push(entry_json(e.key, kind_word(e.key), e.value, origin, e.file, editable_key(e.key)))
+        mut row = entry_json(e.key, kind_word(e.key), e.value, origin, e.file, editable_key(e.key)).object().unwrap()
+        match inherited.get(e.key) { Some(value) => put(row, "fallback", value), None => () }
+        entries.push(JsonValue.object(row))
     }
     if scope.scope == "project" {
         if !seen_default { entries.push(entry_json("default_daemon", "s", JsonValue.str(""), "default", "", true)) }
@@ -687,6 +695,13 @@ fn agent_json(id str, label str, rows []JsonValue, hub_agent bool, sources Optio
         put(d, "archived", JsonValue.bool(archived_machine(machine)))
         put(d, "can_start", JsonValue.bool(reason == ""))
         put(d, "reason", JsonValue.str(reason))
+        if reason == "agent_unavailable" {
+            for entry in items_of(machine, "agents") {
+                ro agent = entry.object() ?? JsonObject.new()
+                ro probe = sfield(agent, "reason")
+                if sfield(agent, "id") == id && probe != "" { put(d, "probe", JsonValue.str(probe)) }
+            }
+        }
         daemons.push(JsonValue.object(d))
     }
     mut a = JsonObject.new()

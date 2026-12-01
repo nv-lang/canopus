@@ -1212,6 +1212,7 @@ async function start() {
   function openSettings(id, section) {
     settings ||= createSettings(document, {
       api: createSettingsApi(() => fetch, t('settings.load_failed')),
+      projectsApi,
       checkouts: projectsApi.checkouts,
       async changeCheckout(project, daemon, path, adopt) {
         const result = path === null ? await projectsApi.removeCheckout(project, daemon)
