@@ -306,7 +306,7 @@ test "settings: the reason a daemon cannot start an agent" {
     put(listed, "available", JsonValue.bool(true))
     put(online, "agents", JsonValue.array([JsonValue.object(listed)]))
     assert(agent_reason(true, no_sources, online, "opencode") == "")
-    assert(agent_reason(false, None, online, "opencode") == "unknown_to_hub")
+    assert(agent_reason(false, no_sources, online, "opencode") == "unknown_to_hub")
     // a daemon the hub manages starts the agents of the hub without a catalog of its own
     put(online, "update_mode", JsonValue.str("hub-binary"))
     assert(agent_reason(true, no_sources, online, "codex") == "")
