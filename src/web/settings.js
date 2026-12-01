@@ -1,4 +1,5 @@
 import { h } from './dom.js';
+import { uiActions, uiField, uiFieldGroup, uiRow, uiSection } from './ui-components.js';
 import { t } from './strings.js';
 import { daemonDisplayName } from './daemon-settings.js';
 
@@ -47,7 +48,7 @@ export function createSettingsApi(fetcher, fallback) {
   }
   return {
     read: (ask) => call(settingsUrl(ask), { cache: 'no-store' }),
-    speechModel: (start = false) => call('/api/stt/model', { method: start ? 'POST' : 'GET', cache: 'no-store' }),
+    speechModel: (model, start = false) => call(`/api/stt/model?model=${encodeURIComponent(model)}`, { method: start ? 'POST' : 'GET', cache: 'no-store' }),
     catalog: (project = '') => call(project ? `/api/settings/agents?project=${encodeURIComponent(project)}` : '/api/settings/agents', { cache: 'no-store' }),
     replace: (ask, config, base) => call(settingsUrl(ask), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ config, base }),
@@ -205,48 +206,6 @@ const NOTIFICATION_OPTIONS = ['auto', 'stuck', 'off'];
 /** Потомки без пустых: h пропускает null в своих аргументах, replaceChildren — нет. */
 function kids(...nodes) { return nodes.filter(Boolean); }
 
-function settingsField(doc, control, { label, required = false, hint = '', error = '', id = '', nameOnly = false }) {
-  const hintId = hint && id ? `${id}-hint` : null;
-  const errorId = error && id ? `${id}-error` : null;
-  const description = hint ? h(doc, 'div', { class: 'muted', id: hintId, text: hint }) : null;
-  const message = error ? h(doc, 'p', { class: 'field-error', id: errorId, text: error }) : null;
-  if (message) message.hidden = true;
-  if (required) {
-    control.setAttribute('required', '');
-    control.setAttribute('aria-required', 'true');
-  }
-  if (id && label) control.setAttribute('id', id);
-  if (hintId) control.setAttribute('aria-describedby', hintId);
-  if (nameOnly) control.setAttribute('aria-label', label);
-  const title = label && !nameOnly ? h(doc, id ? 'strong' : 'span', {}, label,
-    required ? h(doc, 'span', { class: 'settings-required', 'aria-hidden': 'true', text: '*' }) : null) : null;
-  const caption = !title ? null : id
-    ? h(doc, 'label', { for: id }, title)
-    : h(doc, 'label', { class: 'field' }, title, control);
-  function setInvalid(invalid) {
-    control.setAttribute('aria-invalid', String(invalid));
-    if (message) {
-      message.hidden = !invalid;
-      control.setAttribute('aria-describedby', [hintId, invalid && errorId].filter(Boolean).join(' '));
-      control.setCustomValidity?.(invalid ? error : '');
-    }
-  }
-  return { caption, description, message, setInvalid };
-}
-
-function settingsFieldGroup(doc, { columns = false, legend = '' } = {}, ...children) {
-  return h(doc, legend ? 'fieldset' : 'div', {
-    class: `settings-field-group${columns ? ' settings-agent-pair' : ''}${legend ? ' settings-agent-options' : ''}`,
-  }, legend ? h(doc, 'legend', { text: legend }) : null, ...children);
-}
-
-function settingsRow(doc, attributes, info, controls) {
-  const { class: extraClass, ...props } = attributes;
-  return h(doc, 'div', { ...props, class: extraClass ? `set-row ${extraClass}` : 'set-row' },
-    h(doc, 'div', { class: 'set-info' }, ...info),
-    h(doc, 'div', { class: 'set-control' }, ...controls));
-}
-
 /** Один агент в редакторе: поля по области (у демона нет ask, у хаба нет probe_args). */
 function agentInputs(doc, scope) {
   const item = {};
@@ -278,66 +237,92 @@ export function createSettings(doc, deps) {
   const notice = h(doc, 'p', { role: 'status', 'aria-live': 'polite' });
   const reload = h(doc, 'button', { type: 'button', text: t('settings.reload') });
   const close = h(doc, 'button', { type: 'button', text: t('daemon.close') });
-  const actions = h(doc, 'div', { class: 'actions' }, reload, close);
+  const actions = uiActions(doc, reload, close);
   const modes = h(doc, 'div', { class: 'settings-modes' });
   const draftBar = h(doc, 'div', { class: 'settings-draft-bar' });
   const speechPanel = h(doc, 'div', { class: 'settings-danger-row settings-speech-model' });
   const speechNotice = h(doc, 'p', { class: 'settings-speech-notice', role: 'status', hidden: true });
   let speechNoticeTimer;
-  let speechState = null;
-  let speechTimer;
-  let speechRequest = false;
+  const speechStates = new Map();
+  const speechRequests = new Set();
+  const speechTimers = new Map();
+  let speechCatalog = [];
+  let speechChoice;
+  let speechSelected = '';
+  let speechBeforeEnable = '';
 
-  async function refreshSpeech(start = false) {
-    if (!api.speechModel || speechRequest) return;
-    clearTimeout(speechTimer);
-    speechTimer = null;
-    speechRequest = true;
-    const result = await api.speechModel(start);
-    speechRequest = false;
-    const previous = speechState?.phase;
-    if (result.ok) {
-      speechState = result.body;
-      if ((previous === 'downloading' || start) && speechState.phase === 'ready') {
+  async function refreshSpeech(id, start = false) {
+    if (!id || speechRequests.has(id)) return;
+    clearTimeout(speechTimers.get(id));
+    speechTimers.delete(id);
+    speechRequests.add(id);
+    if (speechSelected === id && !start) drawSpeech();
+    const result = await api.speechModel(id, start);
+    speechRequests.delete(id);
+    const previous = speechStates.get(id)?.phase;
+    if (result.ok && result.body.model === id) {
+      speechStates.set(id, result.body);
+      if (Array.isArray(result.body.models)) speechCatalog = result.body.models;
+      if ((previous === 'downloading' || start) && result.body.phase === 'ready') {
         speechNotice.hidden = false;
-        speechNotice.textContent = t('settings.speech_ready');
+        speechNotice.textContent = t('settings.speech_ready', { model: id });
         clearTimeout(speechNoticeTimer);
         speechNoticeTimer = setTimeout(() => { speechNotice.hidden = true; }, 7000);
       }
     } else if (previous !== 'downloading') {
-      speechState = { phase: 'unavailable' };
+      speechStates.set(id, { phase: 'unavailable' });
     }
-    drawSpeech();
-    if (speechState?.phase === 'downloading') speechTimer = setTimeout(refreshSpeech, 1500);
+    if (speechSelected === id) drawSpeech();
+    if (speechStates.get(id)?.phase === 'downloading') {
+      speechTimers.set(id, setTimeout(() => refreshSpeech(id), 1500));
+    }
+  }
+
+  function showSpeechOptions() {
+    const choices = [...new Set([...speechCatalog, speechSelected])].filter(Boolean);
+    if (speechChoice.dataset.options !== JSON.stringify(choices)) {
+      speechChoice.replaceChildren(...choices.map((name) => h(doc, 'option', { value: name, text: name })));
+      speechChoice.dataset.options = JSON.stringify(choices);
+    }
+    speechChoice.value = speechSelected;
   }
 
   function drawSpeech() {
-    const model = speechState;
+    showSpeechOptions();
+    const id = speechSelected;
+    const model = speechStates.get(id);
     const phase = model?.phase ?? 'loading';
-    const text = h(doc, 'div', { role: 'status', text: t(SPEECH_STATUS[phase] ?? SPEECH_STATUS.unavailable, { model: model?.model ?? '' }) });
+    const text = h(doc, 'div', { role: 'status', text: t(SPEECH_STATUS[phase] ?? SPEECH_STATUS.unavailable, { model: id }) });
     const children = [text];
+    if (model?.path) {
+      children.push(h(doc, 'small', { class: 'muted settings-speech-path' },
+        t('settings.speech_path'), ' ', h(doc, 'code', { text: model.path })));
+    }
     if (phase === 'downloading' && model.total > 0) {
       const percent = Math.min(100, Math.floor(100 * model.downloaded / model.total));
-      children.push(h(doc, 'progress', { max: model.total, value: model.downloaded, 'aria-label': t('settings.speech_downloading') }),
+      children.push(h(doc, 'progress', { max: model.total, value: model.downloaded, 'aria-label': t('settings.speech_downloading', { model: id }) }),
         h(doc, 'span', { text: `${percent}%` }));
     }
     if (model?.engine === false) {
       children.push(h(doc, 'small', { class: 'muted', text: t('settings.speech_engine_missing') }));
     }
     if (['missing', 'failed'].includes(phase)) {
-      const download = h(doc, 'button', { type: 'button', text: t('settings.speech_download') });
-      download.addEventListener('click', () => { download.disabled = true; refreshSpeech(true); });
+      const download = h(doc, 'button', { type: 'button', disabled: speechRequests.has(id), text: t('settings.speech_download') });
+      download.addEventListener('click', () => { download.disabled = true; refreshSpeech(id, true); });
       children.push(download);
     }
     if (current?.scope === 'hub' && current.target.writable && current.config?.voice === false) {
       const enable = h(doc, 'button', { type: 'button', disabled: phase !== 'ready' || !model.engine, text: t('settings.speech_enable') });
       enable.addEventListener('click', async () => {
-        if (transitioning || pending || stale || hasDraft(draft)) return;
+        if (id !== speechSelected || transitioning || pending || stale || hasDraft(draft)) return;
         enable.disabled = true;
-        const config = { ...current.config, voice: { model: model.model } };
+        const config = { ...current.config, voice: { model: id } };
         const base = current.revision;
         editDraft();
-        if (await runWrite(() => api.replace({ scope: 'hub' }, config, base), () => {})) render();
+        if (await runWrite(() => api.replace({ scope: 'hub' }, config, base), () => {})) {
+          speechBeforeEnable = '';
+          render();
+        }
         else drawSpeech();
       });
       children.push(enable);
@@ -466,14 +451,14 @@ export function createSettings(doc, deps) {
         for (const field of [item.id, item.label, item.program]) field.oninput = updateSummary;
         if (!item.id.value || !item.program.value) row.open = true;
 
-        const identity = settingsFieldGroup(doc, { columns: true });
-        const launch = settingsFieldGroup(doc);
-        const options = settingsFieldGroup(doc, { legend: t('settings.agent_options') });
+        const identity = uiFieldGroup(doc, { columns: true });
+        const launch = uiFieldGroup(doc);
+        const options = uiFieldGroup(doc, { legend: t('settings.agent_options') });
         for (const [field, labelKey, required] of AGENT_FIELDS) {
           if (scope === 'daemon' && field === 'ask') continue;
           if (scope !== 'daemon' && field === 'probe_args') continue;
           item[field].disabled = !writable;
-          const layout = settingsField(doc, item[field], {
+          const layout = uiField(doc, item[field], {
             label: t(labelKey), required: required || (scope === 'daemon' && field === 'label'),
           });
           agentFields.set(item[field], layout);
@@ -483,7 +468,7 @@ export function createSettings(doc, deps) {
         }
         row.append(identity, launch, options);
         if (scope === 'daemon') {
-          row.append(settingsFieldGroup(doc, { legend: t('settings.agent_environment') },
+          row.append(uiFieldGroup(doc, { legend: t('settings.agent_environment') },
             h(doc, 'p', { class: 'muted', text: t('settings.agent_environment_hint') })));
         }
         const known = (Array.isArray(value) ? value : []).find((agent) => agent && agent.id === item.id.value);
@@ -531,17 +516,20 @@ export function createSettings(doc, deps) {
       (current.scope === 'daemon' && entry.origin === 'daemon')));
   }
 
-  function renderRow(entry) {
+  function renderRow(entry, customControl) {
     const value = shownValue(entry, draft);
     const writable = Boolean(current?.target?.writable && entry.editable);
-    const reset = writable && entry.optional && entry.kind !== 's' && entry.key !== 'agents'
+    const reset = writable && entry.optional && (entry.kind !== 's' || customControl) && entry.key !== 'agents' &&
+      !(customControl && current.config?.voice === false)
       ? h(doc, 'button', { type: 'button', class: 'link-btn settings-reset', text: t('settings.reset'), title: t('settings.reset_hint') }) : null;
     let control;
     let field;
     const projectEnv = entry.key === 'project_env';
     const validationError = projectEnv ? t('settings.project_env_invalid') : '';
     const touchWith = (next) => touch(entry, next, control.value);
-    if (entry.key === 'agents') {
+    if (customControl) {
+      control = customControl;
+    } else if (entry.key === 'agents') {
       control = agentsEditor(entry, value, writable);
     } else if (entry.kind === 'a' || entry.kind === 'o') {
       control = h(doc, 'textarea', { rows: 3, spellcheck: 'false' });
@@ -595,7 +583,7 @@ export function createSettings(doc, deps) {
     }
     const editableControl = ['INPUT', 'SELECT', 'TEXTAREA'].includes(control.tagName);
     if (!writable && editableControl) control.disabled = true;
-    field = settingsField(doc, control, {
+    field = uiField(doc, control, {
       label: entry.key === 'agents' || !editableControl ? '' : entryLabel(entry.key),
       hint: entryHint(entry.key), error: validationError,
       id: editableControl ? `settings-${entry.key.replaceAll('_', '-')}` : '',
@@ -608,16 +596,17 @@ export function createSettings(doc, deps) {
     sourceLabels.set(entry.key, source);
     if (reset) {
       resetButtons.set(entry.key, reset);
-      reset.addEventListener('click', () => {
+      reset.addEventListener('click', async () => {
         touch(entry, null, null, true);
-        flush();
+        await flush();
+        if (customControl && control.isConnected && !Object.hasOwn(draft?.values ?? {}, entry.key)) render();
       });
     }
     const path = settingsJsonPath(entry.key.split('.'));
     const keyLabel = h(doc, 'code', { class: 'set-source', text: path, title: path });
     keyLabels.set(entry.key, keyLabel);
     const title = field.caption ?? (entry.key === 'agents' ? null : h(doc, 'strong', { text: entryLabel(entry.key) }));
-    return settingsRow(doc, { 'data-key': entry.key },
+    return uiRow(doc, { 'data-key': entry.key },
       [title, field.description, keyLabel, source], [control, field.message, reset]);
   }
 
@@ -717,7 +706,13 @@ export function createSettings(doc, deps) {
         }
       });
     });
-    rows.replaceChildren(h(doc, 'p', { class: 'muted settings-json-hint', text: t('settings.json_hint') }), editor);
+    const projectAgent = current.entries.some((entry) => entry.key === 'default_agent' && entry.editable);
+    const hiddenFields = current.scope === 'project'
+      ? (projectAgent ? 'settings.json_hint_project_agent' : 'settings.json_hint_project')
+      : 'settings.json_hint_hidden';
+    const hint = t('settings.json_hint') + ' ' + t(hiddenFields);
+    const { description } = uiField(doc, editor, { nameOnly: true, label: 'JSON', id: 'settings-json-editor', hint });
+    rows.replaceChildren(uiFieldGroup(doc, { className: 'settings-json-editor' }, description, editor));
     actions.append(save);
   }
 
@@ -726,7 +721,7 @@ export function createSettings(doc, deps) {
     const intro = h(doc, 'p', { class: 'muted', text: t('settings.checkouts_hint') });
     const section = { className: 'settings-checkouts', accessibleName: title, intro };
     if (!checkoutResult?.ok) {
-      return settingsGroup(title, [h(doc, 'p', { class: 'plate', text: checkoutResult?.error ?? t('settings.loading') })],
+      return uiSection(doc, title, [h(doc, 'p', { class: 'plate', text: checkoutResult?.error ?? t('settings.loading') })],
         { ...section, framed: false });
     }
 
@@ -777,8 +772,8 @@ export function createSettings(doc, deps) {
           h(doc, 'option', { value: key, text: label(key) })));
       if (id) { select.value = id; select.disabled = true; }
       const input = h(doc, 'input', { autocomplete: 'off' });
-      settingsField(doc, select, { label: t('settings.checkout_machine'), required: true, nameOnly: true });
-      settingsField(doc, input, { label: t('settings.checkout_folder'), required: true, nameOnly: true });
+      uiField(doc, select, { label: t('settings.checkout_machine'), required: true, nameOnly: true });
+      uiField(doc, input, { label: t('settings.checkout_folder'), required: true, nameOnly: true });
       input.value = bindings[id]?.path ?? '';
       editor.onsubmit = (event) => {
         event.preventDefault();
@@ -806,21 +801,15 @@ export function createSettings(doc, deps) {
     if (!Object.keys(bindings).length) content.push(h(doc, 'p', { class: 'muted', text: t('settings.checkout_empty') }));
     if ([...machines.keys()].some((id) => !Object.hasOwn(bindings, id))) content.push(button(t('settings.checkout_add'), () => edit()));
     content.push(editor, feedback);
-    const panel = settingsGroup(title, content, { ...section, contentClass: 'settings-checkout-content' });
+    const panel = uiSection(doc, title, content, { ...section, contentClass: 'settings-checkout-content' });
     return panel;
-  }
-
-  function settingsGroup(label, children, { className = '', accessibleName, intro, contentClass = '', framed = true } = {}) {
-    return h(doc, 'section', { class: className ? `settings-section ${className}` : 'settings-section', 'aria-label': accessibleName },
-      label ? h(doc, 'h5', { class: 'settings-group-heading', text: label }) : null,
-      intro,
-      ...(framed ? [h(doc, 'div', { class: contentClass ? `settings-group ${contentClass}` : 'settings-group' }, ...children)] : children));
   }
 
   function parameterGroups(entries) {
     const groups = new Map();
     for (const entry of entries) {
       const key = entry.key;
+      if (selected === 'hub' && key === 'voice.model' && api.speechModel) continue;
       const title = key === 'agents' ? t('key.agents')
         : key === 'voice' || key.startsWith('voice.') ? t('settings.group_voice')
           : key === 'port' || key === 'store' ? t('settings.group_connection')
@@ -829,12 +818,25 @@ export function createSettings(doc, deps) {
       groups.get(title).push(renderRow(entry));
     }
     if (selected === 'hub' && current && api.speechModel) {
-      const voice = t('settings.group_voice');
-      groups.set(voice, [speechPanel, ...(groups.get(voice) ?? [])]);
-      drawSpeech();
-      if (!speechTimer && !speechRequest) refreshSpeech();
+      const entry = entries.find((item) => item.key === 'voice.model');
+      if (entry) {
+        const disabled = current.config?.voice === false;
+        speechSelected = (disabled && speechBeforeEnable) || shownValue(entry, draft) || entry.value;
+        speechChoice = h(doc, 'select');
+        speechChoice.addEventListener('change', () => {
+          speechSelected = speechChoice.value;
+          if (disabled) speechBeforeEnable = speechSelected;
+          else touch(entry, speechSelected, speechSelected);
+          drawSpeech();
+          refreshSpeech(speechSelected);
+        });
+        const voice = t('settings.group_voice');
+        groups.set(voice, [renderRow(entry, speechChoice), speechPanel, ...(groups.get(voice) ?? [])]);
+        drawSpeech();
+        if (!speechTimers.has(speechSelected)) refreshSpeech(speechSelected);
+      }
     }
-    return [...groups].map(([title, children]) => settingsGroup(title, children));
+    return [...groups].map(([title, children]) => uiSection(doc, title, children));
   }
 
   function render(loading = false) {
@@ -842,6 +844,7 @@ export function createSettings(doc, deps) {
     renderDraftBar();
     modes.replaceChildren();
     actions.replaceChildren(reload, close);
+    reload.textContent = t(selected === 'agents' ? 'settings.reload_status' : 'settings.reload');
     resetButtons.clear();
     sourceLabels.clear();
     keyLabels.clear();
@@ -874,7 +877,7 @@ export function createSettings(doc, deps) {
     if (isProject && deps.removeProject) {
       const button = h(doc, 'button', { type: 'button', class: 'danger', text: t('settings.remove_project') });
       button.addEventListener('click', removeProject);
-      danger = settingsGroup(t('settings.group_danger'), [h(doc, 'div', { class: 'settings-danger-row' }, button)]);
+      danger = uiSection(doc, t('settings.group_danger'), [h(doc, 'div', { class: 'settings-danger-row' }, button)]);
     }
     if (mode === 'json' && current?.config) {
       renderJson();
@@ -894,7 +897,8 @@ export function createSettings(doc, deps) {
       const key = row.getAttribute('data-key');
       row.hidden = Boolean(filter && !entryLabel(key).toLowerCase().includes(filter) && !key.toLowerCase().includes(filter));
     }
-    for (const section of rows.querySelectorAll('.settings-section')) {
+    if (rows.contains(speechPanel)) speechPanel.hidden = speechChoice.closest('.ui-row').hidden;
+    for (const section of rows.querySelectorAll('.ui-section')) {
       const fields = [...section.querySelectorAll('[data-key]')];
       section.hidden = fields.length > 0 && fields.every((field) => field.hidden);
     }
@@ -921,10 +925,10 @@ export function createSettings(doc, deps) {
             : `${name} — ${item.archived ? t('settings.archive') + ' · ' : ''}${reasonLabel(item.reason)}`,
         });
       });
-      top.push(settingsRow(doc, { class: 'settings-agent-row', 'data-agent': agent.id }, info, statuses));
+      top.push(uiRow(doc, { class: 'settings-agent-row', 'data-agent': agent.id }, info, statuses));
     }
     if (!catalog && !loading) top.push(h(doc, 'p', { class: 'muted', text: t('settings.empty') }));
-    rows.replaceChildren(top[0], settingsGroup(null, top.slice(1)));
+    rows.replaceChildren(top[0], uiSection(doc, null, top.slice(1)));
   }
 
   async function runWrite(request, committed, invalid) {
@@ -979,6 +983,7 @@ export function createSettings(doc, deps) {
 
   async function select(id, refresh = false) {
     if (!refresh && selected === id && current && !transitioning) return;
+    const keepJsonMode = refresh && selected === id && mode === 'json';
     if (rows.contains?.(doc.activeElement)) doc.activeElement.blur();
     const at = ++generation;
     transitioning = true;
@@ -999,7 +1004,7 @@ export function createSettings(doc, deps) {
     current = id !== 'agents' && result.ok ? result.body : null;
     catalog = id === 'agents' && result.ok ? result.body : null;
     draft = id === 'agents' ? null : drafts.read(settingsKey(askOf(id)));
-    mode = draft?.raw !== undefined && current?.config ? 'json' : 'form';
+    mode = current?.config && (draft?.raw !== undefined || keepJsonMode) ? 'json' : 'form';
     stale = Boolean(current && hasDraft(draft) && draft.base !== current.revision);
     blocked = !refresh;
     transitioning = false;
@@ -1068,7 +1073,7 @@ export function createSettings(doc, deps) {
       select(id).then(() => {
         if (!section || !dialog.open || selected !== id) return;
         if (section === 'voice' && rows.contains(speechPanel)) {
-          speechPanel.scrollIntoView({ block: 'nearest' });
+          speechChoice.closest('.ui-row')?.scrollIntoView({ block: 'start' });
           return;
         }
         const fields = [...rows.querySelectorAll('[data-key]')];

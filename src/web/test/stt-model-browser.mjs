@@ -8,17 +8,36 @@ const { chromium } = await import(pathToFileURL(resolve(playwright)).href);
 const browser = await chromium.launch({ executablePath: chrome });
 try {
   const page = await browser.newPage({ viewport: { width: 430, height: 760 } });
-  let phase = 'missing';
+  let mediumPhase = 'missing';
+  let requested;
   let saved;
   let hub;
-  await page.route('**/api/stt/model', (route) => {
-    if (route.request().method() === 'POST') phase = 'downloading';
-    return route.fulfill({ json: { model: 'small', phase, engine: true, total: 100, downloaded: phase === 'downloading' ? 50 : 100 } });
+  let releaseAutosave;
+  const autosaveGate = new Promise((resolve) => { releaseAutosave = resolve; });
+  await page.route('**/api/stt/model?*', (route) => {
+    const model = new URL(route.request().url()).searchParams.get('model');
+    if (route.request().method() === 'POST') {
+      requested = model;
+      if (model === 'medium') mediumPhase = 'downloading';
+    }
+    const phase = model === 'medium' ? mediumPhase : 'missing';
+    return route.fulfill({ json: {
+      model, phase, engine: true, models: ['small', 'medium'], total: 100,
+      downloaded: phase === 'downloading' ? 50 : 0,
+      path: `/fixture/whisper/models/ggml-${model}.bin`,
+    } });
   });
   await page.route('**/api/settings', async (route) => {
     if (route.request().method() === 'PUT') {
-      saved = route.request().postDataJSON();
-      return route.fulfill({ json: { ...hub, config: saved.config, revision: 'new-revision' } });
+      const payload = route.request().postDataJSON();
+      if (payload.key === 'voice.model') {
+        await autosaveGate;
+        return route.fulfill({ json: { ...hub, config: { ...saved.config, voice: { model: payload.value } } } });
+      }
+      saved = payload;
+      const entries = hub.entries.map((entry) => entry.key === 'voice.model'
+        ? { ...entry, value: saved.config.voice.model } : entry);
+      return route.fulfill({ json: { ...hub, entries, config: saved.config, revision: 'new-revision' } });
     }
     const response = await route.fetch();
     hub = await response.json();
@@ -30,21 +49,36 @@ try {
   await page.getByText('Настройки распознавания на Хабе', { exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Настройки', exact: true });
   const enable = dialog.getByRole('button', { name: 'Включить распознавание' });
+  const choice = dialog.getByRole('combobox', { name: 'Модель распознавания' });
+  await dialog.getByText('/fixture/whisper/models/ggml-small.bin', { exact: true }).waitFor();
+  await choice.selectOption('medium');
+  await dialog.getByText('/fixture/whisper/models/ggml-medium.bin', { exact: true }).waitFor();
   assert.equal(await enable.isDisabled(), true);
   await dialog.getByRole('button', { name: 'Скачать модель' }).click();
-  await dialog.getByRole('progressbar').waitFor();
   assert.equal(await dialog.getByRole('progressbar').getAttribute('value'), '50');
+  assert.equal(requested, 'medium');
   assert.equal(await enable.isDisabled(), true);
+  await choice.selectOption('small');
+  await dialog.getByText('/fixture/whisper/models/ggml-small.bin', { exact: true }).waitFor();
+  assert.equal(await dialog.getByRole('progressbar').count(), 0);
+  await choice.selectOption('medium');
+  await dialog.getByRole('progressbar').waitFor();
   await dialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
-  phase = 'ready';
-  await page.locator('.settings-speech-notice').getByText('Модель готова.').waitFor();
+  mediumPhase = 'ready';
+  await page.locator('.settings-speech-notice').getByText('Модель medium готова.').waitFor();
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole('button', { name: 'Настройки', exact: true }).click();
   await enable.click();
   await enable.waitFor({ state: 'detached' });
   assert.equal(saved.base, hub.revision);
-  assert.deepEqual(saved.config.voice, { model: 'small' });
+  assert.deepEqual(saved.config.voice, { model: 'medium' });
   await dialog.getByText('Для применения изменений перезапустите Хаб.').waitFor();
+  const autosave = page.waitForRequest((request) => request.method() === 'PUT' && request.postDataJSON()?.key === 'voice.model');
+  await choice.selectOption('small');
+  await autosave;
+  await dialog.getByRole('button', { name: 'Скачать модель' }).click();
+  assert.equal(requested, 'small');
+  releaseAutosave();
   console.log('PASS: microphone entry, background progress, notification, revision and enable');
 } finally {
   await browser.close();

@@ -40,7 +40,7 @@ function setup(answers = {}) {
   dialog.close = () => { dialog.open = false; };
   const q = (selector) => dialog.querySelector(selector);
   const all = (selector) => dialog.querySelectorAll(selector);
-  const row = (key) => all('.set-row').find((node) => node.getAttribute('data-key') === key);
+  const row = (key) => all('.ui-row').find((node) => node.getAttribute('data-key') === key);
   return { doc, ui, calls, confirms, storage, q, all, row };
 }
 
@@ -200,7 +200,7 @@ test('экран: недоступный демон показывает при�
   s.ui.open('daemon:worker');
   await settle();
   assert.match(s.q('[role="status"]').textContent, /Демон worker недоступен: daemon_offline\./);
-  assert.equal(s.all('.set-row').length, 0);
+  assert.equal(s.all('.ui-row').length, 0);
 });
 
 test('экран: у демона агенты с причиной недоступности; правка каталога уходит демону с его ревизией', async () => {
