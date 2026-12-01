@@ -388,7 +388,7 @@ export function createView(doc, refs, deps) {
     if (!sideKit.isRenaming(s.id)) {
       item.addEventListener('click', () => handlers.onSelect(s.id));
       // контекстное меню сессии — правой кнопкой по строке (кнопки «⋯» в строке нет)
-      item.addEventListener('contextmenu', (e) => { e.preventDefault(); sideKit.openRowMenu(s); });
+      item.addEventListener('contextmenu', (e) => { e.preventDefault(); sideKit.openRowMenu(s, e); });
     }
     const cls = ['session', active ? 'is-active' : '', pinned ? 'is-pinned' : '', unread ? 'is-unread' : ''].filter(Boolean).join(' ');
     // родитель с дочерними сворачивается: стрелка перед строкой, число скрытых видно в подсказке

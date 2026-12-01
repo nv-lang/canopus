@@ -394,7 +394,32 @@ input, select, textarea {
 .dot[data-state="refused"], .dot[data-state="error"] { background: var(--danger); }
 .dot[data-state="cancelled"] { background: var(--fg-muted); }
 .session { position: relative; border-radius: 8px; }
-.menu.session-menu { top: calc(100% - 2px); bottom: auto; right: 4px; min-width: 240px; }
+.menu.session-menu {
+  top: calc(100% - 2px);
+  bottom: auto;
+  right: 4px;
+  min-width: min(216px, calc(100vw - 12px));
+  max-width: min(280px, calc(100vw - 12px));
+  padding: 4px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.menu.session-menu[data-pointer-menu] {
+  position: fixed;
+  inset: auto;
+  z-index: 40;
+  margin: 0;
+  max-height: calc(100dvh - 12px);
+  overflow-y: auto;
+}
+.session-menu .menu-item {
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  font-size: inherit;
+  line-height: 1.35;
+}
+.session-menu .menu-sep { margin: 3px 4px; }
 .session-menu .is-danger { color: var(--danger); }
 .session-menu .menu-end { margin-left: auto; color: var(--fg-muted); }
 .task-no { flex: none; color: var(--fg-muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }

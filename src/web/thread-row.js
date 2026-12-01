@@ -84,6 +84,8 @@ export function createSideKit(doc, deps) {
   /** Меню открытой сессии у своей кнопки (или null): at — где открыто, 'row' (строка списка) или 'head' (шапка чата). ctx: { pinned, unread }. */
   function menuFor(session, ctx, at = 'row') {
     if (!menu || menu.id !== session.id || menu.at !== at) return null;
+    const attrs = { class: 'menu session-menu', role: 'menu', 'data-side': 'right' };
+    if (menu.point) attrs['data-pointer-menu'] = 'true';
     if (menu.sub === 'move') {
       const list = projects() ?? [];
       const rows = [
@@ -98,9 +100,9 @@ export function createSideKit(doc, deps) {
           onPick: () => { menu = null; render(); if (session.projectId) handlers.onMoveThread(session.id, ''); },
         }),
       ];
-      return h(doc, 'div', { class: 'menu session-menu', role: 'menu', 'data-side': 'right' }, ...rows);
+      return h(doc, 'div', attrs, ...rows);
     }
-    return h(doc, 'div', { class: 'menu session-menu', role: 'menu', 'data-side': 'right' },
+    return h(doc, 'div', attrs,
       menuRow({
         label: ctx.pinned ? t('session.menu_unpin') : t('session.menu_pin'), iconId: 'i-pin',
         onPick: () => { menu = null; render(); handlers.onPin(session.id, !ctx.pinned); },
@@ -144,10 +146,38 @@ export function createSideKit(doc, deps) {
   }
 
   /** Меню сессии по правой кнопке на строке списка. */
-  function openRowMenu(session) {
-    menu = { id: session.id, sub: '', at: 'row' };
+  function openRowMenu(session, event) {
+    const rect = event?.currentTarget?.getBoundingClientRect?.();
+    const point = event && (event.clientX || event.clientY)
+      ? { x: event.clientX, y: event.clientY }
+      : rect && { x: rect.left, y: rect.bottom };
+    menu = { id: session.id, sub: '', at: 'row', point };
     render();
   }
+
+  function positionPointerMenu(root) {
+    if (!menu?.point) return;
+    const popup = root.querySelector('[data-pointer-menu]');
+    const viewport = doc.documentElement;
+    if (!popup || !viewport) return;
+    if (typeof popup.showPopover === 'function') {
+      popup.setAttribute('popover', 'manual');
+      popup.showPopover();
+    }
+    const { width, height } = popup.getBoundingClientRect();
+    const { x, y } = menu.point;
+    const inset = 6;
+    const right = viewport.clientWidth - inset;
+    const bottom = viewport.clientHeight - inset;
+    const left = x + width <= right ? x : x - width;
+    const top = y + height <= bottom ? y : y - height;
+    popup.style.left = `${Math.max(inset, Math.min(left, right - width))}px`;
+    popup.style.top = `${Math.max(inset, Math.min(top, bottom - height))}px`;
+  }
+
+  doc.defaultView?.addEventListener?.('resize', () => {
+    if (menu?.point) closeMenu();
+  });
 
   /** Кнопка, открывающая меню сессии в своём месте (at): повторный клик закрывает, другая кнопка переносит меню к себе. */
   function menuButton(session, at, cls, glyph) {
@@ -198,6 +228,7 @@ export function createSideKit(doc, deps) {
 
   /** После перерисовки списка: поле переименования получает фокус (при первом показе — с выделенным названием). */
   function afterRender(root) {
+    positionPointerMenu(root);
     if (!renaming) return;
     const input = root.querySelector('.session-rename');
     if (!input) return;

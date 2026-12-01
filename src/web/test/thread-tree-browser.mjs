@@ -127,8 +127,26 @@ try {
   assert.deepEqual(await chain(), ancestors);
   assert.equal(await row('great-grandchild').count(), 1);
   assert.equal(await row('great-grandchild').locator('.fold-btn').count(), 1);
-  await row('grandchild').locator('.session-item').click({ button: 'right' });
-  assert.equal(await page.locator('.session-menu').count(), 1);
+  const item = row('grandchild').locator('.session-item');
+  const menu = page.locator('.session-menu');
+  const itemBox = await item.boundingBox();
+  const point = { x: Math.round(itemBox.x + 45), y: Math.round(itemBox.y + 10) };
+  await page.mouse.click(point.x, point.y, { button: 'right' });
+  assert.equal(await menu.count(), 1);
+  const menuBox = await menu.boundingBox();
+  assert.equal(menuBox.x, point.x);
+  assert.equal(menuBox.y, point.y);
+  assert.equal(await menu.locator('.menu-item').first().evaluate(el => getComputedStyle(el).fontSize), '13px');
+  await page.keyboard.press('Escape');
+  assert.equal(await menu.count(), 0);
+
+  await item.dispatchEvent('contextmenu', { clientX: 1275, clientY: 895, button: 2 });
+  const edgeBox = await menu.boundingBox();
+  assert.ok(edgeBox.x >= 6 && edgeBox.x + edgeBox.width <= 1274);
+  assert.ok(edgeBox.y >= 6 && edgeBox.y + edgeBox.height <= 894);
+  await page.keyboard.press('Escape');
+
+  await item.click({ button: 'right' });
   await page.locator('.session-menu .menu-item').first().click();
   await first.locator('.group-actions > button').last().click();
   await row('child').locator('.session-item').click();
