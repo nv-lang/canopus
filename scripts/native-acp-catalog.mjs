@@ -26,12 +26,26 @@ export function capabilities(session){
  return [...new Map(models.map(o=>[o.id,{...o,efforts}])).values()];
 }
 export function stopTree(child){if(child.exitCode===null){if(process.platform==='win32')spawnSync('taskkill.exe',['/PID',String(child.pid),'/T','/F'],{windowsHide:true,stdio:'ignore'});else child.kill('SIGTERM')}}
-export async function probeFamily(agent,{cwd,configRoot,timeout=30000}={}){
- const env={...process.env};
- if(agent.id==='opencode')env.XDG_CONFIG_HOME=path.join(configRoot,'state/agent-config/xdg');
+export function probeEnvironment(base, overrides = {}, windows = process.platform === 'win32') {
+ const env = {...base};
+ for (const [key, value] of Object.entries(overrides)) {
+  if (windows) {
+   for (const inherited of Object.keys(env)) {
+    if (inherited.toLowerCase() === key.toLowerCase()) delete env[inherited];
+   }
+  }
+  env[key] = value;
+ }
  for (const key of Object.keys(env)) {
   if (["CANOPUS_THREAD_TOKEN", "CANOPUS_CLI_OWNER"].includes(key.toUpperCase())) delete env[key];
  }
+ return env;
+}
+export async function probeFamily(agent,{cwd,configRoot,timeout=30000}={}){
+ const configured=probeEnvironment(process.env,agent.env);
+ const env=agent.id==='opencode'
+  ? probeEnvironment(configured,{XDG_CONFIG_HOME:path.join(configRoot,'state/agent-config/xdg')})
+  : configured;
  const child=spawn(agent.program,agent.args||[],{cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']});
  const pending=new Map();let sequence=0,bytes=0;
  child.stderr.on('data',()=>{});
@@ -65,7 +79,10 @@ async function run(){
   }
  };
  while(!stopping&&alive()){
-  const agents=JSON.parse(fs.readFileSync(config,'utf8').replace(/^\uFEFF/,'')).agents||[];
+  const configured=JSON.parse(fs.readFileSync(config,'utf8').replace(/^\uFEFF/,'')).agents||[];
+  const agents=Array.isArray(configured)
+   ? configured.map(({id, program, args})=>({id, program, args}))
+   : Object.entries(configured).map(([id, agent])=>({id, program:agent.command, args:agent.args, env:agent.env}));
   const binding=launchBinding(agents);
   if(!once){
    let snapshot;
