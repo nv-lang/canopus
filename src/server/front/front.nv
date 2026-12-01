@@ -931,6 +931,8 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
     checkout.put(strict_query([]str.new(), project_checkout_route(layout.data, layout.state, port)))
     ro daemon_checkout = router.route("/api/projects/{id}/daemons/{daemon}/checkout", checkout)?
     ro daemon_git = router.get("/api/projects/{id}/daemons/{daemon}/git", strict_query(["reuse"], project_daemon_git_route(layout.data, layout.home, layout.state, port)))?
+    ro daemon_folders = router.get("/api/daemons/{daemon}/folders", strict_query(["path"], daemon_folder_route(layout.state, port)))?
+    ro daemon_checkout_check = router.get("/api/daemons/{daemon}/checkout", strict_query(["path"], daemon_checkout_check_route(layout.state, port)))?
     ro r4p = router.post("/api/project-order", strict_query([]str.new(), projects_order_route(layout.data, port)))?
     ro r4h = router.get("/api/fs/list", strict_query(["path", "roots"], fs_list_route(layout.data, layout.state, port)))?
     ro r4i = router.get("/api/fs/git", strict_query(["path"], fs_git_route(port)))?

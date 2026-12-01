@@ -856,32 +856,20 @@ const handlers = {
     const folder = project && project.folders.find((f) => f.path === path);
     if (folder) { model = patchDraft(model, trace, { folder: folder.path, branch: folder.branch || '' }); render(); }
   },
-  onDraftBrowseFolder(trace, path) {
+  onDraftProjectCreated(trace, created) {
     const draft = model.sessions[trace];
     if (!draft || !draft.draft || ui.selected !== trace) return;
-    const currentProjects = ui.projects || [];
-    const existing = currentProjects.find((p) => p.folders.some((f) => f.path.toLowerCase() === path.toLowerCase()));
-    if (existing) {
-      const folder = existing.folders.find((f) => f.path.toLowerCase() === path.toLowerCase());
-      model = patchDraft(model, trace, { projectId: existing.id, project: existing.name, folder: folder.path, branch: folder.branch || '' });
-      render();
-      return;
-    }
-    const baseName = path.split(/[\\/]/).filter(Boolean).at(-1) || path;
-    const used = new Set(currentProjects.map((p) => p.name.toLocaleLowerCase()));
-    let name = baseName;
-    for (let suffix = 2; used.has(name.toLocaleLowerCase()); suffix += 1) name = `${baseName} (${suffix})`;
-    const api = projectsApi;
-    if (ui.selected !== trace || model.sessions[trace] !== draft || !draft.draft) return;
-    api.create({ name, folders: [{ path, worktree: false }], env: '' }).then((result) => {
-      if (!result.ok) { flash(t('projects.create_failed', { reason: result.error })); return; }
-      return loadProjects().then(() => {
-        if (ui.selected !== trace || !model.sessions[trace]?.draft) return;
-        const project = (ui.projects || []).find((p) => p.id === result.id);
-        if (!project) return;
-        model = patchDraft(model, trace, { projectId: project.id, project: project.name, folder: path, branch: '' });
-        render();
+    checkoutChoice = Object.create(null);
+    loadProjects().then(() => {
+      if (ui.selected !== trace || model.sessions[trace] !== draft || !draft.draft) return;
+      const project = (ui.projects || []).find((p) => p.id === created.id);
+      if (!project) { flash(t('projects.create_failed', { reason: t('daemon.project_missing') })); return; }
+      const local = (project.folders || []).find((item) => item.path === created.path);
+      model = patchDraft(model, trace, {
+        projectId: project.id, project: project.name, folder: local ? local.path : '', branch: local && local.branch ? local.branch : '',
+        daemonId: created.daemonId, worktree: false, environmentPath: '', sourceBranch: '',
       });
+      render();
     });
   },
   onRename(trace, name) {

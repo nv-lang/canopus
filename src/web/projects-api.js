@@ -69,6 +69,15 @@ export function createProjectsApi(fetchFn, failText = 'Нет связи с се
     checkoutFolders(projectId, daemonId, path = '', setup = false) {
       return folders(checkoutUrl(projectId, daemonId) + '?path=' + encodeURIComponent(path) + (setup ? '&setup=1' : ''));
     },
+    /** Каталоги демона для нового проекта — до его регистрации (задача 361). */
+    daemonFolders(daemonId, path = '') {
+      return folders(`/api/daemons/${encodeURIComponent(daemonId)}/folders?path=${encodeURIComponent(path)}`);
+    },
+    /** Демон проверяет папку, ничего не привязывая. */
+    async daemonCheck(daemonId, path) {
+      const r = await call('GET', `/api/daemons/${encodeURIComponent(daemonId)}/checkout?path=${encodeURIComponent(path)}`);
+      return r.ok ? { ok: true, path: normalizePath(r.body && r.body.path) || path } : r;
+    },
     saveCheckout(projectId, daemonId, path, repository) {
       return call('PUT', checkoutUrl(projectId, daemonId), { path, repository });
     },

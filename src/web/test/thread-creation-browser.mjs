@@ -104,7 +104,7 @@ try {
   });
   await start(['hub', 'start', '--config', folder('config.json')], 'stderr', /listening on http/);
   const origin = `http://127.0.0.1:${port}`;
-  await waited(async () => (await fetch(origin).catch(() => null))?.ok);
+  await waited(async () => (await fetch(origin).catch(() => null))?.ok, 30000);
   const projects = new Map();
   for (const name of ['Local library', 'Continuation library', 'Owned library', 'Clone library', 'Attach library', 'Offline library']) {
     await gitRemote('git', ['clone', remote, folder(name)], { timeout: 10000 });
@@ -398,6 +398,7 @@ try {
   await page.reload();
   assert.equal(await prompt.inputValue(), '361 Chromium clone prompt');
   await send();
+  await dialog.locator('input[name=repository]').waitFor({ state: 'visible' });
   await dialog.locator('input[name=repository]').fill(remote.replace('fixture.git', 'denied.git'));
   await dialog.locator('input[name=path]').fill(clone);
   await dialog.getByRole('button', { name: 'Клонировать и сохранить' }).click();
@@ -438,6 +439,77 @@ try {
   assert.equal(await dialog.count(), 0, 'a bound project opens the composer directly');
   assert.equal(await prompt.inputValue(), '361 second start');
 
+  // Новый проект из черновика (361, по образцу BB): машина → папка на ней → имя. Машина проверяет папку, проект регистрируется,
+  // на удалённой машине — без локальной папки, с checkout на демоне; черновик получает проект и машину.
+  const newDialog = page.getByRole('dialog', { name: 'Новый проект', exact: true });
+  const newProject = async ({ fresh = true } = {}) => {
+    if (fresh) await page.locator('.sidebar-new').click();
+    await projectChip.click();
+    await projectMenu.waitFor();
+    await projectItem('Новый проект').click();
+    await newDialog.waitFor();
+  };
+  // После добавления проекта черновик обновляется, когда перечитается список проектов.
+  const chipLabel = (name) => page.waitForFunction(label => document.querySelector('.project-chip')?.getAttribute('aria-label') === 'Проект нового потока: ' + label, name, { timeout: 5000 });
+  const projectsCount = async () => (await (await fetch(origin + '/api/projects')).json()).projects.length;
+  const localFresh = folder('local fresh');
+  await gitRemote('git', ['clone', remote, localFresh], { timeout: 10000 });
+  mkdirSync(localFresh + '/plain');
+  const fresh = folder('fresh project');
+  await gitRemote('git', ['clone', remote, fresh], { timeout: 10000 });
+  mkdirSync(fresh + '/plain');
+  await newProject();
+  assert.equal(await newDialog.locator('select[name=daemon]').inputValue(), machine, 'диалог открывается на машине из чипа среды черновика');
+  const before = await projectsCount();
+  await newDialog.locator('.browser-item').first().waitFor();
+  await newDialog.locator('input[name=path]').fill(fresh + '/plain');
+  assert.equal(await newDialog.locator('input[name=name]').inputValue(), 'plain', 'имя — по имени папки');
+  await newDialog.getByRole('button', { name: 'Добавить проект', exact: true }).click();
+  await newDialog.getByRole('alert').getByText(/checkout Git/).waitFor();
+  assert.equal(await projectsCount(), before, 'после отказа проверки проекта нет');
+  assert.equal(await newDialog.locator('select[name=daemon]').isDisabled(), false);
+  await newDialog.locator('input[name=path]').fill(fresh);
+  assert.equal(await newDialog.locator('input[name=name]').inputValue(), 'fresh project');
+  for (const [width, height] of [[1440, 900], [1280, 450]]) {
+    await page.setViewportSize({ width, height });
+    await newDialog.screenshot({ path: process.env.CANOPUS_SHOTS ? `${process.env.CANOPUS_SHOTS}/new-project-remote-${width}x${height}.png` : undefined });
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await newDialog.getByRole('button', { name: 'Добавить проект', exact: true }).click();
+  await newDialog.waitFor({ state: 'hidden' });
+  await chipLabel('fresh project');
+  assert.match(await page.locator('.daemon-picker').textContent(), new RegExp(machine));
+  let added = (await (await fetch(origin + '/api/projects')).json()).projects.find(item => item.name === 'fresh project');
+  assert.deepEqual(added.folders, [], 'локальной папки у проекта нет');
+  assert.equal(path.normalize(added.daemon_sources[machine]), fresh);
+  await newProject({ fresh: false });
+  await newDialog.locator('input[name=path]').press('Escape');
+  await newDialog.waitFor({ state: 'hidden' });
+  assert.equal(await projectsCount(), before + 1, 'отмена ничего не регистрирует');
+  await chipLabel('fresh project');
+
+  // Та же машина хаба: обзор и проверка — файловой системой хаба, папка становится локальной папкой проекта.
+  await newProject();
+  await newDialog.locator('select[name=daemon]').selectOption('local');
+  await newDialog.locator('input[name=path]').fill(fresh + '/plain');
+  assert.equal(await newDialog.locator('input[name=name]').inputValue(), 'plain');
+  await newDialog.locator('input[name=path]').fill(localFresh);
+  assert.equal(await newDialog.locator('input[name=name]').inputValue(), 'local fresh');
+  await newDialog.screenshot({ path: process.env.CANOPUS_SHOTS ? `${process.env.CANOPUS_SHOTS}/new-project-local.png` : undefined });
+  await newDialog.getByRole('button', { name: 'Добавить проект', exact: true }).click();
+  await newDialog.waitFor({ state: 'hidden' });
+  await chipLabel('local fresh');
+  added = (await (await fetch(origin + '/api/projects')).json()).projects.find(item => item.name === 'local fresh');
+  assert.equal(path.normalize(added.folders[0].path), localFresh);
+
+  // Возврат в сохранённый удалённый проект: машина черновика — его демон.
+  await chooseProject('fresh project');
+  assert.match(await page.locator('.daemon-picker').textContent(), new RegExp(machine));
+  await prompt.fill('361 Chromium fresh project prompt');
+  await send();
+  await assertPrompt(fresh, '361 Chromium fresh project prompt');
+  await prompt.waitFor({ state: 'hidden' });
+
   await draft('Offline library', '361 offline draft');
   await chooseRemote();
   await dialog.locator('input[name=repository]').waitFor({ state: 'visible' });
@@ -451,7 +523,7 @@ try {
   await dialog.getByRole('button', { name: 'Отмена', exact: true }).click();
   assert.equal(await prompt.inputValue(), '361 offline draft');
   assert.deepEqual(errors, []);
-  console.log('Chromium: BB-style draft row at 1440×900 and 1280×450 with right panel, project chip popover with search, keyboard and focus, no-project and new-project actions, chat transition, local launch, continuation, early history fork from the message menu, side chat, lifecycle archive and recovery, clone, cancel, reload, remote access denied, retry, remote browse, offline daemon and original prompts');
+  console.log('Chromium: BB-style draft row at 1440×900 and 1280×450 with right panel, project chip popover with search, keyboard and focus, no-project and new-project actions, chat transition, new project on this computer and remote-only with daemon folder check, refused check, cancel and machine switch, local launch, continuation, early history fork from the message menu, side chat, lifecycle archive and recovery, clone, cancel, reload, remote access denied, retry, remote browse, offline daemon and original prompts');
 } finally {
   await browser?.close();
   spawnSync(binary, ['--config', folder('config.json'), 'daemon', 'stop', '--id', managed],

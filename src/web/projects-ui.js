@@ -676,5 +676,130 @@ export function createProjectsUi(doc, deps) {
     return layer.promise;
   }
 
-  return { openEditor, createByFolder, confirm, removeProject, pickFolder, editEnv, editCheckout, pickWorkspace, openCount: () => layers.length };
+  // ---- новый проект (задача 361, по образцу BB ProjectPathDialog): машина → папка на ней → имя
+
+  /** Компактный обзор папок машины: путь редактируется вручную, ниже — подпапки открытой папки. Выбранный путь — всегда текст поля. */
+  function folderBrowser({ listFolders, placeholder, onChange = () => {} }) {
+    const pathInput = h(doc, 'input', { type: 'text', name: 'path', class: 'mono', required: true, spellcheck: 'false', autocomplete: 'off', placeholder, 'aria-label': t('project.new_path') });
+    const upButton = h(doc, 'button', { type: 'button', class: 'icon-btn small', 'aria-label': t('project.new_up'), title: t('project.new_up'), hidden: true }, icon(doc, 'i-arrow-up'));
+    const list = h(doc, 'ul', { class: 'browser-list' });
+    const note = h(doc, 'p', { class: 'muted browser-note', role: 'status' });
+    let parent = null;
+    let ticket = 0;
+    async function go(target) {
+      const mine = ++ticket;
+      parent = null;
+      upButton.hidden = true;
+      note.textContent = t('picker.loading');
+      const r = await listFolders(target);
+      if (mine !== ticket) return false;
+      parent = r.ok ? r.parent : null;
+      upButton.hidden = parent === null;
+      list.replaceChildren(...(r.ok ? r.entries.map((e) => {
+        const full = joinPath(r.path, e.name);
+        const button = h(doc, 'button', { type: 'button', class: 'browser-item', title: full }, icon(doc, 'i-folder'), h(doc, 'span', { text: e.name }));
+        button.addEventListener('click', () => { pathInput.value = full; onChange(); go(full); });
+        const item = h(doc, 'li', {}, button);
+        return item;
+      }) : []));
+      note.textContent = !r.ok ? t('picker.failed', { reason: r.error }) : r.entries.length === 0 ? t('picker.empty') : '';
+      return r.ok;
+    }
+    pathInput.addEventListener('change', () => { if (pathInput.value.trim()) go(pathInput.value.trim()); });
+    upButton.addEventListener('click', () => { if (parent !== null) { pathInput.value = parent; onChange(); go(parent); } });
+    return {
+      node: h(doc, 'div', { class: 'folder-browser' }, h(doc, 'div', { class: 'browser-path' }, pathInput, upButton), list, note),
+      value: () => pathInput.value.trim(),
+      set(value) { pathInput.value = value; return go(value); },
+      input: pathInput,
+    };
+  }
+
+  /**
+   * «Новый проект» из нового потока: машина выбирается до просмотра папок, папку проверяет машина (демон — на своей стороне),
+   * проект регистрируется и получает checkout на выбранной машине. Результат: { id, daemonId, path } или null (отмена).
+   */
+  function createProject({ names = [], machines = [], daemon = '' } = {}) {
+    const usable = machines.filter((machine) => machine.id && machine.status !== 'offline' && machine.status !== 'revoked');
+    const machineLabel = (machine) => machine.id === 'local' ? t('project.local_machine') : (machine.name || machine.id);
+    const target = usable.length ? h(doc, 'select', { name: 'daemon', required: true, 'aria-label': t('project.new_machine') },
+      ...usable.map((machine) => h(doc, 'option', { value: machine.id, text: machineLabel(machine) }))) : null;
+    if (target && usable.some((machine) => machine.id === daemon)) target.value = daemon;
+    const name = h(doc, 'input', { type: 'text', name: 'name', class: 'project-name-input', required: true, spellcheck: 'false', autocomplete: 'off', 'aria-label': t('project.new_name') });
+    const error = h(doc, 'p', { class: 'field-error', role: 'alert', hidden: true });
+    const progress = h(doc, 'p', { class: 'muted', role: 'status', hidden: true });
+    const cancel = h(doc, 'button', { type: 'button', text: t('project.cancel') });
+    const save = h(doc, 'button', { type: 'submit', class: 'primary', text: t('project.new_submit'), disabled: !target });
+    const browserHost = h(doc, 'div', { class: 'browser-host' });
+    const form = h(doc, 'form', { class: 'proj-form project-new' },
+      target ? h(doc, 'label', { class: 'field' }, h(doc, 'span', { text: t('project.new_machine') }), target)
+        : h(doc, 'p', { class: 'field-error', role: 'alert', text: t('project.new_no_machine') }),
+      browserHost,
+      h(doc, 'label', { class: 'field' }, h(doc, 'span', { text: t('project.new_name') }), name),
+      progress, error, h(doc, 'footer', { class: 'dialog-actions' }, cancel, save));
+    const layer = pushLayer(dialogShell('project-new-title', 'proj-editor',
+      h(doc, 'h3', { id: 'project-new-title', text: t('project.new_title') }),
+      h(doc, 'p', { class: 'muted project-new-hint', text: t('project.new_hint') }), form), { cancelValue: null, scrimClose: true });
+    const machineId = () => target?.value || '';
+    const browsers = new Map();
+    let nameTouched = false;
+    const deriveName = () => {
+      if (nameTouched) return;
+      const path = browsers.get(machineId())?.value() || '';
+      name.value = path ? uniqueProjectName(folderName(path) || path, names) : '';
+    };
+    function showBrowser() {
+      const id = machineId();
+      if (!browsers.has(id)) {
+        const local = id === 'local';
+        // Имя выводится из папки, пока его не поправили; правка пути или смена машины снимает прежний отказ.
+        const changed = () => { deriveName(); showError(''); };
+        const browser = folderBrowser({ listFolders: local ? api.fsList : (folder) => api.daemonFolders(id, folder), placeholder: local ? '/path/to/project' : '/path/on/machine', onChange: changed });
+        browser.input.addEventListener('input', changed);
+        browsers.set(id, browser);
+        browser.set('').then(deriveName);
+      }
+      browserHost.replaceChildren(browsers.get(id).node);
+      deriveName();
+    }
+    const showError = (reason) => { error.textContent = reason; error.hidden = !reason; };
+    cancel.addEventListener('click', () => { if (!layer.busy) layer.close(); });
+    target?.addEventListener('change', () => { showError(''); showBrowser(); });
+    name.addEventListener('input', () => { nameTouched = name.value.trim() !== ''; });
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (layer.busy || !target) return;
+      const id = machineId();
+      const path = browsers.get(id)?.value() || '';
+      if (!path) { showError(t('project.new_no_path')); browsers.get(id)?.input.focus(); return; }
+      const local = id === 'local';
+      const controls = [cancel, save, target, name, ...browserHost.querySelectorAll('input'), ...browserHost.querySelectorAll('button')];
+      const release = () => { layer.busy = false; for (const control of controls) control.disabled = false; };
+      layer.busy = true;
+      for (const control of controls) control.disabled = true;
+      showError('');
+      progress.textContent = local ? t('project.new_checking_local') : t('project.new_checking');
+      progress.hidden = false;
+      const fail = (reason) => { progress.hidden = true; showError(reason); };
+      const checked = local ? await api.fsList(path) : await api.daemonCheck(id, path);
+      if (!checked.ok) { release(); return fail(checked.error); }
+      progress.textContent = t('project.new_creating');
+      const projectName = name.value.trim() || uniqueProjectName(folderName(path) || path, names);
+      const created = await api.create(projectPayload({ name: projectName, folders: local ? [makeFolder({ path, worktree: false })] : [], env: '' }));
+      if (created.ok && !local) {
+        const bound = await api.saveCheckout(created.id, id, path, '');
+        if (!bound.ok) { await api.remove(created.id); created.ok = false; created.error = bound.error; }
+      }
+      release();
+      progress.hidden = true;
+      if (!created.ok) return fail(t('projects.create_failed', { reason: created.error }));
+      onChanged();
+      layer.close({ id: created.id, daemonId: local ? '' : id, path });
+    });
+    if (target) showBrowser();
+    (target || name).focus();
+    return layer.promise;
+  }
+
+  return { openEditor, createByFolder, createProject, confirm, removeProject, pickFolder, editEnv, editCheckout, pickWorkspace, openCount: () => layers.length };
 }

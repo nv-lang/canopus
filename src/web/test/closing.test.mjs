@@ -137,7 +137,9 @@ test('новая сессия (361, по образцу BB): проект — ч
   assert.match(view, /if \(menuKind === 'project'\) \{/);
   assert.match(view, /menuSearch\.hidden = list\.length <= 5;/);
   assert.match(view, /\.map\(p => menuRow\(\{ name: p\.name, checked: p\.id === project\?\.id, onPick: \(\) => pick\(p\.id\) \}\)\)/);
-  assert.match(view, /menuRow\(\{ name: t\('chat\.project_new'\), onPick: \(\) => \{ closeMenu\(\); handlers\.onDraftNewProject\?\.\(currentTrace\); \} \}\)/);
+  assert.match(view, /menuRow\(\{ name: t\('chat\.project_new'\), onPick: \(\) => newProject\(\) \}\)/);
+  assert.match(view, /projectsUi\.createProject\(\{ names: \(projectsList \|\| \[\]\)\.map\(\(p\) => p\.name\), machines: \[\{ id: 'local', status: 'online' \}, \.\.\.daemonMachines\(\)\.filter\(\(machine\) => machine\.id !== 'local'\)\], daemon: selectedDaemon === 'local' \? '' : selectedDaemon \}\)/);
+  assert.match(view, /handlers\.onDraftProjectCreated\?\.\(trace, created\)/);
   assert.match(view, /menuRow\(\{ name: t\('chat\.project_none'\), checked: !project, onPick: \(\) => pick\(''\) \}\)/);
   assert.match(view, /icon\(doc, project \? 'i-folder' : 'i-folder-minus'\), projectChipName, icon\(doc, 'i-chevron-down'\)/);
   assert.match(view, /projectButton\.hidden = !session\.draft;/);

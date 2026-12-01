@@ -1246,6 +1246,17 @@ export function createView(doc, refs, deps) {
     worktreeButton.title = reuse || (remoteGit?.ok ? remoteGit.path : remoteGit?.error || path || missingMachineSource);
     if (reuse) updateReuseGit(reuse);
   }
+  // «Новый проект» из списка проектов нового потока: машина → папка на ней → имя; затем черновик получает проект и машину.
+  async function newProject() {
+    const trace = currentTrace;
+    if (!trace || current.session?.draft !== true || typeof projectsUi.createProject !== 'function') return;
+    closeMenu();
+    const ticket = ++browseTicket;
+    const created = await projectsUi.createProject({ names: (projectsList || []).map((p) => p.name), machines: [{ id: 'local', status: 'online' }, ...daemonMachines().filter((machine) => machine.id !== 'local')], daemon: selectedDaemon === 'local' ? '' : selectedDaemon });
+    if (!created || ticket !== browseTicket || currentTrace !== trace || current.session?.draft !== true) return;
+    handlers.onDraftProjectCreated?.(trace, created);
+    input.focus({ preventScroll: true });
+  }
   let options = null;
   let currentAgent = '';
   let currentThread = null;
@@ -1463,7 +1474,7 @@ export function createView(doc, refs, deps) {
       menuList.append(h(doc, 'div', { class: 'menu-head', text: t('chat.project_heading') }), ...rows);
       if (!query) {
         menuList.append(h(doc, 'div', { class: 'menu-sep', role: 'separator' }),
-          menuRow({ name: t('chat.project_new'), onPick: () => { closeMenu(); handlers.onDraftNewProject?.(currentTrace); } }),
+          menuRow({ name: t('chat.project_new'), onPick: () => newProject() }),
           menuRow({ name: t('chat.project_none'), checked: !project, onPick: () => pick('') }));
       }
       menu.hidden = false;

@@ -327,6 +327,45 @@ fn project_checkout_info_route(data_dir str, home str, state_dir str, port int) 
     }
 }
 
+// Задача 361: папку нового проекта выбирают и проверяют до регистрации проекта, поэтому эти маршруты знают только демон.
+fn daemon_folder_route(state_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
+    fn(req ServerRequest) -> ServerResponse {
+        if !origin_allowed(req, port) { return api_error(403, "forbidden_origin", "origin not allowed") }
+        ro daemon = req.param("daemon") ?? ""
+        ro endpoint = match with Fs = real_fs() { daemon_endpoint(state_dir, daemon) } {
+            Ok(Some(value)) => value
+            Ok(None) => return api_error(404, "unknown_daemon", "Демон ${daemon} не настроен.")
+            Err(reason) => return api_error(503, "daemon_unavailable", reason)
+        }
+        match with Net = real_net() { daemon_project_folders(endpoint, req.query_param("path") ?? "") } {
+            Ok(info) => json_reply(200, JsonValue.object(info).to_str())
+            Err(reason) => api_error(409, "checkout_browse_failed", reason)
+        }
+    }
+}
+
+// Проверка папки демоном без привязки: привязка сохраняется после регистрации проекта.
+fn daemon_checkout_check_route(state_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
+    fn(req ServerRequest) -> ServerResponse {
+        if !origin_allowed(req, port) { return api_error(403, "forbidden_origin", "origin not allowed") }
+        ro daemon = req.param("daemon") ?? ""
+        ro endpoint = match with Fs = real_fs() { daemon_endpoint(state_dir, daemon) } {
+            Ok(Some(value)) => value
+            Ok(None) => return api_error(404, "unknown_daemon", "Демон ${daemon} не настроен.")
+            Err(reason) => return api_error(503, "daemon_unavailable", reason)
+        }
+        ro path = req.query_param("path") ?? ""
+        match with Net = real_net() { daemon_project_checkout(endpoint, path) } {
+            Ok(actual) => {
+                mut reply = JsonObject.new()
+                api_put(reply, "path", JsonValue.str(actual))
+                json_reply(200, JsonValue.object(reply).to_str())
+            }
+            Err(reason) => api_error(409, "checkout_failed", reason)
+        }
+    }
+}
+
 fn project_checkout_route(data_dir str, state_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         if !origin_allowed(req, port) { return api_error(403, "forbidden_origin", "origin not allowed") }
