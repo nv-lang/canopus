@@ -52,7 +52,8 @@ fn instance364(name str) -> str {
     ro root = tmp364(name)
     put364(root, "config.json", "{\"port\":59999,\"store\":\"files\",\"voice\":{\"language\":\"ru\"},\"parent_notifications\":\"auto\"}")
     // the marker is glued together so that the file holds no address with credentials
-    put364(root, "secrets.json", "{\"database_url\":\"postgresql://u:${SENTINEL}" + "@127.0.0.1/x\",\"zai\":{\"api_key\":\"${SENTINEL}\"}}")
+    ro at_sign = "@"
+    put364(root, "secrets.json", "{\"database_url\":\"postgresql://u:${SENTINEL}${at_sign}127.0.0.1/x\",\"zai\":{\"api_key\":\"${SENTINEL}\"}}")
     root
 }
 
