@@ -1,7 +1,7 @@
 module canopus.daemon
 
 import std.encoding.json.{JsonObject, JsonValue}
-import std.fs.{Fs, Path, canonicalize}
+import std.fs.{Fs, Path, canonicalize, metadata}
 
 // Git reports all registered worktrees, including ones outside the current instance root.
 fn workspace_inventory(checkout str) Fs Proc Time -> Result[[]JsonValue, str] {
@@ -20,15 +20,10 @@ fn workspace_inventory(checkout str) Fs Proc Time -> Result[[]JsonValue, str] {
                 put(item, "branch", JsonValue.str(branch))
                 put(item, "commit", JsonValue.str(head))
                 put(item, "locked", JsonValue.bool(locked))
-                mut available = false
-                if !prunable {
-                    match project_git_command(path, ["status", "--porcelain", "--untracked-files=normal"]) {
-                        Ok(changes) => {
-                            available = true
-                            put(item, "dirty", JsonValue.bool(changes != ""))
-                        }
-                        Err(_) => ()
-                    }
+                // Listing a checkout must not spawn one Git process per registered tree.
+                ro available = !prunable && match metadata(Path.from_bytes(path.bytes())) {
+                    Ok(info) => info.is_dir()
+                    Err(_) => false
                 }
                 put(item, "available", JsonValue.bool(available))
                 inventory.push(JsonValue.object(item))

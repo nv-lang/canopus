@@ -182,8 +182,11 @@ def probe(binary, root):
                            check=True, capture_output=True)
             inventory = {item["path"]: item for item in call("project_git", cwd=str(checkout))["worktree_inventory"]}
             assert set(inventory) == {str(tree), str(old_tree)}, inventory
-            assert inventory[str(tree)]["dirty"] and inventory[str(tree)]["commit"] == head, inventory
-            assert inventory[str(old_tree)]["branch"] == "old-branch" and not inventory[str(old_tree)]["dirty"], inventory
+            assert inventory[str(tree)]["available"] and inventory[str(tree)]["commit"] == head, inventory
+            assert inventory[str(old_tree)]["available"] and inventory[str(old_tree)]["branch"] == "old-branch", inventory
+            assert all("dirty" not in item for item in inventory.values()), inventory
+            assert call("project_git", cwd=str(checkout), choice=str(tree))["dirty"] is True
+            assert call("project_git", cwd=str(checkout), choice=str(old_tree))["dirty"] is False
             patch = call("project_diff", cwd=str(tree))
             assert "+workspace change" in patch["patch"], patch
             assert not (checkout / "new-file.txt").exists()

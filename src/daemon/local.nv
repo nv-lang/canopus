@@ -14,7 +14,7 @@ import std.encoding.base64.{Base64}
 import std.encoding.hex.{Hex}
 import std.encoding.json.{Json, JsonObject, JsonValue}
 import std.fs.{Fs, Path, read_text, try_exists}
-import std.io.{stdout, write_all}
+import std.io.{stderr, stdout, write_all}
 import std.net.{Net, SocketAddr, TcpListener, TcpStream, to_socket_addr}
 
 const VERSION = 1
@@ -322,13 +322,24 @@ fn workspace_has(values []str, desired str) -> bool {
     false
 }
 
+fn project_git_log(operation str, began int, finished bool, code int) Time -> () {
+    ro at = now_ms()
+    mut err = stderr()
+    ro written = err.write("canopus-daemon workspace_git ts_ms=${at} op=${operation} elapsed_ms=${at - began} finished=${finished} exit_code=${code}\n".bytes())
+}
+
 fn project_git_command(cwd str, args []str, accepts_changes bool = false, timeout int = 1800) Proc Time -> Result[str, str] {
+    ro began = now_ms()
     mut command = Command.new("git")
     command.arg("-C")
     command.arg(cwd)
     for arg in args { command.arg(arg) }
     command.env("GIT_TERMINAL_PROMPT", "0")
     ro run = command_run_timed(command, timeout)
+    ro operation = args[0]
+    if operation == "status" || (operation == "worktree" && args[1] == "list") || !run.finished || run.code != 0 {
+        project_git_log(if operation == "worktree" && args[1] == "list" { "worktree-list" } else { operation }, began, run.finished, run.code)
+    }
     if !run.finished || (run.code != 0 && !(accepts_changes && run.code == 1)) { return Err("Git не смог выполнить операцию в папке проекта на демоне.") }
     match run.out.to_str() {
         Ok(value) => Ok(value)
@@ -402,11 +413,18 @@ fn project_git_reply(raw str, existing str) Fs Proc Time -> str {
         for source in workspace_fields(sources, "\n") {
             if source != "" && !source.ends_with("/HEAD") { refs.push(JsonValue.str(source)) }
         }
-        ro worktrees = project_worktrees(cwd) ?? []str.new()
-        for path in worktrees { trees.push(JsonValue.str(path)) }
         inventory = match workspace_inventory(workspace_canonical_path(cwd) ?? cwd) {
             Ok(items) => items
             Err(reason) => return error("git_failed", reason)
+        }
+        for item in inventory {
+            match item.object() {
+                Some(tree) => match tree.get("path") {
+                    Some(path) => trees.push(path)
+                    None => ()
+                }
+                None => ()
+            }
         }
     }
     mut reply = JsonObject.new()
