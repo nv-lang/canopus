@@ -267,13 +267,14 @@ export function createSettings(doc, deps) {
   const notice = h(doc, 'p', { role: 'status', 'aria-live': 'polite' });
   const reload = h(doc, 'button', { type: 'button', text: t('settings.reload') });
   const close = h(doc, 'button', { type: 'button', text: t('daemon.close') });
+  const actions = h(doc, 'div', { class: 'actions' }, reload, close);
   const modes = h(doc, 'div', { class: 'settings-modes' });
   const draftBar = h(doc, 'div', { class: 'settings-draft-bar' });
   close.addEventListener('click', closeSettings);
   dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeSettings(); });
   dialog.append(h(doc, 'h3', { id: 'settings-title', text: t('settings.title') }),
     h(doc, 'div', { class: 'settings-body' }, nav, h(doc, 'div', { class: 'settings-main' }, head, modes, search, rows, draftBar, notice)),
-    h(doc, 'div', { class: 'actions' }, reload, close));
+    actions);
   doc.body.append(dialog);
 
   let selected = 'hub';
@@ -638,7 +639,8 @@ export function createSettings(doc, deps) {
         }
       });
     });
-    rows.replaceChildren(h(doc, 'p', { class: 'muted', text: t('settings.json_hint') }), editor, save);
+    rows.replaceChildren(h(doc, 'p', { class: 'muted settings-json-hint', text: t('settings.json_hint') }), editor);
+    actions.append(save);
   }
 
   function checkoutPanel(project) {
@@ -755,6 +757,7 @@ export function createSettings(doc, deps) {
     renderNav();
     renderDraftBar();
     modes.replaceChildren();
+    actions.replaceChildren(reload, close);
     resetButtons.clear();
     sourceLabels.clear();
     keyLabels.clear();

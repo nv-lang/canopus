@@ -156,6 +156,10 @@ try {
   await shot('05-daemon');
   await dialog.getByRole('button', { name: 'JSON', exact: true }).click();
   const editor = dialog.getByRole('textbox', { name: 'JSON', exact: true });
+  const saveJson = dialog.locator('.actions').getByRole('button', { name: 'Сохранить', exact: true });
+  const [editorBox, saveBox] = await Promise.all([editor.boundingBox(), saveJson.boundingBox()]);
+  assert.ok(saveBox.y >= editorBox.y + editorBox.height);
+  assert.ok(saveBox.width < editorBox.width / 2);
   const config = JSON.parse(await editor.inputValue());
   config.project_env = ['NO_PROXY=fixture'];
   await editor.fill(JSON.stringify(config, null, 2));
