@@ -253,6 +253,7 @@ fn keep_link(program str, args []str, dir str, env []EnvEntry, inbound ChanTx[In
     command.stderr(Stdio.Piped)
     command.tree(Tree.Group)
     // the variables of the project over the environment of this process (the same name: the project wins); the values are secrets and are never logged
+    command.env_clear()
     for pair in env { command.env(pair.key, pair.value) }
     if dir.byte_len() > 0 { command.dir(Path.from_bytes(dir.bytes())) }
     match command.start() {
@@ -289,9 +290,12 @@ export fn connect(program str, args []str, dir str) Proc Detach Time -> Result[A
 
 // The environment of this process with `extra` over it. A process started with variables of its own gets exactly that block (the runtime does not
 // add the rest: no PATH, no profile folders), so the block is made whole here. A name of `extra` replaces the same name; on Windows names are the
-// same in any case. Without `extra` nothing is built: the process then inherits the environment as it is.
+// same in any case.
+export const CLI_BEARER_ENV = "CANOPUS_THREAD_TOKEN"
+
+export fn reserved_cli_env_key(key str) -> bool => [CLI_BEARER_ENV, "CANOPUS_CLI_OWNER"].contains(key.to_ascii_upper())
+
 export fn acp_launch_env(extra []EnvEntry) -> []EnvEntry {
-    if extra.len() == 0 { return []EnvEntry.new() }
     // D454: boundary override inside non-test code, see module-conventions (Os would leak through connect_env/open_client_full to hub.nv)
     ro mine = with Os = real_os() { vars() }
     ro windows = with Os = real_os() { has_env("SystemRoot") || has_env("SYSTEMROOT") }
@@ -299,7 +303,7 @@ export fn acp_launch_env(extra []EnvEntry) -> []EnvEntry {
     for v in mine {
         ro name = v.key()
         // the names that begin with "=" are the per-drive folders of Windows, they are not for a block of ours
-        if name.byte_len() > 0 && !name.starts_with("=") {
+        if name.byte_len() > 0 && !name.starts_with("=") && !reserved_cli_env_key(name) {
             mut replaced = false
             for e in extra {
                 if e.key == name || (windows && e.key.to_ascii_lower() == name.to_ascii_lower()) { replaced = true }
@@ -307,21 +311,22 @@ export fn acp_launch_env(extra []EnvEntry) -> []EnvEntry {
             if !replaced { out.push(EnvEntry { key: name, value: v.value() }) }
         }
     }
-    for e in extra { out.push(e) }
+    for e in extra { if !reserved_cli_env_key(e.key) { out.push(e) } }
     out
 }
 
 /// The same with environment variables for the process (task 192m): the environment of this process and over it `env`, a name that
 /// comes in both is the one of `env`. The values reach the process only through its environment block: not the command line, not a file.
-export fn connect_env(program str, args []str, dir str, env []EnvEntry, wire bool = false, lock_file str = "", lock_shared bool = false) Proc Detach Time -> Result[AgentLink, str] {
+export fn connect_env(program str, args []str, dir str, env []EnvEntry, wire bool = false, lock_file str = "", lock_shared bool = false, cli_bearer str = "") Proc Detach Time -> Result[AgentLink, str] {
     // Wire messages may each be several MiB. Leave the replay buffer in the daemon as the main queue.
     ro capacity = if wire { 4 } else { 2048 }
     ro inbound = Chan[Inbound].new(capacity)
     ro outbound = Chan[str].new(capacity)
     ro killing = Chan[int].new(4)
     ro started = Chan[str].new(1)
-    ro block = acp_launch_env(env)
-    detach { keep_link(program, args, dir, block, inbound.tx, outbound.rx, outbound.tx, killing.rx, killing.tx, started.tx, wire, lock_file, lock_shared) }
+    mut block = acp_launch_env(env)
+    if cli_bearer != "" { block.push(EnvEntry { key: CLI_BEARER_ENV, value: cli_bearer }) }
+    detach consume block { keep_link(program, args, dir, block, inbound.tx, outbound.rx, outbound.tx, killing.rx, killing.tx, started.tx, wire, lock_file, lock_shared) }
     match started.rx.recv() {
         Some(reason) => {
             if !reason.starts_with("ok:") { return Err(if reason.byte_len() > 0 { reason } else { "the keeper of ${program} ended before the process was started" }) }

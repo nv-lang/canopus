@@ -1619,6 +1619,8 @@ export fn AcpClient @ask_hint_due() -> str => if @hint_due { @ask.hint } else { 
 export fn AcpClient @session_id() -> str => @session
 
 /// The name of the agent from its answer to `initialize`.
+export fn AcpClient @cli_daemon_ticket() -> Option[DaemonTicket] => @link.ticket
+
 export fn AcpClient @agent_name() -> str => @agent
 
 /// The explicitly reported current model name from ACP configOptions; empty means not reported.

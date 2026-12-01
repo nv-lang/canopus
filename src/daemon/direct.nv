@@ -202,7 +202,7 @@ fn daemon_direct_link(root str, row JsonObject, inbox ChanTx[DaemonRequest], ins
         ro trial = if bin != "" && fixed_hex(trial_id, 48) &&
             (try_exists(update_path(bin, "update-trial")) ?? false) { trial_id } else { "" }
         daemon_update_report(bin, platform, trial, outgoing)
-        cli_send(outgoing, cli, pending)
+        cli_send(outgoing, cli, pending, inbox)
         ro response = if local_state == "" { direct_post(origin, outgoing, ca) } else { managed_daemon_post(local_state, outgoing) }
         match response {
             Ok(response) => {
@@ -221,7 +221,7 @@ fn daemon_direct_link(root str, row JsonObject, inbox ChanTx[DaemonRequest], ins
                     continue
                 }
                 if last_error != "" || delay != 100 { direct_log("canopus daemon ${id}: connected") }
-                if pending.len() > 0 && number(response, "cli_version") != Some(1) {
+                if pending.len() > 0 && number(response, "cli_version") != Some(2) {
                     cli_link_failed(cli, pending, "the connected hub does not support this daemon CLI protocol")
                 }
                 cli_receive(response, pending)
@@ -279,7 +279,7 @@ export fn open_direct_daemon(root str, managed bool = false) Fs Proc Time -> Res
     Ok(DirectDaemon { id, root, row, instance, managed_key: if managed { text(row, "key") } else { "" } })
 }
 
-export fn DirectDaemon @run(cli ChanRx[DaemonCliRequest], stop Option[ChanRx[int]] = None) Fs Os Net Time Random Proc Io Detach DaemonHttps -> Result[(), str] {
+export fn DirectDaemon @run(cli ChanRx[DaemonCliRequest], generation str, stop Option[ChanRx[int]] = None) Fs Os Net Time Random Proc Io Detach DaemonHttps -> Result[(), str] {
     ro root = @root
     ro id = @id
     ro key = text(@row, "key")
@@ -288,7 +288,7 @@ export fn DirectDaemon @run(cli ChanRx[DaemonCliRequest], stop Option[ChanRx[int
     ro rx = inbox.rx
     ro tx = inbox.tx
     direct_log("canopus daemon ${id}: connecting")
-    detach { drive(rx, key, id, direct_file(root), direct_root: root, instance: Some(instance)) }
+    detach { drive(rx, key, id, direct_file(root), direct_root: root, instance: Some(instance), generation: generation) }
     daemon_direct_link(root, @row, tx, instance, cli, stop)
 }
 
@@ -451,7 +451,7 @@ fn direct_ingress(state_dir str, artifacts str, input JsonObject, mut health Jso
             Err(reason) => return storage_error(reason)
         }
     }
-    cli_exchange(id, input, response, cli_calls, cli_handler)
+    cli_exchange(id, local, input, response, cli_calls, cli_handler)
     admin_ok(response)
 }
 

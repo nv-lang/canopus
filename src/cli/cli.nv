@@ -32,7 +32,7 @@ export fn cli_help(commands []CliCommand, path str) -> str {
                 options = "${options}  ${flag}${values}${if p.required { " (required)" } else { "" }}  ${p.description}\n"
             }
         }
-        if takes_caller(command) { options = "${options}  --from-thread <id>  Use the caller's role and tool profile\n" }
+        if takes_caller(command) { options = "${options}  --from-thread <id>  Require the authenticated agent to belong to this thread\n" }
         if uses_daemon(command) { options = "${options}  --via <id>     Select a local gateway (then CANOPUS_DAEMON_ID, then the only live daemon)\n" }
         return "${usage} [options]\n\n${command.summary}\n\nOptions:\n${options}  --config <file>\n  --json\n  -h, --help"
     }
@@ -182,7 +182,7 @@ export fn cli_invocation(command CliCommand, words []str) -> Result[Invocation, 
     mut params = []CliParameter.new()
     for p in command.parameters { params.push(p) }
     if takes_caller(command) {
-        params.push(CliParameter { name: "from-thread", key: "from_thread", kind: "string", positional: false, required: false, choices: []JsonValue.new(), description: "Use the caller thread’s tool profile" })
+        params.push(CliParameter { name: "from-thread", key: "from_thread", kind: "string", positional: false, required: false, choices: []JsonValue.new(), description: "Require the authenticated agent to belong to this thread" })
     }
     mut positional = []CliParameter.new()
     for p in params { if p.positional { positional.push(p) } }

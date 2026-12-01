@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';import {capabilities,launchBinding,nextRefreshAt} from './native-acp-catalog.mjs';
+import assert from 'node:assert/strict';import {capabilities,launchBinding,nextRefreshAt,probeFamily} from './native-acp-catalog.mjs';
 assert.deepEqual(capabilities({configOptions:[{category:'model',options:[{value:'k',name:'Kimi'}]},{category:'thought_level',options:[{value:'high',name:'High'}]}]}),[{id:'k',name:'Kimi',efforts:[{id:'high',name:'High'}]}]);
 assert.deepEqual(capabilities({models:{availableModels:[{modelId:'codex',name:'Codex'}]},configOptions:[]}),[{id:'codex',name:'Codex',efforts:[]}]);
 assert.notEqual(launchBinding([{id:'kimi',program:'one',args:[]}]),launchBinding([{id:'kimi',program:'two',args:[]}]));
@@ -19,3 +19,24 @@ assert.equal(nextRefreshAt(snapshot,{...params,binding:'changed'}),params.now);
 assert.equal(nextRefreshAt({...snapshot,expires_at:3000},params),3000);
 assert.equal(nextRefreshAt(undefined,params),params.now);
 console.log('Native ACP catalog refresh schedule: PASS');
+
+
+const { randomUUID } = await import("node:crypto");
+const provider = `
+  const forbidden = ["CANOPUS_THREAD_TOKEN", "CANOPUS_CLI_OWNER"];
+  if (Object.keys(process.env).some(name => forbidden.includes(name.toUpperCase()))) process.exit(5);
+  const input = require("node:readline").createInterface({ input: process.stdin });
+  input.on("line", line => {
+    const { id, method } = JSON.parse(line);
+    const result = method === "initialize" ? { protocolVersion: 1 } : {
+      models: { availableModels: [{ modelId: "test-model", name: "Test model" }] },
+    };
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
+  });
+`;
+process.env.Canopus_Thread_Token = randomUUID();
+process.env.CANOPUS_CLI_OWNER = "1";
+const probe = await probeFamily({ id: "fixture", program: process.execPath, args: ["-e", provider] },
+                                { cwd: process.cwd(), configRoot: process.cwd(), timeout: 5000 });
+assert.equal(probe.status, "ready");
+console.log("Native ACP catalog did not inherit the reserved CLI environment: PASS");

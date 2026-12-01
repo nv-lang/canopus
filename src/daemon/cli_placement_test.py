@@ -43,6 +43,8 @@ def main(binary):
         config.write_text(json.dumps(dict(port=port, store="files", voice=False, parent_notifications="off", agents=[dict(
             id="fixture", label="Fixture", program=sys.executable, args=[str(repo / "src/daemon/hub_test.py"), "--agent"], ask="off")])))
         env = hub_test_env(root, "fixture-gateway")
+        env.pop("CANOPUS_THREAD_TOKEN", None)
+        env["CANOPUS_CLI_OWNER"] = "1"
         stack.callback(stop_test_daemon, binary, env, "fixture-gateway")
         hub = subprocess.Popen([binary, "hub", "start", "--config", str(config)], cwd=repo, env=env, stderr=subprocess.PIPE)
         stack.callback(hub.wait, 10)

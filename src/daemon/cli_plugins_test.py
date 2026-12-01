@@ -11,6 +11,7 @@ import sys
 import tempfile
 from urllib.request import Request, urlopen
 
+from cli_fixture import fixture_cli, serve_fixture_cli
 from direct_test import open_page
 from hub_test import wait_for
 from managed_test import Hub, enroll_fixture, port, stop_daemon, stop_process
@@ -49,7 +50,7 @@ int main(int argc, char **argv) {
     }
     char data[65536];
     if (!fgets(data, sizeof(data), stdin)) return 3;
-    if (fopen("/etc/passwd", "r") != NULL || getenv("HOME")) return 4;
+    if (fopen("/etc/passwd", "r") != NULL || getenv("HOME") || getenv("CANOPUS_THREAD_TOKEN")) return 4;
     if (!strcmp(name, "direct")) {
         FILE *file = fopen("tracked.txt", "r");
         if (!file || fgetc(file) != 'r' || fopen("escape-link", "r")) return 5;
@@ -86,7 +87,7 @@ int main(int argc, char **argv) {
 '''
 
 
-def agent(root):
+def agent(root, binary):
     for line in sys.stdin:
         request = json.loads(line)
         method = request["method"]
@@ -97,6 +98,7 @@ def agent(root):
             cwd = Path(request["params"]["cwd"])
             servers = request["params"]["mcpServers"]
             if servers:
+                serve_fixture_cli(binary, root, servers[0]["url"])
                 marker = root / f"{cwd.name}.mcp.json"
                 with os.fdopen(os.open(marker, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w") as out:
                     json.dump(servers[0], out)
@@ -135,7 +137,8 @@ def run(binary, event_adapter=None):
             subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", str(plugin_source), "-o", str(executable)], check=True)
         home = root / "home"
         home.mkdir()
-        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CANOPUS_CLI_OWNER="1")
+        env.pop("CANOPUS_THREAD_TOKEN", None)
         env.pop("CANOPUS_DAEMON_ID", None)
         instance = "qa360-plugin-" + secrets.token_hex(4)
         remote_id = instance + "-remote"
@@ -143,7 +146,7 @@ def run(binary, event_adapter=None):
         hub = Hub(binary, root / "hub", instance, env, remote_id, ingress=ingress)
         config = json.loads(hub.config.read_text())
         config["agents"][0]["ask"] = "mcp"
-        agent_args = [str(Path(__file__).resolve()), "--agent", str(root)]
+        agent_args = [str(Path(__file__).resolve()), "--agent", str(root), str(binary)]
         config["agents"][0]["args"] = agent_args
         config["agents"].append(dict(id="limited", label="Limited", program=sys.executable, args=agent_args, ask="off"))
         hub.config.write_text(json.dumps(config))
@@ -153,10 +156,16 @@ def run(binary, event_adapter=None):
         hub.ready(server, "first")
 
         def cli(*args, expected=0, json_mode=True):
-            proc = subprocess.run([binary, "--via", instance, *args, *(["--json"] if json_mode else [])],
-                                  env=env, text=True, capture_output=True, timeout=30)
-            assert proc.returncode == expected, (args, proc.returncode, proc.stdout, proc.stderr)
-            return json.loads(proc.stdout) if json_mode else proc.stdout
+            words = (*args, "--json") if json_mode else args
+            if "--from-thread" in args:
+                caller = args[args.index("--from-thread") + 1]
+                status, out, err = fixture_cli(root, caller, *words)
+            else:
+                proc = subprocess.run([binary, "--via", instance, *words], env=env, text=True,
+                                      capture_output=True, timeout=30)
+                status, out, err = proc.returncode, proc.stdout, proc.stderr
+            assert status == expected, (args, status, out, err)
+            return json.loads(out) if json_mode else out
 
         listing = cli("completion", "list")
         paths = {row["path"] for row in listing["commands"]}
@@ -208,6 +217,7 @@ def run(binary, event_adapter=None):
         def invoke(name, expected=0, arguments=()):
             return cli("plugin", "probe", name, "--from-thread", thread, *arguments, expected=expected)
 
+        wait_for(lambda: fixture_cli(root, thread, "thread", "role", "--json")[0] == 0, 15)
         assert invoke("read") == {"fixture": "remote-only"}
         assert cli("plugin", "direct", "read", "--from-thread", thread) == {"fixture": "remote-only"}
         assert invoke("escape", 4)["ok"] is False
@@ -216,9 +226,10 @@ def run(binary, event_adapter=None):
 
         assert invoke("denied", 4)["error"]["code"] == "plugin_thread_denied"
         assert invoke("denied-tree", 4)["error"]["code"] == "plugin_thread_denied"
-        forged = subprocess.run([binary, "--via", instance, "plugin", "probe", "forged", "--from-thread", thread, "--json"],
+        assert invoke("forged", 2)["error"]["code"] == "plugin_thread_invalid"
+        forged = subprocess.run([binary, "--via", instance, "plugin", "probe", "read", "--from-thread", thread, "--json"],
                                 env=env, text=True, capture_output=True, timeout=30)
-        assert forged.returncode != 0 and json.loads(forged.stdout)["error"]["code"] == "plugin_thread_invalid"
+        assert forged.returncode == 4 and json.loads(forged.stdout)["error"]["code"] == "wrong_caller"
         missing = subprocess.run([binary, "--via", instance, "plugin", "unapproved", "spawn", "--from-thread", thread, "--json"],
                                  env=env, text=True, capture_output=True, timeout=30)
         assert missing.returncode != 0 and json.loads(missing.stdout)["ok"] is False
@@ -278,6 +289,7 @@ def run(binary, event_adapter=None):
              folder=str(source), environment_mode="worktree", worktree=True, source_branch="refs/heads/fixture")
         events.until(lambda line: '"kind":"session_workspace_prepared"' in line and f'"trace":"{limited}"' in line, timeout=30)
         assert all(not tool["name"].startswith("plugin_") for tool in mcp(limited, "tools/list")["tools"])
+        wait_for(lambda: fixture_cli(root, limited, "thread", "role", "--json")[0] == 0, 15)
         assert cli("plugin", "probe", "read", "--from-thread", limited, expected=4)["ok"] is False
         print("approved plugin, collision, MCP profiles, correct worktree daemon, boundary, crash, timeout and granted thread actions passed")
         if event_adapter:
@@ -287,7 +299,7 @@ def run(binary, event_adapter=None):
 
 if __name__ == "__main__":
     if sys.argv[1] == "--agent":
-        agent(Path(sys.argv[2]))
+        agent(Path(sys.argv[2]), Path(sys.argv[3]))
     else:
         adapter = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else None
         run(Path(sys.argv[1]).resolve(), adapter)

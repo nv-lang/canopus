@@ -1,8 +1,9 @@
 // Native client of the selected daemon's loopback listener.
 module canopus.cli
 
+import canopus.acp.{CLI_BEARER_ENV}
 import canopus.server.{CliCommand, CliParameter}
-import canopus.daemon.{DaemonCliInstance, DAEMON_CLI_TIMEOUT_MS, daemon_cli_instances, daemon_process_birth, valid_daemon_id}
+import canopus.daemon.{DaemonCliInstance, DAEMON_CLI_TIMEOUT_MS, daemon_cli_instances, daemon_cli_token_matches, daemon_process_birth, managed_daemon_key, valid_daemon_id}
 import http.{Http, HttpConfig}
 import http.client.{HttpClient, RedirectPolicy}
 import http.transport.{real_http}
@@ -13,7 +14,7 @@ import std.os.{env}
 
 type DaemonHttpReply { status int, body JsonObject }
 
-fn exchange(row DaemonCliInstance, json str, timeout_ms int) Time Proc Net Detach -> Result[DaemonHttpReply, str] {
+fn exchange(row DaemonCliInstance, json str, timeout_ms int, authorization str = "") Time Proc Net Detach -> Result[DaemonHttpReply, str] {
     ro path = if json == "" { "/api/cli/identity" } else { "/api/cli" }
     ro url = "http://127.0.0.1:${row.port}${path}"
     mut cfg = HttpConfig.new()
@@ -30,12 +31,13 @@ fn exchange(row DaemonCliInstance, json str, timeout_ms int) Time Proc Net Detac
     if json != "" {
         request.header("Content-Type", "application/json")
         request.header("X-Canopus-Daemon-Generation", row.generation)
+        if authorization != "" { request.header("Authorization", authorization) }
         request.body(json.bytes())
     }
     with Http = real_http() {
         consume response = match request.send() {
             Ok(consume r) => r
-            Err(e) => return Err("cannot reach local daemon ${row.id}: ${e}")
+            Err(_) => return Err("cannot reach local daemon ${row.id}")
         }
         ro status = response.status().code()
         ro text = response.into_text().map_err(|_| "cannot read the local daemon response")?
@@ -126,9 +128,10 @@ fn chunk_size(raw str) -> int {
     size
 }
 
-fn stream_reply(row DaemonCliInstance, body str) Net Time Io -> Result[DaemonHttpReply, str] {
+fn stream_reply(row DaemonCliInstance, body str, authorization str) Net Time Io -> Result[DaemonHttpReply, str] {
     consume socket = TcpStream.connect("127.0.0.1:${row.port}").map_err(|_| "cannot reach local daemon ${row.id}")?
-    ro wire = "POST /api/cli HTTP/1.1\r\nHost: 127.0.0.1:${row.port}\r\nContent-Type: application/json\r\nX-Canopus-Daemon-Generation: ${row.generation}\r\nContent-Length: ${body.byte_len()}\r\nConnection: close\r\n\r\n${body}"
+    ro header = if authorization == "" { "" } else { "Authorization: ${authorization}\r\n" }
+    ro wire = "POST /api/cli HTTP/1.1\r\nHost: 127.0.0.1:${row.port}\r\nContent-Type: application/json\r\nX-Canopus-Daemon-Generation: ${row.generation}\r\n${header}Content-Length: ${body.byte_len()}\r\nConnection: close\r\n\r\n${body}"
     socket.write_all(wire.bytes()).map_err(|_| "cannot send thread command to the local daemon")?
     mut buffer = []u8.new()
     ro line = cli_line(socket, buffer).ok_or("the local daemon closed the thread command")?
@@ -175,19 +178,39 @@ fn stream_reply(row DaemonCliInstance, body str) Net Time Io -> Result[DaemonHtt
     Err("the local daemon ended the stream without a result")
 }
 
+fn cli_authorization(row DaemonCliInstance) Fs Os -> Result[str, str] {
+    match env(CLI_BEARER_ENV) {
+        Some(token) => {
+            if !daemon_cli_token_matches(row, token) {
+                return Err("the agent credential belongs to a different daemon instance or is invalid")
+            }
+            return Ok("Bearer ${token}")
+        }
+        None => ()
+    }
+    if (env("CANOPUS_CLI_OWNER") ?? "") != "1" { return Ok("") }
+    if !row.managed { return Err("owner CLI requires the hub-managed local daemon") }
+    ro key = managed_daemon_key(row.id)?
+    Ok("Canopus-Owner ${key}")
+}
+
 export fn remote_command(id str, request JsonObject, raw bool = false, stream bool = false, timeout_ms int = 0) Fs Os Time Proc Net Detach Io -> CliOutput {
     if id != "" && !valid_daemon_id(id) { return cli_output(2, "invalid --via ID") }
     ro selected = match select_daemon(id) {
         Ok(row) => row
         Err(reason) => return cli_output(3, reason)
     }
+    ro authorization = match cli_authorization(selected) {
+        Ok(value) => value
+        Err(reason) => return cli_output(4, reason)
+    }
     ro payload = JsonValue.object(request).to_str()
     ro timeout = if timeout_ms > 0 { timeout_ms } else { DAEMON_CLI_TIMEOUT_MS + 5000 }
     ro response = if stream {
         supervised(timeout: timeout.to_millis(), on_timeout: |_| Err("timeout waiting for the local daemon")) {
-            stream_reply(selected, payload)
+            stream_reply(selected, payload, authorization)
         }
-    } else { exchange(selected, payload, timeout) }
+    } else { exchange(selected, payload, timeout, authorization) }
     ro reply = match response {
         Ok(reply) => reply
         Err(reason) => return cli_output(3, "${reason}. ${START_DAEMON_HINT}")

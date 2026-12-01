@@ -1,6 +1,8 @@
 // Local control requests use the registered tool profile and the same hub handlers as MCP.
 module canopus.server
 
+import canopus.acp.{DaemonTicket, daemon_resume}
+import std.fs.{real_fs}
 import std.encoding.json.{JsonValue, JsonObject}
 import std.concurrency.nvchan.{ChanTx}
 
@@ -139,6 +141,32 @@ fn Hub mut @cli_owner(tool str, args JsonObject, input JsonObject, reply ChanTx[
     ro sent = reply.send("denied:a caller thread is required; use --from-thread <id>")
 }
 
+fn cli_ticket_matches(ticket DaemonTicket, input JsonObject) -> bool =>
+    ticket.daemon_id == jtext(input, "_cli_daemon") &&
+    ticket.session == jtext(input, "_cli_session") &&
+    ticket.instance == jtext(input, "_cli_instance")
+
+fn Hub mut @cli_current_agent(at int, input JsonObject) Proc Detach Time -> bool {
+    if at < 0 || @threads[at].archived || !@work_allowed(at, "execute") { return false }
+    if @threads[at].clients.len() == 0 {
+        // An idle client is restored on demand. The authenticated daemon must still own that exact process.
+        ro s = @threads[at]
+        ro inbox = "${@settings.data_dir}/${s.id}/${migration_inbox(s.daemon_moves)}"
+        match with Fs = real_fs() { daemon_resume(inbox) } {
+            Ok(Some(saved)) => if !cli_ticket_matches(saved.ticket, input) { return false }
+            _ => return false
+        }
+        if @ensure_client(at, recovering: true) != "" { return false }
+    }
+    if @threads[at].clients.len() == 0 { return false }
+    ro client = @threads[at].clients[0]
+    if client.phase() != "ready" { return false }
+    match client.cli_daemon_ticket() {
+        Some(ticket) => cli_ticket_matches(ticket, input)
+        None => false
+    }
+}
+
 fn Hub mut @cli_call(input JsonObject, deadline int, ticket ChanTx[int], reply ChanTx[str]) Fs Proc Detach Time -> () {
     ro caller = jtext(input, "caller")
     ro tool = jtext(input, "tool")
@@ -146,6 +174,18 @@ fn Hub mut @cli_call(input JsonObject, deadline int, ticket ChanTx[int], reply C
     @serial += 1
     ro call_id = 0 - @serial
     if now_millis() >= deadline || !ticket.try_send(call_id) { return }
+    if input.contains("_cli_daemon") {
+        ro at = @find(caller)
+        if at < 0 && @restoring.get(caller).is_some() {
+            @start_restore(caller)
+            cli_problem(reply, 503, "thread_restoring", "the caller thread is being restored; retry when it is ready")
+            return
+        }
+        if !@cli_current_agent(at, input) {
+            cli_problem(reply, 403, "inactive_credential", "the credential does not belong to the active caller")
+            return
+        }
+    }
     if jtext(input, "op") == "thread" { @cli_thread(input, reply); return }
     if jtext(input, "op") == "plugin_catalog" { @plugin_cli_catalog(reply); return }
     if caller == "" {

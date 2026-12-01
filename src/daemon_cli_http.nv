@@ -1,7 +1,7 @@
 // The native HTTP adapter is installed only by the executable's outbound daemon.
 module canopus.daemon_cli_http
 
-import canopus.daemon.{DaemonAdminReply, DaemonCliInstance, DaemonCliRequest, DaemonHttps, DirectDaemon, DAEMON_CLI_LIMIT, DAEMON_CLI_MAX_PENDING, DAEMON_CLI_TIMEOUT_MS, admin_error, daemon_cli_frame, daemon_cli_instance_json, daemon_cli_instances_dir, daemon_user_registry, daemon_process_birth, daemon_service_running, managed_daemon_root, managed_daemon_stop_authorized, open_direct_daemon}
+import canopus.daemon.{DaemonAdminReply, DaemonCliInstance, DaemonCliRequest, DaemonHttps, DirectDaemon, DAEMON_CLI_LIMIT, DAEMON_CLI_MAX_PENDING, DAEMON_CLI_TIMEOUT_MS, admin_error, daemon_cli_frame, daemon_cli_instance_json, daemon_cli_token_matches, daemon_cli_instances_dir, daemon_user_registry, daemon_process_birth, daemon_service_running, managed_daemon_root, managed_daemon_stop_authorized, open_direct_daemon}
 import canopus.process.{acquire_workspace_lock, release_workspace_lock}
 import http.{HeaderMap}
 import polaris.{Router, ServerRequest, ServerResponse, stream_body}
@@ -28,6 +28,9 @@ fn cli_native(req ServerRequest, row DaemonCliInstance) -> bool {
 fn cli_identity_route(row DaemonCliInstance) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         if !cli_native(req, row) { return cli_http_reply(admin_error(403, "forbidden", "expected a local CLI client")) }
+        if req.header("Authorization").is_some() {
+            return cli_http_reply(admin_error(403, "invalid_credential", "the identity route expects no credential"))
+        }
         cli_http_reply(DaemonAdminReply { status: 200, body: JsonValue.object(daemon_cli_instance_json(row)).to_str() })
     }
 }
@@ -60,11 +63,28 @@ fn cli_forward_route(row DaemonCliInstance, inbox ChanTx[DaemonCliRequest], stop
         if !cli_native(req, row) || (req.header("X-Canopus-Daemon-Generation") ?? "") != row.generation {
             return cli_http_reply(admin_error(403, "wrong_instance", "local daemon identity changed; select it again"))
         }
+        ro authorization = req.header("Authorization")
+        mut bearer = ""
+        mut owner = false
+        if authorization.is_some() {
+            ro supplied = authorization.unwrap()
+            if supplied.starts_with("Bearer ") && daemon_cli_token_matches(row, supplied[7..]) {
+                bearer = supplied[7..]
+            } else if supplied.starts_with("Canopus-Owner ") && managed_daemon_stop_authorized(key, supplied[14..]) {
+                owner = true
+            } else {
+                return cli_http_reply(admin_error(403, "invalid_credential", "invalid local CLI credential"))
+            }
+        }
         ro body = req.body_bytes()
         if (req.header("Content-Type") ?? "") != "application/json" || body.len() > DAEMON_CLI_LIMIT {
             return cli_http_reply(admin_error(400, "invalid_body", "expected JSON up to 1 MiB"))
         }
-        ro value = match Json.parse(body.to_str() ?? "") {
+        ro source = body.to_str() ?? ""
+        if bearer != "" && source.contains(bearer) {
+            return cli_http_reply(admin_error(400, "invalid_body", "CLI credentials must be sent in the Authorization header"))
+        }
+        ro value = match Json.parse(source) {
             Ok(value) => value
             Err(_) => return cli_http_reply(admin_error(400, "invalid_body", "expected a JSON object"))
         }
@@ -72,16 +92,19 @@ fn cli_forward_route(row DaemonCliInstance, inbox ChanTx[DaemonCliRequest], stop
         ro op = (input.get("op") ?? JsonValue.null()).str() ?? ""
         if op == "managed_stop" {
             ro supplied = (input.get("key") ?? JsonValue.null()).str() ?? ""
-            if !managed_daemon_stop_authorized(key, supplied) {
+            if authorization.is_some() || !managed_daemon_stop_authorized(key, supplied) {
                 return cli_http_reply(admin_error(403, "not_managed", "managed daemon stop requires the local identity key"))
             }
             ro signalled = stop.try_send(1)
             return cli_http_reply(DaemonAdminReply { status: 200, body: "{}" })
         }
+        if authorization.is_none() && op != "plugin_catalog" {
+            return cli_http_reply(admin_error(403, "credential_required", "this CLI operation requires an authorized agent or owner"))
+        }
         ro stream = op == "thread" && ((input.get("stream") ?? JsonValue.null()).bool() ?? false)
         ro reply = Chan[DaemonAdminReply].new(if stream { 64 } else { 1 })
         ro deadline = Time.now().unix_millis() + DAEMON_CLI_TIMEOUT_MS
-        if !inbox.try_send(DaemonCliRequest { input, reply: reply.tx, deadline }) {
+        if !inbox.try_send(DaemonCliRequest { input, reply: reply.tx, deadline, bearer, owner }) {
             return cli_http_reply(admin_error(503, "busy", "the local daemon CLI queue is full"))
         }
         if stream { return cli_stream(reply.rx, deadline) }
@@ -148,7 +171,7 @@ fn serve_direct_daemon(daemon DirectDaemon, registry Path) Fs Os Net Time Random
     ro record = registry.join("${daemon.id}.json")
     write_atomic(record, JsonValue.object(daemon_cli_instance_json(identity)).to_str().bytes()).map_err(|_| "cannot publish the local daemon instance")?
     detach consume listener { run_cli_listener(listener, router) }
-    ro result = daemon.run(cli.rx, stop: if managed { Some(stop.rx) } else { None })
+    ro result = daemon.run(cli.rx, identity.generation, stop: if managed { Some(stop.rx) } else { None })
     ro removed = remove_file(record)
     result
 }

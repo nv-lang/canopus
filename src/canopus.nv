@@ -5,14 +5,14 @@ import canopus.server.{server_settings_selected, cli_commands}
 import canopus.server.front.{run_front_with_metadata, front_settings_selected, FrontSettings}
 import canopus.model_metadata.{MetadataInput, static_hook, default_opencode_program}
 import canopus.config.{split_cli_args, canopus_home, layout_in, find_project_dir, work_dir_now, config_list, config_get, config_set, doctor, command_layers, effective_entries, plan_migration, plan_text, run_migration, ConfigLayout, ConfigSelection, claim_instance, retired_env_problem, select_config, layout_for_config, existing_threads_layout, CliArgs}
-import std.os.{args, exit_process}
+import std.os.{args, env, exit_process}
 import std.io.{stderr, stdin}
 import std.time.{Time}
 import canopus.daemon.{DaemonHttps, run_local_daemon, enroll_direct_daemon, hub_local_daemon_id, managed_daemon_key, DAEMON_CLI_LIMIT, plugin_worker, plugin_worker_read}
 import canopus.relay.{run_relay}
 import canopus.daemon_https.{real_daemon_https}
 import canopus.daemon_cli_http.{run_direct_daemon, run_managed_daemon}
-import canopus.acp.{LEGACY_DAEMON_ID}
+import canopus.acp.{CLI_BEARER_ENV, LEGACY_DAEMON_ID}
 import std.fs.{Path, read}
 import http.{Http}
 import http.transport.{real_http}
@@ -235,6 +235,10 @@ fn execute_turn(call Invocation, gateway str) Fs Os Proc Net Time Detach Io -> C
 
 fn execute(cli CliArgs, call Invocation, daemon str) Os Fs Proc Net Time Detach Io Random -> CliOutput {
     ro path = call.command.path
+    if env(CLI_BEARER_ENV).is_some() && (path.starts_with("config ") || path == "doctor" ||
+        ["hub start", "daemon start", "daemon enroll", "daemon stop", "relay start"].contains(path)) {
+        return cli_output(4, "this local command requires an owner process", error_code: "owner_required")
+    }
     if path == "daemon start" || path == "daemon enroll" { return cmd_daemon(cli, call) }
     if path == "relay start" {
         if cli.config == "" { return cli_output(2, "relay start requires --config <file>") }

@@ -19,7 +19,7 @@ import tempfile
 from threading import Thread
 from urllib.request import Request, urlopen
 
-from hub_test import wait_for
+from hub_test import Lines, wait_for
 
 
 def port():
@@ -157,7 +157,7 @@ class Hub:
 def https_proxy(stack, root, ingress):
     cert, key = root / "ca.pem", root / "https.key"
     subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj",
-                    "/CN=Canopus 359 fixture", "-addext", "subjectAltName=IP:127.0.0.1",
+                    "/CN=Canopus 359 fixture", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost",
                     "-out", cert, "-keyout", key], check=True, capture_output=True)
 
     class Exchange(BaseHTTPRequestHandler):
@@ -195,9 +195,9 @@ def https_proxy(stack, root, ingress):
     return f"https://127.0.0.1:{server.server_port}", cert
 
 
-def enroll_fixture(stack, hub, ingress, directory, instance):
+def enroll_fixture(stack, hub, ingress, directory, instance, relay=None):
     directory.mkdir()
-    origin, cert = https_proxy(stack, directory, ingress)
+    origin, cert = relay if relay else https_proxy(stack, directory, ingress)
     issued = json.loads(hub.api("daemons/issue", dict(id=instance, hub=origin, platform="linux")))
     token = re.search(r"CANOPUS_DAEMON_ENROLL_KEY='([0-9a-f]{64})'", issued["install_command"])[1]
     (directory / "hub-ca.pem").write_bytes(cert.read_bytes())
@@ -240,14 +240,15 @@ def crash(pid):
     wait_for(lambda: not live(pid), 10)
 
 
-def run(binary):
+def run(binary, use_relay=False):
     tag = "qa359-" + secrets.token_hex(4)
     a, b = f"{tag}-a", f"{tag}-b"
     with tempfile.TemporaryDirectory(prefix="canopus-359-") as scratch, ExitStack() as stack:
         root = Path(scratch)
         home = root / "home"
         home.mkdir()
-        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CANOPUS_CLI_OWNER="1")
+        env.pop("CANOPUS_THREAD_TOKEN", None)
         env.pop("CANOPUS_DAEMON_ID", None)
         if os.name == "nt":
             # Test the user registry in isolation. SCM is tested separately on Windows.
@@ -255,6 +256,26 @@ def run(binary):
         ingress = port()
         ha = Hub(binary, root / "hub-a", a, env, b, ingress=ingress)
         hb = Hub(binary, root / "hub-b", b, env, b)
+        relay = None
+        if use_relay:
+            reverse_url, cert = https_proxy(stack, root, ingress)
+            reverse_port = int(reverse_url.rsplit(":", 1)[1])
+            relay_port = port()
+            origin = f"https://localhost:{relay_port}"
+            relay_key = secrets.token_hex(32)
+            key_file = root / "relay-hub.key"
+            key_file.touch(mode=0o600)
+            key_file.write_text(relay_key)
+            relay_config = root / "relay.json"
+            relay_config.write_text(json.dumps(dict(bind="127.0.0.1", port=relay_port,
+                                                   hubs=[dict(id="fixture", name="localhost", key=relay_key)])))
+            (ha.root / "daemon-relay.json").write_text(json.dumps(dict(address=f"127.0.0.1:{relay_port}",
+                origin=origin, id="fixture", key_file=str(key_file), local=reverse_port)))
+            worker = subprocess.Popen([binary, "relay", "start", "--config", relay_config],
+                                      env=env, stdout=subprocess.PIPE)
+            stack.callback(stop_process, worker)
+            Lines(worker.stdout).until(lambda line: "listening" in line)
+            relay = (origin, cert)
         stack.callback(stop_daemon, binary, env, a)
         stack.callback(stop_daemon, binary, env, b)
 
@@ -320,16 +341,18 @@ def run(binary):
         wait_for(lambda: (ha.root / "gateways.json").exists(), 25)
         default, override, absent = json.loads((ha.root / "gateways.json").read_text())
         assert default["code"] == 0 and "thread-a" in default["output"] and "thread-b" not in default["output"], default
-        assert override["code"] == 0 and "thread-b" in override["output"] and "thread-a" not in override["output"], override
+        assert override["code"] == 4 and "different daemon instance" in override["output"], override
         assert absent["code"] != 0 and "absent-359" in absent["output"] + absent["error"], absent
-        print("agent gateway defaults to its daemon; --via overrides; unknown env fails", flush=True)
+        print("agent gateway defaults to its daemon; another gateway never receives the credential; unknown env fails", flush=True)
 
         stop_process(other)
         stop_daemon(binary, env, b)
 
         # Re-enroll B as an outbound daemon of A so A can schedule work on B.
         remote = root / "outbound-b"
-        enroll_fixture(stack, ha, ingress, remote, b)
+        if use_relay:
+            wait_for(lambda: (json.loads(ha.api("daemons")).get("relay") or {}).get("status") == "online", 20)
+        enroll_fixture(stack, ha, ingress, remote, b, relay=relay)
         with (remote / "process.log").open("wb") as log:
             worker = subprocess.Popen([binary, "daemon", "start", "--instance", remote],
                                       env=env, stdout=log, stderr=log)
@@ -340,12 +363,15 @@ def run(binary):
                                   "--agent", "fixture", "--title", "remote-target", "--json")
                 target = json.loads(spawned)["thread_id"]
                 turn = json.loads(command(binary, env, "--via", a, "thread", "tell",
-                                          target, "target probe", "--json"))["turn_id"]
+                                          target, "gateway-probe", "--json"))["turn_id"]
                 command(binary, env, "--via", a, "thread", "wait", target, "--turn", turn, "--timeout", "20s")
                 assert "managed-fixture-result" in command(binary, env, "--via", a, "thread", "output",
                                                            target, "--turn", turn, "--json")
                 placement = json.loads((remote / "prompts.jsonl").read_text().splitlines()[-1])
                 assert placement["daemon"] == b and placement["parent"] == worker.pid, placement
+                results = json.loads((remote / "gateways.json").read_text())
+                assert results[0]["code"] == 0 and "remote-target" in results[0]["output"], results[0]
+                print("remote agent CLI over " + ("relay" if use_relay else "direct HTTPS"), flush=True)
                 ha.api("daemons/revoke", dict(id=b))
                 assert worker.wait(timeout=12) == 0
             finally:
@@ -401,7 +427,7 @@ def scm_probe(binary):
         assert json.loads(global_record.read_text()) == service_record
         assert not (registry(env) / f"{instance}.json").exists()
         assert not (registry(env).parent / "managed-daemons" / instance).exists()
-        command(binary, env, "--via", instance, "thread", "list", "--json")
+        command(binary, env, "--via", instance, "thread", "list", "--json", expected=4)
         stop_process(reused)
         assert json.loads(global_record.read_text()) == service_record
         elevated_scm("stop", instance, binary, directory)
@@ -419,7 +445,9 @@ if __name__ == "__main__":
     else:
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("binary", type=Path)
-        parser.add_argument("--scm", action="store_true")
+        mode = parser.add_mutually_exclusive_group()
+        mode.add_argument("--scm", action="store_true")
+        mode.add_argument("--relay", action="store_true")
         options = parser.parse_args()
         if os.name != "nt" and os.geteuid() == 0:
             parser.error("run as an ordinary user")
@@ -427,4 +455,4 @@ if __name__ == "__main__":
         if options.scm:
             scm_probe(binary)
         else:
-            run(binary)
+            run(binary, use_relay=options.relay)

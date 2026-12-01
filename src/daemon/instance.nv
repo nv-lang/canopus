@@ -26,6 +26,7 @@ fn instance_strings(row JsonObject, field str, fallback []str) -> Result[[]str, 
 fn instance_candidate(id str, label str, program str, args []str, probe []str, cwd str, env []EnvEntry) Proc Time -> InstanceAgent {
     mut command = Command.new(program)
     command.dir(Path.from_bytes(cwd.bytes()))
+    command.env_clear()
     for pair in acp_launch_env(env) { command.env(pair.key, pair.value) }
     for arg in probe { command.arg(arg) }
     ro result = command_run_timed(command, 3000)

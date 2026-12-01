@@ -451,12 +451,34 @@ fn cli_project_root(daemon str, path str, settings FrontSettings, hub_root str) 
     ""
 }
 
+fn cli_bind_principal(mut input JsonObject, daemon str, principal JsonObject) -> () {
+    ro caller = cli_field(principal, "thread")
+    if caller == "" { return }
+    ro identity = input.insert("caller", JsonValue.str(caller))
+    ro via = input.insert("_cli_daemon", JsonValue.str(daemon))
+    ro session = input.insert("_cli_session", JsonValue.str(cli_field(principal, "session")))
+    ro instance = input.insert("_cli_instance", JsonValue.str(cli_field(principal, "instance")))
+}
+
 fn daemon_cli_handler(hub ChanTx[HubCommand], admin ChanTx[DaemonAdminRequest], settings FrontSettings, hub_root str, timeout_ms int) -> DaemonCliHandler {
-    DaemonCliHandler { run: fn(daemon str, raw JsonObject, events ChanTx[DaemonAdminReply]) -> DaemonAdminReply {
+    DaemonCliHandler { run: fn(daemon str, local bool, raw JsonObject, principal JsonObject, events ChanTx[DaemonAdminReply]) -> DaemonAdminReply {
         mut input = JsonObject.new()
-        for (key, value) in raw { ro field = input.insert(key, value) }
+        for (key, value) in raw {
+            if key.starts_with("_cli_") { return cli_reply(400, api_error_json("invalid_arguments", "reserved CLI field")) }
+            ro field = input.insert(key, value)
+        }
         ro op = cli_field(input, "op")
+        ro owner = local && ((principal.get("owner") ?? JsonValue.null()).bool() ?? false)
+        ro caller = cli_field(principal, "thread")
+        ro claimed = cli_field(input, "caller")
+        if claimed != "" && claimed != caller {
+            return cli_reply(403, api_error_json("wrong_caller", "the CLI credential does not authorize the claimed caller"))
+        }
+        if !owner && caller == "" && op != "plugin_catalog" {
+            return cli_reply(403, api_error_json("credential_required", "this CLI operation requires an authorized agent or owner"))
+        }
         if op == "daemon_list" {
+            if !owner { return cli_reply(403, api_error_json("owner_required", "this command requires owner authorization")) }
             ro reply = Chan[DaemonAdminReply].new(1)
             if !admin.try_send(DaemonAdminRequest { op: "list", input: JsonObject.new(), reply: reply.tx }) {
                 return cli_reply(503, api_error_json("daemon_admin_busy", "daemon management is busy"))
@@ -464,7 +486,7 @@ fn daemon_cli_handler(hub ChanTx[HubCommand], admin ChanTx[DaemonAdminRequest], 
             ro result = supervised(timeout: 3000.to_millis()) { reply.rx.recv() }
             return result ?? cli_reply(503, api_error_json("daemon_admin_unavailable", "daemon management did not reply"))
         }
-        if op == "plugin_catalog" { return cli_dispatch(input, hub, 5000) }
+        if op == "plugin_catalog" && caller == "" { return cli_dispatch(input, hub, 5000) }
         if op == "thread" {
             ro command = cli_field(input, "command")
             ro keys = if command == "thread spawn" { ["op", "command", "caller", "agent", "pool", "title", "text", "request_id", "daemon", "project", "folder", "parent_thread", "new_environment", "base_branch", "environment"] }
@@ -477,8 +499,10 @@ fn daemon_cli_handler(hub ChanTx[HubCommand], admin ChanTx[DaemonAdminRequest], 
                     return cli_reply(400, api_error_json("invalid_arguments", "unexpected thread argument: ${key}"))
                 }
             }
+            cli_bind_principal(input, daemon, principal)
             return cli_dispatch(input, hub, 5000)
         }
+        if op == "plugin_catalog" { cli_bind_principal(input, daemon, principal); return cli_dispatch(input, hub, 5000) }
         if op != "tool" { return cli_reply(400, api_error_json("invalid_request", "unknown CLI operation")) }
         ro args = (input.get("arguments") ?? JsonValue.null()).object()
         for key in ["caller", "project_root"] {
@@ -491,6 +515,7 @@ fn daemon_cli_handler(hub ChanTx[HubCommand], admin ChanTx[DaemonAdminRequest], 
         }
         ro root = cli_project_root(daemon, cli_field(input, "project_root"), settings, hub_root)
         ro replaced = input.insert("project_root", JsonValue.str(root))
+        cli_bind_principal(input, daemon, principal)
         cli_dispatch(input, hub, timeout_ms)
     } }
 }

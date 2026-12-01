@@ -29,6 +29,9 @@ export function stopTree(child){if(child.exitCode===null){if(process.platform===
 export async function probeFamily(agent,{cwd,configRoot,timeout=30000}={}){
  const env={...process.env};
  if(agent.id==='opencode')env.XDG_CONFIG_HOME=path.join(configRoot,'state/agent-config/xdg');
+ for (const key of Object.keys(env)) {
+  if (["CANOPUS_THREAD_TOKEN", "CANOPUS_CLI_OWNER"].includes(key.toUpperCase())) delete env[key];
+ }
  const child=spawn(agent.program,agent.args||[],{cwd,env,windowsHide:true,stdio:['pipe','pipe','pipe']});
  const pending=new Map();let sequence=0,bytes=0;
  child.stderr.on('data',()=>{});

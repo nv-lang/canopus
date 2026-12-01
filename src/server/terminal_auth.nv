@@ -128,7 +128,7 @@ fn Hub mut @auth_reconnect(at int) Proc Detach Time -> () {
     s.clients[0].close()
     @threads[at] = s
     @send_auth(0, at)
-    match @open_agent(s.agent, previous.config, @trace_path_of(s), TRACE_LIMIT, @ask_for(s.agent, s.id), previous.launch_env(), daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd) {
+    match @open_agent(s.agent, previous.config, @trace_path_of(s), TRACE_LIMIT, @ask_for(s.agent, s.id), previous.launch_env(), daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd, cli_thread: s.id) {
         Err(reason) => @auth_end(at, "failed", "После входа не удалось подключиться к агенту.")
         Ok(mut client) => {
             client.continue_after_auth(previous, context: auth_prior_context(s))

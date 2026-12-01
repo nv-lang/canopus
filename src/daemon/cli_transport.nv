@@ -14,6 +14,13 @@ export const DAEMON_CLI_TIMEOUT_MS = 3700000
 
 export type DaemonCliInstance { id str, port int, started_at int, generation str, pid int, birth int, managed bool }
 
+fn cli_credential_prefix(id str, generation str) -> str => "${id}.${generation}."
+
+export fn daemon_cli_token_matches(row DaemonCliInstance, token str) -> bool {
+    ro prefix = cli_credential_prefix(row.id, row.generation)
+    token.starts_with(prefix) && fixed_hex(token[prefix.byte_len()..], 64)
+}
+
 export fn daemon_cli_instances_dir() Os -> Path {
     ro root = if INSTANCE_WINDOWS { "${env("ProgramData") ?? "C:/ProgramData"}/CanopusDaemon" } else { canopus_home("") }
     Path.from_bytes(root.bytes()).join("daemon-instances")
@@ -71,7 +78,7 @@ export fn daemon_cli_instances_at(dir Path) Fs -> Result[[]DaemonCliInstance, st
     Ok(rows)
 }
 
-export type DaemonCliRequest { input JsonObject, reply ChanTx[DaemonAdminReply], deadline int }
+export type DaemonCliRequest { input JsonObject, reply ChanTx[DaemonAdminReply], deadline int, bearer str, owner bool }
 
 export fn daemon_cli_frame(answer DaemonAdminReply) -> JsonObject {
     mut row = JsonObject.new()
@@ -87,15 +94,36 @@ fn clear_cli_fields(mut outgoing JsonObject) -> () {
     put(outgoing, "cli_poll", JsonValue.null())
 }
 
-fn cli_send(mut outgoing JsonObject, inbox ChanRx[DaemonCliRequest], mut pending []DaemonCliPending) Time Random -> () {
+fn cli_send(mut outgoing JsonObject, inbox ChanRx[DaemonCliRequest], mut pending []DaemonCliPending, agents ChanTx[DaemonRequest]) Time Random -> () {
     mut requests = []JsonValue.new()
     while pending.len() < DAEMON_CLI_MAX_PENDING && requests.len() < 1 {
-        ro request = match inbox.try_recv() { Some(value) => value, None => { break } }
+        mut request = match inbox.try_recv() { Some(value) => value, None => { break } }
         if now_ms() >= request.deadline { continue }
+        mut principal = JsonObject.new()
+        if request.owner { put(principal, "owner", JsonValue.bool(true)) }
+        if request.bearer != "" {
+            ro auth = Chan[str].new(1)
+            ro submitted = agents.try_send(DaemonRequest { body: JsonObject.new(), reply: auth.tx, cli_bearer: request.bearer })
+            request.bearer = ""
+            ro confirmed = if submitted { supervised(timeout: 1000.to_millis()) { auth.rx.recv() } } else { None }
+            if confirmed.is_none() {
+                ro busy = request.reply.try_send(admin_error(503, "busy", "the daemon could not validate the credential yet"))
+                continue
+            }
+            match Json.parse(confirmed.unwrap()) {
+                Ok(value) => { principal = value.object() ?? JsonObject.new() }
+                Err(_) => {
+                    ro denied = request.reply.try_send(admin_error(403, "invalid_credential", "agent credential is invalid or inactive"))
+                    continue
+                }
+            }
+        }
         ro id = Hex.encode(Random.bytes(24))
         mut body = JsonObject.new()
         put(body, "id", JsonValue.str(id))
-        put(body, "input", JsonValue.object(request.input))
+        put(body, "principal", JsonValue.object(principal))
+        // A version 1 hub looks for "input". It must never dispatch a version 2 request.
+        put(body, "request_v2", JsonValue.object(request.input))
         requests.push(JsonValue.object(body))
         pending.push(DaemonCliPending { id, request })
     }
@@ -138,12 +166,12 @@ fn cli_link_failed(inbox ChanRx[DaemonCliRequest], mut pending []DaemonCliPendin
     }
 }
 
-export type DaemonCliHandler { run fn(str, JsonObject, ChanTx[DaemonAdminReply]) -> DaemonAdminReply }
+export type DaemonCliHandler { run fn(str, bool, JsonObject, JsonObject, ChanTx[DaemonAdminReply]) -> DaemonAdminReply }
 type HubDaemonCliCall { daemon str, id str, reply ChanRx[DaemonAdminReply], deadline int }
 
-fn cli_exchange(daemon str, input JsonObject, mut response JsonObject, mut calls []HubDaemonCliCall, handler Option[DaemonCliHandler]) Time Detach -> () {
+fn cli_exchange(daemon str, local bool, input JsonObject, mut response JsonObject, mut calls []HubDaemonCliCall, handler Option[DaemonCliHandler]) Time Detach -> () {
     if !input.contains("cli_poll") || (input.get("cli_poll") ?? JsonValue.null()).is_null() { return }
-    put(response, "cli_version", JsonValue.int(1))
+    put(response, "cli_version", JsonValue.int(2))
     ro offered = (input.get("cli_requests") ?? JsonValue.null()).array() ?? []JsonValue.new()
     ro polls = (input.get("cli_poll") ?? JsonValue.null()).array() ?? []JsonValue.new()
     if polls.len() == 0 || polls.len() > DAEMON_CLI_MAX_PENDING || offered.len() > DAEMON_CLI_MAX_PENDING { return }
@@ -154,7 +182,7 @@ fn cli_exchange(daemon str, input JsonObject, mut response JsonObject, mut calls
         ro id = poll.str() ?? ""
         if !fixed_hex(id, 48) || seen.contains(id) { continue }
         seen.push(id)
-        ro answer = cli_poll(daemon, id, offered, calls, handler, !delivered)
+        ro answer = cli_poll(daemon, local, id, offered, calls, handler, !delivered)
         match answer {
             Some(result) => {
                 put(answers, id, JsonValue.object(daemon_cli_frame(result)))
@@ -166,13 +194,13 @@ fn cli_exchange(daemon str, input JsonObject, mut response JsonObject, mut calls
     if answers.keys().len() > 0 { put(response, "cli_results", JsonValue.object(answers)) }
 }
 
-fn run_cli_call(handler DaemonCliHandler, daemon str, args JsonObject, reply ChanTx[DaemonAdminReply]) -> () {
-    ro response = (handler.run)(daemon, args, reply)
+fn run_cli_call(handler DaemonCliHandler, daemon str, local bool, args JsonObject, principal JsonObject, reply ChanTx[DaemonAdminReply]) -> () {
+    ro response = (handler.run)(daemon, local, args, principal, reply)
     ro answer = if response.body.byte_len() <= 4 * DAEMON_CLI_LIMIT { response } else { admin_error(502, "result_too_large", "the hub CLI response exceeds 4 MiB") }
     ro sent = reply.send(answer)
 }
 
-fn cli_poll(daemon str, id str, offered []JsonValue, mut calls []HubDaemonCliCall, handler Option[DaemonCliHandler], deliver bool) Time Detach -> Option[DaemonAdminReply] {
+fn cli_poll(daemon str, local bool, id str, offered []JsonValue, mut calls []HubDaemonCliCall, handler Option[DaemonCliHandler], deliver bool) Time Detach -> Option[DaemonAdminReply] {
     mut i = 0
     while i < calls.len() {
         ro call = calls[i]
@@ -194,13 +222,14 @@ fn cli_poll(daemon str, id str, offered []JsonValue, mut calls []HubDaemonCliCal
     for value in offered {
         ro request = match value.object() { Some(value) => value, None => { continue } }
         if text(request, "id") != id { continue }
-        ro args = match (request.get("input") ?? JsonValue.null()).object() { Some(value) => value, None => { break } }
+        ro args = match (request.get("request_v2") ?? JsonValue.null()).object() { Some(value) => value, None => { break } }
         if args.to_str().byte_len() > DAEMON_CLI_LIMIT { return Some(admin_error(400, "invalid_body", "expected JSON up to 1 MiB")) }
         if calls.len() >= 64 { return Some(admin_error(503, "busy", "the hub CLI queue is full")) }
+        ro principal = (request.get("principal") ?? JsonValue.null()).object() ?? JsonObject.new()
         ro result = Chan[DaemonAdminReply].new(64)
         calls.push(HubDaemonCliCall { daemon, id, reply: result.rx, deadline: now_ms() + DAEMON_CLI_TIMEOUT_MS })
         detach {
-            ro finished = supervised(timeout: DAEMON_CLI_TIMEOUT_MS.to_millis()) { run_cli_call(run, daemon, args, result.tx) }
+            ro finished = supervised(timeout: DAEMON_CLI_TIMEOUT_MS.to_millis()) { run_cli_call(run, daemon, local, args, principal, result.tx) }
         }
         return None
     }
