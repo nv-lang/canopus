@@ -102,6 +102,11 @@ export function parseList(text) {
   return text.split('\n').flatMap((line) => line.split(' ')).map((item) => item.trim()).filter(Boolean);
 }
 
+function validProjectEnv(value) {
+  return Array.isArray(value) && value.every((name) =>
+    typeof name === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && name.trim() === name);
+}
+
 export function formatList(value) {
   return (Array.isArray(value) ? value : []).join('\n');
 }
@@ -348,9 +353,12 @@ export function createSettings(doc, deps) {
           if (scope !== 'daemon' && field === 'probe_args') continue;
           const mandatory = required || (scope === 'daemon' && field === 'label');
           item[field].disabled = !writable;
-          if (mandatory) item[field].setAttribute('aria-required', 'true');
+          if (mandatory) {
+            item[field].setAttribute('required', '');
+            item[field].setAttribute('aria-required', 'true');
+          }
           const label = h(doc, 'label', { class: 'field' },
-            h(doc, 'span', {}, t(labelKey), mandatory ? h(doc, 'small', { class: 'muted', text: t('settings.agent_required') }) : null),
+            h(doc, 'span', {}, t(labelKey), mandatory ? h(doc, 'span', { class: 'settings-required', 'aria-hidden': 'true', text: '*' }) : null),
             item[field]);
           if (field === 'id' || field === 'label') identity.append(label);
           else if (field === 'program' || field === 'args') launch.append(label);
@@ -413,18 +421,34 @@ export function createSettings(doc, deps) {
     const reset = writable && entry.optional && entry.kind !== 's' && entry.key !== 'agents'
       ? h(doc, 'button', { type: 'button', class: 'link-btn settings-reset', text: t('settings.reset'), title: t('settings.reset_hint') }) : null;
     let control;
+    let message;
     const touchWith = (next) => touch(entry, next, control.value);
     if (entry.key === 'agents') {
       control = agentsEditor(entry, value, writable);
     } else if (entry.kind === 'a' || entry.kind === 'o') {
       control = h(doc, 'textarea', { rows: 3, spellcheck: 'false' });
       control.value = entry.key === 'project_env' ? formatList(value) : JSON.stringify(value ?? {}, null, 1);
+      if (entry.key === 'project_env') {
+        control.placeholder = 'HTTP_PROXY\nNO_PROXY';
+        control.setAttribute('aria-label', entryLabel(entry.key));
+        control.setAttribute('aria-describedby', 'settings-project-env-hint');
+        message = h(doc, 'p', {
+          id: 'settings-project-env-error', class: 'field-error', hidden: !Object.hasOwn(draft?.invalid ?? {}, entry.key),
+          text: t('settings.project_env_invalid'),
+        });
+      }
       control.addEventListener('input', () => {
         let parsed = null;
-        if (entry.key === 'project_env') parsed = parseList(control.value);
-        else { try { parsed = JSON.parse(control.value); } catch { parsed = null; } }
+        if (entry.key === 'project_env') {
+          const names = control.value.split('\n').map((line) => line.trim()).filter(Boolean);
+          if (validProjectEnv(names)) parsed = names;
+          message.hidden = parsed !== null;
+          control.setAttribute('aria-describedby', parsed === null ? 'settings-project-env-hint settings-project-env-error' : 'settings-project-env-hint');
+          control.setCustomValidity?.(parsed === null ? t('settings.project_env_invalid') : '');
+        } else { try { parsed = JSON.parse(control.value); } catch { parsed = null; } }
         control.setAttribute('aria-invalid', parsed === null ? 'true' : 'false');
         touchWith(parsed);
+        if (message && parsed === null) notice.textContent = t('settings.project_env_invalid');
       });
     } else if (entry.kind === 'parent_notifications') {
       control = h(doc, 'select', {}, ...NOTIFICATION_OPTIONS.map((name) => h(doc, 'option', { value: name, text: enumLabel(name) })));
@@ -466,6 +490,10 @@ export function createSettings(doc, deps) {
     if (typeof draft?.invalid?.[entry.key] === 'string') {
       control.value = draft.invalid[entry.key];
       control.setAttribute('aria-invalid', String(!(entry.kind === 's' && entry.optional)));
+      if (message) {
+        control.setAttribute('aria-describedby', 'settings-project-env-hint settings-project-env-error');
+        control.setCustomValidity?.(t('settings.project_env_invalid'));
+      }
     }
     const source = h(doc, 'div', { class: 'muted' });
     sourceLabels.set(entry.key, source);
@@ -482,11 +510,11 @@ export function createSettings(doc, deps) {
     keyLabels.set(entry.key, keyLabel);
     return h(doc, 'div', { class: 'set-row', 'data-key': entry.key },
       h(doc, 'div', { class: 'set-info' },
-        h(doc, 'strong', { text: entryLabel(entry.key) }),
-        h(doc, 'div', { class: 'muted', text: hint }),
+        entry.key !== 'agents' ? h(doc, 'strong', { text: entryLabel(entry.key) }) : null,
+        h(doc, 'div', { class: 'muted', id: entry.key === 'project_env' ? 'settings-project-env-hint' : null, text: hint }),
         keyLabel,
         source),
-      h(doc, 'div', { class: 'set-control' }, control, reset));
+      h(doc, 'div', { class: 'set-control' }, control, message, reset));
   }
 
   function persist() {
@@ -526,8 +554,8 @@ export function createSettings(doc, deps) {
       const entry = current.entries.find((item) => item.key === key);
       const local = isLocal(entry);
       keyLabels.get(key).hidden = !local;
-      label.hidden = !entry || local;
-      label.textContent = entry && !local ? originLabel(entry.origin) : '';
+      label.hidden = !entry || local || key === 'project_env';
+      label.textContent = !label.hidden ? originLabel(entry.origin) : '';
     }
     for (const [key, button] of resetButtons) {
       const entry = current.entries.find((item) => item.key === key);
@@ -571,6 +599,11 @@ export function createSettings(doc, deps) {
         editor.setAttribute('aria-invalid', 'true');
         return;
       }
+      if (current.scope === 'daemon' && Object.hasOwn(config, 'project_env') && !validProjectEnv(config.project_env)) {
+        notice.textContent = t('settings.project_env_invalid');
+        editor.setAttribute('aria-invalid', 'true');
+        return;
+      }
       editor.removeAttribute('aria-invalid');
       const raw = draft.raw;
       await runWrite(() => api.replace(askOf(selected), config, draft.base), () => {
@@ -585,7 +618,7 @@ export function createSettings(doc, deps) {
 
   function checkoutPanel(project) {
     const panel = h(doc, 'section', { class: 'settings-checkouts', 'aria-label': t('settings.checkouts') },
-      h(doc, 'strong', { text: t('settings.checkouts') }),
+      h(doc, 'h5', { class: 'settings-group-heading', text: t('settings.checkouts') }),
       h(doc, 'p', { class: 'muted', text: t('settings.checkouts_hint') }));
     if (!checkoutResult?.ok) {
       panel.append(h(doc, 'p', { class: 'plate', text: checkoutResult?.error ?? t('settings.loading') }));
@@ -662,11 +695,32 @@ export function createSettings(doc, deps) {
           binding.registered ? null : h(doc, 'div', { class: 'muted', text: t('settings.checkout_legacy') })),
         h(doc, 'td', { class: 'settings-checkout-actions' }, ...actions)));
     }
-    panel.append(table);
-    if (!Object.keys(bindings).length) panel.append(h(doc, 'p', { class: 'muted', text: t('settings.checkout_empty') }));
-    if ([...machines.keys()].some((id) => !Object.hasOwn(bindings, id))) panel.append(button(t('settings.checkout_add'), () => edit()));
-    panel.append(editor, feedback);
+    const content = h(doc, 'div', { class: 'settings-group settings-checkout-content' }, table);
+    if (!Object.keys(bindings).length) content.append(h(doc, 'p', { class: 'muted', text: t('settings.checkout_empty') }));
+    if ([...machines.keys()].some((id) => !Object.hasOwn(bindings, id))) content.append(button(t('settings.checkout_add'), () => edit()));
+    content.append(editor, feedback);
+    panel.append(content);
     return panel;
+  }
+
+  function settingsGroup(label, children) {
+    return h(doc, 'section', { class: 'settings-section' },
+      label ? h(doc, 'h5', { class: 'settings-group-heading', text: label }) : null,
+      h(doc, 'div', { class: 'settings-group' }, ...children));
+  }
+
+  function parameterGroups(entries) {
+    const groups = new Map();
+    for (const entry of entries) {
+      const key = entry.key;
+      const title = key === 'agents' ? t('key.agents')
+        : key === 'voice' || key.startsWith('voice.') ? t('settings.group_voice')
+          : key === 'port' || key === 'store' ? t('settings.group_connection')
+            : t('settings.group_launch');
+      if (!groups.has(title)) groups.set(title, []);
+      groups.get(title).push(renderRow(entry));
+    }
+    return [...groups].map(([title, children]) => settingsGroup(title, children));
   }
 
   function render() {
@@ -700,16 +754,21 @@ export function createSettings(doc, deps) {
         modes.append(button);
       }
     }
-    if (selected.startsWith('project:') && deps.removeProject) {
+    const isProject = selected.startsWith('project:');
+    let danger = null;
+    if (isProject && deps.removeProject) {
       const button = h(doc, 'button', { type: 'button', class: 'danger', text: t('settings.remove_project') });
       button.addEventListener('click', removeProject);
-      modes.append(button);
+      danger = settingsGroup(t('settings.group_danger'), [h(doc, 'div', { class: 'settings-danger-row' }, button)]);
     }
-    if (mode === 'json' && current?.config) { renderJson(); return; }
-    const isProject = selected.startsWith('project:');
+    if (mode === 'json' && current?.config) {
+      renderJson();
+      if (danger) rows.append(danger);
+      return;
+    }
     const entries = (current?.entries ?? []).filter((entry) => !isProject || entry.key === 'default_daemon');
     const panel = isProject && deps.checkouts ? checkoutPanel(askOf(selected).project) : null;
-    rows.replaceChildren(...kids(...entries.map(renderRow), panel,
+    rows.replaceChildren(...kids(...parameterGroups(entries), panel, danger,
       !entries.length && !panel ? h(doc, 'p', { class: 'muted', text: t('settings.empty') }) : null));
     updateRowMetadata();
     applyFilter();
@@ -719,6 +778,10 @@ export function createSettings(doc, deps) {
     for (const row of rows.querySelectorAll('[data-key]')) {
       const key = row.getAttribute('data-key');
       row.hidden = Boolean(filter && !entryLabel(key).toLowerCase().includes(filter) && !key.toLowerCase().includes(filter));
+    }
+    for (const section of rows.querySelectorAll('.settings-section')) {
+      const fields = [...section.querySelectorAll('[data-key]')];
+      section.hidden = fields.length > 0 && fields.every((field) => field.hidden);
     }
   }
 
@@ -745,7 +808,7 @@ export function createSettings(doc, deps) {
         }))));
     }
     if (!catalog) top.push(h(doc, 'p', { class: 'muted', text: t('settings.empty') }));
-    rows.replaceChildren(...top);
+    rows.replaceChildren(top[0], settingsGroup(null, top.slice(1)));
   }
 
   async function runWrite(request, committed, invalid) {
@@ -786,7 +849,7 @@ export function createSettings(doc, deps) {
         if (draft.values[key] === value) delete draft.values[key];
         if (value === null && !Object.hasOwn(draft.values, key) && !draft.invalid?.[key] && !transitioning) {
           const saved = current.entries.find((entry) => entry.key === key);
-          const row = Array.from(rows.children).find((node) => node.getAttribute('data-key') === key);
+          const row = Array.from(rows.querySelectorAll('[data-key]')).find((node) => node.getAttribute('data-key') === key);
           if (saved && row) {
             const updated = renderRow(saved);
             row.replaceChildren(...updated.children);
