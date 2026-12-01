@@ -972,7 +972,7 @@ export function createSettings(doc, deps) {
   reload.addEventListener('click', () => select(selected, true));
 
   return {
-    open(id = 'hub') {
+    open(id = 'hub', section = '') {
       if (dialog.open) return;
       selected = id;
       current = catalog = draft = null;
@@ -981,7 +981,13 @@ export function createSettings(doc, deps) {
       search.value = '';
       dialog.showModal();
       render();
-      select(id);
+      select(id).then(() => {
+        if (!section || !dialog.open || selected !== id) return;
+        const fields = [...rows.querySelectorAll('[data-key]')];
+        const exact = fields.find((field) => field.getAttribute('data-key') === section);
+        const firstChild = fields.find((field) => field.getAttribute('data-key').startsWith(section + '.'));
+        (exact ?? firstChild)?.scrollIntoView({ block: 'nearest' });
+      });
     },
     render,
   };

@@ -1209,7 +1209,7 @@ async function start() {
     daemonSettings.open();
   }
   let settings;
-  function openSettings(id) {
+  function openSettings(id, section) {
     settings ||= createSettings(document, {
       api: createSettingsApi(() => fetch, t('settings.load_failed')),
       checkouts: projectsApi.checkouts,
@@ -1227,7 +1227,7 @@ async function start() {
       projects: () => ui.projects ?? [],
       daemons: () => ui.daemonMachines ?? [],
     });
-    settings.open(id);
+    settings.open(id, section);
   }
   if (picked.mode === 'ws') {
     refreshDaemons().catch(() => {});

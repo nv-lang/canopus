@@ -395,6 +395,7 @@ export const S = Object.freeze({
   'voice.processing_note': 'Распознаю… {note}',
   'voice.menu': 'Настройки голосового ввода',
   'voice.provider_head': 'Распознавание',
+  'voice.hub_settings': 'Настройки распознавания на Хабе',
   'voice.p_browser': 'Браузер',
   'voice.p_local': 'Локальный (Whisper)',
   'voice.not_running': 'не запущен',

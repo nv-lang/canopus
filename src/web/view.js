@@ -1017,6 +1017,10 @@ export function createView(doc, refs, deps) {
         name: t('voice.p_local'), description: offline ? t('voice.not_running') : false, checked: provider === 'local', disabled: offline,
         onPick: () => { voiceSettings.setProvider('local'); syncMicIdle(); renderVoiceMenu(); },
       }),
+      ...(openSettings ? [voiceRow({
+        name: t('voice.hub_settings'),
+        onPick: () => { closeVoiceMenu(); openSettings('hub', 'voice'); },
+      })] : []),
       h(doc, 'div', { class: 'menu-sep', role: 'separator' }),
       h(doc, 'div', { class: 'menu-head', text: t('voice.lang_head') }),
       ...LANGS.map((l) => voiceRow({
