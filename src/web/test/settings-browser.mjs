@@ -201,7 +201,7 @@ try {
   assert.deepEqual(daemonAfterRemoval.config.agents.map((agent) => agent.id), ['fixture']);
 
   await nav('agents').click();
-  await dialog.locator('.settings-agent-row').first().waitFor();
+  await dialog.getByRole('table').getByRole('rowheader').first().waitFor();
   await shot('07-availability');
   await nav('project:' + projectB.id).click();
   await row('default_daemon').waitFor();
