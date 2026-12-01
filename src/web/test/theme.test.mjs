@@ -35,8 +35,8 @@ export function contrast(a, b) {
 
 // текст -> фоны, на которых он встречается
 const PAIRS = {
-  '--fg': ['--bg', '--side', '--center', '--surface', '--surface-2', '--active', '--hover'],
-  '--fg-muted': ['--bg', '--side', '--center', '--surface', '--surface-2', '--active', '--hover'],
+  '--fg': ['--bg', '--side', '--center', '--surface', '--surface-2', '--active', '--hover', '--user-bg', '--code-bg', '--danger-soft', '--warn-soft', '--accent-soft'],
+  '--fg-muted': ['--bg', '--side', '--center', '--surface', '--surface-2', '--active', '--hover', '--danger-soft', '--warn-soft', '--accent-soft'],
   '--accent': ['--bg', '--side', '--center', '--surface', '--surface-2'],
   '--accent-fg': ['--accent'],
   '--danger': ['--bg', '--side', '--center', '--surface', '--surface-2', '--active', '--danger-soft'],
@@ -48,7 +48,21 @@ const PAIRS = {
   '--md-keyword': ['--code-bg'],
   '--md-comment': ['--code-bg'],
   '--user-fg': ['--user-bg'],
+  '--tip-fg': ['--tip-bg'],
 };
+
+// Тёмная тема (задача 365): основной текст — мягкий, не белый. Верхняя граница — контраст на --bg не выше 13:1
+// (прежний #e8e8ee давал 15,3:1 — «белые буквы слишком яркие», владелец, 2026-12-01); Material рекомендует
+// высокий уровень значимости около 87 % белого, а не #FFFFFF. Нижняя — та же, 4,5:1, из общего теста.
+const DARK_FG_MAX_CONTRAST = 13;
+
+test('тёмная тема: основной текст мягкий — не белый и не ниже 4,5:1', () => {
+  const onBg = contrast(dark['--fg'], dark['--bg']);
+  assert.ok(onBg <= DARK_FG_MAX_CONTRAST, `--fg на --bg слишком яркий: ${onBg.toFixed(2)} > ${DARK_FG_MAX_CONTRAST}`);
+  for (const token of ['--fg', '--user-fg', '--tip-fg']) {
+    assert.equal(dark[token], dark['--fg'], `${token} тёмной темы расходится с --fg`);
+  }
+});
 
 // Палитра светлой темы снята со скрина владельца (2026-10-26): приглушённый текст #666666 на выбранном пункте
 // #e1e1e1 даёт 4,39:1 (< 4,5) — значения владельца сохранены; для этой пары в светлой теме порог 4,0:1.
