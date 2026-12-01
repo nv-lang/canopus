@@ -268,7 +268,7 @@ def run(binary):
         route = f"projects/{project_id}"
         status, original = call(hub, route + "/checkouts")
         assert status == 200 and original["local"] == dict(path=str(project))
-        imported = root / "hub" / "daemon-checkouts" / project_id / "imported.json"
+        imported = root / "hub" / "data" / "daemon-checkouts" / project_id / "imported.json"
         assert json.loads(imported.read_text())["local"] == str(project)
         assert original[laptop] == dict(path=str(root / "laptop"))
         status, replaced = call(hub, route + "/daemons/local/checkout", dict(path=str(root)), "PUT")
