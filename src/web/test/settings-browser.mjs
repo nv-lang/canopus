@@ -59,6 +59,28 @@ try {
   await nav('project:' + projectA.id).click();
   await dialog.locator(`.settings-nav-item[data-id="project:${projectA.id}"][aria-current="page"]`).waitFor();
   const defaultDaemon = row('default_daemon').locator('input');
+  async function localThread(expected) {
+    return await page.evaluate(({ project, expected }) => new Promise((resolve, reject) => {
+      const url = new URL('/ws?history=lazy', location.href);
+      url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const socket = new WebSocket(url);
+      const trace = 'checkout-test-' + crypto.randomUUID();
+      const timer = setTimeout(() => { socket.close(); reject(new Error('Missing local checkout event')); }, 8000);
+      socket.addEventListener('open', () => socket.send(JSON.stringify({
+        id: crypto.randomUUID(), trace, time: Date.now(), step: 0, kind: 'session_created',
+        input: { name: 'Checkout test', project_id: project, daemon_id: 'local', agent: 'fixture', worktree: false },
+      })));
+      socket.addEventListener('message', ({ data }) => {
+        let event;
+        try { event = JSON.parse(data); } catch { return; }
+        if (event.trace !== trace || event.kind !== expected) return;
+        clearTimeout(timer);
+        socket.close();
+        resolve(event.input);
+      });
+    }), { project: projectA.id, expected });
+  }
+
   const checkouts = dialog.getByRole('region', { name: 'Папки проекта по машинам' });
   assert.equal(await dialog.locator('[data-key="port"],[data-key="store"],[data-key="agents"]').count(), 0);
   assert.match(await checkouts.textContent(), /Действует прежняя привязка/);
@@ -69,10 +91,12 @@ try {
   await checkouts.getByRole('textbox', { name: 'Папка проекта' }).fill('/tmp');
   await checkouts.getByRole('button', { name: 'Сохранить', exact: true }).click();
   await checkouts.getByText('/tmp', { exact: true }).waitFor();
+  assert.equal((await localThread('session_created')).folder, '/tmp');
   await shot('02-project');
   page.once('dialog', (prompt) => prompt.accept());
   await checkouts.getByRole('button', { name: 'Удалить привязку' }).click();
   await checkouts.getByText('Привязок нет.', { exact: true }).waitFor();
+  assert.match((await localThread('error')).message, /нет рабочей папки|снята привязка/);
   await checkouts.getByRole('button', { name: 'Добавить привязку' }).click();
   await checkouts.getByRole('combobox', { name: 'Машина' }).selectOption('local');
   await checkouts.getByRole('textbox', { name: 'Папка проекта' }).fill('/tmp');
