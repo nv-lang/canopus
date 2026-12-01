@@ -2059,3 +2059,10 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-checkout-content > [role="status"]:empty { display: none; }
 .settings-checkout-content > button { justify-self: start; }
 .dialog.modal.settings textarea::placeholder { color: var(--fg-muted); opacity: .8; }
+
+.settings-speech-model { display: flex; flex-wrap: wrap; align-items: center; gap: var(--settings-field-gap); }
+.settings-speech-model [role="status"], .settings-speech-model small { flex-basis: 100%; }
+.settings-speech-model + .set-row { border-top: 1px solid var(--border); }
+
+.settings-speech-notice { position: fixed; z-index: 20; inset-inline-end: 16px; inset-block-end: 16px; margin: 0; padding: 8px 12px;
+  max-width: calc(100vw - 32px); color: var(--ok); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }

@@ -1,0 +1,121 @@
+module canopus.server.front
+
+import canopus.config.{install_paths}
+import canopus.process.{acquire_workspace_lock, release_workspace_lock, command_run_timed}
+import std.encoding.json.{Json, JsonObject, JsonValue}
+import std.fs.{Fs, metadata, read_text, write_text, remove_file, create_dir_all, try_exists}
+import std.os.{Command}
+import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
+import polaris.{ServerRequest, ServerResponse}
+
+type SttModels { dir str, manifest str, helper str, model str, engine str }
+type SttModelAsk { start bool, reply ChanTx[str] }
+
+fn stt_models_config(dir str, model str) Fs Os -> SttModels {
+    ro installed = install_paths()
+    ro engine = stt_engine_path(dir, installed.bin)
+    ro source = "${installed.root}/src/server/stt-model-download.mjs"
+    if (try_exists(stt_path(source)) ?? false) {
+        return { dir, model, engine, manifest: "${installed.root}/tools/stt/manifest.json", helper: source }
+    }
+    { dir, model, engine, manifest: "${installed.bin}/stt-manifest.json", helper: "${installed.bin}/stt-model-download.mjs" }
+}
+
+fn stt_size(path str) Fs -> int {
+    match metadata(stt_path(path)) {
+        Ok(info) => if info.is_file() { info.len() } else { 0 }
+        Err(_) => 0
+    }
+}
+
+fn stt_download_size(cfg SttModels) Fs -> int {
+    ro content = read_text(stt_path(cfg.manifest)) ?? ""
+    ro root = (Json.parse(content) ?? JsonValue.null()).object() ?? JsonObject.new()
+    ro models = (root.get("models") ?? JsonValue.null()).object() ?? JsonObject.new()
+    ro spec = (models.get(cfg.model) ?? JsonValue.null()).object() ?? JsonObject.new()
+    (spec.get("size") ?? JsonValue.null()).int() ?? 0
+}
+
+fn stt_model_status(cfg SttModels, phase str, total int, downloaded int) Fs -> str {
+    mut result = JsonObject.new()
+    ro m = result.insert("model", JsonValue.str(cfg.model))
+    ro p = result.insert("phase", JsonValue.str(phase))
+    ro e = result.insert("engine", JsonValue.bool(stt_size(cfg.engine) > 0))
+    ro t = result.insert("total", JsonValue.int(total))
+    ro n = result.insert("downloaded", JsonValue.int(downloaded))
+    JsonValue.object(result).to_str()
+}
+
+fn stt_model_worker(cfg SttModels, dest str, part str, failure str, lease int) Proc Fs Time -> () {
+    ro old = remove_file(stt_path(part))
+    ro old_failure = remove_file(stt_path(failure))
+    mut command = Command.new("node")
+    for arg in [cfg.helper, cfg.manifest, cfg.model, dest, part] { command.arg(arg) }
+    ro result = command_run_timed(command, 46 * 60 * 1000)
+    if !result.finished || result.code != 0 {
+        ro recorded = write_text(stt_path(failure), "failed")
+    }
+    ro removed = remove_file(stt_path(part))
+    release_workspace_lock(lease)
+}
+
+fn stt_models_manage(cfg SttModels, asks ChanRx[SttModelAsk]) Fs Proc Time Detach -> () {
+    while true {
+        ro ask = match asks.recv() {
+            Some(value) => value
+            None => return
+        }
+        ro total = stt_download_size(cfg)
+        ro dest = stt_model_path(cfg.dir, cfg.model)
+        ro part = "${dest}.part"
+        ro failure = "${dest}.failed"
+        mut phase = "missing"
+        mut downloaded = 0
+        ro installed = if stt_model_ok(cfg.model) { stt_size(dest) } else { 0 }
+        if installed > 0 && (installed == total || total == 0) {
+            phase = "ready"
+            downloaded = installed
+        } else if total == 0 || !stt_model_ok(cfg.model) {
+            phase = "unsupported"
+        } else if ask.start && create_dir_all(stt_path(cfg.dir).join("models")).is_err() {
+            phase = "failed"
+        } else if (try_exists(stt_path(cfg.dir).join("models")) ?? false) {
+            match acquire_workspace_lock("${dest}.lock", "download_in_progress") {
+                Err(reason) => {
+                    phase = if reason == "download_in_progress" { "downloading" } else { "failed" }
+                    downloaded = stt_size(part)
+                }
+                Ok(lease) => {
+                    ro complete = stt_size(dest)
+                    if complete == total {
+                        phase = "ready"
+                        downloaded = complete
+                        release_workspace_lock(lease)
+                    } else if ask.start {
+                        phase = "downloading"
+                        detach { stt_model_worker(cfg, dest, part, failure, lease) }
+                    } else {
+                        if stt_size(failure) > 0 { phase = "failed" }
+                        release_workspace_lock(lease)
+                    }
+                }
+            }
+        }
+        ro sent = ask.reply.send(stt_model_status(cfg, phase, total, downloaded))
+    }
+}
+
+fn stt_model_route(asks ChanTx[SttModelAsk], port int, start_download bool) -> fn(ServerRequest) -> ServerResponse {
+    fn(req ServerRequest) -> ServerResponse {
+        if !owner_allowed(req, port) { return owner_refusal(req, port) }
+        ro reply = Chan[str].new(1)
+        ro start_requested = start_download
+        if !asks.try_send(SttModelAsk { start: start_requested, reply: reply.tx }) {
+            return json_reply(503, "{\"error\":\"model status unavailable\"}")
+        }
+        match reply.rx.recv() {
+            Some(state) => json_reply(200, state)
+            None => json_reply(503, "{\"error\":\"model status unavailable\"}")
+        }
+    }
+}

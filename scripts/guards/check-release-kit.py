@@ -34,7 +34,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib
 import guardlib  # noqa: E402
 
 PREFIX = "machines/product/"
-KIT_PROGRAMS = ("kimi-preparation.mjs", "kimi-preparation.md", "preparation-research.mjs", "start.ps1", "scripts/native-acp-catalog.mjs", "scripts/zai-acp.mjs", "scripts/acp-silence.mjs", "scripts/hub-processes.ps1", "scripts/zcode-acp/package.json", "scripts/zcode-acp/package-lock.json", "canopus.exe", "preparation-agent.mjs", 'scripts/task-store.mjs', 'opencode-plugin/shared-task-store.ts', 'opencode-plugin/shared-task-config.ts', 'opencode-plugin/shared-task-snapshot.ts', 'opencode-plugin/task-numbers.ts', 'opencode-plugin/task-assignment.ts')
+KIT_PROGRAMS = ("kimi-preparation.mjs", "kimi-preparation.md", "preparation-research.mjs", "start.ps1", "scripts/native-acp-catalog.mjs", "scripts/zai-acp.mjs", "scripts/acp-silence.mjs", "scripts/hub-processes.ps1", "scripts/zcode-acp/package.json", "scripts/zcode-acp/package-lock.json", "stt-model-download.mjs", "stt-manifest.json", "whisper/LICENSE", "preparation-agent.mjs", 'scripts/task-store.mjs', 'opencode-plugin/shared-task-store.ts', 'opencode-plugin/shared-task-config.ts', 'opencode-plugin/shared-task-snapshot.ts', 'opencode-plugin/task-numbers.ts', 'opencode-plugin/task-assignment.ts')
 KIT_CHECKS = ("scripts/checks.toml", "scripts/task-check.py", "scripts/task-check.Dockerfile")
 KIT_ROUTES = tuple("docs/routes/%s.md" % name for name in ("fast", "full", "interactive", "planning"))
 KIT_MACHINES = ("dialog.alula.json", "dialog.alula.md", "work-mode.alula.json", "work-mode.alula.md", "family-approval.alula.json", "family-approval.alula.md", "journal.md")
@@ -192,7 +192,8 @@ def judge_kit(kit, root, rep):
             with open(os.path.join(kit, path), encoding="utf-8", errors="replace", newline="") as f:
                 files[path[len(PREFIX):]] = f.read()
     try:
-        programs = KIT_PROGRAMS + criterion_files(root) + terminal_runtime(root)
+        binary = ("canopus", "whisper/whisper-server") if "canopus" in listed else ("canopus.exe", "whisper/whisper-server.exe")
+        programs = KIT_PROGRAMS + binary + criterion_files(root) + terminal_runtime(root)
     except (KeyError, OSError, TypeError, ValueError) as exc:
         rep.add(KIT_CHECKS[0], None, "kit-policy", "не удалось прочитать список файлов политики (%s)" % type(exc).__name__)
         return len(listed)

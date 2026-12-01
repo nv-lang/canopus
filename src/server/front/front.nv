@@ -922,7 +922,7 @@ fn image_get_route(data_dir str) -> fn(ServerRequest) -> ServerResponse {
     }
 }
 
-fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx ChanTx[HubCommand], reg_tx ChanTx[Reg], agents []AgentChoice, stt_url str, stt_language str, stt_model str, stt_asks ChanTx[SttAsk], stt_mgr ChanTx[SttMgrAsk], data_dir str, image_limit int, layout ConfigLayout, preset str, reviewer_order []str, metadata_source Option[MetadataHook], metadata_directory str, diff_source ReviewSource, cli_timeout_ms int = 310000) -> Result[Router, HttpError] {
+fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx ChanTx[HubCommand], reg_tx ChanTx[Reg], agents []AgentChoice, stt_url str, stt_language str, stt_model str, stt_asks ChanTx[SttAsk], stt_mgr ChanTx[SttMgrAsk], stt_models ChanTx[SttModelAsk], data_dir str, image_limit int, layout ConfigLayout, preset str, reviewer_order []str, metadata_source Option[MetadataHook], metadata_directory str, diff_source ReviewSource, cli_timeout_ms int = 310000) -> Result[Router, HttpError] {
     mut router = Router.new()
     ro r1 = router.get("/", files_route(web_dir))?
     ro r2 = router.get("/health", fn(req ServerRequest) -> ServerResponse => ServerResponse.text(StatusCode.OK, "ok"))?
@@ -934,6 +934,10 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
     ro daemon_revoke = router.post("/api/daemons/revoke", strict_query([]str.new(), daemon_admin_route(admin, port, "revoke")))?
     ro r4a = router.post("/api/stt", strict_query(["lang"], stt_route(stt_url, stt_language, port)))?
     ro r4b = router.get("/api/stt/status", strict_query([]str.new(), stt_status_route(stt_mgr, stt_asks, stt_model)))?
+    mut model_route = MethodRouter.new()
+    model_route.get(strict_query([]str.new(), stt_model_route(stt_models, port, false)))
+    model_route.post(strict_query([]str.new(), stt_model_route(stt_models, port, true)))
+    ro model_added = router.route("/api/stt/model", model_route)?
     ro r4c = router.post("/api/session-image/{id}", strict_query([]str.new(), image_put_route(data_dir, image_limit, port)))?
     ro r4d = router.get("/api/session-image/{id}/{n}", strict_query([]str.new(), image_get_route(data_dir)))?
     // the projects of the control panel and the choice of a folder (task 192m)
@@ -1028,7 +1032,10 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
     detach { stt_prober(settings.stt_url, stt_asks.rx) }
     // the recognizer is a part of the panel (task 192l): started here, ended with the front (sttproc.nv)
     ro stt_mgr = Chan[SttMgrAsk].new(16)
-    ro stt_cfg = SttConfig { managed: settings.stt_managed, dir: settings.stt_dir, model: settings.stt_model, language: settings.stt_language, url: settings.stt_url, pid_file: "${settings.layout.state}/stt.pid" }
+    ro model_cfg = stt_models_config(settings.stt_dir, settings.stt_model)
+    ro model_asks = Chan[SttModelAsk].new(16)
+    detach { stt_models_manage(model_cfg, model_asks.rx) }
+    ro stt_cfg = SttConfig { engine: model_cfg.engine, managed: settings.stt_managed, dir: settings.stt_dir, model: settings.stt_model, language: settings.stt_language, url: settings.stt_url, pid_file: "${settings.layout.state}/stt.pid" }
     detach { stt_manage(stt_cfg, stt_mgr.rx) }
     ro daemon_admin = Chan[DaemonAdminRequest].new(32)
     // Legacy enrollment and authenticated internal dispatch remain on loopback.
@@ -1079,7 +1086,7 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
         exit_process(code)
     }
     ro diff_source = ReviewSource { data: settings.data_dir, state: settings.layout.state, store: hub_settings.store, pg: hub_settings.pg }
-    match build_router(settings.web_dir, settings.port, daemon_admin.tx, commands.tx, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, settings.stt_model, stt_asks.tx, stt_mgr.tx, settings.data_dir, settings.max_image_bytes, settings.layout, settings.preset, settings.reviewer_order, meta_source, work_dir_now(), diff_source) {
+    match build_router(settings.web_dir, settings.port, daemon_admin.tx, commands.tx, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, settings.stt_model, stt_asks.tx, stt_mgr.tx, model_asks.tx, settings.data_dir, settings.max_image_bytes, settings.layout, settings.preset, settings.reviewer_order, meta_source, work_dir_now(), diff_source) {
         Err(e) => {
             log_line("the routes cannot be set: ${e}")
             exit_process(2)

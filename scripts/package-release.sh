@@ -9,29 +9,37 @@
 # Не проверяет: что программа собрана из этого дерева без --build, что nova в PATH (без --build не нужна).
 # Правило: задача 248; AGENTS.md п.14 (не должно быть ручных команд там, где их может сделать программа).
 #
-# Использование: sh scripts/package-release.sh <папка комплекта> [--build]
+# Использование: sh scripts/package-release.sh <папка комплекта> [--build] [--linux]
 # Код 0 — комплект собран и страж зелёный; иначе — строка FAIL и код 1 (2 — неверные аргументы).
 set -u
 
 kit=""
 build=0
+platform=windows
 for arg in "$@"; do
   case "$arg" in
     --build) build=1 ;;
+    --linux) platform=linux ;;
     -*) echo "FAIL: предпосылка: неизвестный аргумент $arg"; exit 2 ;;
     *) if [ -n "$kit" ]; then echo "FAIL: предпосылка: папка комплекта названа дважды"; exit 2; fi; kit=$arg ;;
   esac
 done
-[ -n "$kit" ] || { echo "FAIL: предпосылка: назовите папку комплекта: sh scripts/package-release.sh <папка> [--build]"; exit 2; }
+[ -n "$kit" ] || { echo "FAIL: предпосылка: назовите папку комплекта: sh scripts/package-release.sh <папка> [--build] [--linux]"; exit 2; }
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "FAIL: предпосылка: запустите из рабочего дерева репозитория git"; exit 1; }
 PYTHON=${PYTHON:-python}
 here=$(cd "$(dirname "$0")" && pwd)
+program=canopus.exe
+engine=whisper-server.exe
+if [ "$platform" = linux ]; then
+  program=canopus
+  engine=whisper-server
+fi
 
 if [ "$build" = 1 ]; then
-  (cd "$root" && nova build --mode release src/canopus.nv -o target/canopus.exe) || { echo "FAIL: nova build canopus"; exit 1; }
+  (cd "$root" && nova build --mode release src/canopus.nv -o "target/$program") || { echo "FAIL: nova build canopus"; exit 1; }
 fi
-[ -f "$root/target/canopus.exe" ] || { echo "FAIL: предпосылка: нет target/canopus.exe; соберите (--build)"; exit 1; }
+[ -f "$root/target/$program" ] || { echo "FAIL: предпосылка: нет target/canopus.exe; соберите (--build)"; exit 1; }
 if [ -e "$kit" ] && [ -n "$(ls -A "$kit" 2>/dev/null)" ]; then
   echo "FAIL: предпосылка: папка комплекта $kit не пуста"; exit 1
 fi
@@ -41,7 +49,10 @@ mkdir -p "$kit/docs/routes" || exit 1
 for route in fast full interactive planning; do
   cp "$root/docs/routes/$route.md" "$kit/docs/routes/" || exit 1
 done
-cp "$root/target/canopus.exe" "$kit/" || { echo "FAIL: программа не скопирована"; exit 1; }
+cp "$root/target/$program" "$kit/" || { echo "FAIL: программа не скопирована"; exit 1; }
+sh "$root/tools/stt/package-engine.sh" "$kit" "$engine" || { echo "FAIL: движок Whisper не собран"; exit 1; }
+cp "$root/tools/stt/manifest.json" "$kit/stt-manifest.json" || exit 1
+cp "$root/src/server/stt-model-download.mjs" "$kit/" || exit 1
 for preparation_asset in kimi-preparation.mjs kimi-preparation.md preparation-research.mjs; do
   cp "$root/src/server/$preparation_asset" "$kit/$preparation_asset" || exit 1
 done

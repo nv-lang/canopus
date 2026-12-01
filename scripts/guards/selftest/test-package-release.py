@@ -57,6 +57,15 @@ def tree_files(lib_hash=None, executable=True):
              "machines/other/agent_step.alula.json": "{}\n"}
     for route in ("fast", "full", "interactive", "planning"):
         files["docs/routes/%s.md" % route] = "# Маршрут\n"
+    files.update({
+        "tools/stt/package-engine.sh": 'mkdir -p "$1/whisper"; echo fixture > "$1/whisper/$2"; echo license > "$1/whisper/LICENSE"\n',
+        "tools/stt/manifest.json": '{"models": {}}',
+        "src/server/stt-model-download.mjs": "// fixture model downloader",
+        "src/web/package.json": '{"name":"fixture","version":"1.0.0"}',
+        "src/web/package-lock.json": '{"name":"fixture","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"fixture","version":"1.0.0"}}}',
+        "src/web/terminal-runtime.json": "[]",
+        "src/web/fonts/fixture.woff2": "font",
+    })
     if executable:
         files["target/canopus.exe"] = "MZ"
     return files
@@ -89,7 +98,8 @@ def main():
                           "machines/product/dialog.alula.md", "machines/product/family-approval.alula.json",
                           "machines/product/family-approval.alula.md", "machines/product/journal.md",
                            "machines/product/libs/call_cancel.alula.md", "machines/product/work-mode.alula.json",
-                           "machines/product/work-mode.alula.md", "preparation-agent.mjs",
+                           "machines/product/work-mode.alula.md", "preparation-agent.mjs", "stt-model-download.mjs", "stt-manifest.json",
+                           "whisper/whisper-server.exe", "whisper/LICENSE", "web/fonts/fixture.woff2",
                            *("docs/routes/%s.md" % route for route in ("fast", "full", "interactive", "planning"))]), listed
         assert stlib.has_line(proc, "ок: осмотрено"), proc.out
 
@@ -98,6 +108,16 @@ def main():
         proc = package(repo, "relative-kit")
         assert proc.returncode == 0, proc.out + proc.err
         assert os.path.isfile(os.path.join(repo, "relative-kit", "canopus.exe"))
+
+    def linux_kit():
+        files = tree_files(executable=False)
+        files["target/canopus"] = "ELF"
+        kit = kit_path()
+        proc = package(fresh(files), kit, "--linux")
+        assert proc.returncode == 0, proc.out + proc.err
+        assert os.path.isfile(os.path.join(kit, "canopus"))
+        assert os.path.isfile(os.path.join(kit, "whisper", "whisper-server"))
+        assert not os.path.exists(os.path.join(kit, "whisper", "models"))
 
     def no_executable():
         proc = package(fresh(tree_files(executable=False)), kit_path())
@@ -124,6 +144,7 @@ def main():
         assert proc.returncode == 1 and stlib.has_line(proc, name), proc.out
 
     pr.probe("законное", "комплект: программа и машины диалога, без tests/, чата и чужих машин", legit)
+    pr.probe("законное", "Linux: движок в комплекте, модели загружаются отдельно", linux_kit)
     pr.probe("иной-синтаксис", "относительный путь комплекта разрешается от рабочего каталога", relative_kit)
     pr.probe("красная", "нет target/canopus.exe", no_executable)
     pr.probe("красная", "папка комплекта не пуста", not_empty)

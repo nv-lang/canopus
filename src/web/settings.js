@@ -47,6 +47,7 @@ export function createSettingsApi(fetcher, fallback) {
   }
   return {
     read: (ask) => call(settingsUrl(ask), { cache: 'no-store' }),
+    speechModel: (start = false) => call('/api/stt/model', { method: start ? 'POST' : 'GET', cache: 'no-store' }),
     catalog: (project = '') => call(project ? `/api/settings/agents?project=${encodeURIComponent(project)}` : '/api/settings/agents', { cache: 'no-store' }),
     replace: (ask, config, base) => call(settingsUrl(ask), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ config, base }),
@@ -188,6 +189,16 @@ export function enumLabel(value) { return Object.prototype.hasOwnProperty.call(E
 export function reasonLabel(code) { return code ? t(REASON_LABEL[code] ?? 'settings.reason_unknown') : ''; }
 export function probeLabel(code) { return code ? t(PROBE_LABEL[code] ?? 'settings.reason_unknown') : ''; }
 
+const SPEECH_STATUS = {
+  loading: 'settings.speech_loading',
+  unavailable: 'settings.speech_unavailable',
+  missing: 'settings.speech_missing',
+  downloading: 'settings.speech_downloading',
+  ready: 'settings.speech_ready',
+  failed: 'settings.speech_failed',
+  unsupported: 'settings.speech_unsupported',
+};
+
 const ASK_OPTIONS = ['native', 'mcp', 'off'];
 const NOTIFICATION_OPTIONS = ['auto', 'stuck', 'off'];
 
@@ -270,12 +281,79 @@ export function createSettings(doc, deps) {
   const actions = h(doc, 'div', { class: 'actions' }, reload, close);
   const modes = h(doc, 'div', { class: 'settings-modes' });
   const draftBar = h(doc, 'div', { class: 'settings-draft-bar' });
+  const speechPanel = h(doc, 'div', { class: 'settings-danger-row settings-speech-model' });
+  const speechNotice = h(doc, 'p', { class: 'settings-speech-notice', role: 'status', hidden: true });
+  let speechNoticeTimer;
+  let speechState = null;
+  let speechTimer;
+  let speechRequest = false;
+
+  async function refreshSpeech(start = false) {
+    if (!api.speechModel || speechRequest) return;
+    clearTimeout(speechTimer);
+    speechTimer = null;
+    speechRequest = true;
+    const result = await api.speechModel(start);
+    speechRequest = false;
+    const previous = speechState?.phase;
+    if (result.ok) {
+      speechState = result.body;
+      if ((previous === 'downloading' || start) && speechState.phase === 'ready') {
+        speechNotice.hidden = false;
+        speechNotice.textContent = t('settings.speech_ready');
+        clearTimeout(speechNoticeTimer);
+        speechNoticeTimer = setTimeout(() => { speechNotice.hidden = true; }, 7000);
+      }
+    } else if (previous !== 'downloading') {
+      speechState = { phase: 'unavailable' };
+    }
+    drawSpeech();
+    if (speechState?.phase === 'downloading') speechTimer = setTimeout(refreshSpeech, 1500);
+  }
+
+  function drawSpeech() {
+    const model = speechState;
+    const phase = model?.phase ?? 'loading';
+    const text = h(doc, 'div', { role: 'status', text: t(SPEECH_STATUS[phase] ?? SPEECH_STATUS.unavailable, { model: model?.model ?? '' }) });
+    const children = [text];
+    if (phase === 'downloading' && model.total > 0) {
+      const percent = Math.min(100, Math.floor(100 * model.downloaded / model.total));
+      children.push(h(doc, 'progress', { max: model.total, value: model.downloaded, 'aria-label': t('settings.speech_downloading') }),
+        h(doc, 'span', { text: `${percent}%` }));
+    }
+    if (model?.engine === false) {
+      children.push(h(doc, 'small', { class: 'muted', text: t('settings.speech_engine_missing') }));
+    }
+    if (['missing', 'failed'].includes(phase)) {
+      const download = h(doc, 'button', { type: 'button', text: t('settings.speech_download') });
+      download.addEventListener('click', () => { download.disabled = true; refreshSpeech(true); });
+      children.push(download);
+    }
+    if (current?.scope === 'hub' && current.target.writable && current.config?.voice === false) {
+      const enable = h(doc, 'button', { type: 'button', disabled: phase !== 'ready' || !model.engine, text: t('settings.speech_enable') });
+      enable.addEventListener('click', async () => {
+        if (transitioning || pending || stale || hasDraft(draft)) return;
+        enable.disabled = true;
+        const config = { ...current.config, voice: { model: model.model } };
+        const base = current.revision;
+        editDraft();
+        if (await runWrite(() => api.replace({ scope: 'hub' }, config, base), () => {})) render();
+        else drawSpeech();
+      });
+      children.push(enable);
+    }
+    if (phase === 'ready' && model.engine) {
+      children.push(h(doc, 'small', { class: 'muted', text: t('settings.speech_restart') }));
+    }
+    speechPanel.replaceChildren(...children);
+  }
+
   close.addEventListener('click', closeSettings);
   dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeSettings(); });
   dialog.append(h(doc, 'h3', { id: 'settings-title', text: t('settings.title') }),
     h(doc, 'div', { class: 'settings-body' }, nav, h(doc, 'div', { class: 'settings-main' }, head, modes, search, rows, draftBar, notice)),
     actions);
-  doc.body.append(dialog);
+  doc.body.append(dialog, speechNotice);
 
   let selected = 'hub';
   let current = null;
@@ -750,6 +828,12 @@ export function createSettings(doc, deps) {
       if (!groups.has(title)) groups.set(title, []);
       groups.get(title).push(renderRow(entry));
     }
+    if (selected === 'hub' && current && api.speechModel) {
+      const voice = t('settings.group_voice');
+      groups.set(voice, [speechPanel, ...(groups.get(voice) ?? [])]);
+      drawSpeech();
+      if (!speechTimer && !speechRequest) refreshSpeech();
+    }
     return [...groups].map(([title, children]) => settingsGroup(title, children));
   }
 
@@ -983,6 +1067,10 @@ export function createSettings(doc, deps) {
       dialog.showModal();
       select(id).then(() => {
         if (!section || !dialog.open || selected !== id) return;
+        if (section === 'voice' && rows.contains(speechPanel)) {
+          speechPanel.scrollIntoView({ block: 'nearest' });
+          return;
+        }
         const fields = [...rows.querySelectorAll('[data-key]')];
         const exact = fields.find((field) => field.getAttribute('data-key') === section);
         const firstChild = fields.find((field) => field.getAttribute('data-key').startsWith(section + '.'));

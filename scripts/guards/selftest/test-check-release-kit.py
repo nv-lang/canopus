@@ -76,6 +76,8 @@ def main():
 
     def kit_files(extra=None, drop=None):
         files = {"preparation-research.mjs": "// fixture read-only tools\n", "kimi-preparation.mjs": "// fixture restricted backend\n", "kimi-preparation.md": "tools: []\n", "start.ps1": "# fixture launcher\n", "scripts/native-acp-catalog.mjs": "// fixture catalog\n", "scripts/zcode-acp/package.json": "{}", "scripts/zcode-acp/package-lock.json": "{}", "scripts/zai-acp.mjs": "// fixture Z.ai ACP\n", "scripts/acp-silence.mjs": "// fixture bridge silence\n", "scripts/hub-processes.ps1": "# fixture registry\n", "canopus.exe": b"MZ", "preparation-agent.mjs": "// fixture adapter\n", 'scripts/task-store.mjs': "// fixture shared adapter\n", 'opencode-plugin/shared-task-store.ts': "// fixture shared adapter\n", 'opencode-plugin/shared-task-config.ts': "// fixture shared adapter\n", 'opencode-plugin/shared-task-snapshot.ts': "// fixture snapshot adapter\n", 'opencode-plugin/task-assignment.ts': "// fixture task assignment\n", 'opencode-plugin/task-numbers.ts': "// fixture shared adapter\n"}
+        files.update({"whisper/whisper-server.exe": b"MZ", "whisper/LICENSE": "fixture",
+                      "stt-model-download.mjs": "// fixture downloader", "stt-manifest.json": "{}"})
         for route in ("fast", "full", "interactive", "planning"):
             files["docs/routes/%s.md" % route] = "# Маршрут\n"
         for k, v in machines().items():
@@ -151,6 +153,8 @@ def main():
     pr.probe("красная", "подключённой библиотеки нет", red_tree(machines(with_lib=False), "library-missing"))
     pr.probe("красная", "в комплекте нет полного маршрута", red_kit(kit_files(drop=["docs/routes/full.md"]), "kit-route"))
     pr.probe("красная", "в комплекте нет canopus.exe", red_kit(kit_files(drop=["canopus.exe"]), "kit-program"))
+    pr.probe("красная", "в комплекте нет движка Whisper",
+             red_kit(kit_files(drop=["whisper/whisper-server.exe"]), "kit-program"))
     pr.probe("красная", "в комплекте нет journal.md", red_kit(kit_files(drop=["machines/product/journal.md"]), "kit-machine"))
     for name in ("family-approval.alula.json", "family-approval.alula.md"):
         pr.probe("красная", "в комплекте нет " + name, red_kit(kit_files(drop=["machines/product/" + name]), "kit-machine"))
