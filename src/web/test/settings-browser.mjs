@@ -78,6 +78,24 @@ try {
     return [css.outlineWidth, css.outlineOffset];
   }), ['2px', '-2px']);
   await addDaemon.getByRole('button', { name: 'Закрыть', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Открыть настройки: Хаб' }).click();
+  await dialog.getByRole('tab', { name: 'Агенты', exact: true }).click();
+  const hubAgent = row('agents').locator('details').first();
+  await hubAgent.locator('summary').click();
+  const hubEnv = hubAgent.getByRole('textbox', { name: 'Окружение агента', exact: true });
+  const jwtFixture = 'JWT_SECRET=placeholder\nJWT_EXPIRES_IN=24h';
+  await hubEnv.fill(jwtFixture);
+  await dialog.getByRole('tab', { name: 'JSON', exact: true }).click();
+  const hubEditor = dialog.getByRole('textbox', { name: 'JSON', exact: true });
+  const hubConfig = JSON.parse(await hubEditor.inputValue());
+  assert.deepEqual(hubConfig.agents.fixture.env, { JWT_SECRET: 'placeholder', JWT_EXPIRES_IN: '24h' });
+  await shot('12-agent-environment-json');
+  await dialog.getByRole('tab', { name: 'Агенты', exact: true }).click();
+  if (!(await hubEnv.isVisible())) {
+    await hubAgent.locator('summary').click();
+  }
+  assert.equal(await hubEnv.inputValue(), jwtFixture);
+  await shot('13-agent-environment');
   await nav('projects').click();
   await dialog.getByRole('button', { name: 'Открыть настройки: Проект Альфа' }).waitFor();
   const moveAlpha = dialog.getByRole('button', { name: 'Порядок проекта: Проект Альфа' });

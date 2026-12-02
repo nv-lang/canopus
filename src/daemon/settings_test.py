@@ -213,8 +213,10 @@ def run(binary):
         assert status == 200 and saved_env["config"]["env"] == {"DEMO_DEFAULT": "fixture"}, status
         assert json.loads(instance_path.read_text())["env"] == {"DEMO_DEFAULT": "fixture"}
         agent_id = next(item for item in saved_env["entries"] if item["key"] == "agents")["value"][0]["id"]
-        status, saved_agent = settings("daemon", dict(key="agent_env", value=dict(id=agent_id, text="DEMO_AGENT=fixture"), base=saved_env["revision"]), daemon=laptop)
-        assert status == 200 and "DEMO_AGENT" in json.dumps(saved_agent["config"]), status
+        status, saved_agent = settings("daemon", dict(key="agent_env", value=dict(id=agent_id, text="DEMO_AGENT=fixture\nJWT_SECRET=placeholder\nJWT_EXPIRES_IN=24h"), base=saved_env["revision"]), daemon=laptop)
+        assert status == 200, status
+        visible_env = json.dumps(saved_agent["config"])
+        assert "DEMO_AGENT" in visible_env and "JWT_SECRET" in visible_env and "JWT_EXPIRES_IN" in visible_env
         status, merged_agent = settings("daemon", dict(key="agent_env",
             value=dict(id=agent_id, text="DEMO_EXTRA=fixture", merge=True), base=saved_agent["revision"]), daemon=laptop)
         assert status == 200 and "DEMO_EXTRA" in json.dumps(merged_agent["config"]), status
