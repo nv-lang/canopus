@@ -2038,10 +2038,15 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .ui-field-group-pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .ui-fieldset { margin: 0; padding: 8px 0 0; border: 0; border-top: 1px solid var(--border); }
 .ui-field-group:not(fieldset) + .ui-fieldset { margin-block-start: 18px; }
-.ui-fieldset legend { padding-inline: 4px; color: var(--fg-muted); font-size: 13px; }
+.ui-fieldset legend { padding-inline: 0 4px; color: var(--fg-muted); font-size: 13px; }
 .settings-agent :is(input, textarea, select) { width: 100%; min-width: 0; }
 .dialog.modal.settings :is(input, textarea, select) { box-shadow: none; }
-.dialog.modal.settings :is(input, textarea, select):focus { outline: 2px solid var(--fg-muted); outline-offset: 1px; }
+.dialog.modal.settings :is(input, textarea, select):focus,
+.dialog.modal.settings .settings-search:focus-within {
+  outline: 2px solid var(--fg-muted);
+  outline-offset: -2px;
+  border-color: var(--border);
+}
 @media (max-width: 720px) {
   .ui-field-group-pair { grid-template-columns: minmax(0, 1fr); }
 }
@@ -2100,7 +2105,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-checkout-editor > label { flex: 1 0 100%; }
 .settings-checkout-editor .ui-field-with-action { flex: 1 1 16rem; }
 .settings-checkout-editor .ui-field-with-action input { min-width: 0; }
-.settings-agent-launch, .settings-agent-advanced, .settings-agent-environment { margin-block-start: var(--ui-group-gap); }
+.settings-agent-launch, .settings-agent-advanced { margin-block-start: var(--ui-group-gap); }
 .settings-agent-status { display: grid; gap: 2px; padding-block: 4px; }
 .settings-agent-status .link-btn { justify-self: start; min-height: 0; padding: 0; }
 

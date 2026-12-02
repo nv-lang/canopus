@@ -635,9 +635,7 @@ export function createSettings(doc, deps) {
           item.probe_args.setAttribute('aria-describedby', hintId);
           options.append(h(doc, 'p', { id: hintId, class: 'muted', text: t('settings.agent_probe_hint') }));
         }
-        const advanced = h(doc, 'div', { class: 'settings-agent-extra', hidden: true }, options,
-          scope === 'daemon' ? uiFieldGroup(doc, { legend: t('settings.agent_environment'), className: 'settings-agent-environment' },
-            h(doc, 'p', { class: 'muted', text: t('settings.agent_environment_hint') })) : null);
+        const advanced = h(doc, 'div', { class: 'settings-agent-extra', hidden: true }, options);
         const more = h(doc, 'button', { type: 'button', class: 'link-btn settings-agent-more', 'aria-expanded': 'false', text: t('settings.agent_options') });
         more.addEventListener('click', () => {
           advanced.hidden = !advanced.hidden;
