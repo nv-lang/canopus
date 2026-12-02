@@ -647,29 +647,23 @@ export function createSettings(doc, deps) {
         if (!item.id.value || !item.program.value) row.open = true;
 
         const identity = uiFieldGroup(doc, { columns: true });
-        const launch = uiFieldGroup(doc, { legend: t('settings.agent_launch'), className: 'settings-agent-launch' });
-        const options = uiFieldGroup(doc, { className: 'settings-agent-advanced' });
+        const launch = uiFieldGroup(doc);
         for (const [field, labelKey, required] of AGENT_FIELDS) {
           if (scope === 'daemon' && field === 'ask') continue;
           if (scope !== 'daemon' && field === 'probe_args') continue;
           item[field].disabled = !writable;
           if (field === 'probe_args') item[field].placeholder = '--version';
+          const hintKey = { args: 'settings.agent_launch_hint', probe_args: 'settings.agent_probe_hint' }[field];
           const layout = uiField(doc, item[field], {
             label: t(labelKey), required: required || (scope === 'daemon' && field === 'label'),
+            ...(hintKey ? { hint: t(hintKey), id: `settings-agent-${at}-${field}`, stacked: true } : {}),
           });
           agentFields.set(item[field], layout);
           if (field === 'id' || field === 'label') identity.append(layout.caption);
-          else if (field === 'program' || field === 'args') launch.append(layout.caption);
-          else options.append(layout.caption);
+          else launch.append(layout.stack ?? layout.caption);
         }
-        launch.append(h(doc, 'p', { class: 'muted', text: t('settings.agent_launch_hint') }));
-        if (scope === 'daemon') {
-          const hintId = `settings-probe-args-${at}-hint`;
-          item.probe_args.setAttribute('aria-describedby', hintId);
-          options.append(h(doc, 'p', { id: hintId, class: 'muted', text: t('settings.agent_probe_hint') }));
-        }
-        row.append(identity, launch, options);
-        if (scope === 'daemon' && writable) row.append(agentEnvironmentEditor(item.id));
+        row.append(identity, launch);
+        if (scope === 'daemon' && writable) row.append(agentEnvironmentEditor(item.id, at));
         const known = (Array.isArray(value) ? value : []).find((agent) => agent && agent.id === item.id.value);
         if (known && Object.prototype.hasOwnProperty.call(known, 'available')) {
           row.append(h(doc, 'p', { class: 'muted', text: known.available ? t('settings.agent_available') : `${t('settings.agent_unavailable')}: ${probeLabel(known.reason)}` }));
@@ -1192,8 +1186,9 @@ export function createSettings(doc, deps) {
       clearTimeout(timer);
       timer = setTimeout(flush, 650);
     });
-    const field = uiField(doc, input, { hint: t('settings.daemon_env_values') });
-    return uiFieldGroup(doc, { className: 'settings-env-editor' }, input, field.description);
+    const { stack } = uiField(doc, input, { hint: t('settings.daemon_env_values'), id: 'settings-daemon-env', stacked: true });
+    stack.classList.add('settings-env-editor');
+    return stack;
   }
 
   function agentEnvironmentText(id) {
@@ -1214,9 +1209,9 @@ export function createSettings(doc, deps) {
     }).join('\n');
   }
 
-  function agentEnvironmentEditor(agentId) {
+  function agentEnvironmentEditor(agentId, at) {
     const input = h(doc, 'textarea', { rows: 4, spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off' });
-    const field = uiField(doc, input, { label: t('settings.agent_env_values'), hint: t('settings.agent_env_autosave') });
+    const field = uiField(doc, input, { label: t('settings.agent_env_values'), hint: t('settings.agent_env_autosave'), id: `settings-agent-${at}-env`, stacked: true });
     const clear = h(doc, 'button', { type: 'button', class: 'link-btn danger settings-clear-agent-env', text: t('settings.env_clear') });
     const target = askOf(selected);
     input.value = agentEnvironmentEdits.get(target.daemon)?.get(agentId.value)?.text ?? agentEnvironmentText(agentId.value);
@@ -1242,7 +1237,7 @@ export function createSettings(doc, deps) {
       queue('', false);
       await flush();
     });
-    return uiFieldGroup(doc, { className: 'settings-agent-env-editor' }, field.caption, field.description, clear);
+    return uiFieldGroup(doc, { className: 'settings-agent-env-editor' }, field.stack, clear);
   }
 
   async function flushAgentEnvironment() {
@@ -1278,8 +1273,9 @@ export function createSettings(doc, deps) {
       clearTimeout(projectEnvTimer);
       projectEnvTimer = setTimeout(() => flushProjectEnvironment(project, result), 650);
     });
-    return uiSection(doc, t('project.env'), [uiFieldGroup(doc, { className: 'settings-env-editor' }, input,
-      h(doc, 'p', { class: 'muted', text: t('settings.project_env_values') }))]);
+    const { stack } = uiField(doc, input, { hint: t('settings.project_env_values'), id: 'settings-project-env', stacked: true });
+    stack.classList.add('settings-env-editor');
+    return uiSection(doc, t('project.env'), [stack]);
   }
 
   async function flushProjectEnvironment(project, info) {

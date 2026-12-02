@@ -82,6 +82,16 @@ try {
   await dialog.getByRole('tab', { name: 'Агенты', exact: true }).click();
   const hubAgent = row('agents').locator('details').first();
   await hubAgent.locator('summary').click();
+  assert.equal(await hubAgent.getByText('Запуск агента', { exact: true }).count(), 0);
+  const probe = hubAgent.getByRole('textbox', { name: 'Аргументы проверки', exact: true });
+  const probeHint = await probe.getAttribute('aria-describedby');
+  const gaps = await probe.evaluate((input, id) => {
+    const field = input.getBoundingClientRect();
+    const label = input.labels[0].getBoundingClientRect();
+    const hint = document.getElementById(id).getBoundingClientRect();
+    return [field.top - label.bottom, hint.top - field.bottom];
+  }, probeHint);
+  assert.deepEqual(gaps, [6, 6]);
   const hubEnv = hubAgent.getByRole('textbox', { name: 'Окружение агента', exact: true });
   const jwtFixture = 'JWT_SECRET=placeholder\nJWT_EXPIRES_IN=24h';
   await hubEnv.fill(jwtFixture);

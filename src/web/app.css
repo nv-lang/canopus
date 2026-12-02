@@ -1892,6 +1892,8 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-add-project { display: inline-flex; align-items: center; gap: 8px; }
 .settings-add-project .icon { width: 16px; height: 16px; }
 .ui-field { gap: var(--ui-field-gap); }
+.ui-field-stack { display: grid; gap: var(--ui-field-gap); min-width: 0; }
+.ui-field-stack > label { color: var(--fg-muted); font-size: 13px; }
 .settings-rows { overflow-y: auto; display: grid; gap: var(--ui-group-gap); align-content: start; min-height: 120px; }
 .ui-row, .settings-speech-model { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 320px); gap: 8px 18px; padding: 10px 12px; }
 .ui-row-info strong { font-size: 14px; }
@@ -2121,7 +2123,6 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-copy-path { display: inline-flex; gap: 6px; align-items: center; flex: none; min-height: 30px; padding-inline: 8px; }
 .settings-copy-path .icon { width: 14px; height: 14px; }
 .settings-restore { color: var(--warn); }
-.settings-agent-launch, .settings-agent-advanced, .settings-agent-env-editor { margin-block-start: var(--ui-group-gap); }
 .settings-agent-env-editor textarea { resize: vertical; font-family: var(--font-mono); }
 .settings-agent-env-editor p { margin: 0; }
 .settings-clear-agent-env { justify-self: start; padding-inline: 0; }

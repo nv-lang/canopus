@@ -13,7 +13,7 @@ export function uiFieldWithAction(doc, input, action, options) {
   return h(doc, 'div', { class: 'ui-field-with-action' }, field, action);
 }
 
-export function uiField(doc, control, { label, required = false, hint = '', error = '', id = '', nameOnly = false }) {
+export function uiField(doc, control, { label, required = false, hint = '', error = '', id = '', nameOnly = false, stacked = false }) {
   const hintId = hint && id ? `${id}-hint` : null;
   const errorId = error && id ? `${id}-error` : null;
   const description = hint ? h(doc, 'div', { class: 'muted', id: hintId, text: hint }) : null;
@@ -23,10 +23,10 @@ export function uiField(doc, control, { label, required = false, hint = '', erro
     control.setAttribute('required', '');
     control.setAttribute('aria-required', 'true');
   }
-  if (id && label) control.setAttribute('id', id);
+  if (id && (label || stacked)) control.setAttribute('id', id);
   if (hintId) control.setAttribute('aria-describedby', hintId);
   if (nameOnly) control.setAttribute('aria-label', label);
-  const title = label && !nameOnly ? h(doc, id ? 'strong' : 'span', {}, label,
+  const title = label && !nameOnly ? h(doc, id && !stacked ? 'strong' : 'span', {}, label,
     required ? h(doc, 'span', { class: 'ui-required', 'aria-hidden': 'true', text: '*' }) : null) : null;
   const caption = !title ? null : id
     ? h(doc, 'label', { for: id }, title)
@@ -39,7 +39,8 @@ export function uiField(doc, control, { label, required = false, hint = '', erro
       control.setCustomValidity?.(invalid ? error : '');
     }
   }
-  return { caption, description, message, setInvalid };
+  const stack = stacked ? h(doc, 'div', { class: 'ui-field-stack' }, caption, id || !caption ? control : null, description, message) : null;
+  return { caption, description, message, setInvalid, stack };
 }
 
 export function uiFieldGroup(doc, { columns = false, legend = '', className = '' } = {}, ...children) {

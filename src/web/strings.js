@@ -1051,7 +1051,6 @@ export const S = Object.freeze({
   'settings.diagnostics_unreported': 'Нет данных',
   'settings.whisper_languages': 'Коды языков Whisper',
   'settings.diagnostics_edit': 'Настроить на этой машине',
-  'settings.agent_launch': 'Запуск агента',
   'settings.agent_launch_hint': 'Команда — исполняемый файл. Аргументы передаются программе по одному на строку, без оболочки.',
   'settings.agent_probe_hint': 'Демон запускает программу с этими параметрами, чтобы проверить, что она доступна. По умолчанию используется --version.',
   'settings.reload': 'Перечитать настройки',
