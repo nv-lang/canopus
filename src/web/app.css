@@ -573,9 +573,9 @@ pre {
 }
 pre code { font: inherit; }
 
-/* Каретка пульсирует в конце потокового ответа. */
-.item-text[data-streaming="true"] .prose > :last-child::after {
-  content: "";
+/* Каретка пульсирует в конце потокового ответа: span внутри последнего текстового блока
+   (задача 293), ставится из view.js — appendStreamCaret. */
+.item-text[data-streaming="true"] .stream-caret {
   display: inline-block;
   width: 0.48em;
   height: 1em;
@@ -947,7 +947,7 @@ pre code { font: inherit; }
 /* ---- адаптивность ---- */
 
 @media (prefers-reduced-motion: reduce) {
-  .dot, .work-pulsar i, .work-pulsar b, .dot[data-state="answering"]::before, .dot[data-state="answering"]::after, .item-text[data-streaming="true"] .prose > :last-child::after { animation: none; }
+  .dot, .work-pulsar i, .work-pulsar b, .dot[data-state="answering"]::before, .dot[data-state="answering"]::after, .item-text[data-streaming="true"] .stream-caret { animation: none; }
   .disclosure .chev, .card-head .chev { transition: none; }
 }
 

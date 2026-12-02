@@ -2457,6 +2457,23 @@ export function createView(doc, refs, deps) {
     return out;
   }
 
+  // Каретка стрима (задача 293): span в конце последнего текстового блока — внутри пункта
+  // списка, ячейки таблицы, блока кода, — а не псевдоэлементом после блока-контейнера
+  // (`ul::after` вставал отдельной строкой после списка, а текст продолжал приходить внутри него).
+  function appendStreamCaret(root) {
+    let target = root;
+    for (;;) {
+      const last = target.lastElementChild;
+      if (!last || /^(BR|HR|IMG|INPUT)$/.test(last.tagName)) break;
+      const children = Array.from(target.childNodes);
+      const after = children.slice(children.indexOf(last) + 1)
+        .some((n) => (n.textContent || '').trim().length > 0);
+      if (after) break;
+      target = last;
+    }
+    target.append(h(doc, 'span', { class: 'stream-caret' }));
+  }
+
   const summaryText = (sum) => [
     t('work.summary', { n: sum.count }),
     sum.failed > 0 ? t('work.failed', { n: sum.failed }) : '',
@@ -2934,10 +2951,13 @@ export function createView(doc, refs, deps) {
       case 'skipped':
         node.replaceChildren(h(doc, 'span', { text: t('chat.images_skipped', { agent: agentLabel(item.agent) }) }));
         break;
-      case 'text':
+      case 'text': {
         node.dataset.streaming = String(item.streaming);
-        node.replaceChildren(h(doc, 'span', { class: 'sr', text: t('chat.agent') }), h(doc, 'div', { class: 'prose' }, ...proseNodes(item.text)));
+        const prose = h(doc, 'div', { class: 'prose' }, ...proseNodes(item.text));
+        if (item.streaming) appendStreamCaret(prose);
+        node.replaceChildren(h(doc, 'span', { class: 'sr', text: t('chat.agent') }), prose);
         break;
+      }
       case 'author': {
         const actual = item.actual;
         let label = 'Агент не подтверждён';

@@ -82,6 +82,7 @@ export class FakeElement {
     this.childNodes.splice(this.childNodes.indexOf(reference), 0, node); node.parentNode = this; return node;
   }
   get children() { return this.childNodes.filter((n) => n instanceof FakeElement); }
+  get lastElementChild() { const c = this.children; return c[c.length - 1] ?? null; }
 
   get classList() {
     const el = this;
