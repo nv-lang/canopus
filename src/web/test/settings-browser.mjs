@@ -101,7 +101,7 @@ try {
   assert.match(await checkouts.locator('code').first().textContent(), /alpha$/);
   assert.equal(await checkouts.getByRole('button', { name: 'Подтвердить текущую папку' }).count(), 0);
   await checkouts.getByRole('button', { name: 'Изменить папку' }).click();
-  const picker = page.locator('dialog.picker');
+  const picker = page.getByRole('dialog', { name: /^Выбор папки/ });
   await picker.getByRole('textbox', { name: 'Путь к папке' }).fill('/tmp');
   await picker.getByRole('button', { name: 'Выбрать', exact: true }).click();
   await checkouts.getByText('/tmp', { exact: true }).waitFor();
