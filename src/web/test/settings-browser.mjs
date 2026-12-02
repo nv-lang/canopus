@@ -207,6 +207,18 @@ try {
   await picker.getByRole('textbox', { name: 'Путь к папке' }).fill('/tmp');
   await picker.getByRole('button', { name: 'Выбрать', exact: true }).click();
   await checkouts.getByText('/tmp', { exact: true }).waitFor();
+  const workerFolders = origin + '/api/daemons/qa-worker/folders';
+  const remoteHome = (await (await page.request.get(workerFolders)).json()).last;
+  assert.ok(remoteHome);
+  await checkouts.getByRole('button', { name: 'Добавить папку проекта' }).click();
+  const workerPicker = page.getByRole('dialog', { name: 'Выбор папки · qa-worker' });
+  await workerPicker.getByRole('button', { name: 'Выбрать', exact: true }).waitFor();
+  await page.waitForFunction(path => document.querySelector('#picker-path')?.value === path, remoteHome);
+  const remoteCheckout = workerPicker.getByRole('button', { name: 'project-checkout', exact: true });
+  await remoteCheckout.click();
+  await shot('14-add-remote-project-folder');
+  await workerPicker.getByRole('button', { name: 'Выбрать', exact: true }).click();
+  await checkouts.getByText(remoteHome + '/project-checkout', { exact: true }).waitFor();
   await defaultDaemon.selectOption('local');
   await projectText.fill('CANOPUS_364_TEST=before-close');
   await close();

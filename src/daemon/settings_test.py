@@ -378,6 +378,7 @@ def serve_fixture(binary, root):
     root.mkdir(mode=0o700)
     home = root / "home"
     home.mkdir()
+    subprocess.run(["git", "init", "-q", str(home / "project-checkout")], check=True)
     env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
     env.pop("CANOPUS_DAEMON_ID", None)
     fixture = dict(id="fixture", label="Тестовый агент", program="true", probe_args=["--version"])

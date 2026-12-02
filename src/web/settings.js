@@ -717,6 +717,7 @@ export function createSettings(doc, deps) {
   function browseFolder(machine, path) {
     return dialogs.pickFolder(path, {
       machine,
+      startAtLast: true,
       listFolders: machine === 'local' ? deps.projectsApi.fsList : (folder) => deps.projectsApi.daemonFolders(machine, folder),
     });
   }

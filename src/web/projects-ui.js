@@ -96,7 +96,7 @@ export function createProjectsUi(doc, deps) {
   }
 
   /** Открыть окно выбора папки. Результат: нормальный путь или null (отмена). */
-  function pickFolder(start = '', { listFolders = api.fsList, machine = '' } = {}) {
+  function pickFolder(start = '', { listFolders = api.fsList, machine = '', startAtLast = false } = {}) {
     let state = { path: '', parent: null, entries: [], recent: [], error: '', loading: true, search: '', selectedPath: '' };
     let ticket = 0;
     let history = [];
@@ -214,12 +214,16 @@ export function createProjectsUi(doc, deps) {
       return out;
     }
 
-    async function go(path, { record = true, historyIndex = null, roots = false } = {}) {
+    async function go(path, { record = true, historyIndex = null, roots = false, preferLast = false } = {}) {
       const mine = ticket + 1;
       ticket = mine;
       state = { ...state, loading: true, error: '', selectedPath: '' };
       paint();
-      const r = await listFolders(normalizePath(path), { roots });
+      let r = await listFolders(normalizePath(path), { roots });
+      if (preferLast && r.ok && !r.path && r.last && mine === ticket) {
+        const initial = await listFolders(r.last);
+        if (initial.ok) r = { ...initial, recent: initial.recent.length ? initial.recent : r.recent };
+      }
       if (mine !== ticket) return false;
       if (!r.ok) {
         state = { ...state, loading: false, error: t('picker.failed', { reason: r.error }) };
@@ -282,7 +286,7 @@ export function createProjectsUi(doc, deps) {
       (items[at + (e.key === 'ArrowDown' ? 1 : -1)] || items[at]).focus();
     });
 
-    go(start).then(() => pathInput.focus());
+    go(start, { preferLast: startAtLast && !normalizePath(start) }).then(() => pathInput.focus());
     return layer.promise;
   }
 
