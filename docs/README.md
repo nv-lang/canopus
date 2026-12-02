@@ -9,7 +9,7 @@
 
 ## Где что лежит (настройки и данные пульта управления)
 
-Решение — [ADR-0016](canon/decisions/ADR-0016-config-layout.md) (владелец, 2026-10-29); подробности и команды — раздел «Where things lie» в [src/server/README.md](../src/server/README.md).
+Решение — [ADR-0016](canon/decisions/ADR-0016-config-layout.md) (владелец, 2026-10-29); подробности и команды описаны в [руководстве по эксплуатации Хаба](hub.md).
 
 Корень экземпляра — папка выбранного файла: по умолчанию `~/.canopus/config.json`, другой файл выбирается `--config <файл>`. Плагин независимо выбирает `~/.canopus/plugin/config.json`; его состояние хранится рядом с этим файлом. Действующий контракт — [configuration.md](canon/configuration.md).
 
