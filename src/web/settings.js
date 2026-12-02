@@ -432,25 +432,51 @@ export function createSettings(doc, deps) {
     return list;
   }
 
-  function renderNav() {
-    const groups = [[], [], [], []];
-    for (const section of sections()) {
-      const button = h(doc, 'button', {
-        type: 'button', class: 'settings-nav-item', 'data-id': section.id,
-        'aria-current': section.id === selected ? 'page' : 'false',
-      }, section.label);
-      const saved = section.id !== 'agents' ? drafts.read(settingsKey(askOf(section.id))) : null;
-      if (hasDraft(saved)) button.append(h(doc, 'span', { class: 'settings-dirty', title: t('settings.has_draft') }));
-      button.addEventListener('click', () => select(section.id));
-      const group = section.id === 'agents' ? 3 : section.id.startsWith('daemon:') ? 1 : section.id.startsWith('project:') ? 2 : 0;
-      groups[group].push(button);
+  function collectionOf(id) {
+    if (id.startsWith('daemon:')) return 'daemons';
+    if (id.startsWith('project:')) return 'projects';
+    return id;
+  }
+
+  function isCollection(id) { return id === 'daemons' || id === 'projects'; }
+
+  function sectionLabel(id) {
+    if (id === 'daemons') return t('settings.nav_daemons');
+    if (id === 'projects') return t('settings.nav_projects');
+    return sections().find((section) => section.id === id)?.label ?? '';
+  }
+
+  function sectionButton(id, className, name = sectionLabel(id)) {
+    const button = h(doc, 'button', {
+      type: 'button', class: className, 'data-id': id,
+    }, name);
+    const hasSavedDraft = (section) => hasDraft(drafts.read(settingsKey(askOf(section))));
+    if (isCollection(id)
+      ? sections().some((section) => collectionOf(section.id) === id && hasSavedDraft(section.id))
+      : id !== 'agents' && hasSavedDraft(id)) {
+      button.append(h(doc, 'span', { class: 'settings-dirty', title: t('settings.has_draft') }));
     }
-    nav.replaceChildren(...groups.flatMap((group, index) => {
-      if (!group.length) return [];
-      const label = index === 1 ? t('settings.nav_daemons') : index === 2 ? t('settings.nav_projects') : '';
-      return [h(doc, 'div', { class: 'settings-nav-group', 'data-divider': index > 0 ? 'true' : null },
-        label ? h(doc, 'h5', { class: 'settings-nav-heading', text: label }) : null, ...group)];
+    button.addEventListener('click', () => select(id));
+    return button;
+  }
+
+  function renderNav() {
+    nav.replaceChildren(...['hub', 'daemons', 'projects', 'agents'].map((id) => {
+      const button = sectionButton(id, 'settings-nav-item');
+      if (id === collectionOf(selected)) button.setAttribute('aria-current', 'page');
+      return button;
     }));
+  }
+
+  function renderCollection() {
+    const items = sections().filter((section) => collectionOf(section.id) === selected);
+    const content = items.map(({ id, label }) => {
+      const button = sectionButton(id, 'settings-collection-open', t('settings.open_item_short'));
+      button.setAttribute('aria-label', t('settings.open_item', { name: label }));
+      return uiRow(doc, {}, [h(doc, 'strong', { text: label })], [button]);
+    });
+    rows.replaceChildren(content.length ? uiSection(doc, null, content)
+      : h(doc, 'p', { class: 'muted', text: t(selected === 'daemons' ? 'settings.no_daemons' : 'settings.no_projects') }));
   }
 
   function renderHead(target, restart) {
@@ -466,7 +492,7 @@ export function createSettings(doc, deps) {
       }
     });
     head.replaceChildren(...kids(
-      h(doc, 'h4', { text: sections().find((section) => section.id === selected)?.label ?? '' }),
+      h(doc, 'h4', { text: sectionLabel(selected) }),
       restart || path ? h(doc, 'div', { class: 'settings-config-file' },
         restart ? h(doc, 'p', { class: 'muted', text: t(current?.scope === 'daemon' ? 'settings.restart_hint_daemon' : current?.scope === 'project' ? 'settings.restart_hint_project' : 'settings.restart_hint') }) : null,
         path) : null,
@@ -992,12 +1018,18 @@ export function createSettings(doc, deps) {
     renderDraftBar();
     modes.replaceChildren();
     actions.replaceChildren(reload, close);
+    reload.hidden = false;
     reload.textContent = t(selected === 'agents' ? 'settings.reload_status' : 'settings.reload');
     resetButtons.clear();
     keyLabels.clear();
     if (selected === 'agents') { renderCatalog(loading); return; }
     renderHead(current?.target ?? null, current?.restart_required ?? false);
     searchField.hidden = mode === 'json' || !current;
+    if (isCollection(selected)) {
+      reload.hidden = true;
+      renderCollection();
+      return;
+    }
     if (current?.target?.writable && current.config && api.replace) {
       for (const choice of ['form', 'json']) {
         const button = h(doc, 'button', { type: 'button', 'aria-pressed': String(mode === choice),
@@ -1168,12 +1200,14 @@ export function createSettings(doc, deps) {
     if (at !== generation) return;
     const ask = askOf(id);
     const [result, checkouts, choices] = await Promise.all([
-      id === 'agents' ? api.catalog() : api.read(ask),
+      isCollection(id) ? { ok: true, body: null } : id === 'agents' ? api.catalog() : api.read(ask),
       ask.scope === 'project' && deps.checkouts ? deps.checkouts(ask.project) : null,
       id !== 'agents' && (ask.scope === 'hub' || ask.scope === 'project') && deps.projectsApi ? api.catalog() : null,
     ]);
     if (at !== generation || !dialog.open) return;
     selected = id;
+    filter = '';
+    search.value = '';
     checkoutResult = checkouts;
     agentChoices = choices?.body?.agents ?? [];
     loadingCover.hidden = true;
@@ -1181,7 +1215,7 @@ export function createSettings(doc, deps) {
     rejected.clear();
     current = id !== 'agents' && result.ok ? result.body : null;
     catalog = id === 'agents' && result.ok ? result.body : null;
-    draft = id === 'agents' ? null : drafts.read(settingsKey(askOf(id)));
+    draft = id === 'agents' || isCollection(id) ? null : drafts.read(settingsKey(askOf(id)));
     mode = current?.config && (draft?.raw !== undefined || keepJsonMode) ? 'json' : 'form';
     stale = Boolean(current && hasDraft(draft) && draft.base !== current.revision);
     blocked = !refresh;

@@ -33,6 +33,10 @@ try {
   const dialog = page.getByRole('dialog', { name: 'Настройки' });
   const row = (key) => dialog.locator(`[data-key="${key}"]`);
   const nav = (id) => dialog.locator(`.settings-nav-item[data-id="${id}"]`);
+  const openItem = async (id) => {
+    await nav(id.startsWith('project:') ? 'projects' : 'daemons').click();
+    await dialog.locator(`.settings-collection-open[data-id="${id}"]`).click();
+  };
   const status = (text) => dialog.getByRole('status').filter({ hasText: text }).waitFor();
   const close = () => dialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
   const drop = () => dialog.locator('.settings-draft-bar .link-btn').click();
@@ -49,6 +53,15 @@ try {
     getComputedStyle(input).outlineStyle, getComputedStyle(input.parentElement).outlineStyle,
   ]), ['none', 'solid']);
   await shot('01-hub');
+  assert.deepEqual(await dialog.locator('.settings-nav-item').evaluateAll((buttons) => buttons.map((button) => button.textContent)),
+    ['Настройки Хаба', 'Демоны', 'Проекты', 'Диагностика запуска агентов']);
+  await nav('daemons').click();
+  await dialog.getByRole('button', { name: 'Открыть настройки: Демон Хаба' }).waitFor();
+  await shot('09-daemons-list');
+  await nav('projects').click();
+  await dialog.getByRole('button', { name: 'Открыть настройки: Проект Альфа' }).waitFor();
+  await shot('10-projects-list');
+
 
   const settingsA = `/api/settings?scope=project&project=${projectA.id}`;
   let release;
@@ -61,18 +74,19 @@ try {
     // Use the real response, but deliver it after the other project has loaded.
     await route.continue();
   }, { times: 1 });
-  await nav('project:' + projectA.id).click();
+  await openItem('project:' + projectA.id);
   await waiting;
-  assert.ok(await row('port').isVisible());
-  await nav('project:' + projectB.id).click();
+  assert.equal(await dialog.locator('.settings-collection-open').count(), 2);
+  await openItem('project:' + projectB.id);
   await row('default_daemon').waitFor();
   const late = page.waitForResponse('**' + settingsA);
   release();
   await late;
-  assert.equal(await nav('project:' + projectB.id).getAttribute('aria-current'), 'page');
+  assert.equal(await nav('projects').getAttribute('aria-current'), 'page');
+  assert.equal(await dialog.locator('.settings-head h4').textContent(), 'Проект Бета');
 
-  await nav('project:' + projectA.id).click();
-  await dialog.locator(`.settings-nav-item[data-id="project:${projectA.id}"][aria-current="page"]`).waitFor();
+  await openItem('project:' + projectA.id);
+  await row('default_daemon').waitFor();
   const defaultDaemon = row('default_daemon').getByRole('combobox');
   async function localThread(expected) {
     return await page.evaluate(({ project, expected }) => new Promise((resolve, reject) => {
@@ -139,7 +153,7 @@ try {
   assert.equal((await page.request.put(hubUrl, { data: { key: 'parent_notifications', value: next, base: hub.revision } })).status(), 200);
   await port.fill('8123');
   await status('изменился после чтения');
-  await nav('project:' + projectA.id).click();
+  await openItem('project:' + projectA.id);
   await row('default_daemon').waitFor();
   await nav('hub').click();
   await status('изменился после чтения');
@@ -147,7 +161,7 @@ try {
   await shot('04-conflict');
   await drop();
 
-  await nav('daemon:qa-worker').click();
+  await openItem('daemon:qa-worker');
   await row('worktree_root').waitFor();
   const env = row('project_env').getByRole('textbox');
   assert.equal(await env.getAttribute('aria-describedby'), 'settings-project-env-hint');
@@ -206,7 +220,7 @@ try {
   await nav('agents').click();
   await dialog.getByRole('table').getByRole('rowheader').first().waitFor();
   await shot('07-availability');
-  await nav('project:' + projectB.id).click();
+  await openItem('project:' + projectB.id);
   await row('default_daemon').waitFor();
   page.once('dialog', async (prompt) => {
     assert.match(prompt.message(), /Проект Бета.*История и папка/);

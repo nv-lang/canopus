@@ -99,7 +99,7 @@ test('экран: выбор области читает её документ, 
   s.ui.open();
   await settle();
   assert.deepEqual(s.calls[0], ['read', { scope: 'hub' }]);
-  assert.equal(s.all('.settings-nav-item').map((b) => b.getAttribute('data-id')).join(','), 'hub,daemon:worker,project:p1,project:p2,agents');
+  assert.equal(s.all('.settings-nav-item').map((b) => b.getAttribute('data-id')).join(','), 'hub,daemons,projects,agents');
   assert.match(s.q('.settings-head').textContent, /перезапуска хаба:\/hub\/config\.json/);
   assert.match(s.row('port').textContent, /Порт пульта/);
   assert.match(s.row('port').textContent, /\$\.port/);
@@ -150,11 +150,16 @@ test('при переходе поле остаётся до загрузки, �
   await settle();
   input(s.row('port').querySelector('input'), '8123');
   const nav = (id) => s.all('.settings-nav-item').find((button) => button.getAttribute('data-id') === id);
-  nav('project:p1').click();
+  nav('projects').click();
   await settle();
-  assert.equal(s.row('port').querySelector('input').value, '8123');
   assert.equal(s.calls[1][0], 'change');
-  nav('project:p2').click();
+  assert.equal(s.all('.settings-nav-item').some((button) => button.getAttribute('data-id') === 'project:p1'), false);
+  const item = (id) => s.all('.settings-collection-open').find((button) => button.getAttribute('data-id') === id);
+  item('project:p1').click();
+  await settle();
+  nav('projects').click();
+  await settle();
+  item('project:p2').click();
   await settle();
   assert.match(s.q('.settings-head').textContent, /two/);
   finish({ ok: true, body: hubDoc() });
