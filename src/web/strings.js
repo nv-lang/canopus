@@ -1002,6 +1002,7 @@ export const S = Object.freeze({
   'settings.checkout_folder': 'Папка проекта',
   'settings.checkout_replace': 'Изменить папку',
   'settings.checkout_remove': 'Убрать папку из проекта',
+  'settings.checkout_choose_daemon': 'Выберите демон',
   'settings.checkout_add': 'Добавить папку проекта',
   'settings.checkout_cancel': 'Отмена',
   'settings.checkout_empty': 'У проекта пока нет папок.',

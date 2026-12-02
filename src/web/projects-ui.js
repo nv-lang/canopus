@@ -81,6 +81,20 @@ export function createProjectsUi(doc, deps) {
 
   // ---------------------------------------------------------------- выбор папки
 
+  function chooseFromList(title, options) {
+    const cancel = h(doc, 'button', { type: 'button', text: t('project.cancel') });
+    const buttons = options.map(({ value, label }) => ({ value, button: h(doc, 'button', { type: 'button', text: label }) }));
+    const dialog = dialogShell('option-picker-title', 'option-picker',
+      h(doc, 'h3', { id: 'option-picker-title', text: title }),
+      h(doc, 'div', { class: 'settings-option-list' }, ...buttons.map(({ button }) => button)),
+      uiActions(doc, cancel));
+    const layer = pushLayer(dialog, { cancelValue: null });
+    for (const { value, button } of buttons) button.addEventListener('click', () => layer.close(value));
+    cancel.addEventListener('click', () => layer.close());
+    buttons[0]?.button.focus();
+    return layer.promise;
+  }
+
   /** Открыть окно выбора папки. Результат: нормальный путь или null (отмена). */
   function pickFolder(start = '', { listFolders = api.fsList, machine = '' } = {}) {
     let state = { path: '', parent: null, entries: [], recent: [], error: '', loading: true, search: '', selectedPath: '' };
@@ -808,5 +822,5 @@ export function createProjectsUi(doc, deps) {
     return layer.promise;
   }
 
-  return { openEditor, createByFolder, createProject, confirm, removeProject, pickFolder, editEnv, editCheckout, pickWorkspace, openCount: () => layers.length };
+  return { openEditor, createByFolder, createProject, confirm, removeProject, pickFolder, chooseFromList, editEnv, editCheckout, pickWorkspace, openCount: () => layers.length };
 }

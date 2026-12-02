@@ -120,8 +120,10 @@ try {
   await row('default_daemon').waitFor();
   const projectText = dialog.getByRole('textbox', { name: 'Переменные окружения', exact: true });
   assert.equal(await projectText.getAttribute('rows'), '4');
+  await projectText.fill('BROKEN');
+  await status('ожидается «=»');
+  assert.equal(await projectText.inputValue(), 'BROKEN');
   await projectText.fill('CANOPUS_364_TEST=fixture');
-  await projectText.locator('xpath=ancestor::div[contains(@class,"settings-env-editor")]').getByRole('button', { name: 'Сохранить', exact: true }).click();
   await dialog.getByText('Сохранено.', { exact: true }).waitFor();
   assert.equal((await (await page.request.get(origin + '/api/projects/' + projectA.id)).json()).env, 'CANOPUS_364_TEST=fixture');
   const defaultDaemon = row('default_daemon').getByRole('combobox');
@@ -164,15 +166,17 @@ try {
   await checkouts.getByText('У проекта пока нет папок.', { exact: true }).waitFor();
   assert.match((await localThread('error')).message, /нет рабочей папки|снята привязка/);
   await checkouts.getByRole('button', { name: 'Добавить папку проекта' }).click();
-  await checkouts.getByRole('combobox', { name: 'Демон' }).selectOption('local');
-  await checkouts.getByRole('textbox', { name: 'Папка проекта' }).fill('/tmp');
-  await checkouts.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Выберите демон', exact: true }).getByRole('button', { name: 'Хаб', exact: true }).click();
+  await picker.getByRole('textbox', { name: 'Путь к папке' }).fill('/tmp');
+  await picker.getByRole('button', { name: 'Выбрать', exact: true }).click();
   await checkouts.getByText('/tmp', { exact: true }).waitFor();
   await defaultDaemon.selectOption('local');
+  await projectText.fill('CANOPUS_364_TEST=before-close');
   await close();
   await dialog.waitFor({ state: 'hidden' });
   const projectAfterClose = await (await page.request.get(origin + settingsA)).json();
   assert.equal(projectAfterClose.config.default_daemon, 'local');
+  assert.equal((await (await page.request.get(origin + '/api/projects/' + projectA.id)).json()).env, 'CANOPUS_364_TEST=before-close');
 
   await open.click();
   await row('port').waitFor();
@@ -214,6 +218,8 @@ try {
   assert.equal(Object.hasOwn(worker.config, 'env'), false);
   assert.equal(JSON.stringify(worker).includes('DEMO_PROXY'), false);
 
+  assert.equal(await row('agents').count(), 0);
+  await dialog.getByRole('tab', { name: 'Агенты', exact: true }).click();
   const firstAgent = row('agents').locator('details').first();
   await firstAgent.locator('summary').click();
   const agentEnv = firstAgent.getByRole('textbox', { name: 'Окружение агента', exact: true });
@@ -242,6 +248,7 @@ try {
   await dialog.getByRole('tab', { name: 'Форма', exact: true }).click();
   await row('worktree_root').waitFor();
   assert.equal(await row('worktree_root').locator('.danger').count(), 0);
+  await dialog.getByRole('tab', { name: 'Агенты', exact: true }).click();
   const former = row('agents').locator('details').filter({ hasText: 'broken' });
   await former.locator('summary').click();
   page.once('dialog', (prompt) => prompt.dismiss());

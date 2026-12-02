@@ -214,6 +214,8 @@ test('экран: у демона агенты с причиной недост�
   const s = setup({ read: async () => ({ ok: true, status: 200, body: daemonDoc() }), change: async () => ({ ok: true, status: 200, body: daemonDoc('d2') }) });
   s.ui.open('daemon:worker');
   await settle();
+  s.q('#settings-mode-agents').click();
+  await settle();
   const agents = s.row('agents');
   assert.equal(agents.querySelectorAll('.settings-agent').length, 2);
   assert.match(agents.textContent, /Недоступен: программа не найдена/);

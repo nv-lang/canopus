@@ -48,6 +48,7 @@ try {
       await env.fill('NAME=VALUE');
       assert.equal(await env.getAttribute('aria-describedby'), 'settings-project-env-hint settings-project-env-error');
       await dialog.locator('#settings-project-env-error').waitFor();
+      await dialog.getByRole('tab', { name: 'Агенты', exact: true }).click();
       const agent = dialog.locator('.settings-agent').first();
       await agent.locator('summary').click();
       const id = agent.getByRole('textbox', { name: /Идентификатор/ });

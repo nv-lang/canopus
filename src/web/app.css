@@ -2067,13 +2067,13 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-agent summary + .ui-field-group { margin-block-start: var(--ui-field-gap); }
 .settings-reset { justify-self: end; min-height: 24px; padding-block: 0; }
 
+.settings-option-list { display: grid; gap: var(--ui-field-gap); }
+.settings-option-list > button { text-align: start; }
 .settings-checkouts { display: grid; gap: 8px; min-width: 0; }
 .settings-checkouts p { margin: 0; }
 .settings-checkouts table { width: 100%; border-collapse: collapse; text-align: left; }
 .settings-checkouts :is(th, td) { padding: 6px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
 .settings-checkout-actions { text-align: right; }
-.settings-checkout-editor { display: flex; flex-wrap: wrap; gap: 8px; }
-.settings-checkout-editor input { flex: 1; min-width: 12rem; }
 
 .ui-section-heading { margin: 0 0 var(--ui-field-gap); font-size: 13px; font-weight: 600; }
 .ui-section-body { min-width: 0; border: 1px solid var(--border); border-radius: var(--radius); }
@@ -2118,9 +2118,6 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-copy-path { display: inline-flex; gap: 6px; align-items: center; flex: none; min-height: 30px; padding-inline: 8px; }
 .settings-copy-path .icon { width: 14px; height: 14px; }
 .settings-restore { color: var(--warn); }
-.settings-checkout-editor > label { flex: 1 0 100%; }
-.settings-checkout-editor .ui-field-with-action { flex: 1 1 16rem; }
-.settings-checkout-editor .ui-field-with-action input { min-width: 0; }
 .settings-agent-launch, .settings-agent-advanced { margin-block-start: var(--ui-group-gap); }
 .settings-agent-status { display: grid; gap: 2px; padding-block: 4px; }
 .settings-agent-status .link-btn { justify-self: start; min-height: 0; padding: 0; }
