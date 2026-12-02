@@ -8,8 +8,6 @@
 //   from the hub:  ready | <conn> <message for the page>      (conn 0: for every page)
 // stderr carries the log. The hub ends when it reads `quit` or when its stdin is closed.
 //
-// ORACLE-WORKAROUND(31): `Stdin.read` waits until the whole buffer is full (or the end of the stream), so a line that is shorter than the buffer would never arrive; the buffer is ONE byte; read a chunk when item 31 is fixed.
-// Reading parks only the fiber that reads.
 module canopus.server
 
 import canopus.acp.{LineSplitter}
@@ -18,7 +16,9 @@ import std.fs.{Fs, Path}
 import std.os.{env}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
 import std.encoding.json.{JsonObject}
-import std.io.{stdin, stdout, stderr, Stdin, IoError}
+import std.io.{stdout, stderr}
+
+extern "C" fn getchar() -> i32
 
 export type HubCommand enum
     | HubAttach { conn int, lazy bool }
@@ -28,25 +28,30 @@ export type HubCommand enum
     | HubCliCancel { call int }
     | HubQuit
 
-// ORACLE-WORKAROUND(31): the read of stdin waits in C (`fread`) and, if it were made by a fiber, would keep the worker thread of that fiber and starve the fibers queued on it until a byte comes; `#blocking` sends the call to the thread pool; call `Stdin.read` in the fiber when item 31 is fixed
+// ORACLE-WORKAROUND(31): keep the stdin operation off the scheduler. Read
+// through libc so the blocking job does not capture the fiber's Io handler.
 #blocking
-fn read_blocking(mut input Stdin, mut buf []u8) Io -> Result[int, IoError] => input.read(buf)
+fn read_stdio_chunk(buffer *mut u8, capacity int) -> int {
+    mut size = 0
+    while size < capacity {
+        ro byte = getchar()
+        if byte < 0 { break }
+        unsafe { buffer.write_at(size, byte as u8) }
+        size += 1
+        if byte == 10 { break }
+    }
+    size
+}
 
-fn read_stdin(tx ChanTx[HubCommand]) Io -> () {
-    mut buf []u8 = []u8.new()
-    buf.resize(1, 0 as u8)
+fn read_stdin(tx ChanTx[HubCommand]) -> () {
     mut splitter = LineSplitter.new()
-    mut input = stdin()
-    mut reading = true
-    while reading {
-        match read_blocking(input, buf) {
-            Ok(0) => { reading = false }
-            Ok(n) => {
-                for line in splitter.feed(buf[..n]) {
-                    send_stdio_command(tx, line)
-                }
-            }
-            Err(e) => { reading = false }
+    mut buffer = []u8.new()
+    buffer.resize(4096, 0 as u8)
+    loop {
+        ro size = read_stdio_chunk(buffer.ptr(), buffer.len())
+        if size == 0 { break }
+        for line in splitter.feed(buffer[..size]) {
+            send_stdio_command(tx, line)
         }
     }
     match splitter.flush() {

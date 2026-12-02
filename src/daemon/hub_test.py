@@ -120,7 +120,7 @@ def running_hub(path, config, root):
             lines.until(lambda line: line == "ready")
 
             def page(kind, _trace="fixture-session", **fields):
-                wire = json.dumps(dict(kind=kind, trace=_trace, input=fields))
+                wire = json.dumps(dict(id=secrets.token_hex(8), kind=kind, trace=_trace, input=fields))
                 hub.stdin.write(f"msg\t1\t{wire}\n".encode())
                 hub.stdin.flush()
 
@@ -194,8 +194,7 @@ def interrupt_turn(lines, page, session_dir, original, refused):
 def daemon_endpoint(canopus, root, key_file, remote, agent_dir, daemon_id="local"):
     if remote:
         host, port, source, daemon_id = remote
-        keys = key_file.parent / "daemon-keys"
-        keys.mkdir(mode=0o700)
+        keys = key_file.parent
         selected = keys / f"{daemon_id}.key"
         selected.touch(mode=0o600)
         selected.write_bytes(source.read_bytes())
@@ -211,7 +210,7 @@ def daemon_endpoint(canopus, root, key_file, remote, agent_dir, daemon_id="local
     ) as daemon:
         try:
             ready, _ = Lines(daemon.stdout).until(lambda line: line.startswith("canopus daemon listening on 127.0.0.1:"))
-            yield {"port": int(ready.rsplit(":", 1)[1])}, daemon.pid
+            yield {"id": daemon_id, "port": int(ready.rsplit(":", 1)[1])}, daemon.pid
         finally:
             if daemon.poll() is None:
                 daemon.terminate()
@@ -305,8 +304,10 @@ def smoke(canopus, hub_binary, root, restart=False, late_ack=False, graceful=Fal
     hub_path.symlink_to(hub_binary)
     state = root / "state"
     state.mkdir()
-    key_file = state / "daemon.key"
-    key_file.touch(mode=0o600)
+    key_file = state / "daemon-keys/local.key"
+    key_file.parent.mkdir(mode=0o700)
+    if not remote:
+        key_file.touch(mode=0o600)
     config = root / "config.json"
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -328,15 +329,16 @@ def smoke(canopus, hub_binary, root, restart=False, late_ack=False, graceful=Fal
                 unused.bind(("127.0.0.1", 0))
                 rejected = {"id": "unreachable", "host": "127.0.0.1", "port": unused.getsockname()[1]}
             inventory = [rejected, endpoint] if remote_break else [endpoint, rejected]
-            daemon_config.write_text(json.dumps({"daemons": inventory}))
         else:
-            daemon_config.write_text(json.dumps(endpoint))
+            inventory = [endpoint]
+        daemon_config.write_text(json.dumps({"daemons": inventory}))
         with running_hub(hub_path, config, root) as (hub, lines, page):
             choice = {"daemon_id": endpoint["id"]} if remote_break else {}
             page("session_created", name="Daemon fixture", agent="fixture", **choice)
             created, _ = lines.until(lambda line: '"kind":"session_created"' in line)
             if remote:
                 assert page_event(created)["input"]["daemon_id"] == endpoint["id"]
+            lines.until(lambda line: '"kind":"session_setup"' in line and '"status":"ready"' in line)
             text = interrupt or ("restart-probe" if restart else "Check the managed transport")
             if remote_break:
                 text = "remote-break-probe"

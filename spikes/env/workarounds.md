@@ -4,7 +4,7 @@
 
 Every place of the product that goes round a defect or a limit of Oracle carries a comment `// ORACLE-WORKAROUND(N): what is gone round; how to simplify when item N is fixed`, where N is an item of [README.md](README.md) ("Known problems"). `git grep ORACLE-WORKAROUND` finds them, `python scripts/oracle-workarounds.py --list` prints them by item with the line. When Nova fixes an item, open its places below, simplify the code as the mark says and remove the mark; then rerun `python scripts/oracle-workarounds.py --index`.
 
-Marks: 28 in 23 files. Items with marks: 18. Items without marks: 43 (no workaround in the code).
+Marks: 27 in 23 files. Items with marks: 18. Items without marks: 43 (no workaround in the code).
 
 | Item | What | Places (files; marks in a file if more than one) | Marks |
 |---|---|---|---|
@@ -38,7 +38,7 @@ Marks: 28 in 23 files. Items with marks: 18. Items without marks: 43 (no workaro
 | 28 | `import_missing_name` (the test PASSES, and it must not): `import m.{Name}` of a name that `m` does not export is accepted. After... | no workaround in the code | 0 |
 | 29 | `user_request_vs_http`, `user_thread_vs_postgres`: the table of type names is one for the whole program, dependencies included. A... | `src/server/hub.nv` | 1 |
 | 30 | `pg_polaris_message`: Oracle 0.1.0 could not compile nova-postgres and Polaris in one program. The driver has a variant... | no workaround in the code | 0 |
-| 31 | `repro_stdin_read` (a program): (a) `Stdin.read(buf)` is `fread` and returns only when `buf` is FULL or at the end of the stream... | `src/server/stdio.nv` (2) | 2 |
+| 31 | `repro_stdin_read` (a program): (a) `Stdin.read(buf)` is `fread` and returns only when `buf` is FULL or at the end of the stream... | `src/server/stdio.nv` | 1 |
 | 32 | `repro_text_import` (a program): `import std.text` in one module makes a variable named `text`, bound by a record pattern... | `src/chat_delivery_fixture_tests/delivery_test.nv`, `src/request_oracle_tests/oracle_test.nv`, `src/server/agent_source_kit.nv`, `src/server/preparation_launch_test.nv`, `src/server/routes_test.nv`, `src/server_preparation_backend_live/backend_live_test.nv`, `src/server_task_check_live/task_check_test.nv` | 7 |
 | 33 | `for_in_enum_literal`: `for c in [Pure, Writing]`, an array literal whose items are variants of a user enum without payload, does... | no workaround in the code | 0 |
 | 34 | `option_enum_named_variants`: an enum with a variant with named fields (`FieldOf { target, name }`) and another variant that... | no workaround in the code | 0 |

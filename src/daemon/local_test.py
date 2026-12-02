@@ -160,8 +160,11 @@ def probe(binary, root):
             assert call("project_checkout", cwd=str(child))["error"] == "workspace_failed"
             clone = root / "clone"
             assert call("project_checkout", cwd=str(clone), repository=str(checkout))["path"] == str(clone.resolve())
-            refused = call("project_checkout", cwd=str(clone), repository=str(checkout))
-            assert "уже существует" in refused["message"], refused
+            assert call("project_checkout", cwd=str(clone), repository=str(checkout))["path"] == str(clone.resolve())
+            occupied = root / "occupied"
+            occupied.mkdir()
+            refused = call("project_checkout", cwd=str(occupied), repository=str(checkout))
+            assert refused["error"] == "workspace_failed" and "уже существует" in refused["message"], refused
             actual = call("project_git", cwd=str(checkout))
             assert actual["path"] == str(checkout) and actual["is_repo"], actual
             assert actual["branch"] == "fixture" and "refs/heads/fixture" in actual["sources"], actual

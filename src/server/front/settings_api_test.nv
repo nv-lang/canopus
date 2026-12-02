@@ -98,6 +98,7 @@ fn settings_router_inventory(root str, machines str) Detach -> Router {
     ro reg = Chan[Reg].new(4)
     ro stt_asks = Chan[SttAsk].new(1)
     ro stt_mgr = Chan[SttMgrAsk].new(1)
+    ro model_asks = Chan[SttModelAsk].new(1)
     ro layout = layout_in(root, "")
     ro diff_source = ReviewSource { data: root, state: layout.state, store: "files",
         pg: { host: "", port: 0, database: "", user: "", password: "" } }
@@ -105,7 +106,7 @@ fn settings_router_inventory(root str, machines str) Detach -> Router {
     mut agents = []AgentChoice.new()
     agents.push(AgentChoice { id: "opencode", label: "OpenCode", program: "opencode", args: []str.new() })
     agents.push(AgentChoice { id: "codex", label: "Codex", program: "codex-acp", args: []str.new() })
-    match build_router(root, 59999, admin.tx, hub.tx, reg.tx, agents, "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, root, 1024, layout, "default", []str.new(), None, root, diff_source) {
+    match build_router(root, 59999, admin.tx, hub.tx, reg.tx, agents, "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, model_asks.tx, root, 1024, layout, "default", []str.new(), None, root, diff_source) {
         Ok(router) => router
         Err(e) => panic("the router of the test did not build: ${e}")
     }
@@ -157,9 +158,10 @@ test "settings: the hub scope shows the value in force, its source and the scope
     assert(doc.get("restart_required") == Some(JsonValue.bool(true)))
     // secrets: neither the secret layer nor its keys are in the answer
     assert(!resp.contains(SENTINEL) && !resp.contains("database_url") && !resp.contains("api_key"))
-    // the agents of the hub are in the answer as they are in the file, with the default when the file names none
-    ro agents = entry364(doc, "agents").get("value").unwrap().array().unwrap()
-    assert(agents.len() == 1 && sfield(agents[0].object().unwrap(), "id") == "opencode")
+    // The hub publishes preferences. Agent launch settings belong to the daemon.
+    ro preferred = entry364(doc, "default_agent")
+    assert(sfield(preferred, "origin") == "default" && preferred.get("editable") == Some(JsonValue.bool(true)))
+    assert(!resp.contains("\"key\":\"agents\""))
     drop364(root)
 }
 
@@ -182,11 +184,11 @@ test "settings: a change is one key under the revision read; the other keys of t
     ro again = body364(get364(settings_router(root), "/api/settings?scope=hub"))
     assert(sfield(entry364(again, "parent_notifications"), "value") == "stuck")
     assert(sfield(again, "revision") == sfield(doc, "revision"))
-    // the agents: a value the hub would start with
     ro base2 = sfield(again, "revision")
-    ro added = put364http(router, "/api/settings?scope=hub", "{\"key\":\"agents\",\"value\":[{\"id\":\"opencode\",\"label\":\"OpenCode\",\"program\":\"opencode\",\"args\":[\"acp\"]},{\"id\":\"codex\",\"label\":\"Codex\",\"program\":\"codex-acp\"}],\"base\":\"${base2}\"}")
-    assert(added.starts_with("HTTP/1.1 200"))
-    assert(entry364(body364(added), "agents").get("value").unwrap().array().unwrap().len() == 2)
+    ro changed = put364http(router, "/api/settings?scope=hub", "{\"key\":\"default_agent\",\"value\":\"codex\",\"base\":\"${base2}\"}")
+    assert(changed.starts_with("HTTP/1.1 200"))
+    assert(sfield(entry364(body364(changed), "default_agent"), "value") == "codex")
+    assert(sfield(Json.parse(read364(root, "config.json")).unwrap().object().unwrap(), "default_agent") == "codex")
     drop364(root)
 }
 
@@ -202,7 +204,7 @@ test "settings: a wrong value, a secret key and a key of another scope are refus
     ro store = put364http(router, "/api/settings?scope=hub", "{\"key\":\"store\",\"value\":\"sqlite\",\"base\":\"${base}\"}")
     assert(store.starts_with("HTTP/1.1 400"))
     ro agents = put364http(router, "/api/settings?scope=hub", "{\"key\":\"agents\",\"value\":[{\"id\":\"x\"}],\"base\":\"${base}\"}")
-    assert(agents.starts_with("HTTP/1.1 400") && agents.contains("needs a program"))
+    assert(agents.starts_with("HTTP/1.1 400") && agents.contains("\"code\":\"invalid_key\""))
     ro kind = put364http(router, "/api/settings?scope=hub", "{\"key\":\"port\",\"value\":\"8099\",\"base\":\"${base}\"}")
     assert(kind.starts_with("HTTP/1.1 400"))
     ro secret = put364http(router, "/api/settings?scope=hub", "{\"key\":\"database_url\",\"value\":\"x\",\"base\":\"${base}\"}")
@@ -342,10 +344,15 @@ test "settings: the reason a daemon cannot start an agent" {
     put(listed, "available", JsonValue.bool(true))
     put(online, "agents", JsonValue.array([JsonValue.object(listed)]))
     assert(agent_reason(true, no_sources, online, "opencode") == "")
-    assert(agent_reason(false, no_sources, online, "opencode") == "unknown_to_hub")
-    // a daemon the hub manages starts the agents of the hub without a catalog of its own
+    assert(agent_reason(false, no_sources, online, "opencode") == "")
+    // The catalog is authoritative even for a direct daemon managed by the hub.
     put(online, "update_mode", JsonValue.str("hub-binary"))
+    assert(agent_reason(true, no_sources, online, "codex") == "not_in_instance_catalog")
+    // The old socket protocol has no catalog of its own.
+    put(online, "transport", JsonValue.str("legacy"))
     assert(agent_reason(true, no_sources, online, "codex") == "")
+    assert(agent_reason(false, no_sources, online, "codex") == "unknown_to_hub")
+    put(online, "transport", JsonValue.str("direct"))
     put(online, "update_mode", JsonValue.str("manual"))
     // the project has no folder on the daemon
     mut sources = JsonObject.new()
