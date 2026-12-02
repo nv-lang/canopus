@@ -11,7 +11,7 @@
 // the front writes the file, the hub reads it when a session of a project is made. An error is `{"error":"<reason>","code":"<machine code>"}` (task 326).
 module canopus.server.front
 
-import canopus.projects.{Project, StoreFail, Listing, GitState, projects_load, projects_get, projects_create, projects_replace, projects_reorder, projects_delete, projects_list_json, project_json, recent_folders, normalize_folder_path, list_folders, list_roots, git_state, last_dir_load, last_dir_save, last_dir_of_body, existing_ancestor}
+import canopus.projects.{Project, StoreFail, Listing, GitState, projects_load, projects_get, projects_create, projects_replace, projects_update_environment, projects_reorder, projects_delete, projects_list_json, project_json, recent_folders, normalize_folder_path, list_folders, list_roots, git_state, last_dir_load, last_dir_save, last_dir_of_body, existing_ancestor}
 import polaris.{ServerRequest, ServerResponse}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.text
@@ -135,6 +135,15 @@ fn projects_put_route(data_dir str, state_dir str, port int) -> fn(ServerRequest
         if !origin_allowed(req, port) { return api_error(403, "forbidden_origin", "origin not allowed") }
         match api_body(req) {
             Err(reason) => api_error(400, "invalid_body", reason)
+            Ok(body) if body.contains("base_env") => {
+                match (body.get("base_env").unwrap().str(), (body.get("env") ?? JsonValue.null()).str()) {
+                    (Some(base), Some(env)) => match projects_update_environment(data_dir, req.param("id") ?? "", base, env) {
+                        Ok(_) => json_reply(200, "{\"ok\":true}")
+                        Err(f) => api_fail(f)
+                    }
+                    _ => api_error(400, "invalid_body", "Ожидается текст окружения проекта.")
+                }
+            }
             Ok(body) => match projects_replace(data_dir, req.param("id") ?? "", body) {
                 Ok(done) => {
                     remember_dir(state_dir, body)

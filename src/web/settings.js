@@ -109,11 +109,6 @@ export function parseList(text) {
   return text.split('\n').flatMap((line) => line.split(' ')).map((item) => item.trim()).filter(Boolean);
 }
 
-function validProjectEnv(value) {
-  return Array.isArray(value) && value.every((name) =>
-    typeof name === 'string' && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && name.trim() === name);
-}
-
 export function formatList(value) {
   return (Array.isArray(value) ? value : []).join('\n');
 }
@@ -158,13 +153,13 @@ export function agentRows(value) {
 const KEY_LABEL = {
   'key.port': 'key.port', 'key.store': 'key.store', 'key.voice.language': 'key.voice.language', 'key.voice.model': 'key.voice.model',
   'key.parent_notifications': 'key.parent_notifications', 'key.agents': 'key.agents', 'key.default_daemon': 'key.default_daemon',
-  'key.worktree_root': 'key.worktree_root', 'key.project_env': 'key.project_env', 'key.voice': 'key.voice',
+  'key.worktree_root': 'key.worktree_root', 'key.voice': 'key.voice',
 };
 
 const KEY_HINT = {
   'key.port': 'hint.port', 'key.store': 'hint.store', 'key.voice.language': 'hint.voice.language', 'key.voice.model': 'hint.voice.model',
   'key.parent_notifications': 'hint.parent_notifications', 'key.agents': 'hint.agents', 'key.default_daemon': 'hint.default_daemon',
-  'key.worktree_root': 'hint.worktree_root', 'key.project_env': 'hint.project_env', 'key.voice': 'hint.voice',
+  'key.worktree_root': 'hint.worktree_root', 'key.voice': 'hint.voice',
 };
 
 export function entryLabel(key) { return t(KEY_LABEL[`key.${key}`] ?? 'settings.key_unknown'); }
@@ -413,6 +408,7 @@ export function createSettings(doc, deps) {
   const resetHistory = new Map();
   let agentChoices = [];
   const keyLabels = new Map();
+  let projectInfo = null;
   let generation = 0;
   let filter = '';
 
@@ -666,6 +662,8 @@ export function createSettings(doc, deps) {
           more.setAttribute('aria-expanded', String(!advanced.hidden));
         });
         row.append(identity, launch, more, advanced);
+        if (scope === 'daemon' && writable) row.append(environmentEditor(t('settings.agent_env_values'),
+          (text) => savePrivateEnvironment('agent_env', { id: item.id.value, text }), { hiddenValues: true }));
         const known = (Array.isArray(value) ? value : []).find((agent) => agent && agent.id === item.id.value);
         if (known && Object.prototype.hasOwnProperty.call(known, 'available')) {
           row.append(h(doc, 'p', { class: 'muted', text: known.available ? t('settings.agent_available') : `${t('settings.agent_unavailable')}: ${probeLabel(known.reason)}` }));
@@ -731,8 +729,6 @@ export function createSettings(doc, deps) {
       ? h(doc, 'button', { type: 'button', class: 'link-btn settings-reset', text: t('settings.reset'), title: t('settings.reset_hint') }) : null;
     let control;
     let field;
-    const projectEnv = entry.key === 'project_env';
-    const validationError = projectEnv ? t('settings.project_env_invalid') : '';
     const touchWith = (next) => touch(entry, next, control.value);
     if (customControl) {
       control = customControl;
@@ -740,17 +736,12 @@ export function createSettings(doc, deps) {
       control = agentsEditor(entry, value, writable);
     } else if (entry.kind === 'a' || entry.kind === 'o') {
       control = h(doc, 'textarea', { rows: 3, spellcheck: 'false' });
-      control.value = projectEnv ? formatList(value) : JSON.stringify(value ?? {}, null, 1);
-      if (projectEnv) control.placeholder = 'HTTP_PROXY\nNO_PROXY';
+      control.value = JSON.stringify(value ?? {}, null, 1);
       control.addEventListener('input', () => {
         let parsed = null;
-        if (projectEnv) {
-          const names = control.value.split('\n').map((line) => line.trim()).filter(Boolean);
-          if (validProjectEnv(names)) parsed = names;
-        } else { try { parsed = JSON.parse(control.value); } catch { parsed = null; } }
+        try { parsed = JSON.parse(control.value); } catch { /* Invalid JSON stays in the field. */ }
         field.setInvalid(parsed === null);
         touchWith(parsed);
-        if (projectEnv && parsed === null) notice.textContent = validationError;
       });
     } else if (entry.key === 'default_daemon') {
       const bindings = checkoutResult?.ok ? checkoutResult.body : {};
@@ -807,7 +798,7 @@ export function createSettings(doc, deps) {
     if (!writable && editableControl) control.disabled = true;
     field = uiField(doc, control, {
       label: entry.key === 'agents' || !editableControl ? '' : entryLabel(entry.key),
-      hint: entryHint(entry.key), error: validationError,
+      hint: entryHint(entry.key),
       id: editableControl ? `settings-${entry.key.replaceAll('_', '-')}` : '',
     });
     if (typeof draft?.invalid?.[entry.key] === 'string') {
@@ -847,7 +838,7 @@ export function createSettings(doc, deps) {
       target: '_blank', rel: 'noopener noreferrer', text: t('settings.whisper_languages'),
     }) : null;
     return uiRow(doc, { 'data-key': entry.key, class: entry.key === 'agents' ? 'settings-agent-catalog' : '' },
-      [title, field.description, docs, projectEnv ? h(doc, 'p', { class: 'muted', text: t('settings.project_env_explanation') }) : null, keyLabel], [chooser, field.message, reset]);
+      [title, field.description, docs, keyLabel], [chooser, field.message, reset]);
   }
 
   function persist() {
@@ -890,7 +881,7 @@ export function createSettings(doc, deps) {
     for (const [key, { button, historyKey }] of resetButtons) {
       const entry = current.entries.find((item) => item.key === key);
       const undo = resetHistory.has(historyKey);
-      const fallback = undo ? resetHistory.get(historyKey) : entry?.fallback ?? (key === 'project_env' ? [] : '');
+      const fallback = undo ? resetHistory.get(historyKey) : entry?.fallback ?? '';
       const value = typeof fallback === 'boolean' ? t(fallback ? 'settings.value_on' : 'settings.value_off')
         : Array.isArray(fallback) ? (fallback.join(', ') || t('settings.reset_empty'))
           : (fallback === '' && key === 'default_agent'
@@ -936,11 +927,6 @@ export function createSettings(doc, deps) {
         if (!config || Array.isArray(config) || typeof config !== 'object') throw new Error();
       } catch {
         notice.textContent = t('settings.json_invalid');
-        editor.setAttribute('aria-invalid', 'true');
-        return;
-      }
-      if (current.scope === 'daemon' && Object.hasOwn(config, 'project_env') && !validProjectEnv(config.project_env)) {
-        notice.textContent = t('settings.project_env_invalid');
         editor.setAttribute('aria-invalid', 'true');
         return;
       }
@@ -1069,6 +1055,7 @@ export function createSettings(doc, deps) {
     const groups = new Map();
     for (const entry of entries) {
       const key = entry.key;
+      if (key === 'project_env') continue;
       if (selected === 'hub' && ['voice', 'voice.model'].includes(key) && api.speechModel) continue;
       const title = key === 'agents' ? t('key.agents')
         : key === 'voice' || key.startsWith('voice.') ? t('settings.group_voice')
@@ -1173,27 +1160,66 @@ export function createSettings(doc, deps) {
     }
     const entries = (current?.entries ?? []).filter((entry) => !isProject || entry.key === 'default_daemon');
     const panel = isProject && deps.checkouts ? checkoutPanel(askOf(selected).project) : null;
-    const environment = isProject && dialogs ? projectEnvironment(askOf(selected).project) : null;
+    const environment = isProject && dialogs ? projectEnvironment(askOf(selected).project)
+      : selected.startsWith('daemon:') && current?.target?.writable ? uiSection(doc, t('settings.daemon_environment'), [
+        environmentEditor(t('settings.daemon_environment'), (text) => savePrivateEnvironment('env', text), { hiddenValues: true }),
+      ]) : null;
     rows.replaceChildren(...kids(panel, environment, ...parameterGroups(entries), danger,
       !loading && !entries.length && !panel ? h(doc, 'p', { class: 'muted', text: t('settings.empty') }) : null));
     updateRowMetadata();
     applyFilter();
   }
 
-  function projectEnvironment(project) {
-    const button = h(doc, 'button', { type: 'button', text: t('settings.project_env_edit') });
+  function environmentEditor(label, save, { initial = '', hiddenValues = false } = {}) {
+    const input = h(doc, 'textarea', { rows: 4, spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off' });
+    input.value = initial;
+    const field = uiField(doc, input, { label, hint: t(hiddenValues ? 'settings.env_hidden' : 'settings.project_env_values') });
+    const button = h(doc, 'button', { type: 'button', text: t('settings.save') });
+    const message = h(doc, 'p', { class: 'muted', role: 'status' });
     button.addEventListener('click', async () => {
+      if (hiddenValues && !input.value.trim() && !await confirmSettings('settings.env_clear', t('settings.env_clear_confirm'))) return;
       button.disabled = true;
+      input.disabled = true;
       try {
-        if (await dialogs.openEditor(project, { editEnvironment: true })) {
-          await deps.refreshProjects?.();
-          if (selected === 'project:' + project) notice.textContent = t('settings.saved');
-        }
-      } finally { button.disabled = false; }
+        const result = await save(input.value);
+        message.textContent = result.ok ? t('settings.saved') : result.error;
+        if (result.ok && hiddenValues) input.value = '';
+      } finally {
+        input.disabled = false;
+        button.disabled = false;
+      }
     });
-    return uiSection(doc, t('project.env'), [uiRow(doc, {}, [
-      h(doc, 'p', { class: 'muted', text: t('settings.project_env_values') }),
-    ], [button])]);
+    return uiFieldGroup(doc, { className: 'settings-env-editor' }, field.caption, field.description, message, uiActions(doc, button));
+  }
+
+  async function savePrivateEnvironment(key, value) {
+    const at = generation;
+    const target = askOf(selected);
+    await flush();
+    if (at !== generation || transitioning || stale || pending || hasDraft(draft)) {
+      return { ok: false, error: t('settings.finish_draft') };
+    }
+    const base = current.revision;
+    editDraft();
+    return { ok: await runWrite(() => api.change(target, key, value, base), () => {}), error: notice.textContent };
+  }
+
+  function projectEnvironment(project) {
+    const result = projectInfo;
+    if (!result?.ok) return result ? uiSection(doc, t('project.env'), [
+      h(doc, 'p', { class: 'plate', text: result.error }),
+    ], { framed: false }) : null;
+    let base = result.project.env;
+    const editor = environmentEditor(t('project.env'), async (text) => {
+      const updated = await deps.projectsApi.update(project, { env: text, base_env: base });
+      if (updated.ok) {
+        base = text;
+        result.project.env = text;
+        await deps.refreshProjects?.();
+      }
+      return updated;
+    }, { initial: base });
+    return uiSection(doc, t('project.env'), [editor]);
   }
 
   function applyFilter() {
@@ -1323,16 +1349,18 @@ export function createSettings(doc, deps) {
     if (checkoutWrite) await checkoutWrite;
     if (at !== generation) return;
     const ask = askOf(id);
-    const [result, checkouts, choices] = await Promise.all([
+    const [result, checkouts, choices, projectDetail] = await Promise.all([
       isCollection(id) ? { ok: true, body: null } : id === 'agents' ? api.catalog() : api.read(ask),
       ask.scope === 'project' && deps.checkouts ? deps.checkouts(ask.project) : null,
       id !== 'agents' && (ask.scope === 'hub' || ask.scope === 'project') && deps.projectsApi ? api.catalog() : null,
+      ask.scope === 'project' && deps.projectsApi ? deps.projectsApi.get(ask.project) : null,
     ]);
     if (at !== generation || !dialog.open) return;
     selected = id;
     filter = '';
     search.value = '';
     checkoutResult = checkouts;
+    projectInfo = projectDetail;
     agentChoices = choices?.body?.agents ?? [];
     loadingCover.hidden = true;
     for (const element of [head, searchField, draftBar]) element.inert = false;

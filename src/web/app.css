@@ -2080,6 +2080,10 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .ui-section-body .ui-row + .ui-row { border-top: 1px solid var(--border); }
 .ui-required { color: var(--danger); margin-inline-start: 4px; }
 .settings .ui-row-controls > p { margin: 0; }
+.settings-env-editor { padding: 10px 12px; }
+.settings-env-editor textarea { resize: vertical; font-family: var(--font-mono); }
+.settings-env-editor p { margin: 0; }
+.settings-env-editor [role="status"]:empty { display: none; }
 .settings-danger-row { padding: 10px 12px; }
 .settings-checkout-content { display: grid; gap: 8px; padding: 0 10px 8px; }
 .settings-checkout-content > [role="status"]:empty { display: none; }

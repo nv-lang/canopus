@@ -573,8 +573,6 @@ fn daemon_document(view JsonObject, row JsonObject) -> JsonObject {
     mut entries = []JsonValue.new()
     entries.push(entry_json("worktree_root", "s", view.get("worktree_root") ?? JsonValue.str(""), "daemon", "", !managed))
     ro config = (view.get("config") ?? JsonValue.null()).object() ?? JsonObject.new()
-    ro env_origin = if config.contains("project_env") { "daemon" } else { "default" }
-    entries.push(entry_json("project_env", "a", view.get("project_env") ?? JsonValue.array([]JsonValue.new()), env_origin, "", !managed))
     match view.get("agents") {
         Some(agents) => entries.push(entry_json("agents", "a", agents, "daemon", "", !managed))
         None => ()
@@ -590,7 +588,7 @@ fn daemon_document(view JsonObject, row JsonObject) -> JsonObject {
 
 /// The change goes to the daemon with the revision the page saw; the daemon checks, writes and answers with the new document.
 fn daemon_write(deps SettingsDeps, id str, key str, value JsonValue, base str) Fs Net Time -> Result[JsonObject, SettingsFault] {
-    if key != "" && key != "worktree_root" && key != "agents" && key != "project_env" { return Err(fault(400, "invalid_key", "в настройках демона нет ключа ${key}")) }
+    if key != "" && key != "worktree_root" && key != "agents" && key != "env" && key != "agent_env" { return Err(fault(400, "invalid_key", "в настройках демона нет ключа ${key}")) }
     ro row = online_daemon(deps, id, true)?
     if base.byte_len() == 0 { return Err(fault(400, "invalid_body", "the change needs the revision that was read")) }
     ro endpoint = daemon_endpoint_of(deps, id)?

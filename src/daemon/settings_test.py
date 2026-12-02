@@ -185,7 +185,7 @@ def run(binary):
         status, stale = settings("daemon", dict(key="worktree_root", value=str(root), base=first["revision"]), daemon=laptop)
         assert status == 409 and stale["code"] == "settings_changed" and "current" in stale, (status, stale)
         status, field = settings("daemon", dict(key="env", value=["A=1"], base=again["revision"]), daemon=laptop)
-        assert status == 400 and field["code"] == "invalid_key", (status, field)
+        assert status == 400 and field["code"] == "invalid_value", (status, field)
         assert json.loads((root / "laptop" / "instance.json").read_text()) == saved
         ok("daemon: a wrong catalog, a stale revision and a field that is not a setting are refused; the file is as it was")
 
@@ -194,9 +194,11 @@ def run(binary):
         instance = json.loads(instance_path.read_text())
         instance["integration"] = {"label": "fixture", "api_key": SENTINEL}
         instance_path.write_text(json.dumps(instance))
+        legacy_env = instance_path.with_name("instance.env")
+        legacy_env.write_text("DEMO_LEGACY=fixture\n")
         status, raw = settings("daemon", daemon=laptop)
         assert status == 200 and raw["config"]["integration"] == {"label": "fixture"}, raw
-        replacement = dict(raw["config"], project_env=["BUILD_FLAG"])
+        replacement = dict(raw["config"], integration={"label": "updated"})
         status, replaced = settings("daemon", dict(config=replacement, base=raw["revision"]), daemon=laptop)
         assert status == 200 and replaced["config"] == replacement, (status, replaced)
         assert json.loads(instance_path.read_text())["integration"]["api_key"] == SENTINEL
@@ -206,8 +208,18 @@ def run(binary):
         invalid.pop("worktree_root")
         status, invalid_raw = settings("daemon", dict(config=invalid, base=replaced["revision"]), daemon=laptop)
         assert status == 400 and invalid_raw["code"] == "invalid_value", (status, invalid_raw)
+        assert json.loads(instance_path.read_text())["env"] == "DEMO_LEGACY=fixture\n"
+        assert "DEMO_LEGACY" not in json.dumps(replaced)
+        status, saved_env = settings("daemon", dict(key="env", value="DEMO_DEFAULT=fixture", base=replaced["revision"]), daemon=laptop)
+        assert status == 200 and "DEMO_DEFAULT" not in json.dumps(saved_env), status
+        assert json.loads(instance_path.read_text())["env"] == "DEMO_DEFAULT=fixture"
+        agent_id = next(item for item in saved_env["entries"] if item["key"] == "agents")["value"][0]["id"]
+        status, saved_agent = settings("daemon", dict(key="agent_env", value=dict(id=agent_id, text="DEMO_AGENT=fixture"), base=saved_env["revision"]), daemon=laptop)
+        assert status == 200 and "DEMO_AGENT" not in json.dumps(saved_agent), status
+        assert "DEMO_AGENT" in instance_path.read_text()
+        assert "DEMO_LEGACY=fixture" in legacy_env.read_text()
         status, other = settings("daemon", daemon=selectel)
-        assert other["revision"] == second["revision"] and "project_env" not in other["config"]
+        assert other["revision"] == second["revision"] and "env" not in other["config"]
         ok("daemon JSON: schema, revision, full replacement, private field preservation and isolation")
 
         status, managed_doc = settings("daemon", daemon=managed)
@@ -250,6 +262,13 @@ def run(binary):
         status, made = call(hub, "projects", dict(name="Проект 364", folders=[dict(path=str(project))]))
         assert status == 201, (status, made)
         project_id = made["id"]
+        route = f"projects/{project_id}"
+        status, change_env = call(hub, route, dict(base_env="", env="DEMO_PROJECT=fixture"), "PUT")
+        assert status == 200, (status, change_env)
+        status, conflict_env = call(hub, route, dict(base_env="", env="DEMO_PROJECT=wrong"), "PUT")
+        assert status == 409, (status, conflict_env)
+        assert call(hub, route)[1]["env"] == "DEMO_PROJECT=fixture"
+        assert call(hub, route)[1]["name"] == "Проект 364"
         status, project_doc = settings("project", project=project_id)
         assert status == 200 and project_doc["target"]["file"] == str(project / ".canopus" / "config.json"), (status, project_doc)
         assert {item["key"] for item in project_doc["entries"]} == {"default_daemon"}

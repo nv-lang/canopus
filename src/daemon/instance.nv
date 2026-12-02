@@ -12,8 +12,8 @@ import std.fs.{Fs, Path, File, canonicalize, metadata, read_text, remove_file, t
 import std.os.{Command, Os, env, real_os}
 
 /// `reason` is why the agent is unavailable ("" when it is): `program_not_found`, `cannot_start`, `probe_failed`, `probe_timeout`.
-type InstanceAgent { id str, label str, program str, args []str, available bool, reason str }
-type DaemonInstance { worktree_root str, agents []InstanceAgent, env []EnvEntry, project_env []str, managed bool }
+type InstanceAgent { id str, label str, program str, args []str, available bool, reason str, environment []EnvEntry }
+type DaemonInstance { worktree_root str, agents []InstanceAgent, env []EnvEntry, managed bool }
 
 fn instance_strings(row JsonObject, field str, fallback []str) -> Result[[]str, str] {
     ro value = match row.get(field) { Some(value) => value, None => return Ok(fallback) }
@@ -23,7 +23,7 @@ fn instance_strings(row JsonObject, field str, fallback []str) -> Result[[]str, 
     Ok(words)
 }
 
-fn instance_candidate(id str, label str, program str, args []str, probe []str, cwd str, env []EnvEntry) Proc Time -> InstanceAgent {
+fn instance_candidate(id str, label str, program str, args []str, probe []str, cwd str, env []EnvEntry, environment []EnvEntry) Proc Time -> InstanceAgent {
     mut command = Command.new(program)
     command.dir(Path.from_bytes(cwd.bytes()))
     command.env_clear()
@@ -36,12 +36,22 @@ fn instance_candidate(id str, label str, program str, args []str, probe []str, c
         else if result.note.contains("cannot be started") { "cannot_start" }
         else if !result.finished { "probe_timeout" }
         else { "probe_failed" }
-    InstanceAgent { id, label, program, args, available: reason == "", reason }
+    InstanceAgent { id, label, program, args, available: reason == "", reason, environment }
 }
 
 fn instance_settings(root str, managed bool = false) Fs Proc Time -> Result[DaemonInstance, str] {
     ro row = json_file(Path.from_bytes("${root}/instance.json".bytes())).map_err(|_e| "cannot read instance.json")?
     instance_from_row(row, root, managed)
+}
+
+fn instance_env_text(row JsonObject, root str) Fs -> Result[str, str] {
+    match row.get("env") {
+        Some(value) => return value.str().ok_or("instance env must be dotenv text")
+        None => ()
+    }
+    ro previous = Path.from_bytes("${root}/instance.env".bytes())
+    if !try_exists(previous).map_err(|_| "cannot inspect legacy instance.env")? { return Ok("") }
+    read_text(previous).map_err(|_| "cannot read legacy instance.env")
 }
 
 /// The same rules for the file on disk and for a candidate the owner is about to save: a candidate that this rejects is never written.
@@ -55,11 +65,7 @@ fn instance_from_row(row JsonObject, root str, managed bool) Fs Proc Time -> Res
     ro worktree_root = normalize_folder_path(canonical.display())?
     // D454: discovery and ACP both use the execution account's real environment.
     ro host_path = with Os = real_os() { env("PATH") ?? "" }
-    ro env_file = Path.from_bytes("${root}/instance.env".bytes())
-    ro env = if try_exists(env_file).map_err(|_e| "cannot inspect instance.env")? {
-        ro source = read_text(env_file).map_err(|_e| "cannot read instance.env")?
-        parse_dotenv(source).map_err(|_e| "invalid instance.env")?
-    } else { []EnvEntry.new() }
+    ro env = parse_dotenv(instance_env_text(row, root)?)?
     mut search = host_path
     for pair in env {
         if pair.key == "PATH" || (INSTANCE_WINDOWS && pair.key.to_ascii_lower() == "path") { search = pair.value }
@@ -85,21 +91,40 @@ fn instance_from_row(row JsonObject, root str, managed bool) Fs Proc Time -> Res
         seen.push(id)
         ro args = instance_strings(agent, "args", []str.new())?
         ro probe = instance_strings(agent, "probe_args", ["--version"])?
-        ro executable = resolve_install_program(program, worktree_root, search, INSTANCE_WINDOWS).display()
+        ro by_agent = (row.get("agent_environments") ?? JsonValue.null()).object() ?? JsonObject.new()
+        ro variables = (by_agent.get(id) ?? agent.get("env") ?? JsonValue.null()).object() ?? JsonObject.new()
+        mut environment = []EnvEntry.new()
+        for (key, value) in variables { environment.push(EnvEntry { key, value: value.str() ?? "" }) }
+        ro effective = overlay_agent_env(env, environment)
+        mut agent_path = search
+        for pair in environment { if instance_env_name(pair.key) == "PATH" { agent_path = pair.value } }
+        ro executable = resolve_install_program(program, worktree_root, agent_path, INSTANCE_WINDOWS).display()
         if managed {
-            agents.push(InstanceAgent { id, label, program: executable, args, available: true, reason: "" })
+            agents.push(InstanceAgent { id, label, program: executable, args, available: true, reason: "", environment })
         } else {
-            agents.push(instance_candidate(id, label, executable, args, probe, worktree_root, env))
+            agents.push(instance_candidate(id, label, executable, args, probe, worktree_root, effective, environment))
         }
     }
-    ro project_env = instance_strings(row, "project_env", []str.new())?
-    Ok(DaemonInstance { worktree_root, agents, env, project_env, managed })
+    Ok(DaemonInstance { worktree_root, agents, env, managed })
 }
 
 #cfg(target_os = "windows")
 const INSTANCE_WINDOWS = true
 #cfg(!target_os = "windows")
 const INSTANCE_WINDOWS = false
+
+fn instance_env_name(key str) -> str => if INSTANCE_WINDOWS { key.to_ascii_upper() } else { key }
+
+fn overlay_agent_env(base []EnvEntry, over []EnvEntry) -> []EnvEntry {
+    mut out = []EnvEntry.new()
+    mut names = []str.new()
+    for pair in over { names.push(instance_env_name(pair.key)) }
+    for pair in base {
+        if !names.contains(instance_env_name(pair.key)) { out.push(pair) }
+    }
+    for pair in over { out.push(pair) }
+    out
+}
 
 fn default_instance_agents() -> str {
     ro suffix = if INSTANCE_WINDOWS { ".cmd" } else { "" }
@@ -172,9 +197,8 @@ fn is_file(path str) -> bool {
 // ----- the settings of the instance for the panel (task 364) -----
 //
 // The daemon owns instance.json: the panel reads and changes it only through this daemon, under the account of the service,
-// with the rules of this file. The view never carries `instance.env` or `identity.json` (the key): they are not settings of the
-// catalog, they are the secrets of the service. A change applies after a restart of this service only; the running
-// `instance` was read at the start.
+// with the rules of this file. The view omits environment values and the identity key.
+// The running instance reads the file at startup.
 //
 // An error of a change is `code: reason` (`settings_busy`, `settings_changed`, `managed_by_hub`, `invalid_value`, `io`);
 // `instance_settings_reply` splits it into the wire error.
@@ -202,12 +226,13 @@ fn instance_view(root str, row JsonObject, raw str, instance DaemonInstance) -> 
     mut view = JsonObject.new()
     put(view, "revision", JsonValue.str(instance_revision(raw)))
     put(view, "file", JsonValue.str(instance_file(root).display()))
-    ro visible = public_settings(row)
+    mut visible = public_settings(row)
+    ro legacy_allowlist = visible.remove("project_env")
     put(view, "config", JsonValue.object(visible))
     put(view, "managed", JsonValue.bool(instance.managed))
     put(view, "restart_required", JsonValue.bool(true))
     put(view, "worktree_root", JsonValue.str(instance.worktree_root))
-    put(view, "project_env", JsonValue.array(instance_list(visible, "project_env")))
+
     if row.contains("agents") && !visible.contains("agents") { return view }
     mut entries = []JsonValue.new()
     if row.get("agents").is_some() {
@@ -235,12 +260,6 @@ fn instance_view(root str, row JsonObject, raw str, instance DaemonInstance) -> 
     }
     put(view, "agents", JsonValue.array(agents))
     view
-}
-
-fn instance_list(row JsonObject, field str) -> []JsonValue {
-    mut out = []JsonValue.new()
-    for item in (row.get(field) ?? JsonValue.array([]JsonValue.new())).array() ?? []JsonValue.new() { out.push(item) }
-    out
 }
 
 /// `instance_settings`: the view of the file as it is now.
@@ -292,6 +311,32 @@ fn instance_settings_write(root str, managed bool, body JsonObject, replace bool
     outcome
 }
 
+fn instance_write_environment(mut row JsonObject, patch JsonObject) -> Result[JsonObject, str] {
+    if patch.contains("env") {
+        ro source = text(patch, "env")
+        if !(patch.get("env") ?? JsonValue.null()).is_str() { return Err("invalid_value: expected dotenv text") }
+        parse_dotenv(source).map_err(|error| "invalid_value: ${error}")?
+        put(row, "env", JsonValue.str(source))
+        return Ok(row)
+    }
+    ro edit = (patch.get("agent_env") ?? JsonValue.null()).object().ok_or("invalid_value: expected agent environment")?
+    ro id = text(edit, "id")
+    ro source = (edit.get("text") ?? JsonValue.null()).str().ok_or("invalid_value: expected dotenv text")?
+    ro pairs = parse_dotenv(source).map_err(|error| "invalid_value: ${error}")?
+    mut values = JsonObject.new()
+    for pair in pairs { put(values, pair.key, JsonValue.str(pair.value)) }
+    ro catalog = row.get("agents") ?? parse_object(default_instance_agents()).unwrap().get("agents").unwrap()
+    mut found = false
+    for value in catalog.array().ok_or("invalid_value: expected agent catalog")? {
+        if text(value.object().ok_or("invalid_value: invalid agent")?, "id") == id { found = true }
+    }
+    if !found { return Err("invalid_value: unknown agent") }
+    mut agents = (row.get("agent_environments") ?? JsonValue.null()).object() ?? JsonObject.new()
+    put(agents, id, JsonValue.object(values))
+    put(row, "agent_environments", JsonValue.object(agents))
+    Ok(row)
+}
+
 fn instance_settings_locked(root str, base str, patch JsonObject, replace bool) Fs Proc Time Random -> Result[JsonObject, str] {
     ro before = match instance_raw(root) {
         Ok(text) => text
@@ -302,11 +347,20 @@ fn instance_settings_locked(root str, base str, patch JsonObject, replace bool) 
         Ok(value) => value
         Err(e) => return Err("io: ${e}")
     }
-    ro next = if replace {
+    mut candidate_row = JsonObject.new()
+    for (key, value) in row { put(candidate_row, key, value) }
+    mut next = if !replace && (patch.contains("env") || patch.contains("agent_env")) {
+        instance_write_environment(candidate_row, patch)?
+    } else if replace {
         replace_public_settings(row, patch).map_err(|reason| "invalid_value: ${reason}")?
     } else {
         ro public = instance_patch(public_settings(row), patch)?
         replace_public_settings(row, public).map_err(|reason| "invalid_value: ${reason}")?
+    }
+    ro old_allowlist = next.remove("project_env")
+    if !next.contains("env") {
+        ro inherited = instance_env_text(next, root).map_err(|error| "invalid_value: ${error}")?
+        if inherited != "" { put(next, "env", JsonValue.str(inherited)) }
     }
     ro candidate = match instance_from_row(next, root, false) {
         Ok(value) => value

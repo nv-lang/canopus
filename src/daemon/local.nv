@@ -217,29 +217,27 @@ fn launch(body JsonObject, thread str, owner str, now int, direct_root str, inst
     mut cwd = text(body, "cwd")
     match instance {
         Some(settings) => {
-            if !settings.managed {
-                program = ""
-                for candidate in settings.agents {
-                    if candidate.id == text(body, "agent") && candidate.available {
+            mut agent_env = []EnvEntry.new()
+            mut found = false
+            for candidate in settings.agents {
+                if candidate.id == text(body, "agent") && candidate.available {
+                    found = true
+                    if !settings.managed {
                         program = candidate.program
                         args = candidate.args
                     }
-                }
-                if program == "" { return Err("agent is unavailable on the selected daemon") }
-                if cwd == "" { cwd = settings.worktree_root }
-                ro project_env = env
-                env = []
-                for pair in settings.env {
-                    mut overridden = false
-                    for project_pair in project_env { if project_pair.key == pair.key && settings.project_env.contains(pair.key) { overridden = true } }
-                    if !overridden { env.push(pair) }
-                }
-                for pair in project_env {
-                    if settings.project_env.contains(pair.key) || ["CANOPUS_AGENT_OF_HUB", "CANOPUS_TURN_DEADLINE_SECONDS"].contains(pair.key) {
-                        env.push(pair)
-                    }
+                    agent_env = candidate.environment
                 }
             }
+            if !settings.managed && !found {
+                return Err("agent is unavailable on the selected daemon")
+            }
+            if cwd == "" { cwd = settings.worktree_root }
+            mut internal = []EnvEntry.new()
+            for pair in env {
+                if ["CANOPUS_AGENT_OF_HUB", "CANOPUS_TURN_DEADLINE_SECONDS"].contains(instance_env_name(pair.key)) { internal.push(pair) }
+            }
+            env = overlay_agent_env(overlay_agent_env(overlay_agent_env(settings.env, env), agent_env), internal)
             mut filtered = []EnvEntry.new()
             for pair in env {
                 ro name = if INSTANCE_WINDOWS { pair.key.to_ascii_upper() } else { pair.key }

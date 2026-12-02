@@ -5,7 +5,7 @@ import std.encoding.json.{JsonObject, JsonValue}
 fn private_setting(key str) -> bool {
     ro name = key.to_ascii_lower()
     is_secret_key(name) || name.contains("credential") || name.contains("identity") ||
-        name == "authorization" || name == "env" || name == "private_key"
+        name == "authorization" || name == "env" || name == "agent_environments" || name == "private_key"
 }
 
 /// Lists containing private fields are omitted as a unit: array positions cannot identify a private value after an edit.

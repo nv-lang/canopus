@@ -464,6 +464,19 @@ export fn projects_replace(root str, id str, body JsonObject) -> Result[(), Stor
     projects_save(root, list)
 }
 
+/// Update one project's environment without replacing its other fields.
+export fn projects_update_environment(root str, id str, base str, env str) -> Result[(), StoreFail] {
+    if !valid_project_id(id) { return Err(fail(404, "проекта нет")) }
+    parse_dotenv(env).map_err(|reason| fail(400, reason))?
+    mut list = projects_load(root)?
+    ro at = index_of(list, id)
+    if at < 0 { return Err(fail(404, "проекта нет")) }
+    ro project = list[at]
+    if project.env != base { return Err(fail(409, "Окружение проекта уже изменилось. Перечитайте настройки проекта.")) }
+    list[at] = Project { ...project, env }
+    projects_save(root, list)
+}
+
 /// Put the projects in the order of `ids` (the owner dragged them): the list comes back in this order from now on, on every page.
 export fn projects_reorder(root str, ids []str) -> Result[(), StoreFail] {
     ro list = projects_load(root)?
