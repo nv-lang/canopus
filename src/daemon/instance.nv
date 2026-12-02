@@ -8,7 +8,7 @@ import canopus.projects.{EnvEntry, parse_dotenv, normalize_folder_path}
 import canopus.process.{command_run_timed}
 import std.crypto.sha256.{Sha256}
 import std.encoding.json.{Json, JsonObject, JsonValue}
-import std.fs.{Fs, Path, File, canonicalize, metadata, read_text, remove_file, try_exists}
+import std.fs.{Fs, Path, File, canonicalize, metadata, read_text, remove_file}
 import std.os.{Command, Os, env, real_os}
 
 /// `reason` is why the agent is unavailable ("" when it is): `program_not_found`, `cannot_start`, `probe_failed`, `probe_timeout`.
@@ -44,16 +44,6 @@ fn instance_settings(root str, managed bool = false) Fs Proc Time -> Result[Daem
     instance_from_row(row, root, managed)
 }
 
-fn instance_env_text(row JsonObject, root str) Fs -> Result[str, str] {
-    match row.get("env") {
-        Some(value) => return value.str().ok_or("instance env must be dotenv text")
-        None => ()
-    }
-    ro previous = Path.from_bytes("${root}/instance.env".bytes())
-    if !try_exists(previous).map_err(|_| "cannot inspect legacy instance.env")? { return Ok("") }
-    read_text(previous).map_err(|_| "cannot read legacy instance.env")
-}
-
 /// The same rules for the file on disk and for a candidate the owner is about to save: a candidate that this rejects is never written.
 fn instance_from_row(row JsonObject, root str, managed bool) Fs Proc Time -> Result[DaemonInstance, str] {
     ro path = Path.from_bytes(text(row, "worktree_root").bytes())
@@ -65,7 +55,8 @@ fn instance_from_row(row JsonObject, root str, managed bool) Fs Proc Time -> Res
     ro worktree_root = normalize_folder_path(canonical.display())?
     // D454: discovery and ACP both use the execution account's real environment.
     ro host_path = with Os = real_os() { env("PATH") ?? "" }
-    ro env = parse_dotenv(instance_env_text(row, root)?)?
+    ro source = (row.get("env") ?? JsonValue.str("")).str().ok_or("instance env must be dotenv text")?
+    ro env = parse_dotenv(source)?
     mut search = host_path
     for pair in env {
         if pair.key == "PATH" || (INSTANCE_WINDOWS && pair.key.to_ascii_lower() == "path") { search = pair.value }
@@ -358,10 +349,6 @@ fn instance_settings_locked(root str, base str, patch JsonObject, replace bool) 
         replace_public_settings(row, public).map_err(|reason| "invalid_value: ${reason}")?
     }
     ro old_allowlist = next.remove("project_env")
-    if !next.contains("env") {
-        ro inherited = instance_env_text(next, root).map_err(|error| "invalid_value: ${error}")?
-        if inherited != "" { put(next, "env", JsonValue.str(inherited)) }
-    }
     ro candidate = match instance_from_row(next, root, false) {
         Ok(value) => value
         Err(e) => return Err("invalid_value: ${e}")

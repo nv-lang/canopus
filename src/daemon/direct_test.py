@@ -91,7 +91,7 @@ def open_page(stack, port):
     return Events(), send
 
 
-def configure_instance(instance, worktree_root, agents=None, project_env=()):
+def configure_instance(instance, worktree_root, agents=None, env=""):
     instance.mkdir(mode=0o700, parents=True, exist_ok=True)
     worktree_root.mkdir(mode=0o700, exist_ok=True)
     if agents is None:
@@ -100,7 +100,7 @@ def configure_instance(instance, worktree_root, agents=None, project_env=()):
             "args": [str(Path(__file__).with_name("hub_test.py").resolve()), "--agent"],
         }]
     (instance / "instance.json").write_text(json.dumps(dict(
-        worktree_root=str(worktree_root), agents=agents, project_env=list(project_env),
+        worktree_root=str(worktree_root), agents=agents, env=env,
     )))
 
 
@@ -522,8 +522,7 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
                 agents.append({"id": "auth-fixture", "label": "Auth Fixture", "program": sys.executable,
                                "args": [str(auth_provider), str(auth_fixture), "resize"]})
             agents.append({"id": "absent", "label": "Absent", "program": str(root / "no-such-executable")})
-            configure_instance(instance, worktree_root, agents, project_env=["PROJECT_MARKER"])
-            (instance / "instance.env").write_text(f"INSTANCE_MARKER={id}\nPROJECT_MARKER=instance\n")
+            configure_instance(instance, worktree_root, agents, env=f"INSTANCE_MARKER={id}\nPROJECT_MARKER=instance\n")
             command = issue(id, "" if id == instance_ids[1] else work)["install_command"]
             install(command, env)
             wait_for(lambda: machine(id)["status"] == "online", timeout=20)
