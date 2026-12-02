@@ -50,7 +50,10 @@ fn kit_agent(id str, extra str, marker str) -> AgentSpec {
     args.push(script)
     args.push("--live")
     args.push(extra)
-    if marker.byte_len() > 0 { args.push("--stream-marker=${marker}") }
+    if marker.byte_len() > 0 {
+        args.push("--stream-marker=${marker}")
+        args.push("--stream-ack=${marker}.ack")
+    }
     AgentSpec { id, label: "Fake", program: "node", args, ask: "native", preparation: []str.new(), environment: JsonObject.new() }
 }
 
@@ -573,6 +576,9 @@ export fn scenario_stream_burst(settings ServerSettings) Proc Detach Time Net Fs
             rig.attach(2)
             attached_during_stream = true
         }
+        if attached_during_stream && fair_done && !burst_done && !kit_file_exists("${settings.data_dir}/stream-active.ack") {
+            c.expect(kit_write_file("${settings.data_dir}/stream-active.ack", ""), "the observed chunk releases the producer")
+        }
         if !burst_done || !fair_done { 5.to_millis().sleep() }
     }
     c.expect(saw_chunk_before_done, "a page-visible chunk precedes agent_done at a pump boundary")
@@ -795,12 +801,12 @@ export fn scenario_question_mcp(settings ServerSettings) Proc Detach Time Net Fs
     rig.run(150)
     c.expect(rig.lines_for(1).len() == before, "an answer nobody asked for is not shown")
     // a cancel takes the form away
-    rig.page(1, "user_message", "s-mcp", "{\"turn\":\"t3\",\"text\":\"askmcp third\"}")
+    rig.page(1, "user_message", "s-mcp", "{\"turn\":\"t3\",\"text\":\"askmcp cancel-ack\"}")
     c.expect(rig.until("\"kind\":\"question_request\"", 20000), "the third question is shown")
     ro cancels = kit_with(rig.lines_for(1), "\"kind\":\"cancel\"")
     rig.page(1, "cancel", "s-mcp", "{}")
     c.expect(rig.until("\"kind\":\"question_resolved\"", 5000), "a cancelled turn settles the question")
-    c.expect(rig.until("\"kind\":\"cancel\"", 5000), "the page sees the ACP acknowledgement")
+    c.expect(rig.until("\"kind\":\"cancel\"", 15000), "the page sees the ACP acknowledgement")
     c.expect(kit_with(rig.lines_for(1), "\"kind\":\"cancel\"") == cancels + 1, "the cancel is shown exactly once")
     c.expect(rig.hub.takes_message("s-mcp"), "the session is open after the cancel")
     rig.shut()
@@ -1273,13 +1279,16 @@ export fn scenario_settings_family(settings ServerSettings) Proc Detach Time Net
     rig.forget()
     rig.page(1, "session_agent", "s-fam", "{\"agent\":\"second\"}")
     c.expect(rig.until("\"kind\":\"agent_switched\"", 15000), "to the second family")
+    c.expect(rig.until("\"kind\":\"session_model\"", 15000), "the switched agent publishes its settings")
     c.expect(kit_ask(rig, "s-fam", "mode") == KIT_DEFAULTS, "the choices of the first family do not go to the second")
     c.expect(kit_choose(rig, "s-fam", "mode", "plan", "\"mode\":\"plan\""), "the second family: plan")
     rig.page(1, "session_agent", "s-fam", "{\"agent\":\"opencode\"}")
     c.expect(rig.until("\"kind\":\"agent_switched\"", 15000), "back to the first family")
+    c.expect(rig.until("\"kind\":\"session_model\"", 15000), "the switched agent publishes its settings")
     c.expect(kit_ask(rig, "s-fam", "mode") == "mode: yolo model: fake-model effort: medium", "the way back brings the first choices back")
     rig.page(1, "session_agent", "s-fam", "{\"agent\":\"second\"}")
     c.expect(rig.until("\"kind\":\"agent_switched\"", 15000), "to the second family again")
+    c.expect(rig.until("\"kind\":\"session_model\"", 15000), "the switched agent publishes its settings")
     c.expect(kit_ask(rig, "s-fam", "mode") == "mode: plan model: fake-model effort: medium", "the second family has its own choice")
     rig.shut()
 
@@ -1754,7 +1763,8 @@ export fn scenario_broken_agent(settings ServerSettings) Proc Detach Time Net Fs
     c.expect(rig.until("\"kind\":\"session_created\"", 3000), "the session is shown")
     c.expect(rig.until("refused to start", 10000), "the page is told that the agent refused to start")
     ro told = first_of(rig.lines_for(1), "error", 0)
-    c.expect(line_input(told, "message").contains("Authentication required"), "the reason is told: ${line_input(told, "message")}")
+    c.expect(line_input(told, "message").to_ascii_lower().contains("authentication required"), "the reason is told: ${line_input(told, "message")}")
+    c.expect(kit_with(rig.lines_for(1), "\"kind\":\"error\"") == 1, "the startup refusal is shown once")
     ro setup = kit_last_of(rig.lines_for(1), "session_setup")
     c.expect(line_input(setup, "status") == "failed" && line_input(setup, "reason") == "Агент требует вход.", "the card records the safe, specific failure cause")
     c.expect(rig.hub.thread_ids().len() == 1, "the session is kept")

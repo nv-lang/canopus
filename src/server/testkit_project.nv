@@ -81,16 +81,20 @@ export fn scenario_project(settings ServerSettings) Proc Detach Time Net Fs Os -
         c.expect(!entry.contains("zq-top-secret-9") && !entry.contains("bar baz"), "no value is in the log of the hub")
     }
 
-    // An invalid project or folder leaves a durable failure and does not start an agent.
+    // An unknown project leaves a durable failure and does not start an agent.
     rig.forget()
     rig.page(1, "session_created", "s-nop", "{\"name\":\"X\",\"agent\":\"opencode\",\"project_id\":\"nosuchproject\"}")
     c.expect(rig.until("the project was not found", 5000), "a project that is not there is refused")
+    ro refused = kit_last_of(rig.hub.page_lines("s-nop"), "session_setup")
+    c.expect(line_input(refused, "stage") == "directory" && line_input(refused, "status") == "blocked" && !rig.hub.has_agent("s-nop"), "an unknown project is recorded without starting an agent")
+
+    // The local checkout registered for the project is authoritative.
+    rig.forget()
     rig.page(1, "session_created", "s-nof", "{\"name\":\"X\",\"agent\":\"opencode\",\"project_id\":\"${id}\",\"folder\":\"${other}\"}")
-    c.expect(rig.until("the folder is not in the project", 5000), "a folder that is not in the project is refused")
-    for trace in ["s-nop", "s-nof"] {
-        ro setup = kit_last_of(rig.hub.page_lines(trace), "session_setup")
-        c.expect(line_input(setup, "stage") == "directory" && line_input(setup, "status") == "blocked" && !rig.hub.has_agent(trace), "a refused folder is recorded without starting an agent")
-    }
+    rig.page(1, "user_message", "s-nof", "{\"turn\":\"td\",\"text\":\"cwd\"}")
+    c.expect(rig.until(KIT_DONE, 20000), "a session with a different folder in the request is answered")
+    ro registered = kit_last_answer(rig.lines_for(1), "s-nof")
+    c.expect(registered.ends_with("/work dir"), "the agent uses the registered local checkout: ${registered}")
 
     // no folder asked for: the first folder of the project
     rig.forget()

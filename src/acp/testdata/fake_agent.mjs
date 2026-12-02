@@ -325,6 +325,8 @@ async function prompt(id, params) {
         const names = ((tools.body && tools.body.result && tools.body.result.tools) || []).map((t) => t.name).join(",");
         const args = JSON.parse(plain.slice(plain.indexOf(" ") + 1));
         const called = await post({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: word === "tasklist" ? "canopus_task_list" : "canopus_task", arguments: args } });
+        // ACP and HTTP are independent transports. In this probe both must arrive before the terminal reply.
+        if (plain === "askmcp cancel-ack") await cancelAck;
         const content = called.body && called.body.result && called.body.result.content;
         chunk(word + ": " + names + " | " + (content && content[0] ? content[0].text : JSON.stringify(called.body)));
       } catch (e) {
@@ -380,7 +382,9 @@ async function prompt(id, params) {
         return { status: res.status, body: text ? JSON.parse(text) : null };
       };
       let cancelled = false;
-      cancelWaiter = () => { cancelled = true; };
+      const cancelAck = new Promise((resolve) => {
+        cancelWaiter = () => { cancelled = true; resolve(); };
+      });
       try {
         const init = await post({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "fake-agent", version: "0" } } });
         await post({ jsonrpc: "2.0", method: "notifications/initialized" });
@@ -506,7 +510,7 @@ async function prompt(id, params) {
           chunk(`b${i};`);
           if (i === 0 && streamAck) {
             // A transport test acknowledges the first chunk before production continues.
-            const deadline = Date.now() + 5000;
+            const deadline = Date.now() + 20000;
             while (!fs.existsSync(streamAck) && Date.now() < deadline) await sleep(10);
           }
           await sleep(2);

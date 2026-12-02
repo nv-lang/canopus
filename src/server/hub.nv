@@ -4351,9 +4351,10 @@ fn Hub mut @watch_agent(at int) Time -> () {
         told = true
     }
     // a genuine session/update the client accepted is the only sign that the backend is alive (task 317)
-    // task 317: a prompt/new failure that names a sign-in is told to the owner for the open turn
+    // task 317: tell the owner about sign-in failures during a turn. The startup refusal below includes the reason.
+    ro phase = s.clients[0].phase()
     ro failure = s.clients[0].last_error()
-    if failure.byte_len() > 0 && failure != s.auth_told && auth_signal(failure) {
+    if (s.announced || phase != "failed") && failure != s.auth_told && auth_signal(failure) {
         s.auth_told = failure
         @say_log("the agent of ${s.id} needs a sign-in")
         @tell_error(0, s.id, s.engine.step_number(), if s.engine.open_ids().len() > 0 { s.turn } else { "" }, "Агент ${s.agent} требует вход. Войдите в его CLI на машине и повторите ход.")
@@ -4363,7 +4364,6 @@ fn Hub mut @watch_agent(at int) Time -> () {
         s.client_updates = updates
         s.agent_event_at = now_millis()
     }
-    ro phase = s.clients[0].phase()
     if s.approval_pending.byte_len() > 0 {
         ro failed = phase == "failed"
         ro expired = !s.announced && phase != "ready" && now_millis() - s.started_at > @settings.agent_start_ms
@@ -4462,7 +4462,8 @@ fn Hub mut @watch_agent(at int) Time -> () {
         }
     } else if phase == "failed" {
         s.announced = true
-        ro why = s.clients[0].last_error()
+        ro why = failure
+        s.auth_told = why
         if why.starts_with("agent mode not offered:") || why.starts_with("agent source not offered: mode=") {
             @approval_result(s.id, s.agent, true, options: s.clients[0].options())
         }
