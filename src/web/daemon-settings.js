@@ -57,7 +57,7 @@ export async function daemonRequest(fetcher, action = '', input) {
 export function createDaemonSettings(doc, { refresh, mutate }) {
   const win = doc.defaultView;
   const dialog = h(doc, 'dialog', { class: 'dialog modal daemon-settings', 'aria-labelledby': 'daemon-settings-title' });
-  const relayLine = h(doc, 'p', { class: 'muted daemon-relay-status', hidden: true });
+  const relayLine = h(doc, 'p', { class: 'muted daemon-status daemon-relay-status', hidden: true });
   const list = h(doc, 'ul', { class: 'daemon-list' });
   const notice = h(doc, 'p', { role: 'status' });
   const issue = h(doc, 'button', { type: 'submit', class: 'primary', text: t('daemon.issue') });
@@ -138,6 +138,7 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
     signature = next;
     if (relay && relay.address) {
       relayLine.hidden = false;
+      relayLine.dataset.status = relay.status;
       const relayStatus = t({ online: 'daemon.relay_online', connecting: 'daemon.relay_connecting' }[relay.status] || 'daemon.relay_error');
       relayLine.textContent = t('daemon.relay', { address: relay.address, status: relayStatus })
         + (relay.reason ? ` — ${relay.reason}` : '');
@@ -147,12 +148,14 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
     }
     list.replaceChildren(...machines.map((machine) => {
       const { id, host, port, hub, cwd, status, build, reason, worktree_root: worktreeRoot, update_mode: updateMode, target_build: target, update: operation, last_contact: lastContact } = machine;
-      const statusText = daemonStatus(status);
+      const versionInfo = [build && t('daemon.version', { version: build }), updateMode && t(UPDATE_MODE[updateMode] || 'daemon.update_manual')].filter(Boolean).join(' · ');
       const row = h(doc, 'li', { class: 'daemon-machine' },
         h(doc, 'div', {},
           h(doc, 'strong', { text: daemonDisplayName(machine) }),
           h(doc, 'span', { class: 'muted', text: ` · ${daemonAddress(machine)}` }),
-          h(doc, 'div', { text: [statusText, build && t('daemon.version', { version: build }), updateMode && t(UPDATE_MODE[updateMode] || 'daemon.update_manual')].filter(Boolean).join(' · ') }),
+          h(doc, 'div', {},
+            h(doc, 'span', { class: 'daemon-status', 'data-status': status, text: daemonStatus(status) }),
+            versionInfo ? ` · ${versionInfo}` : null),
           target ? h(doc, 'div', { text: t('daemon.update_target', { version: target }) }) : null,
           operation && UPDATE_LABEL[operation.phase] ? h(doc, 'div', { text: [
             operation.version, t(UPDATE_LABEL[operation.phase]),

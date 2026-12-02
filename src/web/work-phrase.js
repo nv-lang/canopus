@@ -64,7 +64,7 @@ function nextPhrase() {
 function measure(text, sample) {
   if (measurer === null) {
     if (!hostDoc.body) return 0;
-    measurer = hostDoc.createElement('span');
+    measurer = h(hostDoc, 'span', { class: 'work-phrase-measure' });
     measurer.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;left:-9999px;top:0';
     hostDoc.body.appendChild(measurer);
   }
@@ -76,7 +76,9 @@ function measure(text, sample) {
   ms.fontStyle = cs.fontStyle;
   ms.letterSpacing = cs.letterSpacing;
   ms.fontVariantLigatures = cs.fontVariantLigatures;
-  measurer.textContent = text;
+  // The animation renders each character in a separate inline block.
+  // Measuring one text run would include kerning the blocks do not share.
+  measurer.replaceChildren(...Array.from(text, ch => h(hostDoc, 'span', { class: 'ch', text: ch })));
   return measurer.getBoundingClientRect().width;
 }
 
@@ -88,6 +90,7 @@ function setWidth(node, text) {
 function transform(node, text, litColor, glow) {
   if (busy.has(node)) return;
   busy.add(node);
+  node.classList.add('is-transforming');
   const N = text.length;
   setWidth(node, text); // ширина сразу целится в итоговую — таймер рядом едет с ней (CSS transition)
   node.replaceChildren();
@@ -117,7 +120,11 @@ function transform(node, text, litColor, glow) {
         if (Math.random() < 0.5) slots[i].textContent = GLYPHS[Math.floor(Math.random() * GLYPHS.length)];
       }
     }
-    if (done) { clearInterval(timer); busy.delete(node); }
+    if (done) {
+      clearInterval(timer);
+      busy.delete(node);
+      node.classList.remove('is-transforming');
+    }
   }, 60);
 }
 

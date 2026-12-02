@@ -62,7 +62,6 @@
   --tip-bg: #1f1f1f;
   --tip-fg: #ffffff;
   --ok: #17656a;
-  --daemon-online: #2da44e;
   --warn: #8f5600;
   --warn-soft: #fbf0d9;
   --danger: #a42528;
@@ -694,7 +693,7 @@ pre code { font: inherit; }
 .setup-card p { margin: 4px 0; }
 .item-note { font-size: 15px; color: var(--fg-muted); }
 
-.item-running { display: flex; align-items: center; gap: 10px; color: var(--fg-muted); font-size: 13px; } /* как текст чата — длинные фразы не выглядят крупнее ответа */
+.item-running { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--fg-muted); font-size: 13px; } /* как текст чата — длинные фразы не выглядят крупнее ответа */
 .elapsed { font-variant-numeric: tabular-nums; }
 /* Ход агента: пульсар — ядро вспыхивает, от него расходятся круги. */
 .work-pulsar { position: relative; width: 18px; height: 18px; flex: none; }
@@ -706,8 +705,9 @@ pre code { font: inherit; }
 @keyframes pulsar-flare { 0%, 100% { transform: scale(1); } 12% { transform: scale(1.35); } 30% { transform: scale(.9); } }
 /* Вращающаяся фраза работы агента (work-phrase.js): ширина плавно переезжает под длину
    новой фразы, таймер рядом доезжает вместе с ней; содержимое перебора обрезается шириной. */
-.work-phrase { display: inline-block; font-variant-ligatures: none; white-space: nowrap; overflow: hidden; vertical-align: bottom; transition: width 1.2s cubic-bezier(.25, .6, .25, 1); }
-.work-phrase .ch { display: inline-block; white-space: pre; transition: color .3s ease, text-shadow .3s ease, opacity .3s ease; }
+.work-phrase { display: inline-block; flex: 0 0 auto; max-width: 100%; font-variant-ligatures: none; vertical-align: bottom; transition: width 1.2s cubic-bezier(.25, .6, .25, 1); }
+.work-phrase.is-transforming { white-space: nowrap; overflow: hidden; }
+.work-phrase .ch, .work-phrase-measure .ch { display: inline-block; white-space: pre; transition: color .3s ease, text-shadow .3s ease, opacity .3s ease; }
 @media (prefers-reduced-motion: reduce) { .work-phrase { transition: none; } }
 /* Работающая сессия в списке: комета на орбите. */
 .dot[data-state="answering"] { position: relative; width: 16px; height: 16px; background: transparent; }
@@ -1809,9 +1809,11 @@ input[aria-invalid="true"] { border-color: var(--danger); }
   flex: none;
   margin-inline-end: 0.4rem;
   border-radius: 50%;
-  background: var(--fg-muted);
+  color: var(--fg-muted);
+  background: currentColor;
 }
-[data-status="online"] .daemon-dot { background: var(--daemon-online); }
+[data-status="online"] .daemon-dot,
+.daemon-status[data-status="online"] { color: var(--ok); }
 [data-kind="daemon"] .menu-item:disabled { opacity: .55; cursor: default; }
 .daemon-picker-warning { display: block; margin: 0 0.75rem 0.5rem; color: var(--warn); }
 .canopus-daemon { max-width: 100%; }

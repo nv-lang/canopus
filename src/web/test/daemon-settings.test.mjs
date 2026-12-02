@@ -44,6 +44,7 @@ test('the panel issues and copies one install command, then hides it after regis
   assert.equal(commandField.value, '');
   assert.equal(q('.daemon-credential').hidden, true);
   assert.match(q('.daemon-list').textContent, /На связи.*Версия 0\.1\.0/);
+  assert.equal(q('.daemon-machine .daemon-status[data-status="online"]').textContent, 'На связи');
 });
 
 test('the panel shows a relay refusal and pre-fills the installation origin', async () => {
@@ -70,6 +71,7 @@ test('the panel shows a relay refusal and pre-fills the installation origin', as
   address.value = 'https://manual.example.test';
   ui.render([], { ...relay, status: 'online', reason: '' });
   assert.match(line.textContent, /на связи/);
+  assert.equal(line.dataset.status, 'online');
   assert.equal(address.value, 'https://manual.example.test');
 });
 

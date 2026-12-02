@@ -46,6 +46,8 @@ test('338: пикер рядом с моделью, проектное умол�
   assert.equal(rows[3].disabled, true);
   assert.match(rows[3].textContent, /Рабочие деревья на этом демоне пока недоступны/);
   assert.equal(rows[1].disabled, false);
+  assert.ok(rows.every(row => row.querySelector('.daemon-dot')));
+  assert.equal(refs.main.querySelector('[data-kind="daemon"] .daemon-status[data-status="online"]').textContent, 'На связи');
   rows[1].click();
   assert.equal(model.sessions.draft.worktree, true);
   assert.equal(model.sessions.draft.daemonId, 'local');
@@ -78,7 +80,8 @@ test('338: machine picker disables a machine without a project source', () => {
   const [remote, remoteTree, local] = refs.main.querySelectorAll('[data-kind="daemon"] .menu-item');
   assert.equal(remote.disabled, true);
   assert.equal(remoteTree.disabled, true);
-  assert.equal(remote.dataset.status, 'offline');
+  assert.equal(remote.dataset.status, 'online');
+  assert.equal(remoteTree.dataset.status, 'online');
   assert.match(remote.textContent, /нет рабочей папки/);
   assert.equal(local.disabled, false);
 });

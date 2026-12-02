@@ -102,6 +102,13 @@ test('цели нажатия: токен --hit не меньше 40 px', () => 
   assert.ok(parseInt(light['--hit'], 10) >= 40);
 });
 
+test('онлайн в композере, пикере и настройках использует цвет режима «Выполнение»', () => {
+  assert.match(css, /\.route-chip\[data-route="interactive"\]\s*\{\s*color:\s*var\(--ok\);\s*\}/);
+  assert.match(css, /\[data-status="online"\] \.daemon-dot,\s*\.daemon-status\[data-status="online"\]\s*\{\s*color:\s*var\(--ok\);\s*\}/);
+  assert.match(css, /\.daemon-dot\s*\{[^}]*color:\s*var\(--fg-muted\);\s*background:\s*currentColor;/);
+  assert.doesNotMatch(css, /--daemon-online|\.daemon-picker\[data-status="online"\]/);
+});
+
 test('в app.css нет цветов вне блоков токенов (всё через var)', () => {
   const outside = css
     .replace(/:root[^{]*\{[^}]*\}/g, '')

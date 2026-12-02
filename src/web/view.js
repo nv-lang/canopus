@@ -1432,7 +1432,7 @@ export function createView(doc, refs, deps) {
           .some(folder => folder.path === currentThread?.folder && folder.repo !== false)
           : Boolean(projectsApi?.daemonGit) && !remoteWithoutGit && currentRoute === 'interactive';
         const heading = h(doc, 'div', { class: 'menu-head' },
-          daemonDisplayName(machine), ' · ', daemonStatus(machine.status));
+          daemonDisplayName(machine), ' · ', h(doc, 'span', { class: 'daemon-status', 'data-status': machine.status, text: daemonStatus(machine.status) }));
         const choices = (daemonProject ? [false, true] : [false]).map(worktree => {
           const disabled = (missingSource && (!canConnect || offline)) || (worktree && !treeSupported);
           const reason = missingSource ? missingMachineSource
@@ -1441,7 +1441,7 @@ export function createView(doc, refs, deps) {
               : 'Рабочие деревья на этом демоне пока недоступны') : '';
           return menuRow({
             name: daemonProject ? (worktree ? 'Рабочее дерево' : 'Папка проекта') : daemonDisplayName(machine),
-            machine: disabled ? { ...machine, status: 'offline' } : machine,
+            machine,
             checked: machine.id === selectedDaemon && (currentThread?.worktree === true) === worktree,
             disabled,
             // Плотность как в BB (361): адрес и время контакта — в подсказке строки; отсутствие папки у выбранной машины
@@ -3409,7 +3409,7 @@ export function createView(doc, refs, deps) {
     const machineName = daemonDisplayName(machine ?? { id: selectedDaemon, update_mode: selectedDaemon === 'local' ? 'hub-binary' : '' });
     daemonName.textContent = machineName;
     const unbound = selectedDaemon && !hasMachineSource(project, selectedDaemon);
-    daemonButton.dataset.status = unbound ? 'offline' : machine?.status || 'offline';
+    daemonButton.dataset.status = machine?.status || 'offline';
     daemonButton.title = unbound ? missingMachineSource : missing ? t('daemon.unavailable', { id: machineName }) : daemonStatus(machine?.status);
     daemonButton.setAttribute('aria-label', `${t('chat.draft_daemon')} · ${machineName} · ${daemonButton.title}`);
     const refusedDaemon = machine?.status === 'refused';
