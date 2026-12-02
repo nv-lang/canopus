@@ -71,7 +71,12 @@ try {
   await shot('09-daemons-list');
   await dialog.getByRole('button', { name: 'Добавить демон', exact: true }).click();
   const addDaemon = page.getByRole('dialog', { name: 'Добавить демон', exact: true });
-  await addDaemon.getByRole('textbox', { name: 'Идентификатор' }).waitFor();
+  const daemonIdentifier = addDaemon.getByRole('textbox', { name: 'Идентификатор' });
+  await daemonIdentifier.focus();
+  assert.deepEqual(await daemonIdentifier.evaluate(input => {
+    const css = getComputedStyle(input);
+    return [css.outlineWidth, css.outlineOffset];
+  }), ['2px', '-2px']);
   await addDaemon.getByRole('button', { name: 'Закрыть', exact: true }).click();
   await nav('projects').click();
   await dialog.getByRole('button', { name: 'Открыть настройки: Проект Альфа' }).waitFor();
@@ -211,14 +216,12 @@ try {
   const workerUrl = origin + '/api/settings?scope=daemon&daemon=qa-worker';
   const env = dialog.getByRole('textbox', { name: 'Окружение демона', exact: true });
   assert.equal(await env.getAttribute('rows'), '4');
-  const saveEnv = env.locator('xpath=ancestor::div[contains(@class,"settings-env-editor")]').getByRole('button', { name: 'Сохранить', exact: true });
+  assert.equal(await dialog.getByRole('button', { name: 'Сохранить', exact: true }).count(), 0);
   await env.fill('BROKEN');
-  await saveEnv.click();
   await dialog.getByText(/ожидается «=»/).first().waitFor();
   const workerWrite = () => page.waitForResponse(response =>
     response.url() === workerUrl && response.request().method() === 'PUT' && response.ok());
-  await env.fill('DEMO_PROXY=fixture');
-  await Promise.all([workerWrite(), saveEnv.click()]);
+  await Promise.all([workerWrite(), env.fill('DEMO_PROXY=fixture')]);
   await Promise.all([
     page.waitForResponse(response => response.url() === workerUrl && response.request().method() === 'GET'),
     dialog.getByRole('button', { name: 'Перечитать настройки' }).click(),
@@ -243,9 +246,10 @@ try {
   assert.ok(saveBox.y >= editorBox.y + editorBox.height);
   assert.ok(saveBox.width < editorBox.width / 2);
   const config = JSON.parse(await editor.inputValue());
-  assert.equal(config.env, 'DEMO_PROXY=fixture');
+  assert.deepEqual(config.env, { DEMO_PROXY: 'fixture' });
   assert.match(JSON.stringify(config), /"DEMO_AGENT":"fixture"/);
   config.worktree_root = '/tmp';
+  config.env.DEMO_PROXY = 'from JSON';
   await editor.fill(JSON.stringify(config, null, 2));
   await saveJson.click();
   await status('Сохранено');
@@ -254,6 +258,7 @@ try {
 
   await dialog.getByRole('tab', { name: 'Форма', exact: true }).click();
   await row('worktree_root').waitFor();
+  assert.equal(await env.inputValue(), 'DEMO_PROXY="from JSON"');
   assert.equal(await row('worktree_root').locator('.danger').count(), 0);
   await dialog.getByRole('tab', { name: 'Агенты', exact: true }).click();
   const former = row('agents').locator('details').filter({ hasText: 'broken' });

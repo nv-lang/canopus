@@ -193,13 +193,16 @@ def run(binary):
         instance_path = root / "laptop" / "instance.json"
         instance = json.loads(instance_path.read_text())
         instance["integration"] = {"label": "fixture", "api_key": SENTINEL}
+        instance["env"] = "LEGACY_TEST=old"
         instance_path.write_text(json.dumps(instance))
         status, raw = settings("daemon", daemon=laptop)
         assert status == 200 and raw["config"]["integration"] == {"label": "fixture"}, raw
+        assert raw["config"]["env"] == {"LEGACY_TEST": "old"}
         replacement = dict(raw["config"], integration={"label": "updated"})
         status, replaced = settings("daemon", dict(config=replacement, base=raw["revision"]), daemon=laptop)
         assert status == 200 and replaced["config"] == replacement, (status, replaced)
         assert json.loads(instance_path.read_text())["integration"]["api_key"] == SENTINEL
+        assert json.loads(instance_path.read_text())["env"] == {"LEGACY_TEST": "old"}
         status, stale_raw = settings("daemon", dict(config=replacement, base=raw["revision"]), daemon=laptop)
         assert status == 409 and stale_raw["code"] == "settings_changed", (status, stale_raw)
         invalid = dict(replacement)
@@ -207,8 +210,8 @@ def run(binary):
         status, invalid_raw = settings("daemon", dict(config=invalid, base=replaced["revision"]), daemon=laptop)
         assert status == 400 and invalid_raw["code"] == "invalid_value", (status, invalid_raw)
         status, saved_env = settings("daemon", dict(key="env", value="DEMO_DEFAULT=fixture", base=replaced["revision"]), daemon=laptop)
-        assert status == 200 and saved_env["config"]["env"] == "DEMO_DEFAULT=fixture", status
-        assert json.loads(instance_path.read_text())["env"] == "DEMO_DEFAULT=fixture"
+        assert status == 200 and saved_env["config"]["env"] == {"DEMO_DEFAULT": "fixture"}, status
+        assert json.loads(instance_path.read_text())["env"] == {"DEMO_DEFAULT": "fixture"}
         agent_id = next(item for item in saved_env["entries"] if item["key"] == "agents")["value"][0]["id"]
         status, saved_agent = settings("daemon", dict(key="agent_env", value=dict(id=agent_id, text="DEMO_AGENT=fixture"), base=saved_env["revision"]), daemon=laptop)
         assert status == 200 and "DEMO_AGENT" in json.dumps(saved_agent["config"]), status
@@ -266,6 +269,8 @@ def run(binary):
         status, conflict_env = call(hub, route, dict(base_env="", env="DEMO_PROJECT=wrong"), "PUT")
         assert status == 409, (status, conflict_env)
         assert call(hub, route)[1]["env"] == "DEMO_PROJECT=fixture"
+        record = next(row for row in json.loads((root / "hub" / "data" / "projects.json").read_text())["projects"] if row["id"] == project_id)
+        assert record["env"] == {"DEMO_PROJECT": "fixture"}
         assert call(hub, route)[1]["name"] == "Проект 364"
         status, project_doc = settings("project", project=project_id)
         assert status == 200 and project_doc["target"]["file"] == str(project / ".canopus" / "config.json"), (status, project_doc)

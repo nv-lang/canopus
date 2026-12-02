@@ -2,7 +2,7 @@
 // a file that is replaced as a whole, a broken file.
 module canopus.projects
 
-import std.encoding.json.{Json, JsonObject}
+import std.encoding.json.{Json, JsonObject, JsonValue}
 import std.fs.{Fs, real_fs, Path, read_text, write_text, remove_dir_all, try_exists, create_dir_all, read_dir}
 import std.os.{Os, real_os, temp_dir, pid}
 import std.text
@@ -113,10 +113,20 @@ test "projects: create and read back, the folders are normalized" {
             assert(p.folders[1].path == "/srv/x")
             assert(p.folders[1].branch == "")
             assert(!p.folders[1].worktree)
-            assert(p.env == "FOO=bar baz\nexport TOKEN=\"s3cret value\"\n")
+            assert(parse_dotenv(p.env).unwrap() == [EnvEntry { key: "FOO", value: "bar baz" }, EnvEntry { key: "TOKEN", value: "s3cret value" }])
         }
         Err(f) => panic("get: ${f.message}")
     }
+}
+
+test "projects: environment object round trips a leading comment marker and quoted values" {
+    ro root = fresh_root("env-object")
+    ro id = made(root, body_of(`{"name":"Env","env":{"HASH":"#literal","QUOTED":"a \"quote\"","EMPTY":""}}`))
+    ro project = projects_get(root, id).unwrap()
+    ro parsed = environment_json(parse_dotenv(project.env).unwrap()).object().unwrap()
+    assert(parsed.get("HASH") == Some(JsonValue.str("#literal")))
+    assert(parsed.get("QUOTED") == Some(JsonValue.str("a \"quote\"")))
+    assert(parsed.get("EMPTY") == Some(JsonValue.str("")))
 }
 
 test "projects: the list holds the names of the variables and never the values" {

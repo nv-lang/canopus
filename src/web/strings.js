@@ -994,7 +994,7 @@ export const S = Object.freeze({
   'settings.daemon_environment': 'Окружение демона',
   'settings.agent_env_autosave': 'По одной переменной ИМЯ=значение в строке. Изменения сохраняются после паузы.',
   'settings.agent_env_values': 'Окружение агента',
-  'settings.daemon_env_values': 'По одной переменной ИМЯ=значение в строке.',
+  'settings.daemon_env_values': 'По одной переменной ИМЯ=значение в строке. Изменения сохраняются после паузы.',
   'settings.env_clear': 'Удалить сохранённые значения',
   'settings.env_clear_confirm': 'Очистить этот набор переменных окружения?',
   'settings.project_env_values': 'Значения для запуска агентов в этом проекте.',

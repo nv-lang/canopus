@@ -2,7 +2,7 @@
 //
 // The file is `<data_dir>/projects.json`, one object `{"version":1,"projects":[{id,name,folders:[{path,branch,worktree}],env}]}`.
 // It is replaced as a whole (a temporary file in the same folder, then a rename: `write_atomic`), so a reader never sees half of it.
-// `env` is the text in the `.env` format (see dotenv.nv). THE VALUES ARE KEPT IN THE FILE AS PLAIN TEXT (the machine of the owner is
+// The stored `env` is an object of string values (legacy dotenv text is accepted). THE VALUES ARE KEPT IN THE FILE AS PLAIN TEXT (the machine of the owner is
 // the only reader); they are never put into a log, a journal, a trace or the list of the projects (the list holds the names only).
 // The front writes the file (it has the HTTP routes), the hub only reads it when a session is made with a project.
 // This module holds `std` only, so that both programs (the front with Polaris, the hub with the PostgreSQL driver) can import it.
@@ -168,15 +168,9 @@ export fn project_from_json(o JsonObject, id str) -> Result[Project, str] {
         }
         None => ()
     }
-    ro env = match o.get("env") {
-        Some(e) => match e.str() {
-            Some(s) => s
-            None => return Err("«env» должно быть текстом в формате .env")
-        }
-        None => ""
-    }
-    // the text must parse: a mistake is told with the number of the line (and the value is not in the answer)
-    ro parsed = parse_dotenv(env)?
+    ro source = o.get("env") ?? JsonValue.str("")
+    ro pairs = read_environment(source)?
+    ro env = source.str() ?? environment_text(pairs)
     ro worktrees_dir = worktrees_dir_of(o)?
     Ok(Project { id, name, folders, env, worktrees_dir })
 }
@@ -397,7 +391,12 @@ export fn projects_ordered(list []Project, ids []str) -> []Project {
 /// Replace the file with these projects, as a whole.
 export fn projects_save(root str, list []Project) -> Result[(), StoreFail] {
     mut rows = []JsonValue.new()
-    for p in list { rows.push(project_json(p)) }
+    for p in list {
+        mut row = project_json(p).object().unwrap()
+        ro pairs = parse_dotenv(p.env).map_err(|reason| fail(400, reason))?
+        jput(row, "env", environment_json(pairs))
+        rows.push(JsonValue.object(row))
+    }
     mut o = JsonObject.new()
     jput(o, "version", JsonValue.int(1))
     jput(o, "projects", JsonValue.array(rows))
@@ -472,7 +471,13 @@ export fn projects_update_environment(root str, id str, base str, env str) -> Re
     ro at = index_of(list, id)
     if at < 0 { return Err(fail(404, "проекта нет")) }
     ro project = list[at]
-    if project.env != base { return Err(fail(409, "Окружение проекта уже изменилось. Перечитайте настройки проекта.")) }
+    ro before = environment_json(parse_dotenv(base).map_err(|reason| fail(400, reason))?).object().unwrap()
+    ro current = environment_json(parse_dotenv(project.env).map_err(|reason| fail(400, reason))?).object().unwrap()
+    mut matches = before.len() == current.len()
+    for (key, value) in before {
+        if current.get(key) != Some(value) { matches = false }
+    }
+    if !matches { return Err(fail(409, "Окружение проекта уже изменилось. Перечитайте настройки проекта.")) }
     list[at] = Project { ...project, env }
     projects_save(root, list)
 }

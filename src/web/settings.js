@@ -1166,7 +1166,7 @@ export function createSettings(doc, deps) {
     const panel = isProject && deps.checkouts ? checkoutPanel(askOf(selected).project) : null;
     const environment = isProject && dialogs ? projectEnvironment(askOf(selected).project)
       : daemon && mode === 'form' && current?.target?.writable ? uiSection(doc, t('settings.daemon_environment'), [
-        environmentEditor(t('settings.daemon_environment'), (text) => savePrivateEnvironment('env', text), current.config?.env),
+        daemonEnvironment(),
       ]) : null;
     rows.replaceChildren(...kids(panel, environment, ...parameterGroups(entries), danger,
       !loading && !entries.length && !panel ? h(doc, 'p', { class: 'muted', text: t('settings.empty') }) : null));
@@ -1174,25 +1174,26 @@ export function createSettings(doc, deps) {
     applyFilter();
   }
 
-  function environmentEditor(label, save, initial) {
+  function daemonEnvironment() {
+    const label = t('settings.daemon_environment');
     const input = h(doc, 'textarea', { rows: 4, spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off',
       'aria-label': label });
-    input.value = typeof initial === 'string' ? initial : '';
-    const field = uiField(doc, input, { hint: t('settings.daemon_env_values') });
-    const button = h(doc, 'button', { type: 'button', text: t('settings.save') });
-    const message = h(doc, 'p', { class: 'muted', role: 'status' });
-    button.addEventListener('click', async () => {
-      button.disabled = true;
-      input.disabled = true;
-      try {
-        const result = await save(input.value);
-        message.textContent = result.ok ? t('settings.saved') : result.error;
-      } finally {
-        input.disabled = false;
-        button.disabled = false;
-      }
+    const saved = environmentText(current.config?.env);
+    input.value = draft?.values?.env ?? saved;
+    input.addEventListener('input', () => {
+      editDraft();
+      rejected.delete('env');
+      if (!pending && input.value === environmentText(current.config?.env)) delete draft.values.env;
+      else draft.values.env = input.value;
+      if (!stale) blocked = false;
+      persist();
+      if (stale) return;
+      notice.textContent = t('settings.waiting');
+      clearTimeout(timer);
+      timer = setTimeout(flush, 650);
     });
-    return uiFieldGroup(doc, { className: 'settings-env-editor' }, input, field.description, message, uiActions(doc, button));
+    const field = uiField(doc, input, { hint: t('settings.daemon_env_values') });
+    return uiFieldGroup(doc, { className: 'settings-env-editor' }, input, field.description);
   }
 
   function agentEnvironmentText(id) {
@@ -1200,9 +1201,15 @@ export function createSettings(doc, deps) {
     const agents = config?.agents;
     const agent = Array.isArray(agents) ? agents.find((item) => item?.id === id) : agents?.[id];
     const env = config?.agent_environments?.[id] ?? agent?.env ?? {};
-    return Object.entries(env).map(([name, value]) => {
+    return environmentText(env);
+  }
+
+  function environmentText(env) {
+    if (typeof env === 'string') return env;
+    return Object.entries(env ?? {}).map(([name, value]) => {
       const text = String(value);
-      const formatted = /^[^\s"'\\#]*$/.test(text) ? text : JSON.stringify(text);
+      const formatted = /^[^\s"'\\#]*$/.test(text) ? text
+        : '"' + text.replace(/["\\\r\n\t]/g, (char) => JSON.stringify(char).slice(1, -1)) + '"';
       return name + '=' + formatted;
     }).join('\n');
   }
@@ -1252,18 +1259,6 @@ export function createSettings(doc, deps) {
       edits.delete(id);
     }
     if (!edits.size) agentEnvironmentEdits.delete(target.daemon);
-  }
-
-  async function savePrivateEnvironment(key, value) {
-    const at = generation;
-    const target = askOf(selected);
-    await flush();
-    if (at !== generation || transitioning || stale || pending || hasDraft(draft)) {
-      return { ok: false, error: t('settings.finish_draft') };
-    }
-    const base = current.revision;
-    editDraft();
-    return { ok: await runWrite(() => api.change(target, key, value, base), () => {}), error: notice.textContent };
   }
 
   function projectEnvironment(project) {

@@ -2052,8 +2052,8 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .ui-field-group:not(fieldset) + .ui-fieldset { margin-block-start: 18px; }
 .ui-fieldset legend { padding-inline: 0 4px; color: var(--fg-muted); font-size: 13px; }
 .settings-agent :is(input, textarea, select) { width: 100%; min-width: 0; }
-.dialog.modal.settings :is(input, textarea, select) { box-shadow: none; }
-.dialog.modal.settings :is(input, textarea, select):focus,
+.dialog.modal:is(.settings, .daemon-settings) :is(input, textarea, select) { box-shadow: none; }
+.dialog.modal:is(.settings, .daemon-settings) :is(input, textarea, select):focus,
 .dialog.modal.settings .settings-search:focus-within {
   outline: 2px solid var(--fg-muted);
   outline-offset: -2px;
@@ -2129,7 +2129,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-agent-status .link-btn { justify-self: start; min-height: 0; padding: 0; }
 
 /* Inputs take a slightly different surface from the enclosing dialog. */
-:is(.settings, .dialog.picker, .dialog.proj-editor) :is(input:not([type="checkbox"], [type="radio"], .search-input), select, textarea),
+:is(.settings, .dialog.picker, .dialog.proj-editor, .dialog.daemon-settings) :is(input:not([type="checkbox"], [type="radio"], .search-input), select, textarea),
 .settings :is(.settings-search, .settings-file) { background: color-mix(in srgb, var(--surface) 94%, var(--fg)); }
 .dialog.modal.settings .settings-search .search-input:focus { outline: none; }
 .settings-danger-row p { margin: 0 0 var(--ui-field-gap); }

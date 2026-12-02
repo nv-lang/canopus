@@ -12,6 +12,7 @@
 module canopus.projects
 
 import std.text
+import std.encoding.json.{JsonValue, JsonObject}
 
 /// EnvEntry: one variable of the environment of a project.
 export type EnvEntry { key str, value str }
@@ -161,4 +162,66 @@ export fn dotenv_keys(text str) -> []str {
         Err(reason) => ()
     }
     keys
+}
+
+
+/// Accept older dotenv strings and the JSON object used on disk.
+export fn read_environment(value JsonValue) -> Result[[]EnvEntry, str] {
+    if Some(text) = value.str() { return parse_dotenv(text) }
+    ro values = value.object().ok_or("Окружение должно быть объектом со строковыми значениями.")?
+    if values.len() > ENV_MAX_KEYS { return Err("Слишком много переменных окружения.") }
+    mut pairs = []EnvEntry.new()
+    mut size = 0
+    for (key, value) in values {
+        ro name = key.bytes()
+        if name.len() == 0 || !de_key_start(name[0] as int) { return Err("Недопустимое имя переменной окружения.") }
+        for c in name {
+            if !de_key_char(c as int) { return Err("Недопустимое имя переменной окружения.") }
+        }
+        ro content = value.str().ok_or("Значение переменной окружения должно быть строкой.")?
+        if de_has_nul(content.bytes()) { return Err("Значение переменной содержит нулевой байт.") }
+        size += key.byte_len() + content.byte_len() + 2
+        if size > ENV_MAX_BYTES { return Err("Переменные окружения длиннее 64 КиБ.") }
+        pairs.push(EnvEntry { key, value: content })
+    }
+    Ok(pairs)
+}
+
+export fn environment_json(pairs []EnvEntry) -> JsonValue {
+    mut values = JsonObject.new()
+    for pair in pairs { ro old = values.insert(pair.key, JsonValue.str(pair.value)) }
+    JsonValue.object(values)
+}
+
+/// Canonical text for existing callers of the project API.
+export fn environment_text(pairs []EnvEntry) -> str {
+    consume out = StringBuilder.new()
+    mut first = true
+    for pair in pairs {
+        if !first { out.append("\n") }
+        first = false
+        out.append(pair.key)
+        out.append("=")
+        mut quoted = false
+        for c in pair.value.bytes() {
+            if (c as int) <= 32 || (c as int) == 34 || (c as int) == 35 || (c as int) == 39 { quoted = true }
+        }
+        if !quoted {
+            out.append(pair.value)
+            continue
+        }
+        out.append("\"")
+        for c in pair.value.chars() {
+            out.append(match c {
+                '\\' => "\\\\"
+                '\n' => "\\n"
+                '\r' => "\\r"
+                '\t' => "\\t"
+                '"' => "\\\""
+                _ => "${c}"
+            })
+        }
+        out.append("\"")
+    }
+    out.into_str()
 }
