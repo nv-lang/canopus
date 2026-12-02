@@ -18,7 +18,7 @@ try {
       assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme);
       await page.getByRole('button', { name: 'Настройки', exact: true }).click();
       const dialog = page.getByRole('dialog', { name: 'Настройки', exact: true });
-      const jsonMode = dialog.getByRole('button', { name: 'JSON', exact: true });
+      const jsonMode = dialog.getByRole('tab', { name: 'JSON', exact: true });
       await jsonMode.click();
       const json = dialog.getByRole('textbox', { name: 'JSON', exact: true });
       const hint = dialog.locator('#settings-json-editor-hint');

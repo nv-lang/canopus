@@ -54,9 +54,15 @@ try {
   ]), ['none', 'solid']);
   assert.equal((await search.locator('..').boundingBox()).height, (await row('port').getByRole('textbox').boundingBox()).height);
   assert.equal(await dialog.getByRole('button', { name: 'Скопировать путь' }).count(), 0);
-  await dialog.getByRole('button', { name: 'JSON', exact: true }).click();
+  const formTab = dialog.getByRole('tab', { name: 'Форма', exact: true });
+  const jsonTab = dialog.getByRole('tab', { name: 'JSON', exact: true });
+  await formTab.focus();
+  await formTab.press('ArrowRight');
+  assert.equal(await jsonTab.evaluate((tab) => tab === document.activeElement), true);
+  await jsonTab.press('Enter');
+  assert.equal(await jsonTab.getAttribute('aria-selected'), 'true');
   assert.equal((await dialog.locator('.settings-file').boundingBox()).height, 40);
-  await dialog.getByRole('button', { name: 'Форма', exact: true }).click();
+  await dialog.getByRole('tab', { name: 'Форма', exact: true }).click();
   await shot('01-hub');
   assert.deepEqual(await dialog.locator('.settings-nav-item').evaluateAll((buttons) => buttons.map((button) => button.textContent)),
     ['Настройки Хаба', 'Демоны', 'Проекты', 'Диагностика запуска агентов']);
@@ -199,7 +205,7 @@ try {
   await status('Сохранено');
   assert.deepEqual((await (await page.request.get(workerUrl)).json()).config.project_env, ['HTTP_PROXY', 'NO_PROXY']);
   await shot('05-daemon');
-  await dialog.getByRole('button', { name: 'JSON', exact: true }).click();
+  await dialog.getByRole('tab', { name: 'JSON', exact: true }).click();
   const editor = dialog.getByRole('textbox', { name: 'JSON', exact: true });
   const saveJson = dialog.locator('.actions').getByRole('button', { name: 'Сохранить', exact: true });
   const [editorBox, saveBox] = await Promise.all([editor.boundingBox(), saveJson.boundingBox()]);
@@ -219,7 +225,7 @@ try {
   assert.deepEqual((await (await page.request.get(origin + '/api/settings?scope=daemon&daemon=qa-worker')).json()).config.project_env, ['SETTINGS_FIXTURE']);
   await shot('06-json');
 
-  await dialog.getByRole('button', { name: 'Форма', exact: true }).click();
+  await dialog.getByRole('tab', { name: 'Форма', exact: true }).click();
   await row('worktree_root').waitFor();
   assert.equal(await row('worktree_root').locator('.danger').count(), 0);
   const former = row('agents').locator('details').filter({ hasText: 'broken' });

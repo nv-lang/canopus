@@ -2012,8 +2012,14 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .item[data-usage-target] { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
 
 .settings-modes { display: flex; flex-wrap: wrap; gap: 6px; }
-.settings-modes button[aria-pressed] { min-height: 32px; padding-inline: 12px; }
-.settings-modes [aria-pressed="true"] { background: var(--active); font-weight: 700; }
+.settings-modes[role="tablist"] { flex-wrap: nowrap; gap: 0; border-block-end: 1px solid var(--border); }
+.settings-modes [role="tab"] {
+  min-height: 32px; padding-inline: 12px; border: 0; border-block-end: 2px solid transparent;
+  border-radius: 0; background: transparent; color: var(--fg-muted);
+}
+.settings-modes [role="tab"]:hover:not(:disabled) { background: transparent; color: var(--fg); }
+.settings-modes [role="tab"][aria-selected="true"] { border-block-end-color: var(--accent); color: var(--fg); font-weight: 600; }
+.settings-modes [role="tab"]:focus-visible { outline-offset: -2px; }
 .settings-rows:has(> .settings-json-editor) { min-height: 0; grid-template-rows: minmax(8rem, 1fr); align-content: stretch; }
 .ui-field-group.settings-json-editor { grid-template-rows: auto minmax(0, 1fr); gap: var(--ui-field-gap); padding-block-start: var(--ui-field-gap); }
 .settings-json { width: 100%; min-height: 0; resize: none; font-family: var(--font-mono); }

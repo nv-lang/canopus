@@ -954,6 +954,7 @@ export const S = Object.freeze({
   // Настройки пульта (задача 364)
   'settings.title': 'Настройки',
   'settings.nav': 'Разделы настроек',
+  'settings.view_modes': 'Представление настроек',
   'settings.form': 'Форма',
   'settings.loading': 'Читаем настройки…',
   'settings.waiting': 'Ожидает автосохранения…',

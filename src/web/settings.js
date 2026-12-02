@@ -250,7 +250,7 @@ export function createSettings(doc, deps) {
   const search = h(doc, 'input', { type: 'search', placeholder: t('settings.search'), 'aria-label': t('settings.search'), autocomplete: 'off' });
   const searchField = h(doc, 'label', { class: 'search settings-search' }, icon(doc, 'i-search'), search);
   search.className = 'search-input';
-  const rows = h(doc, 'div', { class: 'settings-rows' });
+  const rows = h(doc, 'div', { class: 'settings-rows', id: 'settings-mode-panel' });
   const notice = h(doc, 'p', { role: 'status', 'aria-live': 'polite' });
   const reload = h(doc, 'button', { type: 'button', text: t('settings.reload') });
   const close = h(doc, 'button', { type: 'button', text: t('daemon.close') });
@@ -1081,6 +1081,10 @@ export function createSettings(doc, deps) {
     renderNav();
     renderDraftBar();
     modes.replaceChildren();
+    modes.removeAttribute('role');
+    modes.removeAttribute('aria-label');
+    rows.removeAttribute('role');
+    rows.removeAttribute('aria-labelledby');
     actions.replaceChildren(reload, close);
     reload.hidden = false;
     reload.textContent = t(selected === 'agents' ? 'settings.reload_status' : 'settings.reload');
@@ -1095,10 +1099,24 @@ export function createSettings(doc, deps) {
       return;
     }
     if (current?.target?.writable && current.config && api.replace) {
+      modes.setAttribute('role', 'tablist');
+      modes.setAttribute('aria-label', t('settings.view_modes'));
+      rows.setAttribute('role', 'tabpanel');
+      rows.setAttribute('aria-labelledby', 'settings-mode-' + mode);
       for (const choice of ['form', 'json']) {
-        const button = h(doc, 'button', { type: 'button', 'aria-pressed': String(mode === choice),
+        const button = h(doc, 'button', { type: 'button', role: 'tab', id: 'settings-mode-' + choice,
+          'aria-selected': String(mode === choice), 'aria-controls': 'settings-mode-panel', tabindex: mode === choice ? '0' : '-1',
           text: choice === 'form' ? t('settings.form') : 'JSON' });
-        button.addEventListener('click', async () => {
+        button.addEventListener('keydown', (event) => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          const next = event.key === 'Home' ? 'form' : event.key === 'End' ? 'json' : choice === 'form' ? 'json' : 'form';
+          const target = modes.querySelector('#settings-mode-' + next);
+          button.tabIndex = -1;
+          target.tabIndex = 0;
+          target.focus();
+        });
+        button.addEventListener('click', async (event) => {
           if (mode === choice || transitioning) return;
           transitioning = true;
           rows.inert = true;
@@ -1111,6 +1129,7 @@ export function createSettings(doc, deps) {
           }
           mode = choice;
           render();
+          if (event.detail === 0) modes.querySelector('#settings-mode-' + choice)?.focus();
         });
         modes.append(button);
       }
