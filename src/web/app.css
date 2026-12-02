@@ -1873,6 +1873,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-nav { overflow-y: auto; border-right: 1px solid var(--border); padding-right: 8px; display: grid; gap: 2px; align-content: start; }
 .settings-nav-group { display: grid; gap: 2px; }
 .settings-nav-group[data-divider="true"] { border-top: 1px solid var(--border); margin-top: 5px; padding-top: 5px; }
+.settings-nav-heading { grid-column: 1 / -1; margin: 4px 10px 0; color: var(--fg-muted); font-size: 12px; font-weight: 600; }
 .settings-nav-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 34px; padding: 4px 10px; border: 1px solid transparent; border-radius: var(--radius); background: none; color: var(--fg-muted); text-align: left; font-size: 13px; overflow-wrap: anywhere; }
 .settings-nav-item:hover { background: var(--hover); color: var(--fg); }
 .settings-nav-item[aria-current="page"] { background: var(--active); color: var(--fg); font-weight: 600; }
@@ -1897,7 +1898,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-agent + .settings-agent { border-top: 1px solid var(--border); }
 .settings-agent p { grid-column: 1 / -1; margin: 0; font-size: 12px; }
 .settings-agent .danger { grid-column: 1 / -1; justify-self: end; min-height: var(--hit); }
-.settings-draft-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border: 1px solid var(--warn); border-radius: var(--radius); background: var(--warn-soft); font-size: 13px; }
+.settings-draft-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 13px; }
 .settings-rows .plate { margin: 0; }
 .settings-agent-row .ui-row-controls { gap: 4px; font-size: 13px; }
 .settings-can { color: var(--ok); }
@@ -2081,9 +2082,12 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-loading-cover { position: absolute; z-index: 2; inset: 0; display: grid; place-items: center;
   background: color-mix(in srgb, var(--surface) 72%, transparent); }
 .settings-loading-cover .spinner { width: 24px; height: 24px; }
-.settings-file { display: flex; align-items: start; gap: 6px; padding: 0; margin-block-start: var(--ui-field-gap);
-  min-height: 0; text-align: start; font-size: 13px; overflow-wrap: anywhere; }
-.settings-file .icon { width: 14px; height: 14px; }
+.settings-config-file { margin-block-start: var(--ui-group-gap); display: grid; gap: var(--ui-field-gap); }
+.settings-file { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
+  padding: 4px 4px 4px 10px; border: 1px solid var(--border); border-radius: var(--radius); }
+.settings-file code { min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
+.settings-copy-path { display: inline-flex; gap: 6px; align-items: center; flex: none; }
+.settings-copy-path .icon { width: 14px; height: 14px; }
 .settings-restore { color: var(--warn); }
 .settings-checkout-editor > label { flex: 1 0 100%; }
 .settings-checkout-editor .ui-field-with-action { flex: 1 1 16rem; }
@@ -2095,9 +2099,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 /* Inputs take a slightly different surface from the enclosing dialog. */
 :is(.settings, .dialog.picker, .dialog.proj-editor) :is(input:not([type="checkbox"], [type="radio"], .search-input), select, textarea),
 .settings .settings-search { background: color-mix(in srgb, var(--surface) 94%, var(--fg)); }
-.settings-head .settings-restart-hint { margin-block-start: var(--ui-field-gap); }
-.settings-restart-help { margin-block-start: var(--ui-field-gap); font-size: 13px; overflow-wrap: anywhere; }
-.settings-restart-help summary { color: var(--fg-muted); cursor: pointer; }
+.dialog.modal.settings .settings-search .search-input:focus { outline: none; }
 .settings-danger-row p { margin: 0 0 var(--ui-field-gap); }
 .ui-switch { display: inline-flex; gap: 8px; align-items: center; min-height: var(--hit); }
 .ui-switch input.ui-switch-control { appearance: none; position: relative; flex: none; width: 40px; height: 24px; margin: 0; padding: 0;

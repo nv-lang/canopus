@@ -382,9 +382,6 @@ export function createSettings(doc, deps) {
         if (model.in_use) children.push(h(doc, 'small', { class: 'muted', text: t('settings.speech_in_use') }));
       }
     }
-    if (phase === 'ready' && model.engine) {
-      children.push(h(doc, 'small', { class: 'muted', text: t('settings.speech_restart') }));
-    }
     speechPanel.replaceChildren(...children);
     drawSpeechSwitch(id, phase, model);
   }
@@ -412,7 +409,6 @@ export function createSettings(doc, deps) {
   const resetButtons = new Map();
   const resetHistory = new Map();
   let agentChoices = [];
-  const sourceLabels = new Map();
   const keyLabels = new Map();
   let generation = 0;
   let filter = '';
@@ -429,15 +425,15 @@ export function createSettings(doc, deps) {
     for (const project of projects()) list.push({ id: `project:${project.id}`, label: project.name || project.id });
     const currentDaemons = daemons().filter((item) => !['revoked', 'expired'].includes(item.status));
     for (const machine of new Map(currentDaemons.map((item) => [item.id, item])).values()) {
-      const name = daemonDisplayName(machine);
-      list.push({ id: `daemon:${machine.id}`, label: machine.update_mode === 'hub-binary' ? t('settings.scope_hub_daemon') : t('settings.scope_daemon', { id: name }) });
+      const builtIn = machine.id === 'local' || machine.update_mode === 'hub-binary';
+      list.push({ id: `daemon:${machine.id}`, label: builtIn ? t('settings.scope_hub_daemon') : daemonDisplayName(machine) });
     }
     list.push({ id: 'agents', label: t('settings.scope_agents') });
     return list;
   }
 
   function renderNav() {
-    const groups = [[], [], []];
+    const groups = [[], [], [], []];
     for (const section of sections()) {
       const button = h(doc, 'button', {
         type: 'button', class: 'settings-nav-item', 'data-id': section.id,
@@ -446,18 +442,22 @@ export function createSettings(doc, deps) {
       const saved = section.id !== 'agents' ? drafts.read(settingsKey(askOf(section.id))) : null;
       if (hasDraft(saved)) button.append(h(doc, 'span', { class: 'settings-dirty', title: t('settings.has_draft') }));
       button.addEventListener('click', () => select(section.id));
-      const group = section.id === 'agents' ? 2 : section.id.startsWith('daemon:') ? 1 : 0;
+      const group = section.id === 'agents' ? 3 : section.id.startsWith('daemon:') ? 1 : section.id.startsWith('project:') ? 2 : 0;
       groups[group].push(button);
     }
-    nav.replaceChildren(...groups.filter((group) => group.length).map((group, index) =>
-      h(doc, 'div', { class: 'settings-nav-group', 'data-divider': groups[1].length > 0 && index > 0 ? 'true' : null }, ...group)));
+    nav.replaceChildren(...groups.flatMap((group, index) => {
+      if (!group.length) return [];
+      const label = index === 1 ? t('settings.nav_daemons') : index === 2 ? t('settings.nav_projects') : '';
+      return [h(doc, 'div', { class: 'settings-nav-group', 'data-divider': index > 0 ? 'true' : null },
+        label ? h(doc, 'h5', { class: 'settings-nav-heading', text: label }) : null, ...group)];
+    }));
   }
 
   function renderHead(target, restart) {
-    const path = target?.file ? h(doc, 'button', { type: 'button', class: 'settings-file link-btn',
-      title: t('settings.copy_path'), 'aria-label': `${t('settings.copy_path')}: ${target.file}` },
-      h(doc, 'span', { text: target.file }), icon(doc, 'i-copy')) : null;
-    path?.addEventListener('click', async () => {
+    const copy = target?.file ? h(doc, 'button', { type: 'button', class: 'settings-copy-path',
+      'aria-label': t('settings.copy_path') }, icon(doc, 'i-copy'), t('settings.copy')) : null;
+    const path = copy ? h(doc, 'div', { class: 'settings-file' }, h(doc, 'code', { text: target.file }), copy) : null;
+    copy?.addEventListener('click', async () => {
       try {
         await win.navigator.clipboard.writeText(target.file);
         notice.textContent = t('chat.copied');
@@ -467,8 +467,9 @@ export function createSettings(doc, deps) {
     });
     head.replaceChildren(...kids(
       h(doc, 'h4', { text: sections().find((section) => section.id === selected)?.label ?? '' }),
-      restart ? h(doc, 'p', { class: 'muted settings-restart-hint', text: t(current?.scope === 'daemon' ? 'settings.restart_hint_daemon' : current?.scope === 'project' ? 'settings.restart_hint_project' : 'settings.restart_hint') }) : null,
-      path,
+      restart || path ? h(doc, 'div', { class: 'settings-config-file' },
+        restart ? h(doc, 'p', { class: 'muted', text: t(current?.scope === 'daemon' ? 'settings.restart_hint_daemon' : current?.scope === 'project' ? 'settings.restart_hint_project' : 'settings.restart_hint') }) : null,
+        path) : null,
       target && !target.writable ? h(doc, 'p', { class: 'plate', text: target.reason || t('settings.readonly') }) : null,
     ));
   }
@@ -637,6 +638,14 @@ export function createSettings(doc, deps) {
         touchWith(parsed);
         if (projectEnv && parsed === null) notice.textContent = validationError;
       });
+    } else if (entry.key === 'default_daemon') {
+      const bindings = checkoutResult?.ok ? checkoutResult.body : {};
+      const options = [['', t('settings.daemon_automatic')], ...Object.keys(bindings ?? {}).map((id) =>
+        [id, id === 'local' ? t('settings.scope_hub_daemon') : daemonDisplayName(daemons().find((item) => item.id === id) ?? { id })])];
+      if (value && !options.some(([id]) => id === value)) options.push([value, t('settings.daemon_without_folder', { id: value })]);
+      control = h(doc, 'select', {}, ...options.map(([id, label]) => h(doc, 'option', { value: id, text: label })));
+      control.value = String(value ?? '');
+      control.addEventListener('change', () => control.value ? touchWith(control.value) : resetValue());
     } else if (entry.key === 'store' || entry.key === 'default_agent') {
       const options = entry.key === 'store'
         ? [['files', t('settings.store_files')], ['pg', 'PostgreSQL']]
@@ -691,8 +700,6 @@ export function createSettings(doc, deps) {
       control.value = draft.invalid[entry.key];
       field.setInvalid(!(entry.kind === 's' && entry.optional));
     }
-    const source = h(doc, 'div', { class: 'muted' });
-    sourceLabels.set(entry.key, source);
     const historyKey = `${settingsKey(askOf(selected))}:${entry.key}`;
     async function resetValue() {
       const previous = shownValue(entry, draft);
@@ -726,7 +733,7 @@ export function createSettings(doc, deps) {
       target: '_blank', rel: 'noopener noreferrer', text: t('settings.whisper_languages'),
     }) : null;
     return uiRow(doc, { 'data-key': entry.key },
-      [title, field.description, docs, projectEnv ? h(doc, 'p', { class: 'muted', text: t('settings.project_env_explanation') }) : null, keyLabel, source], [chooser, field.message, reset]);
+      [title, field.description, docs, projectEnv ? h(doc, 'p', { class: 'muted', text: t('settings.project_env_explanation') }) : null, keyLabel], [chooser, field.message, reset]);
   }
 
   function persist() {
@@ -754,40 +761,37 @@ export function createSettings(doc, deps) {
       if (!pending && !removing && isLocal(saved) && JSON.stringify(saved.value) === JSON.stringify(value)) delete draft.values[entry.key];
       else draft.values[entry.key] = value;
     }
+    if (!stale) blocked = false;
     persist();
     if (stale) return;
-    blocked = false;
     notice.textContent = clearing ? '' : value === null && !removing ? t(entry.kind === 's' ? 'settings.required' : 'settings.invalid_value') : t('settings.waiting');
     clearTimeout(timer);
     timer = setTimeout(flush, 650);
   }
 
   function updateRowMetadata() {
-    for (const [key, label] of sourceLabels) {
-      const entry = current.entries.find((item) => item.key === key);
-      const local = isLocal(entry);
-      keyLabels.get(key).hidden = !local;
-      label.hidden = !entry || local || key === 'project_env';
-      label.textContent = !label.hidden ? originLabel(entry.origin) : '';
+    for (const [key, label] of keyLabels) {
+      label.hidden = !isLocal(current.entries.find((item) => item.key === key));
     }
     for (const [key, { button, historyKey }] of resetButtons) {
       const entry = current.entries.find((item) => item.key === key);
       const undo = resetHistory.has(historyKey);
-      const fallback = entry?.fallback ?? (key === 'project_env' ? [] : '');
+      const fallback = undo ? resetHistory.get(historyKey) : entry?.fallback ?? (key === 'project_env' ? [] : '');
       const value = typeof fallback === 'boolean' ? t(fallback ? 'settings.value_on' : 'settings.value_off')
         : Array.isArray(fallback) ? (fallback.join(', ') || t('settings.reset_empty'))
           : (fallback === '' && key === 'default_agent'
             ? t(current.scope === 'project' ? 'settings.agent_inherit_hub' : 'settings.agent_default_hub')
-            : (fallback === '' ? t('settings.reset_empty') : enumLabel(fallback)));
+            : fallback === '' && key === 'default_daemon' ? t('settings.daemon_automatic')
+              : fallback === '' ? t('settings.reset_empty') : enumLabel(fallback));
       button.hidden = !undo && !isLocal(entry);
       button.classList.toggle('settings-restore', undo);
-      button.textContent = undo ? t('settings.restore_previous') : t('settings.reset_value', { value });
+      button.textContent = undo ? t('settings.restore_previous', { value }) : t('settings.reset_value', { value });
     }
   }
 
   function renderDraftBar() {
     draftBar.replaceChildren();
-    if (!hasDraft(draft)) return;
+    if (!hasDraft(draft) || !(mode === 'json' || blocked || stale || rejected.size || Object.keys(draft.invalid ?? {}).length)) return;
     const drop = h(doc, 'button', { type: 'button', class: 'link-btn', text: t('settings.drop_draft') });
     drop.addEventListener('click', () => {
       if (pending || transitioning) return;
@@ -859,8 +863,7 @@ export function createSettings(doc, deps) {
 
   function checkoutPanel(project) {
     const title = t('settings.checkouts');
-    const intro = h(doc, 'p', { class: 'muted', text: t('settings.checkouts_hint') });
-    const section = { className: 'settings-checkouts', accessibleName: title, intro };
+    const section = { className: 'settings-checkouts', accessibleName: title };
     if (!checkoutResult?.ok) {
       return uiSection(doc, title, [h(doc, 'p', { class: 'plate', text: checkoutResult?.error ?? t('settings.loading') })],
         { ...section, framed: false });
@@ -869,7 +872,7 @@ export function createSettings(doc, deps) {
     const bindings = checkoutResult.body ?? {};
     const machines = new Map(daemons().filter((machine) => !['revoked', 'expired'].includes(machine.status)).map((machine) => [machine.id, machine]));
     machines.set('local', { id: 'local', update_mode: 'hub-binary' });
-    const label = (id) => daemonDisplayName(machines.get(id) ?? { id });
+    const label = (id) => id === 'local' ? t('settings.scope_hub_daemon') : daemonDisplayName(machines.get(id) ?? { id });
     const editor = h(doc, 'form', { class: 'settings-checkout-editor' });
     const feedback = h(doc, 'p', { role: 'status' });
     const table = h(doc, 'table', {});
@@ -899,7 +902,7 @@ export function createSettings(doc, deps) {
         const updated = await deps.checkouts(project);
         if (at === generation && panel.isConnected) {
           checkoutResult = updated;
-          panel.replaceWith(checkoutPanel(project));
+          render();
           notice.textContent = t('settings.saved');
         }
       };
@@ -928,7 +931,11 @@ export function createSettings(doc, deps) {
     }
 
     for (const [id, binding] of Object.entries(bindings)) {
-      const actions = [button(t('settings.checkout_replace'), () => edit(id))];
+      const actions = [button(t('settings.checkout_replace'), async () => {
+        if (!dialogs) { edit(id); return; }
+        const path = await browseFolder(id, binding.path);
+        if (path && path !== binding.path && panel.isConnected) await change(id, path);
+      })];
       actions.push(button(t('settings.checkout_remove'), async () => {
         if (await confirmSettings('settings.checkout_remove', t('settings.checkout_confirm_remove', { machine: label(id), path: binding.path }))) change(id, null);
       }, 'link-btn danger'));
@@ -987,7 +994,6 @@ export function createSettings(doc, deps) {
     actions.replaceChildren(reload, close);
     reload.textContent = t(selected === 'agents' ? 'settings.reload_status' : 'settings.reload');
     resetButtons.clear();
-    sourceLabels.clear();
     keyLabels.clear();
     if (selected === 'agents') { renderCatalog(loading); return; }
     renderHead(current?.target ?? null, current?.restart_required ?? false);
@@ -1028,7 +1034,7 @@ export function createSettings(doc, deps) {
     }
     const entries = (current?.entries ?? []).filter((entry) => !isProject || entry.key === 'default_daemon');
     const panel = isProject && deps.checkouts ? checkoutPanel(askOf(selected).project) : null;
-    rows.replaceChildren(...kids(...parameterGroups(entries), panel, danger,
+    rows.replaceChildren(...kids(panel, ...parameterGroups(entries), danger,
       !loading && !entries.length && !panel ? h(doc, 'p', { class: 'muted', text: t('settings.empty') }) : null));
     updateRowMetadata();
     applyFilter();
@@ -1114,6 +1120,7 @@ export function createSettings(doc, deps) {
         if (result.code === 'invalid_value' && invalid) invalid(result.error);
         else blocked = true;
         stale = result.code === 'settings_changed';
+        renderDraftBar();
         notice.textContent = stale ? t('settings.changed_outside', { file: current.target.file })
           : `${result.code === 'invalid_value' ? t('settings.invalid_value') : t('settings.draft_kept')} ${result.error}`;
       }
@@ -1136,7 +1143,7 @@ export function createSettings(doc, deps) {
         if (value === null && !Object.hasOwn(draft.values, key) && !draft.invalid?.[key] && !transitioning) {
           const saved = current.entries.find((entry) => entry.key === key);
           const row = Array.from(rows.querySelectorAll('[data-key]')).find((node) => node.getAttribute('data-key') === key);
-          if (saved && row) {
+          if (saved && row && !(key === 'voice.model' && api.speechModel)) {
             const updated = renderRow(saved);
             row.replaceChildren(...updated.children);
           }

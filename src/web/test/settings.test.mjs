@@ -94,13 +94,13 @@ test('агенты из полей: без программы или с двой
   assert.equal(agentRows([{ id: 'x', args: ['a', 'b'] }])[0].args, 'a\nb');
 });
 
-test('экран: выбор области читает её документ, строка показывает значение, источник и метку перезапуска', async () => {
+test('экран: выбор области читает её документ, строка показывает значение, а заголовок — путь и предупреждение', async () => {
   const s = setup();
   s.ui.open();
   await settle();
   assert.deepEqual(s.calls[0], ['read', { scope: 'hub' }]);
-  assert.equal(s.all('.settings-nav-item').map((b) => b.getAttribute('data-id')).join(','), 'hub,project:p1,project:p2,daemon:worker,agents');
-  assert.match(s.q('.settings-head').textContent, /\/hub\/config\.json/);
+  assert.equal(s.all('.settings-nav-item').map((b) => b.getAttribute('data-id')).join(','), 'hub,daemon:worker,project:p1,project:p2,agents');
+  assert.match(s.q('.settings-head').textContent, /перезапуска хаба:\/hub\/config\.json/);
   assert.match(s.row('port').textContent, /Порт пульта/);
   assert.match(s.row('port').textContent, /\$\.port/);
   assert.doesNotMatch(s.row('port').textContent, /перезапуск|config\.json/);
@@ -149,12 +149,12 @@ test('при переходе поле остаётся до загрузки, �
   s.ui.open();
   await settle();
   input(s.row('port').querySelector('input'), '8123');
-  const nav = () => s.all('.settings-nav-item');
-  nav()[1].click();
+  const nav = (id) => s.all('.settings-nav-item').find((button) => button.getAttribute('data-id') === id);
+  nav('project:p1').click();
   await settle();
   assert.equal(s.row('port').querySelector('input').value, '8123');
   assert.equal(s.calls[1][0], 'change');
-  nav()[2].click();
+  nav('project:p2').click();
   await settle();
   assert.match(s.q('.settings-head').textContent, /two/);
   finish({ ok: true, body: hubDoc() });
@@ -253,7 +253,7 @@ test('экран: убирание ключа из файла — запрос �
   await settle();
   assert.deepEqual(s.calls.find((c) => c[0] === 'change').slice(1, 4), [{ scope: 'hub' }, 'port', null]);
   const restore = s.row('port').querySelector('.settings-restore');
-  assert.match(restore.textContent, /Вернуть предыдущее значение/);
+  assert.equal(restore.textContent, 'Вернуть предыдущее значение: 8099');
   restore.click();
   await settle();
   assert.deepEqual(s.calls.filter(([kind]) => kind === 'change').at(-1), ['change', { scope: 'hub' }, 'port', 8099, 'r2']);

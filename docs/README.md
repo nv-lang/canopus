@@ -2,6 +2,8 @@
 
 Правила разработки — в [Каноне](canon/README.md). Задачи — в `tasks/NNN-<слаг>/`. Режимы работы пульта (тексты для хаба) — в [routes/](routes/README.md).
 
+[Демоны Канопуса](daemon.md) — запуск, настройки и папки проектов.
+
 ## Где что лежит (настройки и данные пульта управления)
 
 Решение — [ADR-0016](canon/decisions/ADR-0016-config-layout.md) (владелец, 2026-10-29); подробности и команды — раздел «Where things lie» в [src/server/README.md](../src/server/README.md).

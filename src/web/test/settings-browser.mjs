@@ -43,6 +43,11 @@ try {
   await row('port').waitFor();
   await page.unroute('**/api/settings', heldRead);
   assert.deepEqual(await dialog.boundingBox(), loadingSize);
+  const search = dialog.getByRole('searchbox');
+  await search.focus();
+  assert.deepEqual(await search.evaluate((input) => [
+    getComputedStyle(input).outlineStyle, getComputedStyle(input.parentElement).outlineStyle,
+  ]), ['none', 'solid']);
   await shot('01-hub');
 
   const settingsA = `/api/settings?scope=project&project=${projectA.id}`;
@@ -68,7 +73,7 @@ try {
 
   await nav('project:' + projectA.id).click();
   await dialog.locator(`.settings-nav-item[data-id="project:${projectA.id}"][aria-current="page"]`).waitFor();
-  const defaultDaemon = row('default_daemon').locator('input');
+  const defaultDaemon = row('default_daemon').getByRole('combobox');
   async function localThread(expected) {
     return await page.evaluate(({ project, expected }) => new Promise((resolve, reject) => {
       const url = new URL('/ws?history=lazy', location.href);
@@ -91,13 +96,14 @@ try {
     }), { project: projectA.id, expected });
   }
 
-  const checkouts = dialog.getByRole('region', { name: 'Папки проекта по машинам' });
+  const checkouts = dialog.getByRole('region', { name: 'Папки проекта на демонах' });
   assert.equal(await dialog.locator('[data-key="port"],[data-key="store"],[data-key="agents"]').count(), 0);
   assert.match(await checkouts.locator('code').first().textContent(), /alpha$/);
   assert.equal(await checkouts.getByRole('button', { name: 'Подтвердить текущую папку' }).count(), 0);
   await checkouts.getByRole('button', { name: 'Изменить папку' }).click();
-  await checkouts.getByRole('textbox', { name: 'Папка проекта' }).fill('/tmp');
-  await checkouts.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  const picker = page.locator('dialog.picker');
+  await picker.getByRole('textbox', { name: 'Путь к папке' }).fill('/tmp');
+  await picker.getByRole('button', { name: 'Выбрать', exact: true }).click();
   await checkouts.getByText('/tmp', { exact: true }).waitFor();
   assert.equal((await localThread('session_created')).folder, '/tmp');
   await shot('02-project');
@@ -107,11 +113,11 @@ try {
   await checkouts.getByText('У проекта пока нет папок.', { exact: true }).waitFor();
   assert.match((await localThread('error')).message, /нет рабочей папки|снята привязка/);
   await checkouts.getByRole('button', { name: 'Добавить папку проекта' }).click();
-  await checkouts.getByRole('combobox', { name: 'Машина' }).selectOption('local');
+  await checkouts.getByRole('combobox', { name: 'Демон' }).selectOption('local');
   await checkouts.getByRole('textbox', { name: 'Папка проекта' }).fill('/tmp');
   await checkouts.getByRole('button', { name: 'Сохранить', exact: true }).click();
   await checkouts.getByText('/tmp', { exact: true }).waitFor();
-  await defaultDaemon.fill('local');
+  await defaultDaemon.selectOption('local');
   await close();
   await dialog.waitFor({ state: 'hidden' });
   const projectAfterClose = await (await page.request.get(origin + settingsA)).json();
