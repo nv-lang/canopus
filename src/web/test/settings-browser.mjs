@@ -84,6 +84,9 @@ try {
   const dropRow = moveAlpha.locator('..');
   const dropRect = await dropRow.boundingBox();
   await dropRow.dispatchEvent('dragover', { dataTransfer: transfer, clientY: dropRect.y + dropRect.height - 8 });
+  assert.equal(await dropRow.evaluate((element) => getComputedStyle(element, '::after').height), '2px');
+  assert.equal(await moveBeta.locator('..').evaluate((element) => getComputedStyle(element).opacity), '0.45');
+  await shot('11-project-drop-marker');
   await dropRow.dispatchEvent('drop', { dataTransfer: transfer, clientY: dropRect.y + dropRect.height - 8 });
   await transfer.dispose();
   await dragOrdering;
@@ -115,6 +118,13 @@ try {
 
   await openItem('project:' + projectA.id);
   await row('default_daemon').waitFor();
+  await dialog.getByRole('button', { name: 'Изменить переменные', exact: true }).click();
+  const projectEnv = page.getByRole('dialog', { name: 'Переменные окружения', exact: true });
+  await projectEnv.getByRole('textbox').fill('CANOPUS_364_TEST=fixture');
+  await projectEnv.getByRole('button', { name: 'Готово', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Изменить проект', exact: true }).getByRole('button', { name: 'Сохранить', exact: true }).click();
+  await dialog.getByText('Сохранено.', { exact: true }).waitFor();
+  assert.equal((await (await page.request.get(origin + '/api/projects/' + projectA.id)).json()).env, 'CANOPUS_364_TEST=fixture');
   const defaultDaemon = row('default_daemon').getByRole('combobox');
   async function localThread(expected) {
     return await page.evaluate(({ project, expected }) => new Promise((resolve, reject) => {

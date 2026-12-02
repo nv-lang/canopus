@@ -486,6 +486,15 @@ export function createSettings(doc, deps) {
     }
     const ids = projectList.map(({ id }) => id);
     let draggedId = '';
+    let dropTarget;
+    function clearDropMark() {
+      dropTarget?.classList.remove('drop-before', 'drop-after');
+      dropTarget = null;
+    }
+    function dropAfter(row, event) {
+      const rect = row.getBoundingClientRect();
+      return event.clientY > rect.top + rect.height / 2;
+    }
     async function reorder(id, target, after) {
       const order = moveInOrder(ids, id, target, after);
       if (order.every((entry, index) => entry === ids[index])) return;
@@ -525,14 +534,29 @@ export function createSettings(doc, deps) {
           draggedId = projectId;
           event.dataTransfer.setData('text/plain', projectId);
           event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setDragImage(row, 16, 20);
+          row.classList.add('is-dragging');
         });
-        grip.addEventListener('dragend', () => { draggedId = ''; });
-        row.addEventListener('dragover', (event) => { if (draggedId && draggedId !== projectId) event.preventDefault(); });
+        grip.addEventListener('dragend', () => {
+          draggedId = '';
+          clearDropMark();
+          row.classList.remove('is-dragging');
+        });
+        row.addEventListener('dragover', (event) => {
+          if (!draggedId || draggedId === projectId) return;
+          event.preventDefault();
+          clearDropMark();
+          dropTarget = row;
+          row.classList.add(dropAfter(row, event) ? 'drop-after' : 'drop-before');
+        });
+        row.addEventListener('dragleave', (event) => {
+          if (dropTarget === row && !row.contains(event.relatedTarget)) clearDropMark();
+        });
         row.addEventListener('drop', (event) => {
           if (!draggedId || draggedId === projectId) return;
           event.preventDefault();
-          const rect = row.getBoundingClientRect();
-          reorder(draggedId, projectId, event.clientY > rect.top + rect.height / 2);
+          clearDropMark();
+          reorder(draggedId, projectId, dropAfter(row, event));
           draggedId = '';
         });
         row.prepend(grip);
@@ -1149,10 +1173,27 @@ export function createSettings(doc, deps) {
     }
     const entries = (current?.entries ?? []).filter((entry) => !isProject || entry.key === 'default_daemon');
     const panel = isProject && deps.checkouts ? checkoutPanel(askOf(selected).project) : null;
-    rows.replaceChildren(...kids(panel, ...parameterGroups(entries), danger,
+    const environment = isProject && dialogs ? projectEnvironment(askOf(selected).project) : null;
+    rows.replaceChildren(...kids(panel, environment, ...parameterGroups(entries), danger,
       !loading && !entries.length && !panel ? h(doc, 'p', { class: 'muted', text: t('settings.empty') }) : null));
     updateRowMetadata();
     applyFilter();
+  }
+
+  function projectEnvironment(project) {
+    const button = h(doc, 'button', { type: 'button', text: t('settings.project_env_edit') });
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        if (await dialogs.openEditor(project, { editEnvironment: true })) {
+          await deps.refreshProjects?.();
+          if (selected === 'project:' + project) notice.textContent = t('settings.saved');
+        }
+      } finally { button.disabled = false; }
+    });
+    return uiSection(doc, t('project.env'), [uiRow(doc, {}, [
+      h(doc, 'p', { class: 'muted', text: t('settings.project_env_values') }),
+    ], [button])]);
   }
 
   function applyFilter() {

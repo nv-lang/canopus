@@ -334,7 +334,7 @@ export function createProjectsUi(doc, deps) {
    * Открыть «Новый проект» (id не задан) или «Изменить проект» (id проекта).
    * Результат: id сохранённого проекта или null.
    */
-  async function openEditor(id) {
+  async function openEditor(id, { editEnvironment = false } = {}) {
     let project = { id: '', name: '', folders: [], env: '', worktreesDir: '' };
     if (id) {
       const r = await api.get(id);
@@ -482,7 +482,8 @@ export function createProjectsUi(doc, deps) {
     paintEnv();
     paintTrees();
     for (const f of draft.folders) learnGit(f.path);
-    nameInput.focus();
+    if (editEnvironment) openEnv();
+    else nameInput.focus();
     return layer.promise;
   }
 

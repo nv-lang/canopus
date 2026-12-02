@@ -991,6 +991,8 @@ export const S = Object.freeze({
   'settings.speech_remove_failed': 'Хаб не смог удалить файл модели.',
   'settings.group_launch': 'Параметры запуска',
   'settings.group_danger': 'Опасные действия',
+  'settings.project_env_edit': 'Изменить переменные',
+  'settings.project_env_values': 'Значения для запуска агентов в этом проекте.',
   'settings.project_env_invalid': 'Введите только имена переменных, по одному в строке. Формат NAME=VALUE здесь недопустим.',
   'settings.checkouts': 'Папки проекта на демонах',
   'settings.checkout_machine': 'Демон',
