@@ -220,9 +220,9 @@ test('экран: у демона агенты с причиной недост�
   assert.equal(agents.querySelectorAll('.settings-agent').length, 2);
   assert.match(agents.textContent, /Недоступен: программа не найдена/);
   assert.equal(agents.querySelectorAll('.settings-agent select').length, 0);
-  agents.querySelectorAll('.danger')[0].click();
+  agents.querySelectorAll('.danger').find((button) => button.textContent === 'Удалить агента').click();
   await settle();
-  agents.querySelector('.settings-agent .danger').click();
+  agents.querySelectorAll('.settings-agent .danger').find((button) => button.textContent === 'Удалить агента').click();
   await settle();
   await delay(725);
   const change = s.calls.find((c) => c[0] === 'change');

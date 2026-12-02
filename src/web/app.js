@@ -1196,7 +1196,7 @@ async function start() {
     if (response.ok) { presetInfo = await response.json(); render(); }
   }).catch(() => { /* выбор набора просто не показывается */ });
   let daemonSettings;
-  function openDaemonSettings() {
+  function openDaemonSettings(add = false) {
     daemonSettings ||= createDaemonSettings(document, {
       refresh: refreshDaemons,
       async mutate(action, input) {
@@ -1206,6 +1206,7 @@ async function start() {
         return result;
       },
     });
+    if (add === true) return new Promise((resolve) => daemonSettings.open({ add, onClose: resolve }));
     daemonSettings.open();
   }
   let settings;
@@ -1213,6 +1214,7 @@ async function start() {
     settings ||= createSettings(document, {
       api: createSettingsApi(() => fetch, t('settings.load_failed')),
       projectsApi,
+      addDaemon: () => openDaemonSettings(true),
       checkouts: projectsApi.checkouts,
       async changeCheckout(project, daemon, path) {
         const result = path === null ? await projectsApi.removeCheckout(project, daemon)

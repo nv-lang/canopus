@@ -302,6 +302,22 @@ fn instance_settings_write(root str, managed bool, body JsonObject, replace bool
     outcome
 }
 
+fn instance_overlay_environment(before Option[JsonValue], pairs []EnvEntry, merge bool) -> JsonValue {
+    mut values = JsonObject.new()
+    if merge {
+        ro old = (before ?? JsonValue.null()).object() ?? JsonObject.new()
+        for (key, value) in old {
+            mut replaced = false
+            for pair in pairs {
+                if instance_env_name(key) == instance_env_name(pair.key) { replaced = true }
+            }
+            if !replaced { put(values, key, value) }
+        }
+    }
+    for pair in pairs { put(values, pair.key, JsonValue.str(pair.value)) }
+    JsonValue.object(values)
+}
+
 fn instance_write_environment(mut row JsonObject, patch JsonObject) -> Result[JsonObject, str] {
     if patch.contains("env") {
         ro source = text(patch, "env")
@@ -314,8 +330,7 @@ fn instance_write_environment(mut row JsonObject, patch JsonObject) -> Result[Js
     ro id = text(edit, "id")
     ro source = (edit.get("text") ?? JsonValue.null()).str().ok_or("invalid_value: expected dotenv text")?
     ro pairs = parse_dotenv(source).map_err(|error| "invalid_value: ${error}")?
-    mut values = JsonObject.new()
-    for pair in pairs { put(values, pair.key, JsonValue.str(pair.value)) }
+    ro merge = edit.get("merge") == Some(JsonValue.bool(true))
     ro catalog = row.get("agents") ?? parse_object(default_instance_agents()).unwrap().get("agents").unwrap()
     mut found = false
     for value in catalog.array().ok_or("invalid_value: expected agent catalog")? {
@@ -323,7 +338,7 @@ fn instance_write_environment(mut row JsonObject, patch JsonObject) -> Result[Js
     }
     if !found { return Err("invalid_value: unknown agent") }
     mut agents = (row.get("agent_environments") ?? JsonValue.null()).object() ?? JsonObject.new()
-    put(agents, id, JsonValue.object(values))
+    put(agents, id, instance_overlay_environment(agents.get(id), pairs, merge))
     put(row, "agent_environments", JsonValue.object(agents))
     Ok(row)
 }

@@ -84,8 +84,9 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
   const credential = h(doc, 'div', { hidden: true, class: 'daemon-credential' },
     h(doc, 'label', { class: 'field' }, commandLabel, key), copy, expiry,
   );
+  const formTitle = h(doc, 'h4', { text: t('daemon.add') });
   const form = h(doc, 'form', { class: 'proj-form' },
-    h(doc, 'h4', { text: t('daemon.add') }),
+    formTitle,
     h(doc, 'label', { class: 'field' }, t('daemon.id'), idInput),
     h(doc, 'label', { class: 'field' }, t('daemon.hub_address'), address),
     h(doc, 'label', { class: 'field' }, t('daemon.platform'), platform),
@@ -94,7 +95,8 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
   );
   const close = h(doc, 'button', { type: 'button', text: t('daemon.close') });
   close.addEventListener('click', () => dialog.close());
-  dialog.append(h(doc, 'h3', { id: 'daemon-settings-title', text: t('daemon.title') }),
+  const title = h(doc, 'h3', { id: 'daemon-settings-title', text: t('daemon.title') });
+  dialog.append(title,
     relayLine, list, form, credential, notice, h(doc, 'div', { class: 'actions' }, close));
   doc.body.append(dialog);
 
@@ -249,10 +251,15 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
     clearCredential();
   });
   return {
-    open() {
+    open({ add = false, onClose } = {}) {
       if (dialog.open) return;
       notice.textContent = '';
+      title.textContent = t(add ? 'daemon.add' : 'daemon.title');
+      list.hidden = add;
+      formTitle.hidden = add;
       dialog.showModal();
+      if (onClose) dialog.addEventListener('close', onClose, { once: true });
+      if (add) idInput.focus();
       update();
       timer = win.setInterval(update, 3000);
     },

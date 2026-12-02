@@ -412,6 +412,8 @@ export function createSettings(doc, deps) {
   const projectEnvDrafts = new Map();
   let projectEnvTimer;
   let projectEnvWrite;
+  const agentEnvironmentEdits = new Map();
+  let agentEnvironmentTimer;
   let generation = 0;
   let filter = '';
 
@@ -480,6 +482,14 @@ export function createSettings(doc, deps) {
         if (!await dialogs.createByFolder(projectList.map(({ name }) => name))) return;
         await deps.refreshProjects();
         if (selected === 'projects') render();
+      });
+      modes.append(add);
+    }
+    if (selected === 'daemons' && deps.addDaemon) {
+      const add = h(doc, 'button', { type: 'button', class: 'settings-add-project' }, icon(doc, 'i-plus'), t('daemon.add'));
+      add.addEventListener('click', async () => {
+        await deps.addDaemon();
+        if (selected === 'daemons') render();
       });
       modes.append(add);
     }
@@ -638,7 +648,7 @@ export function createSettings(doc, deps) {
 
         const identity = uiFieldGroup(doc, { columns: true });
         const launch = uiFieldGroup(doc, { legend: t('settings.agent_launch'), className: 'settings-agent-launch' });
-        const options = uiFieldGroup(doc, { legend: t('settings.agent_probe'), className: 'settings-agent-advanced' });
+        const options = uiFieldGroup(doc, { className: 'settings-agent-advanced' });
         for (const [field, labelKey, required] of AGENT_FIELDS) {
           if (scope === 'daemon' && field === 'ask') continue;
           if (scope !== 'daemon' && field === 'probe_args') continue;
@@ -658,15 +668,8 @@ export function createSettings(doc, deps) {
           item.probe_args.setAttribute('aria-describedby', hintId);
           options.append(h(doc, 'p', { id: hintId, class: 'muted', text: t('settings.agent_probe_hint') }));
         }
-        const advanced = h(doc, 'div', { class: 'settings-agent-extra', hidden: true }, options);
-        const more = h(doc, 'button', { type: 'button', class: 'link-btn settings-agent-more', 'aria-expanded': 'false', text: t('settings.agent_options') });
-        more.addEventListener('click', () => {
-          advanced.hidden = !advanced.hidden;
-          more.setAttribute('aria-expanded', String(!advanced.hidden));
-        });
-        row.append(identity, launch, more, advanced);
-        if (scope === 'daemon' && writable) row.append(environmentEditor(t('settings.agent_env_values'),
-          (text) => savePrivateEnvironment('agent_env', { id: item.id.value, text }), { hiddenValues: true }));
+        row.append(identity, launch, options);
+        if (scope === 'daemon' && writable) row.append(agentEnvironmentEditor(item.id));
         const known = (Array.isArray(value) ? value : []).find((agent) => agent && agent.id === item.id.value);
         if (known && Object.prototype.hasOwnProperty.call(known, 'available')) {
           row.append(h(doc, 'p', { class: 'muted', text: known.available ? t('settings.agent_available') : `${t('settings.agent_unavailable')}: ${probeLabel(known.reason)}` }));
@@ -1194,6 +1197,54 @@ export function createSettings(doc, deps) {
     return uiFieldGroup(doc, { className: 'settings-env-editor' }, field.caption ?? input, field.description, message, uiActions(doc, button));
   }
 
+  function agentEnvironmentEditor(agentId) {
+    const input = h(doc, 'textarea', { rows: 4, spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off' });
+    const field = uiField(doc, input, { label: t('settings.agent_env_values'), hint: t('settings.agent_env_autosave') });
+    const clear = h(doc, 'button', { type: 'button', class: 'link-btn danger settings-clear-agent-env', text: t('settings.env_clear') });
+    const target = askOf(selected);
+    input.value = agentEnvironmentEdits.get(target.daemon)?.get(agentId.value)?.text ?? '';
+    function queue(text, merge) {
+      const edits = agentEnvironmentEdits.get(target.daemon) ?? new Map();
+      edits.set(agentId.value, { text, merge, input });
+      agentEnvironmentEdits.set(target.daemon, edits);
+      if (!stale) blocked = false;
+      notice.textContent = t('settings.waiting');
+      clearTimeout(agentEnvironmentTimer);
+      agentEnvironmentTimer = setTimeout(flush, 650);
+    }
+    input.addEventListener('input', () => {
+      if (!input.value.trim()) {
+        agentEnvironmentEdits.get(target.daemon)?.delete(agentId.value);
+        return;
+      }
+      queue(input.value, true);
+    });
+    clear.addEventListener('click', async () => {
+      if (!await confirmSettings('settings.env_clear', t('settings.env_clear_confirm'))) return;
+      input.value = '';
+      queue('', false);
+      await flush();
+    });
+    return uiFieldGroup(doc, { className: 'settings-agent-env-editor' }, field.caption, field.description, clear);
+  }
+
+  async function flushAgentEnvironment() {
+    clearTimeout(agentEnvironmentTimer);
+    const target = askOf(selected);
+    const edits = agentEnvironmentEdits.get(target.daemon);
+    if (!edits || hasDraft(draft)) return;
+    for (const [id, edit] of edits) {
+      if (edit.failed || stale) continue;
+      editDraft();
+      const ok = await runWrite(() => api.change(target, 'agent_env', { id, text: edit.text, merge: edit.merge }, current.revision), () => {});
+      if (edits.get(id) !== edit) continue;
+      if (!ok) { edit.failed = true; break; }
+      edits.delete(id);
+      if (edit.input.value === edit.text) edit.input.value = '';
+    }
+    if (!edits.size) agentEnvironmentEdits.delete(target.daemon);
+  }
+
   async function savePrivateEnvironment(key, value) {
     const at = generation;
     const target = askOf(selected);
@@ -1365,6 +1416,7 @@ export function createSettings(doc, deps) {
         if (draft.values[key] === value) rejected.set(key, error);
       });
     }
+    if (!pending && !stale && selected.startsWith('daemon:')) await flushAgentEnvironment();
   }
 
   async function select(id, refresh = false) {

@@ -69,6 +69,10 @@ try {
   await nav('daemons').click();
   await dialog.getByRole('button', { name: 'Открыть настройки: Хаб' }).waitFor();
   await shot('09-daemons-list');
+  await dialog.getByRole('button', { name: 'Добавить демон', exact: true }).click();
+  const addDaemon = page.getByRole('dialog', { name: 'Добавить демон', exact: true });
+  await addDaemon.getByRole('textbox', { name: 'Идентификатор' }).waitFor();
+  await addDaemon.getByRole('button', { name: 'Закрыть', exact: true }).click();
   await nav('projects').click();
   await dialog.getByRole('button', { name: 'Открыть настройки: Проект Альфа' }).waitFor();
   const moveAlpha = dialog.getByRole('button', { name: 'Порядок проекта: Проект Альфа' });
@@ -225,7 +229,9 @@ try {
   const agentEnv = firstAgent.getByRole('textbox', { name: 'Окружение агента', exact: true });
   assert.equal(await agentEnv.getAttribute('rows'), '4');
   await agentEnv.fill('DEMO_AGENT=fixture');
-  await firstAgent.getByRole('button', { name: 'Сохранить', exact: true }).click();
+  assert.equal(await firstAgent.getByRole('button', { name: 'Сохранить', exact: true }).count(), 0);
+  await page.waitForFunction(() => document.querySelector('.settings-agent textarea[rows="4"]').value === '');
+  await agentEnv.fill('DEMO_EXTRA=fixture');
   await page.waitForFunction(() => document.querySelector('.settings-agent textarea[rows="4"]').value === '');
   worker = await (await page.request.get(workerUrl)).json();
   assert.equal(JSON.stringify(worker).includes('DEMO_AGENT'), false);

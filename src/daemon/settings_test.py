@@ -212,7 +212,10 @@ def run(binary):
         agent_id = next(item for item in saved_env["entries"] if item["key"] == "agents")["value"][0]["id"]
         status, saved_agent = settings("daemon", dict(key="agent_env", value=dict(id=agent_id, text="DEMO_AGENT=fixture"), base=saved_env["revision"]), daemon=laptop)
         assert status == 200 and "DEMO_AGENT" not in json.dumps(saved_agent), status
-        assert "DEMO_AGENT" in instance_path.read_text()
+        status, merged_agent = settings("daemon", dict(key="agent_env",
+            value=dict(id=agent_id, text="DEMO_EXTRA=fixture", merge=True), base=saved_agent["revision"]), daemon=laptop)
+        assert status == 200 and "DEMO_EXTRA" not in json.dumps(merged_agent), status
+        assert "DEMO_EXTRA" in instance_path.read_text() and "DEMO_AGENT" in instance_path.read_text()
         status, other = settings("daemon", daemon=selectel)
         assert other["revision"] == second["revision"] and "env" not in other["config"]
         ok("daemon JSON: schema, revision, full replacement, private field preservation and isolation")

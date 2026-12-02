@@ -2118,7 +2118,10 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-copy-path { display: inline-flex; gap: 6px; align-items: center; flex: none; min-height: 30px; padding-inline: 8px; }
 .settings-copy-path .icon { width: 14px; height: 14px; }
 .settings-restore { color: var(--warn); }
-.settings-agent-launch, .settings-agent-advanced { margin-block-start: var(--ui-group-gap); }
+.settings-agent-launch, .settings-agent-advanced, .settings-agent-env-editor { margin-block-start: var(--ui-group-gap); }
+.settings-agent-env-editor textarea { resize: vertical; font-family: var(--font-mono); }
+.settings-agent-env-editor p { margin: 0; }
+.settings-clear-agent-env { justify-self: start; padding-inline: 0; }
 .settings-agent-status { display: grid; gap: 2px; padding-block: 4px; }
 .settings-agent-status .link-btn { justify-self: start; min-height: 0; padding: 0; }
 
@@ -2147,8 +2150,6 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-diagnostics-matrix tbody tr { border-top: 1px solid var(--border); }
 .settings-diagnostics-matrix small { display: block; color: var(--fg-muted); }
 .settings-diagnostics-matrix tbody th { font-weight: normal; }
-.settings-agent-more { justify-self: start; margin-block-start: var(--ui-field-gap); min-height: 24px; padding: 0; }
-.settings-agent-extra .settings-agent-advanced { margin-block-start: var(--ui-field-gap); }
 @media (max-width: 900px) {
   .settings-diagnostics-matrix { display: none; }
   .settings-diagnostics-cards { display: block; }
