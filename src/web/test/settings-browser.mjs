@@ -79,7 +79,13 @@ try {
   await page.waitForFunction((id) => document.querySelector('.settings-collection-open')?.dataset.id === id, 'project:' + projectB.id);
   const moveBeta = dialog.getByRole('button', { name: 'Порядок проекта: Проект Бета' });
   const dragOrdering = page.waitForResponse((response) => response.url().endsWith('/api/project-order') && response.ok());
-  await moveBeta.dragTo(moveAlpha.locator('..'), { targetPosition: { x: 45, y: 12 } });
+  const transfer = await page.evaluateHandle(() => new DataTransfer());
+  await moveBeta.dispatchEvent('dragstart', { dataTransfer: transfer });
+  const dropRow = moveAlpha.locator('..');
+  const dropRect = await dropRow.boundingBox();
+  await dropRow.dispatchEvent('dragover', { dataTransfer: transfer, clientY: dropRect.y + 12 });
+  await dropRow.dispatchEvent('drop', { dataTransfer: transfer, clientY: dropRect.y + 12 });
+  await transfer.dispose();
   await dragOrdering;
   await page.waitForFunction((id) => document.querySelector('.settings-collection-open')?.dataset.id === id, 'project:' + projectA.id);
   await shot('10-projects-list');
