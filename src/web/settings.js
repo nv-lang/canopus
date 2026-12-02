@@ -369,7 +369,7 @@ export function createSettings(doc, deps) {
     }
     if (current?.scope === 'hub' && current.target.writable && current.config) {
       if (['ready', 'remove_failed', 'busy', 'in_use'].includes(phase)) {
-        const remove = h(doc, 'button', { type: 'button', class: 'danger', disabled: model.in_use || speechRequests.has(id),
+        const remove = h(doc, 'button', { type: 'button', class: 'danger settings-speech-remove', disabled: model.in_use || speechRequests.has(id),
           text: t('settings.speech_remove') });
         remove.addEventListener('click', async () => {
           if (await confirmSettings('settings.speech_remove', t('settings.speech_remove_confirm', { model: id, path: model.path }))) {
@@ -1166,7 +1166,7 @@ export function createSettings(doc, deps) {
     const panel = isProject && deps.checkouts ? checkoutPanel(askOf(selected).project) : null;
     const environment = isProject && dialogs ? projectEnvironment(askOf(selected).project)
       : daemon && mode === 'form' && current?.target?.writable ? uiSection(doc, t('settings.daemon_environment'), [
-        environmentEditor(t('settings.daemon_environment'), (text) => savePrivateEnvironment('env', text), { hiddenValues: true, caption: false }),
+        environmentEditor(t('settings.daemon_environment'), (text) => savePrivateEnvironment('env', text), current.config?.env),
       ]) : null;
     rows.replaceChildren(...kids(panel, environment, ...parameterGroups(entries), danger,
       !loading && !entries.length && !panel ? h(doc, 'p', { class: 'muted', text: t('settings.empty') }) : null));
@@ -1174,27 +1174,37 @@ export function createSettings(doc, deps) {
     applyFilter();
   }
 
-  function environmentEditor(label, save, { initial = '', hiddenValues = false, caption = true } = {}) {
-    const input = h(doc, 'textarea', { rows: 4, spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off' });
-    input.value = initial;
-    if (!caption) input.setAttribute('aria-label', label);
-    const field = uiField(doc, input, { label: caption ? label : '', hint: t(hiddenValues ? 'settings.env_hidden' : 'settings.project_env_values') });
+  function environmentEditor(label, save, initial) {
+    const input = h(doc, 'textarea', { rows: 4, spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off',
+      'aria-label': label });
+    input.value = typeof initial === 'string' ? initial : '';
+    const field = uiField(doc, input, { hint: t('settings.daemon_env_values') });
     const button = h(doc, 'button', { type: 'button', text: t('settings.save') });
     const message = h(doc, 'p', { class: 'muted', role: 'status' });
     button.addEventListener('click', async () => {
-      if (hiddenValues && !input.value.trim() && !await confirmSettings('settings.env_clear', t('settings.env_clear_confirm'))) return;
       button.disabled = true;
       input.disabled = true;
       try {
         const result = await save(input.value);
         message.textContent = result.ok ? t('settings.saved') : result.error;
-        if (result.ok && hiddenValues) input.value = '';
       } finally {
         input.disabled = false;
         button.disabled = false;
       }
     });
-    return uiFieldGroup(doc, { className: 'settings-env-editor' }, field.caption ?? input, field.description, message, uiActions(doc, button));
+    return uiFieldGroup(doc, { className: 'settings-env-editor' }, input, field.description, message, uiActions(doc, button));
+  }
+
+  function agentEnvironmentText(id) {
+    const config = current?.config;
+    const agents = config?.agents;
+    const agent = Array.isArray(agents) ? agents.find((item) => item?.id === id) : agents?.[id];
+    const env = config?.agent_environments?.[id] ?? agent?.env ?? {};
+    return Object.entries(env).map(([name, value]) => {
+      const text = String(value);
+      const formatted = /^[^\s"'\\#]*$/.test(text) ? text : JSON.stringify(text);
+      return name + '=' + formatted;
+    }).join('\n');
   }
 
   function agentEnvironmentEditor(agentId) {
@@ -1202,10 +1212,10 @@ export function createSettings(doc, deps) {
     const field = uiField(doc, input, { label: t('settings.agent_env_values'), hint: t('settings.agent_env_autosave') });
     const clear = h(doc, 'button', { type: 'button', class: 'link-btn danger settings-clear-agent-env', text: t('settings.env_clear') });
     const target = askOf(selected);
-    input.value = agentEnvironmentEdits.get(target.daemon)?.get(agentId.value)?.text ?? '';
+    input.value = agentEnvironmentEdits.get(target.daemon)?.get(agentId.value)?.text ?? agentEnvironmentText(agentId.value);
     function queue(text, merge) {
       const edits = agentEnvironmentEdits.get(target.daemon) ?? new Map();
-      edits.set(agentId.value, { text, merge, input });
+      edits.set(agentId.value, { text, merge });
       agentEnvironmentEdits.set(target.daemon, edits);
       if (!stale) blocked = false;
       notice.textContent = t('settings.waiting');
@@ -1217,7 +1227,7 @@ export function createSettings(doc, deps) {
         agentEnvironmentEdits.get(target.daemon)?.delete(agentId.value);
         return;
       }
-      queue(input.value, true);
+      queue(input.value, false);
     });
     clear.addEventListener('click', async () => {
       if (!await confirmSettings('settings.env_clear', t('settings.env_clear_confirm'))) return;
@@ -1240,7 +1250,6 @@ export function createSettings(doc, deps) {
       if (edits.get(id) !== edit) continue;
       if (!ok) { edit.failed = true; break; }
       edits.delete(id);
-      if (edit.input.value === edit.text) edit.input.value = '';
     }
     if (!edits.size) agentEnvironmentEdits.delete(target.daemon);
   }

@@ -8,35 +8,42 @@ fn private_setting(key str) -> bool {
         name == "authorization" || name == "env" || name == "agent_environments" || name == "private_key"
 }
 
+fn readable_environment(key str, show_environment bool) -> bool =>
+    show_environment && ["env", "agent_environments"].contains(key.to_ascii_lower())
+
 /// Lists containing private fields are omitted as a unit: array positions cannot identify a private value after an edit.
-fn private_list(value JsonValue) -> bool {
+fn private_list(value JsonValue, show_environment bool) -> bool {
     match value.array() {
         Some(items) => {
-            for item in items { if private_settings_value(item) { return true } }
+            for item in items { if private_settings_value(item, show_environment: show_environment) { return true } }
             false
         }
         None => false
     }
 }
 
-export fn private_settings_value(value JsonValue) -> bool {
+export fn private_settings_value(value JsonValue, show_environment bool = false) -> bool {
     match value.object() {
         Some(obj) => {
             for (key, member) in obj {
-                if private_setting(key) || private_settings_value(member) { return true }
+                if !readable_environment(key, show_environment) && (private_setting(key) || private_settings_value(member, show_environment: show_environment)) { return true }
             }
             false
         }
-        None => private_list(value)
+        None => private_list(value, show_environment)
     }
 }
 
-export fn public_settings(obj JsonObject) -> JsonObject {
+export fn public_settings(obj JsonObject, show_environment bool = false) -> JsonObject {
     mut out = JsonObject.new()
     for (key, value) in obj {
-        if private_setting(key) || private_list(value) { continue }
+        if readable_environment(key, show_environment) {
+            ro kept = out.insert(key, value)
+            continue
+        }
+        if private_setting(key) || private_list(value, show_environment) { continue }
         ro visible = match value.object() {
-            Some(child) => JsonValue.object(public_settings(child))
+            Some(child) => JsonValue.object(public_settings(child, show_environment: show_environment))
             None => value
         }
         ro old = out.insert(key, visible)
@@ -45,20 +52,21 @@ export fn public_settings(obj JsonObject) -> JsonObject {
 }
 
 /// Replace the public document and restore private fields from the same revision of the file.
-export fn replace_public_settings(before JsonObject, proposed JsonObject) -> Result[JsonObject, str] {
-    if private_settings_value(JsonValue.object(proposed)) { return Err("Закрытые настройки меняются в файле.") }
+export fn replace_public_settings(before JsonObject, proposed JsonObject, show_environment bool = false) -> Result[JsonObject, str] {
+    if private_settings_value(JsonValue.object(proposed), show_environment: show_environment) { return Err("Закрытые настройки меняются в файле.") }
     mut out = JsonObject.new()
     for (key, value) in proposed { ro old = out.insert(key, value) }
     for (key, old) in before {
-        if private_setting(key) || private_list(old) {
+        if readable_environment(key, show_environment) { continue }
+        if private_setting(key) || private_list(old, show_environment) {
             if proposed.contains(key) { return Err("Закрытые настройки меняются в файле.") }
             ro replaced = out.insert(key, old)
-        } else if private_settings_value(old) {
+        } else if private_settings_value(old, show_environment: show_environment) {
             ro child = match proposed.get(key) {
                 Some(value) => value.object().ok_or("Объект содержит закрытые настройки.")?
                 None => JsonObject.new()
             }
-            ro kept = replace_public_settings(old.object().unwrap(), child)?
+            ro kept = replace_public_settings(old.object().unwrap(), child, show_environment: show_environment)?
             ro replaced = out.insert(key, JsonValue.object(kept))
         }
     }

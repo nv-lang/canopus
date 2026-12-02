@@ -188,7 +188,7 @@ fn is_file(path str) -> bool {
 // ----- the settings of the instance for the panel (task 364) -----
 //
 // The daemon owns instance.json: the panel reads and changes it only through this daemon, under the account of the service,
-// with the rules of this file. The view omits environment values and the identity key.
+// with the rules of this file. The owner can read the environment in the settings view. The view omits the identity key.
 // The running instance reads the file at startup.
 //
 // An error of a change is `code: reason` (`settings_busy`, `settings_changed`, `managed_by_hub`, `invalid_value`, `io`);
@@ -217,7 +217,7 @@ fn instance_view(root str, row JsonObject, raw str, instance DaemonInstance) -> 
     mut view = JsonObject.new()
     put(view, "revision", JsonValue.str(instance_revision(raw)))
     put(view, "file", JsonValue.str(instance_file(root).display()))
-    mut visible = public_settings(row)
+    mut visible = public_settings(row, show_environment: true)
     ro legacy_allowlist = visible.remove("project_env")
     put(view, "config", JsonValue.object(visible))
     put(view, "managed", JsonValue.bool(instance.managed))
@@ -358,10 +358,10 @@ fn instance_settings_locked(root str, base str, patch JsonObject, replace bool) 
     mut next = if !replace && (patch.contains("env") || patch.contains("agent_env")) {
         instance_write_environment(candidate_row, patch)?
     } else if replace {
-        replace_public_settings(row, patch).map_err(|reason| "invalid_value: ${reason}")?
+        replace_public_settings(row, patch, show_environment: true).map_err(|reason| "invalid_value: ${reason}")?
     } else {
-        ro public = instance_patch(public_settings(row), patch)?
-        replace_public_settings(row, public).map_err(|reason| "invalid_value: ${reason}")?
+        ro public = instance_patch(public_settings(row, show_environment: true), patch)?
+        replace_public_settings(row, public, show_environment: true).map_err(|reason| "invalid_value: ${reason}")?
     }
     ro old_allowlist = next.remove("project_env")
     ro candidate = match instance_from_row(next, root, false) {

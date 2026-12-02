@@ -215,12 +215,15 @@ try {
   await env.fill('BROKEN');
   await saveEnv.click();
   await dialog.getByText(/ожидается «=»/).first().waitFor();
+  const workerWrite = () => page.waitForResponse(response =>
+    response.url() === workerUrl && response.request().method() === 'PUT' && response.ok());
   await env.fill('DEMO_PROXY=fixture');
-  await saveEnv.click();
-  await page.waitForFunction(() => document.querySelector('textarea[rows="4"]').value === '');
-  let worker = await (await page.request.get(workerUrl)).json();
-  assert.equal(Object.hasOwn(worker.config, 'env'), false);
-  assert.equal(JSON.stringify(worker).includes('DEMO_PROXY'), false);
+  await Promise.all([workerWrite(), saveEnv.click()]);
+  await Promise.all([
+    page.waitForResponse(response => response.url() === workerUrl && response.request().method() === 'GET'),
+    dialog.getByRole('button', { name: 'Перечитать настройки' }).click(),
+  ]);
+  assert.equal(await env.inputValue(), 'DEMO_PROXY=fixture');
 
   assert.equal(await row('agents').count(), 0);
   await dialog.getByRole('tab', { name: 'Агенты', exact: true }).click();
@@ -228,13 +231,10 @@ try {
   await firstAgent.locator('summary').click();
   const agentEnv = firstAgent.getByRole('textbox', { name: 'Окружение агента', exact: true });
   assert.equal(await agentEnv.getAttribute('rows'), '4');
-  await agentEnv.fill('DEMO_AGENT=fixture');
+  await Promise.all([workerWrite(), agentEnv.fill('DEMO_AGENT=fixture')]);
   assert.equal(await firstAgent.getByRole('button', { name: 'Сохранить', exact: true }).count(), 0);
-  await page.waitForFunction(() => document.querySelector('.settings-agent textarea[rows="4"]').value === '');
-  await agentEnv.fill('DEMO_EXTRA=fixture');
-  await page.waitForFunction(() => document.querySelector('.settings-agent textarea[rows="4"]').value === '');
-  worker = await (await page.request.get(workerUrl)).json();
-  assert.equal(JSON.stringify(worker).includes('DEMO_AGENT'), false);
+  await Promise.all([workerWrite(), agentEnv.fill('DEMO_AGENT=fixture\nDEMO_EXTRA=fixture')]);
+  assert.match(await agentEnv.inputValue(), /DEMO_EXTRA=fixture/);
   await shot('05-daemon');
   await dialog.getByRole('tab', { name: 'JSON', exact: true }).click();
   const editor = dialog.getByRole('textbox', { name: 'JSON', exact: true });
@@ -243,7 +243,8 @@ try {
   assert.ok(saveBox.y >= editorBox.y + editorBox.height);
   assert.ok(saveBox.width < editorBox.width / 2);
   const config = JSON.parse(await editor.inputValue());
-  assert.equal(Object.hasOwn(config, 'env'), false);
+  assert.equal(config.env, 'DEMO_PROXY=fixture');
+  assert.match(JSON.stringify(config), /"DEMO_AGENT":"fixture"/);
   config.worktree_root = '/tmp';
   await editor.fill(JSON.stringify(config, null, 2));
   await saveJson.click();

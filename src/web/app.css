@@ -1893,7 +1893,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-add-project .icon { width: 16px; height: 16px; }
 .ui-field { gap: var(--ui-field-gap); }
 .settings-rows { overflow-y: auto; display: grid; gap: var(--ui-group-gap); align-content: start; min-height: 120px; }
-.ui-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 320px); gap: 8px 18px; padding: 10px 12px; }
+.ui-row, .settings-speech-model { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 320px); gap: 8px 18px; padding: 10px 12px; }
 .ui-row-info strong { font-size: 14px; }
 .ui-row-info .muted { font-size: 12px; overflow-wrap: anywhere; }
 .ui-row-info .chip { margin-top: 4px; }
@@ -1922,7 +1922,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 @media (max-width: 720px) {
   .settings-body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
   .settings-nav { border-right: 0; border-bottom: 1px solid var(--border); padding: 0 0 8px; max-height: 30vh; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .ui-row { grid-template-columns: 1fr; }
+  .ui-row, .settings-speech-model { grid-template-columns: 1fr; }
 }
 
 
@@ -2090,8 +2090,11 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-checkout-content > button { justify-self: start; }
 .dialog.modal.settings textarea::placeholder { color: var(--fg-muted); opacity: .8; }
 
-.settings-speech-model { display: flex; flex-wrap: wrap; align-items: center; gap: var(--ui-field-gap); }
-.settings-speech-model [role="status"], .settings-speech-model small { flex-basis: 100%; }
+.settings-speech-model { align-items: center; row-gap: var(--ui-field-gap); }
+.settings-speech-model [role="status"], .settings-speech-model small { grid-column: 1 / -1; }
+.settings-speech-model > button { justify-self: start; height: var(--hit); padding-block: 0; }
+.settings-speech-remove { grid-column: 2; }
+@media (max-width: 720px) { .settings-speech-remove { grid-column: 1; } }
 .settings-speech-model + .ui-row { border-top: 1px solid var(--border); }
 
 .settings-speech-notice { position: fixed; z-index: 20; inset-inline-end: 16px; inset-block-end: 16px; margin: 0; padding: 8px 12px;

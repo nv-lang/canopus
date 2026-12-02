@@ -207,14 +207,14 @@ def run(binary):
         status, invalid_raw = settings("daemon", dict(config=invalid, base=replaced["revision"]), daemon=laptop)
         assert status == 400 and invalid_raw["code"] == "invalid_value", (status, invalid_raw)
         status, saved_env = settings("daemon", dict(key="env", value="DEMO_DEFAULT=fixture", base=replaced["revision"]), daemon=laptop)
-        assert status == 200 and "DEMO_DEFAULT" not in json.dumps(saved_env), status
+        assert status == 200 and saved_env["config"]["env"] == "DEMO_DEFAULT=fixture", status
         assert json.loads(instance_path.read_text())["env"] == "DEMO_DEFAULT=fixture"
         agent_id = next(item for item in saved_env["entries"] if item["key"] == "agents")["value"][0]["id"]
         status, saved_agent = settings("daemon", dict(key="agent_env", value=dict(id=agent_id, text="DEMO_AGENT=fixture"), base=saved_env["revision"]), daemon=laptop)
-        assert status == 200 and "DEMO_AGENT" not in json.dumps(saved_agent), status
+        assert status == 200 and "DEMO_AGENT" in json.dumps(saved_agent["config"]), status
         status, merged_agent = settings("daemon", dict(key="agent_env",
             value=dict(id=agent_id, text="DEMO_EXTRA=fixture", merge=True), base=saved_agent["revision"]), daemon=laptop)
-        assert status == 200 and "DEMO_EXTRA" not in json.dumps(merged_agent), status
+        assert status == 200 and "DEMO_EXTRA" in json.dumps(merged_agent["config"]), status
         assert "DEMO_EXTRA" in instance_path.read_text() and "DEMO_AGENT" in instance_path.read_text()
         status, other = settings("daemon", daemon=selectel)
         assert other["revision"] == second["revision"] and "env" not in other["config"]
