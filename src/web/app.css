@@ -1902,9 +1902,15 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .ui-row-controls textarea { font-family: var(--font-mono); font-size: 12px; resize: vertical; }
 .ui-row-controls select { width: 100%; }
 .ui-row-controls input[type="checkbox"] { width: auto; justify-self: start; }
+.settings .settings-agent-catalog { grid-template-columns: minmax(0, 1fr); gap: var(--ui-field-gap); padding: 0; }
+.settings-agent-catalog > .ui-row-info { padding-block-end: var(--ui-field-gap); }
 .settings-agents { display: grid; gap: 8px; }
-.settings-agent { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 8px 0; min-width: 0; }
-.settings-agent + .settings-agent { border-top: 1px solid var(--border); }
+.settings-agents > button { justify-self: start; }
+.settings-agent {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; min-width: 0;
+  padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius);
+}
+.settings-agent[open] { padding-block-end: 12px; }
 .settings-agent p { grid-column: 1 / -1; margin: 0; font-size: 12px; }
 .settings-agent .danger { grid-column: 1 / -1; justify-self: end; min-height: var(--hit); }
 .settings-draft-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); font-size: 13px; }

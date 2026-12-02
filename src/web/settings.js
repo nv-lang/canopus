@@ -822,7 +822,7 @@ export function createSettings(doc, deps) {
       href: 'https://github.com/ggml-org/whisper.cpp/blob/d1be6fde11ac6e0407606b4e42fe72d34add8037/src/whisper.cpp#L286',
       target: '_blank', rel: 'noopener noreferrer', text: t('settings.whisper_languages'),
     }) : null;
-    return uiRow(doc, { 'data-key': entry.key },
+    return uiRow(doc, { 'data-key': entry.key, class: entry.key === 'agents' ? 'settings-agent-catalog' : '' },
       [title, field.description, docs, projectEnv ? h(doc, 'p', { class: 'muted', text: t('settings.project_env_explanation') }) : null, keyLabel], [chooser, field.message, reset]);
   }
 
@@ -1074,7 +1074,7 @@ export function createSettings(doc, deps) {
         if (!speechTimers.has(speechSelected)) refreshSpeech(speechSelected);
       }
     }
-    return [...groups].map(([title, children]) => uiSection(doc, title, children));
+    return [...groups].map(([title, children]) => uiSection(doc, title, children, { framed: title !== t('key.agents') }));
   }
 
   function render(loading = false) {
