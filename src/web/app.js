@@ -1226,6 +1226,13 @@ async function start() {
         return result;
       },
       projects: () => ui.projects ?? [],
+      refreshProjects: loadProjects,
+      projectThreadCount: (id) => Object.values(model.sessions).filter((session) => session.projectId === id && !session.draft).length,
+      async reorderProjects(ids) {
+        const result = await projectsApi.order(ids);
+        await loadProjects();
+        return result;
+      },
       daemons: () => ui.daemonMachines ?? [],
     });
     settings.open(id, section);

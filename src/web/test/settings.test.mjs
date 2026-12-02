@@ -100,7 +100,7 @@ test('экран: выбор области читает её документ, 
   await settle();
   assert.deepEqual(s.calls[0], ['read', { scope: 'hub' }]);
   assert.equal(s.all('.settings-nav-item').map((b) => b.getAttribute('data-id')).join(','), 'hub,daemons,projects,agents');
-  assert.match(s.q('.settings-head').textContent, /перезапуска хаба:\/hub\/config\.json/);
+  assert.doesNotMatch(s.q('.settings-head').textContent, /config\.json/);
   assert.match(s.row('port').textContent, /Порт пульта/);
   assert.match(s.row('port').textContent, /\$\.port/);
   assert.doesNotMatch(s.row('port').textContent, /перезапуск|config\.json/);
@@ -161,10 +161,10 @@ test('при переходе поле остаётся до загрузки, �
   await settle();
   item('project:p2').click();
   await settle();
-  assert.match(s.q('.settings-head').textContent, /two/);
+  assert.match(s.q('.settings-head').textContent, /Второй проект/);
   finish({ ok: true, body: hubDoc() });
   await settle();
-  assert.match(s.q('.settings-head').textContent, /two/);
+  assert.match(s.q('.settings-head').textContent, /Второй проект/);
 });
 
 test('экран: неверное значение — причина на экране, черновик сохранён, значение не потеряно', async () => {

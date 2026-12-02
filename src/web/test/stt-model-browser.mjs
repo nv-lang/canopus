@@ -79,7 +79,7 @@ try {
   await enableRow.getByText('Да', { exact: true }).waitFor();
   assert.equal(saved.base, hub.revision);
   assert.deepEqual(saved.config.voice, { model: 'medium' });
-  await dialog.getByText('Правки этих настроек действуют после перезапуска хаба:').waitFor();
+  assert.equal(await dialog.getByRole('button', { name: 'Скопировать путь' }).count(), 0);
   const autosave = page.waitForRequest((request) => request.method() === 'PUT' && request.postDataJSON()?.key === 'voice.model');
   await choice.selectOption('small');
   await autosave;

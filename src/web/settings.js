@@ -2,6 +2,7 @@ import { h, icon } from './dom.js';
 import { createProjectsUi } from './projects-ui.js';
 import { uiActions, uiField, uiFieldGroup, uiFieldWithAction, uiRow, uiSection, uiSwitch } from './ui-components.js';
 import { t } from './strings.js';
+import { moveInOrder } from './lists.js';
 import { daemonDisplayName } from './daemon-settings.js';
 
 /** Format explicit member names. A dot within a member name is part of that name. */
@@ -241,7 +242,9 @@ export function createSettings(doc, deps) {
   const dialog = h(doc, 'dialog', { class: 'dialog modal settings', 'aria-labelledby': 'settings-title' });
   const nav = h(doc, 'nav', { class: 'settings-nav', 'aria-label': t('settings.nav') });
   const head = h(doc, 'div', { class: 'settings-head' });
-  const dialogs = deps.projectsApi && createProjectsUi(doc, { api: deps.projectsApi, overlayHost: dialog });
+  const dialogs = deps.projectsApi && createProjectsUi(doc, {
+    api: deps.projectsApi, overlayHost: dialog, onChanged: () => {}, onNotice: (text) => { notice.textContent = text; },
+  });
   const loadingCover = h(doc, 'div', { class: 'settings-loading-cover', role: 'status', 'aria-label': t('settings.loading'), hidden: true },
     h(doc, 'span', { class: 'spinner', 'aria-hidden': 'true' }));
   const search = h(doc, 'input', { type: 'search', placeholder: t('settings.search'), 'aria-label': t('settings.search'), autocomplete: 'off' });
@@ -389,7 +392,7 @@ export function createSettings(doc, deps) {
   close.addEventListener('click', closeSettings);
   dialog.addEventListener('cancel', (event) => { event.preventDefault(); closeSettings(); });
   dialog.append(h(doc, 'h3', { id: 'settings-title', text: t('settings.title') }),
-    h(doc, 'div', { class: 'settings-body' }, nav, h(doc, 'div', { class: 'settings-main' }, head, modes, searchField, rows, draftBar, notice, loadingCover)),
+    h(doc, 'div', { class: 'settings-body' }, nav, h(doc, 'div', { class: 'settings-main' }, head, searchField, rows, draftBar, notice, loadingCover)),
     actions);
   doc.body.append(dialog, speechNotice);
 
@@ -470,19 +473,82 @@ export function createSettings(doc, deps) {
 
   function renderCollection() {
     const items = sections().filter((section) => collectionOf(section.id) === selected);
+    const isProjects = selected === 'projects';
+    const projectList = isProjects ? projects() : [];
+    if (isProjects && dialogs && deps.refreshProjects) {
+      const add = h(doc, 'button', { type: 'button', class: 'settings-add-project' }, icon(doc, 'i-plus'), t('projects.new'));
+      add.addEventListener('click', async () => {
+        if (!await dialogs.createByFolder(projectList.map(({ name }) => name))) return;
+        await deps.refreshProjects();
+        if (selected === 'projects') render();
+      });
+      modes.append(add);
+    }
+    const ids = projectList.map(({ id }) => id);
+    let draggedId = '';
+    async function reorder(id, target, after) {
+      const order = moveInOrder(ids, id, target, after);
+      if (order.every((entry, index) => entry === ids[index])) return;
+      rows.inert = true;
+      const result = await deps.reorderProjects(order);
+      rows.inert = false;
+      if (selected !== 'projects') return;
+      render();
+      if (!result.ok) notice.textContent = result.error;
+    }
     const content = items.map(({ id, label }) => {
       const button = sectionButton(id, 'settings-collection-open', t('settings.open_item_short'));
       button.setAttribute('aria-label', t('settings.open_item', { name: label }));
-      return uiRow(doc, {}, [h(doc, 'strong', { text: label })], [button]);
+      const projectId = id.slice('project:'.length);
+      const project = projectList.find((item) => item.id === projectId);
+      const summary = project ? t('settings.project_summary', {
+        folders: Object.keys(project.daemonSources ?? {}).length,
+        threads: deps.projectThreadCount?.(projectId) ?? 0,
+      }) : '';
+      const row = uiRow(doc, { class: 'settings-collection-row' }, [
+        h(doc, 'strong', { text: label }),
+        project?.folders?.[0]?.path ? h(doc, 'div', { class: 'muted', text: project.folders[0].path }) : null,
+        summary ? h(doc, 'div', { class: 'muted', text: summary }) : null,
+      ], [button]);
+      if (project && deps.reorderProjects && ids.length > 1) {
+        const grip = h(doc, 'button', { type: 'button', class: 'settings-project-grip', draggable: 'true',
+          'aria-label': t('settings.project_reorder', { name: label }), title: t('settings.project_reorder_hint'), text: '⠿' });
+        grip.addEventListener('keydown', (event) => {
+          if (!['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+          const down = event.key === 'ArrowDown';
+          const target = ids[ids.indexOf(projectId) + (down ? 1 : -1)];
+          if (!target) return;
+          event.preventDefault();
+          reorder(projectId, target, down);
+        });
+        grip.addEventListener('dragstart', (event) => {
+          draggedId = projectId;
+          event.dataTransfer.setData('text/plain', projectId);
+          event.dataTransfer.effectAllowed = 'move';
+        });
+        grip.addEventListener('dragend', () => { draggedId = ''; });
+        row.addEventListener('dragover', (event) => { if (draggedId && draggedId !== projectId) event.preventDefault(); });
+        row.addEventListener('drop', (event) => {
+          if (!draggedId || draggedId === projectId) return;
+          event.preventDefault();
+          const rect = row.getBoundingClientRect();
+          reorder(draggedId, projectId, event.clientY > rect.top + rect.height / 2);
+          draggedId = '';
+        });
+        row.prepend(grip);
+        row.classList.add('settings-project-orderable');
+      }
+      return row;
     });
     rows.replaceChildren(content.length ? uiSection(doc, null, content)
       : h(doc, 'p', { class: 'muted', text: t(selected === 'daemons' ? 'settings.no_daemons' : 'settings.no_projects') }));
   }
 
+
   function renderHead(target, restart) {
-    const copy = target?.file ? h(doc, 'button', { type: 'button', class: 'settings-copy-path',
+    const copy = mode === 'json' && target?.file ? h(doc, 'button', { type: 'button', class: 'settings-copy-path',
       'aria-label': t('settings.copy_path') }, icon(doc, 'i-copy'), t('settings.copy')) : null;
-    const path = copy ? h(doc, 'div', { class: 'settings-file' }, h(doc, 'code', { text: target.file }), copy) : null;
+    const path = copy ? h(doc, 'div', { class: 'settings-file' }, h(doc, 'code', { text: target.file, title: target.file }), copy) : null;
     copy?.addEventListener('click', async () => {
       try {
         await win.navigator.clipboard.writeText(target.file);
@@ -492,9 +558,9 @@ export function createSettings(doc, deps) {
       }
     });
     head.replaceChildren(...kids(
-      h(doc, 'h4', { text: sectionLabel(selected) }),
-      restart || path ? h(doc, 'div', { class: 'settings-config-file' },
-        restart ? h(doc, 'p', { class: 'muted', text: t(current?.scope === 'daemon' ? 'settings.restart_hint_daemon' : current?.scope === 'project' ? 'settings.restart_hint_project' : 'settings.restart_hint') }) : null,
+      h(doc, 'div', { class: 'settings-title' }, h(doc, 'h4', { text: sectionLabel(selected) }), modes),
+      path ? h(doc, 'div', { class: 'settings-config-file' },
+        restart && current?.scope !== 'project' ? h(doc, 'p', { class: 'muted', text: t(current?.scope === 'daemon' ? 'settings.restart_hint_daemon' : 'settings.restart_hint') }) : null,
         path) : null,
       target && !target.writable ? h(doc, 'p', { class: 'plate', text: target.reason || t('settings.readonly') }) : null,
     ));
@@ -1003,7 +1069,7 @@ export function createSettings(doc, deps) {
           refreshSpeech(speechSelected);
         });
         const voice = t('settings.group_voice');
-        const enabled = uiRow(doc, { 'data-key': 'voice' },
+        const enabled = uiRow(doc, { 'data-key': 'voice', class: 'settings-switch-row' },
           [h(doc, 'strong', { text: t('settings.speech_enabled') })], [speechSwitch]);
         groups.set(voice, [renderRow(entry, speechChoice), speechPanel, ...(groups.get(voice) ?? []), enabled]);
         drawSpeech();
@@ -1190,7 +1256,7 @@ export function createSettings(doc, deps) {
     if (!refresh && selected === id && current && !transitioning) return;
     const keepJsonMode = refresh && selected === id && mode === 'json';
     loadingCover.hidden = false;
-    for (const element of [head, modes, searchField, draftBar]) element.inert = true;
+    for (const element of [head, searchField, draftBar]) element.inert = true;
     if (rows.contains?.(doc.activeElement)) doc.activeElement.blur();
     const at = ++generation;
     transitioning = true;
@@ -1211,7 +1277,7 @@ export function createSettings(doc, deps) {
     checkoutResult = checkouts;
     agentChoices = choices?.body?.agents ?? [];
     loadingCover.hidden = true;
-    for (const element of [head, modes, searchField, draftBar]) element.inert = false;
+    for (const element of [head, searchField, draftBar]) element.inert = false;
     rejected.clear();
     current = id !== 'agents' && result.ok ? result.body : null;
     catalog = id === 'agents' && result.ok ? result.body : null;

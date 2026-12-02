@@ -52,14 +52,30 @@ try {
   assert.deepEqual(await search.evaluate((input) => [
     getComputedStyle(input).outlineStyle, getComputedStyle(input.parentElement).outlineStyle,
   ]), ['none', 'solid']);
+  assert.equal((await search.locator('..').boundingBox()).height, (await row('port').getByRole('textbox').boundingBox()).height);
+  assert.equal(await dialog.getByRole('button', { name: 'Скопировать путь' }).count(), 0);
+  await dialog.getByRole('button', { name: 'JSON', exact: true }).click();
+  assert.equal((await dialog.locator('.settings-file').boundingBox()).height, 40);
+  await dialog.getByRole('button', { name: 'Форма', exact: true }).click();
   await shot('01-hub');
   assert.deepEqual(await dialog.locator('.settings-nav-item').evaluateAll((buttons) => buttons.map((button) => button.textContent)),
     ['Настройки Хаба', 'Демоны', 'Проекты', 'Диагностика запуска агентов']);
   await nav('daemons').click();
-  await dialog.getByRole('button', { name: 'Открыть настройки: Демон Хаба' }).waitFor();
+  await dialog.getByRole('button', { name: 'Открыть настройки: Хаб' }).waitFor();
   await shot('09-daemons-list');
   await nav('projects').click();
   await dialog.getByRole('button', { name: 'Открыть настройки: Проект Альфа' }).waitFor();
+  const moveAlpha = dialog.getByRole('button', { name: 'Порядок проекта: Проект Альфа' });
+  const ordering = page.waitForResponse((response) => response.url().endsWith('/api/project-order') && response.ok());
+  await moveAlpha.press('ArrowDown');
+  await ordering;
+  await dialog.locator('.settings-collection-open').first().getByText('Настроить').waitFor();
+  await page.waitForFunction((id) => document.querySelector('.settings-collection-open')?.dataset.id === id, 'project:' + projectB.id);
+  const moveBeta = dialog.getByRole('button', { name: 'Порядок проекта: Проект Бета' });
+  const dragOrdering = page.waitForResponse((response) => response.url().endsWith('/api/project-order') && response.ok());
+  await moveBeta.dragTo(moveAlpha.locator('..'), { targetPosition: { x: 45, y: 12 } });
+  await dragOrdering;
+  await page.waitForFunction((id) => document.querySelector('.settings-collection-open')?.dataset.id === id, 'project:' + projectA.id);
   await shot('10-projects-list');
 
 

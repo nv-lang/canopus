@@ -1880,6 +1880,17 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-head h4 { margin: 0; font-size: 16px; }
 .settings-head p { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
 .settings-main > .settings-search { flex: none; }
+.settings-title { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; }
+.settings :is(.settings-search, .settings-file, .ui-row-controls input:not([type="checkbox"], [type="radio"]), .ui-row-controls select) {
+  height: var(--hit); padding-block: 0;
+}
+.settings-switch-row { align-items: center; }
+.settings-collection-row { align-items: center; }
+.settings .settings-project-orderable { grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px; }
+.settings-project-grip { min-height: 32px; width: 30px; padding: 0; cursor: grab; }
+.settings-project-grip:active { cursor: grabbing; }
+.settings-add-project { display: inline-flex; align-items: center; gap: 8px; }
+.settings-add-project .icon { width: 16px; height: 16px; }
 .ui-field { gap: var(--ui-field-gap); }
 .settings-rows { overflow-y: auto; display: grid; gap: var(--ui-group-gap); align-content: start; min-height: 120px; }
 .ui-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 320px); gap: 8px 18px; padding: 10px 12px; }
@@ -2001,7 +2012,8 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .item[data-usage-target] { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
 
 .settings-modes { display: flex; flex-wrap: wrap; gap: 6px; }
-.settings-modes [aria-pressed="true"] { font-weight: 700; }
+.settings-modes button[aria-pressed] { min-height: 32px; padding-inline: 12px; }
+.settings-modes [aria-pressed="true"] { background: var(--active); font-weight: 700; }
 .settings-rows:has(> .settings-json-editor) { min-height: 0; grid-template-rows: minmax(8rem, 1fr); align-content: stretch; }
 .ui-field-group.settings-json-editor { grid-template-rows: auto minmax(0, 1fr); gap: var(--ui-field-gap); padding-block-start: var(--ui-field-gap); }
 .settings-json { width: 100%; min-height: 0; resize: none; font-family: var(--font-mono); }
@@ -2078,11 +2090,11 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .settings-loading-cover { position: absolute; z-index: 2; inset: 0; display: grid; place-items: center;
   background: color-mix(in srgb, var(--surface) 72%, transparent); }
 .settings-loading-cover .spinner { width: 24px; height: 24px; }
-.settings-config-file { margin-block-start: var(--ui-group-gap); display: grid; gap: var(--ui-field-gap); }
+.settings-config-file { margin-block-start: var(--ui-field-gap); display: grid; gap: var(--ui-field-gap); }
 .settings-file { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0;
   padding: 4px 4px 4px 10px; border: 1px solid var(--border); border-radius: var(--radius); }
-.settings-file code { min-width: 0; overflow-wrap: anywhere; font-size: 12px; }
-.settings-copy-path { display: inline-flex; gap: 6px; align-items: center; flex: none; }
+.settings-file code { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
+.settings-copy-path { display: inline-flex; gap: 6px; align-items: center; flex: none; min-height: 30px; padding-inline: 8px; }
 .settings-copy-path .icon { width: 14px; height: 14px; }
 .settings-restore { color: var(--warn); }
 .settings-checkout-editor > label { flex: 1 0 100%; }
@@ -2094,7 +2106,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 
 /* Inputs take a slightly different surface from the enclosing dialog. */
 :is(.settings, .dialog.picker, .dialog.proj-editor) :is(input:not([type="checkbox"], [type="radio"], .search-input), select, textarea),
-.settings .settings-search { background: color-mix(in srgb, var(--surface) 94%, var(--fg)); }
+.settings :is(.settings-search, .settings-file) { background: color-mix(in srgb, var(--surface) 94%, var(--fg)); }
 .dialog.modal.settings .settings-search .search-input:focus { outline: none; }
 .settings-danger-row p { margin: 0 0 var(--ui-field-gap); }
 .ui-switch { display: inline-flex; gap: 8px; align-items: center; min-height: var(--hit); }
