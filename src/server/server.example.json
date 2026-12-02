@@ -1,16 +1,15 @@
 {
   "port": 8099,
   "store": "files",
-  "agents": [
-    {
-      "id": "opencode",
+  "agents": {
+    "opencode": {
+      "command": "opencode.cmd",
       "label": "OpenCode",
-      "program": "opencode.cmd",
       "args": [
         "acp"
       ]
     }
-  ],
+  },
   "voice": {
     "language": "auto"
   }

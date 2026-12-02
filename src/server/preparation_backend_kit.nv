@@ -1,6 +1,6 @@
 module canopus.server
 
-import std.encoding.json.{JsonValue}
+import std.encoding.json.{JsonValue, JsonObject}
 import canopus.acp.{connect}
 
 // Self-contained: only this scenario's local fixture is used, never the owner's registration or provider.
@@ -25,7 +25,7 @@ export fn scenario_preparation_backend(settings ServerSettings) Proc Detach Time
         return "local fixture registration was not created"
     }
     mut configured = ServerSettings { ...settings }
-    configured.agents.push(AgentSpec { id: "future-agent", label: "Future", program: "canopus-never-start-this", args: []str.new(), ask: "off", preparation: ["node", adapter, "--service-registration", registration, "--model", "fixture/selected", "--root", "${settings.data_dir}/s-safe/tasks/draft"] })
+    configured.agents.push(AgentSpec { id: "future-agent", label: "Future", program: "canopus-never-start-this", args: []str.new(), ask: "off", preparation: ["node", adapter, "--service-registration", registration, "--model", "fixture/selected", "--root", "${settings.data_dir}/s-safe/tasks/draft"], environment: JsonObject.new() })
     mut rig = rig_open(configured)
     rig.hub.preparation_fixtures.push(PreparationFixture { thread: "s-safe", registration, model: "fixture/selected", variant: "", adapter })
     rig.attach(1)

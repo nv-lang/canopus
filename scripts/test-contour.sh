@@ -112,7 +112,7 @@ path, port, agent, daemon = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sy
 json.dump({
     "port": port,
     "store": "files",
-    "agents": [{"id": "opencode", "label": "OpenCode", "program": agent, "args": ["acp"]}],
+    "agents": {"opencode": {"label": "OpenCode", "command": agent, "args": ["acp"]}},
 }, open(path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 path.with_name("local-daemon.json").write_text(json.dumps({"id": daemon}), encoding="utf-8")
 EOF

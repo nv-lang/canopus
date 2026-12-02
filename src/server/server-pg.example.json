@@ -1,14 +1,13 @@
 {
   "port": 8099,
   "store": "pg",
-  "agents": [
-    {
-      "id": "opencode",
+  "agents": {
+    "opencode": {
+      "command": "opencode.cmd",
       "label": "OpenCode",
-      "program": "opencode.cmd",
       "args": [
         "acp"
       ]
     }
-  ]
+  }
 }

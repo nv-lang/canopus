@@ -8,7 +8,7 @@ import std.text
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.fs.{Fs, read_text, Path}
 import std.os.{Os, env}
-import canopus.config.{ConfigLayout, Layer, ConfigSelection, install_paths, layout_for_config, legacy_layout, layout_in, layout_with_data_dir, existing_threads_layout, canopus_home, work_dir_now, find_project_dir, file_layers, policy_layer, retired_env_problem, env_layer, arg_layer, merge_layers, normalize_layer, file_text as cfg_file_text, tools_dir_now}
+import canopus.config.{ConfigLayout, Layer, ConfigSelection, install_paths, layout_for_config, legacy_layout, layout_in, layout_with_data_dir, existing_threads_layout, canopus_home, work_dir_now, find_project_dir, file_layers, policy_layer, retired_env_problem, env_layer, arg_layer, agent_config_rows, merge_layers, normalize_layer, file_text as cfg_file_text, tools_dir_now}
 
 /// FrontSettings: where to listen, where the page is, how to start the hub, where the recognizer of the voice listens (`stt_url`, a local http address) and its default language.
 /// `program` of an agent is its configured program (the catalog observer starts the same native server); "" - the platform default.
@@ -109,8 +109,8 @@ fn fs_from_file(text str) -> FrontSettings {
         None => base.hub_args
     }
     ro agents = match o.get("agents") {
-        Some(v) => match v.array() {
-            Some(items) => {
+        Some(v) => match agent_config_rows(v) {
+            Ok(items) => {
                 mut choices = []AgentChoice.new()
                 for item in items {
                     match item.object() {
@@ -126,7 +126,7 @@ fn fs_from_file(text str) -> FrontSettings {
                 }
                 if choices.len() > 0 { choices } else { base.agents }
             }
-            None => base.agents
+            Err(_) => base.agents
         }
         None => base.agents
     }

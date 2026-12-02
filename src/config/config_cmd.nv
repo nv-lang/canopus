@@ -176,6 +176,12 @@ export fn validate_layer(l Layer) -> []str {
                 if !kind_ok(s.kind, e.value) { problems.push("${l.file}:${key_line(l.text, e.key)}: ${e.key} must be ${kind_word(s.kind)}") }
             }
         }
+        if e.key == "agents" {
+            match agent_config_rows(e.value) {
+                Ok(_) => ()
+                Err(reason) => problems.push("${l.file}:${key_line(l.text, e.key)}: ${reason}")
+            }
+        }
         if is_secret_key(e.key) && l.origin != "secret" && !empty_text(e.value) {
             problems.push("${l.file}:${key_line(l.text, e.key)}: ${e.key} is a secret; keep it in secrets.json, not in this file")
         }
@@ -193,6 +199,7 @@ fn empty_text(v JsonValue) -> bool {
 }
 
 fn show_value(e Entry) -> str {
+    if e.key == "agents" { return agent_config_public(e.value).to_str() }
     if is_secret_key(e.key) {
         return if empty_text(e.value) { "" } else { "***" }
     }

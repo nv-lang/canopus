@@ -51,7 +51,7 @@ fn kit_agent(id str, extra str, marker str) -> AgentSpec {
     args.push("--live")
     args.push(extra)
     if marker.byte_len() > 0 { args.push("--stream-marker=${marker}") }
-    AgentSpec { id, label: "Fake", program: "node", args, ask: "native", preparation: []str.new() }
+    AgentSpec { id, label: "Fake", program: "node", args, ask: "native", preparation: []str.new(), environment: JsonObject.new() }
 }
 
 fn kit_data_dir(name str) -> str {
@@ -124,7 +124,7 @@ fn kit_user_echo(settings ServerSettings) -> ServerSettings {
         mut args = []str.new()
         for word in agent.args { args.push(word) }
         args.push("--user-echo")
-        agents.push(AgentSpec { id: agent.id, label: agent.label, program: agent.program, args, ask: agent.ask, preparation: agent.preparation })
+        agents.push(AgentSpec { id: agent.id, label: agent.label, program: agent.program, args, ask: agent.ask, preparation: agent.preparation, environment: agent.environment })
     }
     ServerSettings { ...settings, agents }
 }
@@ -143,7 +143,7 @@ export fn kit_files_mcp(name str, idle_ms int, ask_timeout_ms int) -> ServerSett
             mut args = []str.new()
             for word in a.args { args.push(word) }
             args.push("--ask")
-            agents.push(AgentSpec { id: a.id, label: a.label, program: a.program, args, ask: "mcp", preparation: a.preparation })
+            agents.push(AgentSpec { id: a.id, label: a.label, program: a.program, args, ask: "mcp", preparation: a.preparation, environment: a.environment })
         } else {
             agents.push(a)
         }
@@ -1173,13 +1173,13 @@ fn kit_without_yolo(settings ServerSettings) -> ServerSettings {
             mut args = []str.new()
             for word in a.args { args.push(word) }
             args.push("--no-yolo")
-            agents.push(AgentSpec { id: a.id, label: a.label, program: a.program, args, ask: a.ask, preparation: a.preparation })
+            agents.push(AgentSpec { id: a.id, label: a.label, program: a.program, args, ask: a.ask, preparation: a.preparation, environment: a.environment })
         } else {
             agents.push(a)
         }
     }
     ServerSettings {
-        port: settings.port, data_dir: settings.data_dir, store: settings.store, pg: settings.pg, agents, idle_term_ms: settings.idle_term_ms, provider_resume_attempts: settings.provider_resume_attempts, task_check_continue_attempts: settings.task_check_continue_attempts,
+        port: settings.port, data_dir: settings.data_dir, store: settings.store, pg: settings.pg, agents, default_agent: settings.default_agent, idle_term_ms: settings.idle_term_ms, provider_resume_attempts: settings.provider_resume_attempts, task_check_continue_attempts: settings.task_check_continue_attempts,
         workdir: settings.workdir, web_dir: settings.web_dir, machines_dir: settings.machines_dir, hub_program: settings.hub_program, hub_args: settings.hub_args, acp_trace: settings.acp_trace,
         ask_form: settings.ask_form, ask_timeout_ms: settings.ask_timeout_ms, stt_url: settings.stt_url, stt_language: settings.stt_language,
         max_image_bytes: settings.max_image_bytes, routes_dir: settings.routes_dir, route_reviewer_order: settings.route_reviewer_order, route_task_limit: settings.route_task_limit,

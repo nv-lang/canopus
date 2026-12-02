@@ -8,11 +8,11 @@ import canopus.pgdb.{PgConfig, parse_pg_config}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.fs.{Fs, read_text, Path}
 import std.os.{Os, env}
-import canopus.config.{ConfigLayout, Layer, ConfigSelection, parse_database_url, install_paths, layout_for_config, legacy_layout, layout_in, layout_with_data_dir, existing_threads_layout, canopus_home, work_dir_now, find_project_dir, file_layers, policy_layer, typed_value, retired_env_problem, env_layer, arg_layer, merge_layers, normalize_layer, file_text}
+import canopus.config.{ConfigLayout, Layer, ConfigSelection, parse_database_url, install_paths, layout_for_config, legacy_layout, layout_in, layout_with_data_dir, existing_threads_layout, canopus_home, work_dir_now, find_project_dir, file_layers, policy_layer, typed_value, retired_env_problem, env_layer, arg_layer, agent_config_rows, merge_layers, normalize_layer, file_text}
 
 /// AgentSpec: an agent the page can choose: the id the page names it by, the label, the command, and how it asks the owner (task 192i): `native` (its own
 /// tool of questions, over `elicitation/create`; the default), `mcp` (the hub gives it the MCP tool `ask_user_question` and a hint), `off` (nothing).
-export type AgentSpec { id str, label str, program str, args []str, ask str, preparation []str }
+export type AgentSpec { id str, label str, program str, args []str, ask str, preparation []str, environment JsonObject }
 
 /// ServerSettings: everything the server is told. `store` is "files" or "pg"; `data_dir` holds the files of the file store
 /// and, in both modes, the inbox files of the ACP client; `idle_term_ms` is the idle term of a turn; `workdir` is the folder
@@ -153,7 +153,8 @@ fn st_agent(v JsonValue) -> Result[AgentSpec, str] {
         None => []str.new()
     }
     if preparation.len() > 0 && preparation[0].trim() == "" { return Err("the preparation command needs a program") }
-    Ok(AgentSpec { id, label, program, args, ask, preparation })
+    ro environment = (o.get("env") ?? JsonValue.null()).object() ?? JsonObject.new()
+    Ok(AgentSpec { id, label, program, args, ask, preparation, environment })
 }
 
 // On Windows OpenCode is an npm shim, a .cmd file, and a process cannot be started from the bare name.
@@ -168,7 +169,7 @@ export fn default_opencode_program() -> str => st_opencode_program()
 
 fn st_default_agents() -> []AgentSpec {
     mut out = []AgentSpec.new()
-    out.push(AgentSpec { id: "opencode", label: "OpenCode", program: st_opencode_program(), args: ["acp"], ask: "native", preparation: []str.new() })
+    out.push(AgentSpec { id: "opencode", label: "OpenCode", program: st_opencode_program(), args: ["acp"], ask: "native", preparation: []str.new(), environment: JsonObject.new() })
     out
 }
 
@@ -212,10 +213,7 @@ export fn parse_server_settings(text str) -> Result[ServerSettings, str] {
     if legacy_agents.is_some() && preferences.is_some() { return Err("migrate the hub agent catalog before setting agent_preferences") }
     ro agents = match legacy_agents {
         Some(list) => {
-            ro items = match list.array() {
-                Some(a) => a
-                None => return Err("the setting agents must be a list")
-            }
+            ro items = agent_config_rows(list)?
             if items.len() == 0 { return Err("the setting agents must name at least one agent") }
             mut out = []AgentSpec.new()
             for item in items { out.push(st_agent(item)?) }
@@ -367,7 +365,7 @@ fn st_rest(words []str) -> []str {
 // The one agent "opencode" of the command in the variable.
 fn st_one_agent(words []str) -> []AgentSpec {
     mut one = []AgentSpec.new()
-    one.push(AgentSpec { id: "opencode", label: "OpenCode", program: words[0], args: st_rest(words), ask: "native", preparation: []str.new() })
+    one.push(AgentSpec { id: "opencode", label: "OpenCode", program: words[0], args: st_rest(words), ask: "native", preparation: []str.new(), environment: JsonObject.new() })
     one
 }
 

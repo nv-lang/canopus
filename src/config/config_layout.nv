@@ -291,6 +291,10 @@ export fn merge_objects(base JsonObject, over JsonObject) -> JsonObject {
     mut out = JsonObject.new()
     for (k, v) in base { ign(out.insert(k, v)) }
     for (k, v) in over {
+        if k == "agents" {
+            ign(out.insert(k, v))
+            continue
+        }
         match out.get(k) {
             Some(b) => match b.object() {
                 Some(bo) => match v.object() {

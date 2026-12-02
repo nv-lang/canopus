@@ -105,7 +105,7 @@ New-Item -ItemType Directory -Force -Path $dir | Out-Null
 $settings = @{
     port = $Port
     store = 'files'
-    agents = @(@{ id = 'opencode'; label = 'OpenCode'; program = 'opencode.cmd'; args = @('acp') })
+    agents = @{ opencode = @{ label = 'OpenCode'; command = 'opencode.cmd'; args = @('acp') } }
 }
 $config = Join-Path $dir 'server.json'
 # без BOM: разбор JSON сервера его не принимает

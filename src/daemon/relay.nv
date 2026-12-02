@@ -289,6 +289,18 @@ export fn daemon_instance_root(endpoint DaemonEndpoint) Net Time -> Result[str, 
     normalize_folder_path(text(reply, "worktree_root"))
 }
 
+/// The launch IDs currently published by the selected direct daemon.
+export fn daemon_catalog_ids(endpoint DaemonEndpoint) Net Time -> Result[[]str, str] {
+    ro reply = workspace_exchange(endpoint, workspace_rpc(endpoint, "instance_info", ""))?
+    mut ids = []str.new()
+    for entry in (reply.get("agents") ?? JsonValue.null()).array() ?? []JsonValue.new() {
+        ro row = entry.object() ?? JsonObject.new()
+        ro id = text(row, "id")
+        if valid_daemon_id(id) { ids.push(id) }
+    }
+    Ok(ids)
+}
+
 export fn daemon_project_checkout(endpoint DaemonEndpoint, cwd str, repository str = "") Net Time -> Result[str, str] {
     mut body = workspace_rpc(endpoint, "project_checkout", cwd)
     if repository != "" { put(body, "repository", JsonValue.str(repository)) }

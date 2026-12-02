@@ -1,0 +1,45 @@
+module canopus.config
+
+import std.encoding.json.{Json, JsonValue}
+
+test "agent config reads ordered IDs and keeps launch environment private" {
+    ro source = Json.parse("{\"second\":{\"command\":\"node\",\"env\":{\"LOG_LEVEL\":\"fixture\"}},\"first\":{\"command\":\"other\",\"ask\":\"off\",\"preparation\":[\"adapter\"]}}").unwrap()
+    ro rows = agent_config_rows(source).unwrap()
+    ro second = rows[0].object().unwrap()
+    ro first = rows[1].object().unwrap()
+    assert(second.get("id") == Some(JsonValue.str("second")))
+    assert(second.get("label") == Some(JsonValue.str("second")))
+    assert(first.get("ask") == Some(JsonValue.str("off")))
+    ro public = agent_config_public(source)
+    assert(!public.to_str().contains("fixture"))
+    assert(agent_config_keep_env(public, source).to_str().contains("fixture"))
+}
+
+test "agent config rejects conflicting names and invalid command or environment" {
+    for source in [
+        "{\"x\":{\"command\":\"node\",\"program\":\"other\"}}",
+        "{\"x\":{\"command\":\"node\",\"id\":\"y\"}}",
+        "{\"x\":{\"command\":\" \"}}",
+        "{\"x\":{\"command\":\"node\",\"args\":[null]}}",
+        "{\"x\":{\"command\":\"node\",\"env\":{\"PATH\":\"one\",\"Path\":\"two\"}}}",
+        "{\"x\":{\"command\":\"node\",\"env\":{\"MODE\":1}}}"
+    ] {
+        assert(agent_config_rows(Json.parse(source).unwrap()).is_err())
+    }
+    ro probe = Json.parse("{\"x\":{\"command\":\"node\",\"probe_args\":[]}}").unwrap()
+    assert(agent_config_rows(probe).is_err())
+    assert(agent_config_rows(probe, daemon: true).is_ok())
+}
+
+test "agent config settings omit malformed fields and environment values" {
+    ro source = Json.parse("{\"secret-agent\":{\"command\":\"node\",\"args\":[{\"token\":\"fixture\"}],\"env\":{\"MODE\":\"fixture\"},\"other\":\"fixture\"}}").unwrap()
+    assert(agent_config_public(source).to_str() == "{\"secret-agent\":{\"command\":\"node\"}}")
+}
+
+test "daemon agent environment accepts application secrets and protects protocol variables" {
+    ro app_env = Json.parse(`{"app":{"command":"node","env":{"JWT_SECRET":"placeholder","JWT_EXPIRES_IN":"24h"}}}`).unwrap()
+    assert(agent_config_rows(app_env, daemon: true).is_ok())
+    assert(agent_config_rows(app_env).is_err())
+    ro protocol_env = Json.parse(`{"app":{"command":"node","env":{"CANOPUS_THREAD_TOKEN":"placeholder"}}}`).unwrap()
+    assert(agent_config_rows(protocol_env, daemon: true).is_err())
+}

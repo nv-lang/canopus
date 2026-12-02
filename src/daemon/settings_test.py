@@ -153,7 +153,7 @@ def run(binary):
         assert rows["shared"][managed]["can_start"]
         assert not rows["hub-only"][laptop]["can_start"] and rows["hub-only"][laptop]["reason"] == "not_in_instance_catalog"
         assert not rows["hub-only"][selectel]["can_start"] and rows["hub-only"][selectel]["reason"] == "not_in_instance_catalog"
-        assert not rows["laptop-only"][laptop]["can_start"] and rows["laptop-only"][laptop]["reason"] == "unknown_to_hub"
+        assert rows["laptop-only"][laptop]["can_start"]
         assert rows["laptop-only"][laptop]["status"] == "online"
         ok("catalog: which daemon can start which agent, and why not")
 
@@ -226,10 +226,10 @@ def run(binary):
         ok("daemon JSON: schema, revision, full replacement, private field preservation and isolation")
 
         status, managed_doc = settings("daemon", daemon=managed)
-        assert status == 200 and not managed_doc["target"]["writable"], (status, managed_doc)
-        status, denied = settings("daemon", dict(key="agents", value=[], base=managed_doc["revision"]), daemon=managed)
+        assert status == 200 and managed_doc["target"]["writable"], (status, managed_doc)
+        status, denied = settings("daemon", dict(key="worktree_root", value=None, base=managed_doc["revision"]), daemon=managed)
         assert status in (409, 400), (status, denied)
-        ok("the daemon of the hub is read-only here: its agents are the agents of the hub")
+        ok("the daemon of the hub is writable and validates its own settings")
 
         # --- the hub and the project file
         status, hub_doc = settings("hub")
@@ -276,7 +276,7 @@ def run(binary):
         assert call(hub, route)[1]["name"] == "Проект 364"
         status, project_doc = settings("project", project=project_id)
         assert status == 200 and project_doc["target"]["file"] == str(project / ".canopus" / "config.json"), (status, project_doc)
-        assert {item["key"] for item in project_doc["entries"]} == {"default_daemon"}
+        assert {item["key"] for item in project_doc["entries"]} == {"default_daemon", "default_agent"}
         assert not project_doc["restart_required"]
         status, project_doc = settings("project", project=project_id)
         assert status == 200 and project_doc["config"] == {}
@@ -386,7 +386,7 @@ def serve_fixture(binary, root):
     with ExitStack() as stack:
         hub = Hub(binary, root / "hub", "local", env, "", ingress=ingress)
         hub.config.write_text(json.dumps(dict(
-            port=hub.port, store="files", voice=False, parent_notifications="auto",
+            port=hub.port, store="files", voice=False, parent_notifications="auto", default_agent="fixture",
             agents=[fixture, dict(id="hub-only", label="Агент хаба", program="true")])))
         stack.callback(stop_daemon, binary, env, "local")
         process = hub.launch(stack, "hub")

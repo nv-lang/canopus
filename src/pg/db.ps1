@@ -435,7 +435,7 @@ function Invoke-ServeConfig {
     $server = [ordered]@{
         port = 8099
         store = 'pg'
-        agents = @([ordered]@{ id = 'opencode'; label = 'OpenCode'; program = 'opencode.cmd'; args = @('acp') })
+        agents = [ordered]@{ opencode = [ordered]@{ label = 'OpenCode'; command = 'opencode.cmd'; args = @('acp') } }
     }
     Write-JsonFile $target $server
     Write-Output "settings of the server with store pg (no password) written: $target"
