@@ -83,8 +83,8 @@ try {
   await moveBeta.dispatchEvent('dragstart', { dataTransfer: transfer });
   const dropRow = moveAlpha.locator('..');
   const dropRect = await dropRow.boundingBox();
-  await dropRow.dispatchEvent('dragover', { dataTransfer: transfer, clientY: dropRect.y + 12 });
-  await dropRow.dispatchEvent('drop', { dataTransfer: transfer, clientY: dropRect.y + 12 });
+  await dropRow.dispatchEvent('dragover', { dataTransfer: transfer, clientY: dropRect.y + dropRect.height - 8 });
+  await dropRow.dispatchEvent('drop', { dataTransfer: transfer, clientY: dropRect.y + dropRect.height - 8 });
   await transfer.dispose();
   await dragOrdering;
   await page.waitForFunction((id) => document.querySelector('.settings-collection-open')?.dataset.id === id, 'project:' + projectA.id);
