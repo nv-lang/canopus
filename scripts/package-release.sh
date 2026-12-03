@@ -90,9 +90,10 @@ for name in manifest:
 for item in web.iterdir():
     if item.is_file() and item.suffix in (".js", ".css", ".html", ".svg", ".png"):
         copy(item, kit / "web" / item.name)
-for item in (web / "fonts").iterdir():
-    if item.is_file():
-        copy(item, kit / "web/fonts" / item.name)
+for directory in ("fonts", "provider-icons"):
+    for item in (web / directory).iterdir():
+        if item.is_file():
+            copy(item, kit / "web" / directory / item.name)
 PYTHON
 if [ -f "$root/scripts/checks.toml" ]; then
   for asset in checks.toml task-check.py task-check.Dockerfile; do

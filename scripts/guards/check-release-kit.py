@@ -159,10 +159,11 @@ def terminal_runtime(root):
     sources = tuple("web/" + name for name in sorted(os.listdir(web))
                     if name.endswith((".js", ".css", ".html", ".svg", ".png"))
                     and os.path.isfile(os.path.join(web, name)))
-    fonts_dir = os.path.join(web, "fonts")
-    fonts = tuple("web/fonts/" + name for name in sorted(os.listdir(fonts_dir))
-                  if os.path.isfile(os.path.join(fonts_dir, name)))
-    return (*sources, *fonts, *("web/node_modules/" + name for name in runtime))
+    assets = tuple(f"web/{directory}/{name}"
+                   for directory in ("fonts", "provider-icons")
+                   for name in sorted(os.listdir(os.path.join(web, directory)))
+                   if os.path.isfile(os.path.join(web, directory, name)))
+    return (*sources, *assets, *("web/node_modules/" + name for name in runtime))
 
 
 def judge_kit(kit, root, rep):

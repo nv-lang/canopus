@@ -65,6 +65,8 @@ def tree_files(lib_hash=None, executable=True):
         "src/web/package-lock.json": '{"name":"fixture","version":"1.0.0","lockfileVersion":3,"packages":{"":{"name":"fixture","version":"1.0.0"}}}',
         "src/web/terminal-runtime.json": "[]",
         "src/web/fonts/fixture.woff2": "font",
+        "src/web/provider-icons/loading.svg": "<svg/>",
+        "src/web/provider-icons/LICENSE": "license",
     })
     if executable:
         files["target/canopus.exe"] = "MZ"
@@ -100,6 +102,7 @@ def main():
                            "machines/product/libs/call_cancel.alula.md", "machines/product/work-mode.alula.json",
                            "machines/product/work-mode.alula.md", "preparation-agent.mjs", "stt-model-download.mjs", "stt-manifest.json",
                            "whisper/whisper-server.exe", "whisper/LICENSE", "web/fonts/fixture.woff2",
+                           "web/provider-icons/loading.svg", "web/provider-icons/LICENSE",
                            *("docs/routes/%s.md" % route for route in ("fast", "full", "interactive", "planning"))]), listed
         assert not os.path.exists(os.path.join(kit, "opencode-plugin"))
         assert stlib.has_line(proc, "ок: осмотрено"), proc.out

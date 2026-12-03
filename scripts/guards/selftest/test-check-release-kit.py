@@ -119,16 +119,18 @@ def main():
             "src/web/terminal-runtime.json": json.dumps(["@xterm/xterm/lib/xterm.js"]),
             "src/web/index.html": "<html></html>",
             "src/web/fonts/font.woff2": b"font",
+            "src/web/provider-icons/loading.svg": "<svg/>",
         })
         assets = {
             "web/index.html": "<html></html>",
             "web/fonts/font.woff2": b"font",
+            "web/provider-icons/loading.svg": "<svg/>",
             asset: "// terminal",
         }
         stlib.expect(check(repo, "--kit", kit(kit_files(assets))), 0, "ок: осмотрено")
-        missing = kit_files(assets, drop=[asset])
-        rejected = check(repo, "--kit", kit(missing))
-        assert rejected.returncode == 1 and stlib.has_line(rejected, "kit-program"), rejected.out
+        for required in (asset, "web/provider-icons/loading.svg"):
+            rejected = check(repo, "--kit", kit(kit_files(assets, drop=[required])))
+            assert rejected.returncode == 1 and stlib.has_line(rejected, "kit-program"), rejected.out
         extra = kit_files({**assets, "scripts/terminal-auth/pty.mjs": "// obsolete PTY adapter"})
         rejected = check(repo, "--kit", kit(extra))
         assert rejected.returncode == 1 and stlib.has_line(rejected, "kit-extra"), rejected.out

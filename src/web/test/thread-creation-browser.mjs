@@ -328,6 +328,7 @@ try {
   await sourceRow.click({ button: 'right' });
   await shot('thread-menu');
   await page.getByRole('menuitem', { name: 'В архив', exact: true }).click();
+  await page.locator('.confirm-dialog .confirm-ok').click();
   const archive = page.getByRole('region', { name: 'Архив', exact: true });
   await archive.locator(sourceRow).waitFor();
   await archive.locator(ownedRow).waitFor();
