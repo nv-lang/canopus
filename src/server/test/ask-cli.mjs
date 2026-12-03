@@ -31,7 +31,7 @@ const agents = [{
     ask: "native",
 }];
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
-const env = { ...process.env, HOME: dir, USERPROFILE: dir, ProgramData: dir };
+const env = { ...process.env, HOME: dir, USERPROFILE: dir, ProgramData: dir, CANOPUS_CLI_OWNER: "1" };
 const registry = process.platform === "win32"
     ? join(dir, "CanopusDaemon", "daemon-instances")
     : join(dir, ".canopus", "daemon-instances");
@@ -326,9 +326,6 @@ try {
     });
     hubExit = once(hub, "close").catch(() => {});
     await waitForHub(port, hub);
-    await expectCommand(0, ["daemon", "stop", "--id", "local"]);
-
-    await expectCommand(3, ["thread", "list"], /No live local Canopus daemon.*daemon start/);
     const direct = await fetch(`http://127.0.0.1:${port}/api/cli`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ tool: "list_sessions", arguments: {} }),
@@ -339,14 +336,13 @@ try {
     const ambiguity = await expectCommand(3, ["thread", "list"], /--via/);
     assert.match(ambiguity.stderr, /first/);
     assert.match(ambiguity.stderr, /second/);
-    await expectCommand(0, ["--via", "first", "thread", "list"]);
-    assert.deepEqual(exchanges.at(-1), { id: "first", op: "tool", tool: "list_sessions", command: undefined });
-    await expectCommand(0, ["thread", "list", "--via=second"]);
-    assert.deepEqual(exchanges.at(-1), { id: "second", op: "tool", tool: "list_sessions", command: undefined });
+    const beforeUnmanaged = exchanges.length;
+    for (const id of ["first", "second"]) {
+        await expectCommand(4, ["--via", id, "thread", "list"], /owner CLI requires the hub-managed local daemon/);
+    }
+    assert.equal(exchanges.length, beforeUnmanaged);
     second.child.kill();
     await second.exit;
-    await expectCommand(0, ["thread", "list"]);
-    assert.equal(exchanges.at(-1).id, "first");
     assert.ok(existsSync(second.record), "abrupt stop must exercise a stale record");
     await expectCommand(3, ["--via", "second", "thread", "list"], /second is not running/);
     const forged = JSON.parse(await readFile(first.record, "utf8"));
@@ -360,30 +356,30 @@ try {
     assert.equal(exchanges.length, beforeBrowser);
     await writeFile(stale, JSON.stringify({ ...forged, id: "stale", generation: "a".repeat(48) }));
     await expectCommand(3, ["--via", "stale", "thread", "list"], /stale is not running/);
-    await expectCommand(0, ["thread", "list"]);
-    await Promise.all(Array.from({ length: 4 }, () => expectCommand(0, ["--via", "first", "thread", "list"])));
-    console.log("PASS live hub without daemon, no hub CLI endpoint, stale/wrong identity, and two-instance selection");
+    first.child.kill();
+    await first.exit;
+    await Promise.all(Array.from({ length: 4 }, () => expectCommand(0, ["--via", "local", "thread", "list"])));
+    console.log("PASS selector ambiguity, unmanaged owner refusal, stale identity and managed owner routing");
 
     const missing = await expectCommand(4, ["thread", "tell", "missing-328", "hello"], /not found:.*missing-328/);
     assert.equal(missing.stdout, "");
-    await expectCommand(2, ["thread", "spawn", "--agent", "missing-agent"], /unknown model|unknown agent/i);
-    const spawned = await jsonCommand(0, "thread", "spawn", "--agent", "fixture", "--title", "CLI probe");
+    await expectCommand(2, ["thread", "spawn", "--daemon", "local", "--agent", "missing-agent"], /unknown model|unknown agent/i);
+    const spawned = await jsonCommand(0, "thread", "spawn", "--daemon", "local", "--agent", "fixture", "--title", "CLI probe");
     const thread = spawned.thread_id;
     assert.equal(spawned.turn_id, null);
     assert.match(thread, /^thr_[0-9a-f]+$/);
-    const restricted = (await jsonCommand(0, "thread", "spawn", "--agent", "restricted")).thread_id;
+    const restricted = (await jsonCommand(0, "thread", "spawn", "--daemon", "local", "--agent", "restricted")).thread_id;
     const humanList = await expectCommand(0, ["thread", "list"]);
     assert.match(humanList.stdout, /CLI probe/);
     const rows = await jsonCommand(0, "thread", "list");
     assert.ok(rows.some(row => row.thread_id === thread && row.name === "CLI probe" && !Object.hasOwn(row, "role")));
     assert.ok(rows.every(row => row.agent !== "missing-agent"));
-    const created = await jsonCommand(0, "thread", "ask", "--agent", "fixture", "--prompt", "mode", "--timeout", "15s");
+    const created = await jsonCommand(0, "thread", "ask", "--daemon", "local", "--agent", "fixture", "--prompt", "mode", "--timeout", "15s");
     assert.match(created.output, /model: fake-model /);
     assert.notEqual(created.thread_id, thread);
     assert.ok((await jsonCommand(0, "thread", "list")).some(row => row.thread_id === created.thread_id));
     async function prompt(target, text, resultCode = 0) {
         const accepted = await jsonCommand(0, "thread", "tell", target, text);
-        assert.deepEqual(exchanges.at(-1), { id: "first", op: "thread", tool: undefined, command: "thread tell" });
         await jsonCommand(0, "thread", "wait", target, "--turn", accepted.turn_id, "--timeout", "15s");
         return jsonCommand(resultCode, "thread", "output", target, "--turn", accepted.turn_id);
     }
@@ -394,26 +390,25 @@ try {
     assert.equal(refused.details.turn_status, "failed");
     console.log("PASS spawn, listing, persisted asks, prompts by thread ID and turn failure");
 
-    const guidance = await jsonCommand(0, "thread", "tools", "help", "--from-thread", thread);
     const overMcp = await prompt(thread, 'ctl help {"__names":true}');
     const advertised = /ctl help: ([^|]+) \|/u.exec(overMcp.output)?.[1].trim().split(",");
     assert.deepEqual(new Set(advertised), new Set(catalog.commands.flatMap(command => command.tool ? [command.tool] : [])));
-    assert.ok(overMcp.output.includes(guidance));
     assert.ok(!advertised.includes("role"));
     await expectCommand(2, ["thread", "role"], /unknown command/);
-    const profileDenied = await jsonCommand(4, "thread", "question", "ask", "--from-thread", restricted, "--title", "?");
     const profileMcp = await prompt(restricted, 'ctl ask_user_question {"title":"?"}');
-    assert.ok(profileMcp.output.includes(`ERR ${profileDenied.message}`));
-    const invalid = await jsonCommand(2, "thread", "work", "wait", "children", "--from-thread", thread, "--seconds", "zero");
+    assert.match(profileMcp.output, /ERR/);
+    const wrongCaller = await jsonCommand(4, "thread", "inbox", "--from-thread", thread);
+    assert.equal(wrongCaller.code, "wrong_caller");
+    const invalid = await jsonCommand(2, "thread", "work", "wait", "children", "--seconds", "zero");
     assert.equal(invalid.code, "invalid_arguments");
     assert.match((await prompt(thread, 'ctl wait_event {"seconds":"zero"}')).output, /ERR.*expects integer/);
-    await jsonCommand(0, "thread", "message", "send", restricted, "CLI service letter", "--wake=false", "--from-thread", thread);
-    assert.match((await jsonCommand(0, "thread", "inbox", "--from-thread", restricted)), /CLI service letter/);
+    const letter = JSON.stringify({ to: restricted, text: "MCP service letter", wake: false });
+    assert.match((await prompt(thread, `ctl send_message ${letter}`)).output, /queued/);
+    assert.match((await prompt(restricted, 'ctl inbox {}')).output, /MCP service letter/);
     console.log(`PASS registry parity for ${advertised.length} tools, MCP/CLI profile checks, type validation`);
 
     const task = await expectCommand(0, ["task", "show", "345"], undefined, repo);
     assert.match(task.stdout, /345-daemon-workspaces/);
-    assert.deepEqual(exchanges.at(-1), { id: "first", op: "tool", tool: "task", command: undefined });
     const machineTask = await expectCommand(0, ["--json", "task", "show", "345"], undefined, repo);
     assert.equal(JSON.parse(machineTask.stdout).task_number, "345");
     const doctor = await expectCommand(0, ["doctor"]);
@@ -440,8 +435,8 @@ try {
     assert.ok(existsSync(join(legacy, "last_dir.txt")));
     assert.equal((await jsonCommand(0, "config", "migrate", "--from", legacy)).failed, 0);
     assert.ok(existsSync(join(dir, "state", "last_dir.txt")));
-    assert.ok((await jsonCommand(0, "daemon", "list")).machines.some(row => row.id === "first" && row.status === "online"));
-    assert.match((await expectCommand(0, ["daemon", "list"])).stdout, /first/);
+    assert.ok((await jsonCommand(0, "daemon", "list")).machines.some(row => row.id === "local" && row.status === "online"));
+    assert.match((await expectCommand(0, ["daemon", "list"])).stdout, /local/);
     await expectCommand(2, ["daemon", "start", "--port", "65536", "--key-file", "unused"]);
     const key = join(dir, "daemon.key");
     await writeFile(key, "d".repeat(64) + "\n", { mode: 0o600 });
@@ -480,8 +475,6 @@ try {
     });
     hubExit = once(hub, "close").catch(() => {});
     await waitForHub(port, hub);
-    await expectCommand(0, ["daemon", "stop", "--id", "local"]);
-    await waitForDaemon(port, "first", first);
     assert.ok((await jsonCommand(0, "thread", "list")).some(row => row.thread_id === thread));
     await checkWebFeed(port, thread, "browser after restart");
     const restored = readTrace((await readFile(trace, "utf8")).slice(before.length));
@@ -489,8 +482,7 @@ try {
     assert.ok(!existsSync(current));
     console.log("PASS previous data layout, restored web feed and ACP sessionId after restart");
 
-    first.child.kill();
-    await first.exit;
+    await expectCommand(0, ["daemon", "stop", "--id", "local"]);
     assert.ok(existsSync(first.record));
     await waitForHub(port, hub);
     const beforeFailure = exchanges.length;

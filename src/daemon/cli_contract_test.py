@@ -32,15 +32,16 @@ def agent(root, binary, control=False):
     def cli(*args):
         return subprocess.run([binary, *args, "--json"], capture_output=True, timeout=20).returncode
 
-    def mcp_inbox():
+    def mcp_call(tool):
         body = dict(jsonrpc="2.0", id=1, method="tools/call",
-                    params=dict(name="inbox", arguments={}))
+                    params=dict(name=tool, arguments={}))
         headers = {row["name"]: row["value"] for row in mcp["headers"]}
         headers["Content-Type"] = "application/json"
         request = Request(mcp["url"], json.dumps(body).encode(), headers=headers)
         with urlopen(request, timeout=10) as response:
             result = json.load(response)["result"]
-        return not result.get("isError", False)
+        assert not result.get("isError", False), result
+        return result["content"][0]["text"]
 
     def options():
         def select(name, category, current, values):
@@ -106,7 +107,10 @@ def agent(root, binary, control=False):
                 assert cli("thread", "output", other) == 4
                 assert cli("daemon", "list") == 4
                 assert cli("config", "set", "port", "1") == 4
-                assert mcp_inbox()
+                assert mcp_call("inbox")
+                guidance = subprocess.run([binary, "thread", "tools", "help"], capture_output=True,
+                                          text=True, timeout=20, check=True)
+                assert guidance.stdout.strip() == mcp_call("help").strip()
                 # Exercise the production redaction path using the ephemeral fixture token.
                 print(token, file=sys.stderr, flush=True)
                 answer = "credential probe " + token
