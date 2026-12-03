@@ -37,7 +37,7 @@ def main(binary):
         key = keys / (worker + ".key")
         key.touch(mode=0o600)
         endpoint, pid = stack.enter_context(daemon_endpoint(binary, root, key, None, root, daemon_id=worker))
-        (state / "daemon.json").write_text(json.dumps(dict(daemons=[dict(id=worker, host="127.0.0.1", cwd=str(root), **endpoint)])))
+        (state / "daemon.json").write_text(json.dumps(dict(daemons=[dict(endpoint, id=worker, host="127.0.0.1", cwd=str(root))])))
         port = free_port()
         config = root / "config.json"
         config.write_text(json.dumps(dict(port=port, store="files", voice=False, parent_notifications="off", agents=[dict(
