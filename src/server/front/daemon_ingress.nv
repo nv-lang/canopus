@@ -5,7 +5,6 @@ import canopus.daemon.{DaemonAdminRequest, DaemonAdminReply, DaemonIngress}
 import http.{HttpError}
 import polaris.{Router, ServerRequest, ServerResponse}
 import polaris.net.{ServerPolicy}
-import polaris.serve.{serve_router}
 import polaris.static.{Static, serve_path}
 import std.concurrency.nvchan.{Chan, ChanTx}
 import std.encoding.json.{Json, JsonObject}
@@ -66,5 +65,5 @@ fn run_daemon_ingress(consume listener TcpListener, router Router) Net Time Deta
     policy.read_deadline(10.to_seconds())
     policy.max_inflight(32)
     policy.max_requests_per_conn(1)
-    serve_router(listener, router, policy)
+    serve_logged(listener, router, policy, "daemon_ingress")
 }

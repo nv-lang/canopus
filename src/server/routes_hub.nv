@@ -1974,8 +1974,10 @@ fn task_slug_of(id str) -> str {
 
 /// The modes of work at every pump: the steps, the reviews, the observer of the progress files (every 2 s).
 fn Hub mut @route_pump() Proc Detach Time -> () {
+    ro started = now_millis()
     @route_git_collect()
     @task_check_collect()
+    ro collected = now_millis()
     mut at = 0
     while at < @threads.len() {
         ro s = @threads[at]
@@ -1985,9 +1987,13 @@ fn Hub mut @route_pump() Proc Detach Time -> () {
         @ct_pump(at)
         at += 1
     }
+    ro threads_done = now_millis()
     @cs_pump()
+    ro children_done = now_millis()
     @ctl_pump()
+    ro tools_done = now_millis()
     if @reviews.len() > 0 { @route_pump_reviews() }
+    ro reviews_done = now_millis()
     if @restoring.keys().len() == 0 && now_millis() - @route_obs >= OBSERVE_MS && !@prioritize_agent_start() {
         @route_obs = now_millis()
         mut k = 0
@@ -1997,5 +2003,9 @@ fn Hub mut @route_pump() Proc Detach Time -> () {
             k += 1
         }
         @route_git_start()
+    }
+    ro finished = now_millis()
+    if finished - started >= 1000 {
+        @say_log("hub_slow_routes at_ms=${finished} elapsed_ms=${finished - started} collect_ms=${collected - started} threads_ms=${threads_done - collected} children_ms=${children_done - threads_done} tools_ms=${tools_done - children_done} reviews_ms=${reviews_done - tools_done} observe_ms=${finished - reviews_done} threads=${at} reviews=${@reviews.len()}")
     }
 }

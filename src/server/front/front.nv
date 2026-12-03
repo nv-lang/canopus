@@ -14,7 +14,7 @@ import canopus.projects.{projects_load, project_daemon_sources, normalize_folder
 import canopus.daemon.{daemon_source_id_exists, DaemonAdminRequest, DaemonAdminReply, DaemonCliHandler, run_daemon_admin, serve_enrollment, daemon_ingress, daemon_dispatch_key, daemon_relay, run_relay_client, hub_local_daemon_id, daemon_service_running, valid_daemon_id}
 import canopus.model_metadata.{MetadataHook, model_metadata_reply, read_metadata_snapshot}
 import http.{HeaderMap}
-import polaris.{Router, MethodRouter, ServerRequest, ServerResponse, StreamBody, WebSocketUpgrade, StatusCode, HttpError}
+import polaris.{Router, MethodRouter, ServerRequest, ServerResponse, StreamBody, WebSocketUpgrade, StatusCode, HttpError, Log, real_log}
 import polaris.static.{Static, serve_path}
 import polaris.ws.{Frame, OpCode, frame_len_hint}
 import polaris.net.{ServerPolicy}
@@ -46,6 +46,36 @@ fn ws_out(kind int, text str) -> WsOut => { kind, text, history: None }
 fn log_line(text str) Io -> () {
     mut err = stderr()
     ro written = err.write("${text}\n".bytes())
+}
+
+// Keep Polaris' filtering and rejection aggregation. Annotate its warning
+// before it leaves the listener's fiber so the two listeners stay distinct.
+fn listener_log(listener str, port int, limit int) -> Effect[Log] {
+    ro downstream = real_log()
+    effect Log {
+        trace(msg str) -> () { with Log = downstream { Log.trace(msg) } }
+        debug(msg str) -> () { with Log = downstream { Log.debug(msg) } }
+        info(msg str) -> () { with Log = downstream { Log.info(msg) } }
+        warn(msg str) -> () {
+            ro at = Time.now().unix_millis()
+            with Log = downstream {
+                Log.warn("http_listener at_ms=${at} listener=${listener} port=${port} limit=${limit} ${msg}")
+            }
+        }
+        error(msg str) -> () {
+            ro at = Time.now().unix_millis()
+            with Log = downstream {
+                Log.error("http_listener at_ms=${at} listener=${listener} port=${port} ${msg}")
+            }
+        }
+    }
+}
+
+fn serve_logged(consume listener TcpListener, router Router, policy ServerPolicy, name str) Net Time Detach -> () {
+    ro port = listener.local_port()
+    with Log = listener_log(name, port, policy.max_inflight()) {
+        serve_router(listener, router, policy)
+    }
 }
 
 // ----- the pages: one fiber reads, one writes -----
@@ -1127,7 +1157,7 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
             // `/api/fs/list` failed the first time after a pause. On localhost a new connection is cheap. A WebSocket is not touched (it is an upgrade).
             policy.max_requests_per_conn(1)
             policy.idle_deadline(600.to_seconds())
-            serve_router(panel, router, policy)
+            serve_logged(panel, router, policy, "panel")
         }
     }
     release_workspace_lock(lease)

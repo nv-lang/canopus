@@ -89,7 +89,14 @@ const sampleStdout = tail(stdoutLog);
 const sampleGc = tail(gcLog);
 async function sampleWarnings() {
   const [http, gc] = await Promise.all([sampleStdout(), sampleGc()]);
-  const admission = http.lines.filter(line => line.includes("max_inflight admission limit reached")).length;
+  const admissionByListener = { panel: 0, daemon_ingress: 0, unknown: 0 };
+  // Polaris emits an initial warning and periodic summaries. Count warning
+  // lines here, leaving Polaris' rejection totals in the original log.
+  const admission = http.lines.filter(line => line.includes("max_inflight admission limit reached"));
+  for (const line of admission) {
+    const listener = /http_listener at_ms=\d+ listener=(panel|daemon_ingress) /.exec(line)?.[1] ?? "unknown";
+    admissionByListener[listener]++;
+  }
   const gww = gc.lines.some(line => line.includes("GC_gww_read_dirty unexpectedly failed"));
   let gcPauses = 0;
   let maxPause = 0;
@@ -100,8 +107,9 @@ async function sampleWarnings() {
       maxPause = Math.max(maxPause, Number(match[1]) + Number(match[2]) / 1e6);
     }
   }
-  if (admission || gww || gcPauses || http.skipped || gc.skipped) {
-    await save({ kind: "warnings", observed_ms: Date.now(), admission, gww, gc_pauses: gcPauses,
+  if (admission.length || gww || gcPauses || http.skipped || gc.skipped) {
+    await save({ kind: "warnings", observed_ms: Date.now(), admission: admission.length, admission_by_listener: admissionByListener,
+      gww, gc_pauses: gcPauses,
       gc_max_ms: maxPause, stdout_skipped_bytes: http.skipped, gc_skipped_bytes: gc.skipped });
   }
 }
