@@ -277,7 +277,7 @@ try {
   await shot('chat-preparation');
   await page.setViewportSize({ width: 1280, height: 900 });
   const sourceRow = page.locator('.session-item').filter({ hasText: '361 Chromium local prompt' });
-  await sourceRow.locator('.session-glyph[data-state=idle]').waitFor();
+  await sourceRow.locator('.session-glyph:not([data-glyph=running])').waitFor();
   await sourceRow.click({ button: 'right' });
   await shot('thread-menu-continue');
   await page.getByRole('menuitem', { name: 'Продолжить в новом потоке' }).click();
@@ -287,24 +287,47 @@ try {
   await assertPrompt(folder('Continuation library'), '361 Chromium continuation prompt');
   await assertPrompt(folder('Continuation library'), '361 Chromium local prompt');
   await page.getByRole('button', { name: /Продолжение 361 Chromium local prompt/ }).click();
-  await sourceRow.locator('.session-glyph[data-state=idle]').waitFor();
+  await sourceRow.locator('.session-glyph:not([data-glyph=running])').waitFor();
 
   async function threadAction(row, name) {
     await row.click({ button: 'right' });
     await page.getByRole('menuitem', { name, exact: true }).click();
   }
-  await threadAction(sourceRow, 'Новый поток с владельцем жизненного цикла');
-  await chooseProject('Owned library');
-  await prompt.fill('361 Chromium owned prompt');
-  await send();
+  await sourceRow.click({ button: 'right' });
+  assert.equal(await page.getByRole('menuitem', { name: /владельцем жизненного цикла|Копировать разговор/ }).count(), 0);
+  await page.keyboard.press('Escape');
+  await page.evaluate(({ owner, project, folder, daemon }) => new Promise((resolve, reject) => {
+    const trace = 'browser-lifecycle-dependent';
+    const socket = new WebSocket(`ws://${location.host}/ws`);
+    const deadline = setTimeout(() => { socket.close(); reject(new Error('Lifecycle fixture did not finish')); }, 10000);
+    const send = (kind, input) => socket.send(JSON.stringify({ kind, trace, id: crypto.randomUUID(), time: Date.now(), input }));
+    socket.addEventListener('open', () => send('session_created', {
+      name: '361 Chromium owned prompt', lifecycle_owner: owner, agent: 'fixture',
+      project_id: project, folder, daemon_id: daemon, workspace_explicit: true,
+      worktree: false, environment_mode: 'checkout',
+    }));
+    socket.addEventListener('message', ({ data }) => {
+      for (const item of [JSON.parse(data)].flat()) {
+        if (item.trace !== trace) continue;
+        if (item.kind === 'session_workspace_prepared') send('user_message', { text: '361 Chromium owned prompt' });
+        if (item.kind !== 'agent_done' && item.kind !== 'error') continue;
+        clearTimeout(deadline);
+        socket.close();
+        if (item.kind === 'error') reject(new Error(item.input.message));
+        else resolve();
+      }
+    });
+  }), { owner: await sourceRow.getAttribute('data-thread-menu-id'), project: projects.get('Owned library'),
+    folder: folder('Owned library'), daemon: managed });
   await assertPrompt(folder('Owned library'), '361 Chromium owned prompt');
   const ownedRow = page.locator('.session-item').filter({ hasText: '361 Chromium owned prompt' });
   const continuationRow = page.locator('.session-item').filter({ hasText: '361 Chromium continuation prompt' });
-  await ownedRow.locator('.session-glyph[data-state=idle]').waitFor();
+  await ownedRow.click();
+  await ownedRow.locator('.session-glyph:not([data-glyph=running])').waitFor();
   await page.getByRole('button', { name: /Владелец жизненного цикла · 361 Chromium local prompt/ }).waitFor();
   await sourceRow.click({ button: 'right' });
   await shot('thread-menu');
-  await page.getByRole('menuitem', { name: 'Архивировать поток', exact: true }).click();
+  await page.getByRole('menuitem', { name: 'В архив', exact: true }).click();
   const archive = page.getByRole('region', { name: 'Архив', exact: true });
   await archive.locator(sourceRow).waitFor();
   await archive.locator(ownedRow).waitFor();

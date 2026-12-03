@@ -531,6 +531,30 @@ export function createProjectsUi(doc, deps) {
     return layer.promise;
   }
 
+  function askSectionName(currentName = '') {
+    const label = t('sidebar.section_name');
+    const name = h(doc, 'input', { id: 'section-create-name', type: 'text', maxlength: 100, autocomplete: 'off', required: true });
+    const cancel = h(doc, 'button', { type: 'button', text: t('project.cancel') });
+    name.value = currentName;
+    const create = h(doc, 'button', { type: 'submit', class: 'primary', text: currentName ? t('project.save') : t('project.create'), disabled: !currentName });
+    const form = h(doc, 'form', {},
+      h(doc, 'label', { class: 'field', for: 'section-create-name' }, label, name),
+      h(doc, 'div', { class: 'actions' }, cancel, create));
+    const dialog = dialogShell('section-create-title', 'section-create',
+      h(doc, 'h3', { id: 'section-create-title', text: currentName ? t('sidebar.rename_section') : t('sidebar.new_section') }), form);
+    const layer = pushLayer(dialog, { scrimClose: true });
+    cancel.addEventListener('click', () => layer.close());
+    name.addEventListener('input', () => { create.disabled = !name.value.trim(); });
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const title = name.value.trim().slice(0, 100);
+      if (title) layer.close(title);
+    });
+    name.focus();
+    if (currentName) name.select?.();
+    return layer.promise;
+  }
+
   async function removeProject(project) {
     const r = await api.remove(project.id);
     if (!r.ok) { onNotice(t('projects.delete_failed', { reason: r.error }), 'error'); return false; }
@@ -826,5 +850,5 @@ export function createProjectsUi(doc, deps) {
     return layer.promise;
   }
 
-  return { openEditor, createByFolder, createProject, confirm, removeProject, pickFolder, chooseFromList, editEnv, editCheckout, pickWorkspace, openCount: () => layers.length };
+  return { openEditor, createByFolder, createProject, confirm, askSectionName, removeProject, pickFolder, chooseFromList, editEnv, editCheckout, pickWorkspace, openCount: () => layers.length };
 }

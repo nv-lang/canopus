@@ -114,6 +114,6 @@ fn Hub mut @sweep_side_chats(now int) Proc Detach Time -> () {
         if s.archived || s.turn != "" || s.setup_request || s.setup_waiting { continue }
         ro meta = jchild(s.creation_input(), "side_chat") ?? JsonObject.new()
         ro opened = jint(meta, "opened_at")
-        if opened > 0 && now - opened >= SIDE_CHAT_IDLE_MS { @archive_thread(0, s.id, true) }
+        if opened > 0 && now - opened >= SIDE_CHAT_IDLE_MS { @archive_thread(0, s.id, true, []JsonValue.new()) }
     }
 }

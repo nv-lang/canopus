@@ -34,13 +34,15 @@ test('361: наследуемый ответ остаётся историей �
     inherited('user_message', { text: 'Ранний запрос' }, 1),
     inherited('agent_chunk', { text: 'Первый ' }, 2),
     inherited('agent_chunk', { text: 'фрагмент' }, 3),
+    inherited('agent_done', {}, 4),
   ]);
   const session = model.sessions.s1;
   assert.equal(session.state, 'idle');
   assert.equal(session.lastStep, 0);
   assert.equal(session.messages[1].text, 'Первый фрагмент');
   assert.equal(session.messages[1].status, 'done');
-  assert.equal(session.messages[0].forkSequence, undefined);
+  assert.equal(session.messages[0].forkSequence, -1);
+  assert.equal(session.messages[1].forkSequence, -4);
   const next = st.reduce(model, ev('user_message', { turn: 'new', text: 'Новый запрос' }, { step: 1 }));
   assert.equal(next.sessions.s1.state, 'answering');
   assert.equal(next.sessions.s1.messages.at(-2).forkSequence, 1);
@@ -80,6 +82,7 @@ test('виды событий ленты и состояния сессии', ()
     'session_first_request',
     'session_migrated',
     'session_model',
+    'session_parent_changed',
     'session_placed',
     'session_renamed',
     'session_setup',

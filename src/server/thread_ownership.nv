@@ -9,35 +9,58 @@ fn Hub @active_lifecycle_owner(id str) -> bool {
     at >= 0 && !@threads[at].archived && !@threads[at].setup_blocked
 }
 
-// Owners always exist before their dependents can be added. Walking this list in
-// reverse gives a child-before-owner schedule even after restoring the journal.
-fn Hub @lifecycle_tree(root str) -> []str {
+// A thread can be reachable through both links. Visiting each id once also
+// handles a cycle made by combining sidebar and lifecycle links.
+fn Hub @thread_cascade(root str) -> []str {
     mut ids = [root]
     mut cursor = 0
     while cursor < ids.len() {
         ro owner = ids[cursor]
         for s in @threads {
-            if s.lifecycle_owner() == owner && !ids.contains(s.id) { ids.push(s.id) }
+            if (s.lifecycle_owner() == owner || s.thread_parent() == owner) && !ids.contains(s.id) { ids.push(s.id) }
         }
         cursor += 1
     }
     ids
 }
 
-fn Hub mut @archive_thread(conn int, trace str, archived bool) Proc Detach Time -> () {
+fn cascade_confirmed(ids []str, trace str, confirmed []JsonValue) -> bool {
+    if confirmed.len() != ids.len() - 1 { return false }
+    mut seen = [trace]
+    for value in confirmed {
+        ro id = value.str() ?? ""
+        if !ids.contains(id) || seen.contains(id) { return false }
+        seen.push(id)
+    }
+    true
+}
+
+fn Hub mut @archive_thread(conn int, trace str, archived bool, confirmed []JsonValue) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
     ro s = @threads[at]
+    if s.archived == archived { return }
     if !archived && s.lifecycle_owner() != "" && !@active_lifecycle_owner(s.lifecycle_owner()) {
         @tell_error(conn, trace, s.engine.step_number(), "", "Сначала восстановите владельца жизненного цикла.")
         return
     }
-    ro ids = if archived { @lifecycle_tree(trace) } else { [trace] }
+    mut ids = [trace]
+    if archived {
+        for id in @thread_cascade(trace) {
+            if id != trace && !@threads[@find(id)].archived { ids.push(id) }
+        }
+        if conn != 0 && !cascade_confirmed(ids, trace, confirmed) {
+            @tell_coded_error(conn, trace, s.engine.step_number(), "", "thread_cascade_changed", "Список потоков для архивации изменился. Повторите действие.")
+            return
+        }
+    }
     // A worktree or daemon may still be starting. Let it settle before changing
     // the set of writable threads so that an archive cannot start an agent.
     for id in ids {
         ro child = @threads[@find(id)]
-        if archived && !child.archived && (child.setup_stage != "" || child.workspace_busy || @migration_pending(id)) {
+        // A closed worktree can retain the setup stage for an agent that never received a turn.
+        ro preparing = child.setup_stage != "" && child.workspace_state != "closed"
+        if archived && !child.archived && (preparing || child.workspace_busy || @migration_pending(id)) {
             @tell_error(conn, trace, s.engine.step_number(), "", "Дождитесь завершения подготовки потоков перед архивированием.")
             return
         }
@@ -51,18 +74,39 @@ fn Hub mut @archive_thread(conn int, trace str, archived bool) Proc Detach Time 
         ro child_at = @find(id)
         if @threads[child_at].archived != archived {
             if archived { @cancel(id, source: "archive") }
+            if archived && id == trace {
+                mut archived_ids = []JsonValue.new()
+                for changed in ids { archived_ids.push(JsonValue.str(changed)) }
+                jput(data, "archived_ids", JsonValue.array(archived_ids))
+            }
             @thread_record(child_at, "session_archive_state", data)
         }
     }
 }
 
-fn Hub mut @delete_owned_threads(conn int, trace str, branch str) Proc Detach Time -> () {
-    if @find(trace) < 0 { return }
+fn Hub mut @delete_thread_cascade(conn int, trace str, branch str, confirmed []JsonValue) Proc Detach Time -> () {
+    ro at = @find(trace)
+    if at < 0 { return }
     if @settings.store == "pg" {
         @delete(conn, trace, branch)
         return
     }
-    ro ids = @lifecycle_tree(trace)
+    ro ids = @thread_cascade(trace)
+    if !cascade_confirmed(ids, trace, confirmed) {
+        @tell_coded_error(conn, trace, @threads[at].engine.step_number(), "", "thread_cascade_changed", "Список потоков для удаления изменился. Повторите действие.")
+        return
+    }
+    for id in ids {
+        ro s = @threads[@find(id)]
+        if s.setup_waiting || s.workspace_busy || s.auth.id != "" || @migration_pending(id) {
+            @tell_coded_error(conn, trace, @threads[at].engine.step_number(), "", "thread_delete_busy", "Дождитесь завершения подготовки, переноса или входа агента перед удалением потоков.")
+            return
+        }
+        if s.project_id == "" && (s.rt.worktree != "" || s.rt.wip_tree != "" || s.rt.branch != "" || s.rt.repo_dir != "") {
+            @tell_coded_error(conn, trace, @threads[at].engine.step_number(), "", "thread_delete_missing_project", "Перед удалением назначьте проект потоку с сохранённой Git-работой.")
+            return
+        }
+    }
     mut index = ids.len()
     while index > 0 {
         index -= 1
@@ -71,4 +115,33 @@ fn Hub mut @delete_owned_threads(conn int, trace str, branch str) Proc Detach Ti
         @delete(conn, id, if id == trace { branch } else { "" })
         if @find(id) >= 0 { return }
     }
+}
+
+// Change the sidebar link without changing the thread's source or lifecycle owner.
+fn Hub mut @reparent_thread(conn int, at int, parent str) Time -> () {
+    ro s = @threads[at]
+    if s.archived || jchild(s.creation_input(), "side_chat").is_some() {
+        @tell_coded_error(conn, s.id, s.engine.step_number(), "", "session_reparent_refused", "Вложенность этого потока недоступна для изменения.")
+        return
+    }
+    if s.thread_parent() == parent { return }
+    mut ancestor = parent
+    mut visited = []str.new()
+    while ancestor != "" {
+        if ancestor == s.id || visited.contains(ancestor) {
+            @tell_coded_error(conn, s.id, s.engine.step_number(), "", "session_reparent_refused", "Вложенность потоков не может образовывать цикл.")
+            return
+        }
+        ro target = @find(ancestor)
+        if ancestor == parent && (target < 0 || @threads[target].archived || jchild(@threads[target].creation_input(), "side_chat").is_some()) {
+            @tell_coded_error(conn, s.id, s.engine.step_number(), "", "session_reparent_refused", "Выберите доступный родительский поток.")
+            return
+        }
+        if target < 0 { break }
+        visited.push(ancestor)
+        ancestor = @threads[target].thread_parent()
+    }
+    mut data = JsonObject.new()
+    js(data, "parent", parent)
+    @thread_record(at, "session_parent_changed", data)
 }

@@ -163,9 +163,9 @@ test('новая сессия (361, по образцу BB): проект — ч
 
 test('удаление сессии с не влитой работой: владелец выбирает, ветку оставить или удалить; без работы — как было', () => {
   const row = read('thread-row.js');
-  assert.match(row, /handlers\.onDeleteThread\(session\.id, all \? 'drop' : 'keep'\)/);
+  assert.match(row, /handlers\.onDeleteThread\(session\.id, all \? 'drop' : 'keep', ids\)/);
   assert.match(row, /const work = task && task\.worktree \? task\.unmergedCommits : 0;/);
-  assert.match(app, /onDeleteThread\(trace, branch = ''\) \{ send\('session_delete', trace, nextStep\(model, trace\), branch \? \{ branch \} : \{\}\); \}/);
+  assert.match(app, /send\('session_delete', trace, nextStep\(model, trace\), \{ branch, confirmed_descendants: confirmedDescendants \}\)/);
 });
 
 test('задача 192.6 (меню проекта вернулось чипом по слову владельца 2026-12-01, задача 361): подпись «где работа» вне строки чипов, чипы не сжимаются', () => {

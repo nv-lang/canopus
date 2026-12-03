@@ -10,16 +10,15 @@ const FORK_HISTORY = "fork-history"
 fn fork_conversation_event(kind str) -> bool =>
     ["user_message", "agent_chunk", "agent_thought", "agent_done", "agent_refused", "cancel", "tool_call", "tool_call_update"].contains(kind)
 
-fn fork_boundary(lines []str, selection JsonObject, side_chat bool = false) -> Result[int, str] {
-    ro explicit = selection.contains("source_seq_end")
-    ro requested = jint(selection, "source_seq_end")
+fn fork_boundary(lines []str, requested int, explicit bool, side_chat bool = false) -> Result[int, str] {
     mut at = lines.len()
     while at > 0 {
         at -= 1
         ro event = jobject(lines[at]) ?? JsonObject.new()
         ro kind = jtext(event, "kind")
         if explicit {
-            if requested > 0 && jint(event, "step") == requested && fork_conversation_event(kind) { return Ok(at) }
+            ro step = jint(event, "step")
+            if step > 0 && (step == requested || -step == requested) && fork_conversation_event(kind) { return Ok(at) }
         } else if side_chat && fork_conversation_event(kind) {
             return Ok(at)
         } else if ["agent_done", "agent_refused", "cancel"].contains(kind) && jtext(jchild(event, "input") ?? JsonObject.new(), "turn") != "" {
@@ -47,11 +46,15 @@ fn Hub @save_fork(trace str, source str, selection JsonObject, side_chat bool = 
     ro at = @find(source)
     if at < 0 || source == trace { return Err("Исходный поток недоступен.") }
     ro origin = @threads[at]
-    ro boundary = fork_boundary(origin.lines, selection, side_chat: side_chat)?
-    ro end = jobject(origin.lines[boundary]) ?? JsonObject.new()
-    ro sequence = jint(end, "step")
-    mut prefix = @fork_inherited(origin)
-    for line in origin.lines[..boundary + 1] { prefix.push(line) }
+    ro requested = jint(selection, "source_seq_end")
+    // Inherited history has its own sequence numbers, stored as negative boundaries.
+    ro inherited = @fork_inherited(origin)
+    ro lines = if requested < 0 { inherited } else { origin.lines }
+    ro boundary = fork_boundary(lines, requested, selection.contains("source_seq_end"), side_chat: side_chat)?
+    ro end = jobject(lines[boundary]) ?? JsonObject.new()
+    ro sequence = if requested < 0 { requested } else { jint(end, "step") }
+    mut prefix = if requested < 0 { []str.new() } else { inherited }
+    for line in lines[..boundary + 1] { prefix.push(line) }
     ro entries = fork_history_snapshot(prefix, trace)
     ro file = thread_file_made(@settings.data_dir, trace, FORK_HISTORY).ok_or("Не удалось сохранить историю копии.")?
     if !with Fs = real_fs() { replace_file(file, entries) } { return Err("Не удалось сохранить историю копии.") }

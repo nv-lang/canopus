@@ -143,7 +143,7 @@ test('вёрстка и проводка: выключатели в шапке �
   assert.match(view, /silent-cancel/);
   assert.match(app, /notifier\.update\(waitingKeys\(all, ui\.acked\), names, ui\.selected \|\| ''\)/);
   assert.match(app, /setInterval\(\(\) => \{ refreshModelMetadata\(\); render\(\); \}, 30000\)/);
-  assert.match(css, /\.session-item\[data-blink="true"\] \.dot\[data-attn="waiting"\][^{]*\{ animation: attn-blink 2s/);
+  assert.match(css, /\.session-item\[data-blink="true"\] \.session-glyph\[data-glyph="question"\][^{]*\{ animation: attn-blink 2s/);
   assert.match(css, /\.session-item\[data-attn="waiting"\] \.session-name \{ font-weight: 700; \}/);
   assert.equal(t('attn.waiting'), 'ждёт вас');
   assert.equal(t('attn.silent', { n: 7 }), 'молчит 7 мин');

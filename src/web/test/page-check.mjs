@@ -144,8 +144,12 @@ export function checkPage(webDir) {
   // 8. имя образца не должно попадать в интерфейс (комментарии тоже: файлы страницы публичны)
   const BRAND = /claude|anthropic/i;
   for (const [name, text] of [['index.html', html], ['app.css', css], ['icons.svg', sprite], ...jsNames.map((n) => [n, read(n)])]) {
-    const m = BRAND.exec(text);
-    if (m) problems.push(`${name}:${lineOf(text, m.index)}: имя образца «${m[0]}» в файле страницы`);
+    // Agent IDs for the corresponding provider logo are product data.
+    const checked = name === 'provider-icons.js'
+      ? text.replace(/^  \['(?:claude|claude-code)', 'claude-code'\],$/gm, '')
+      : text;
+    const m = BRAND.exec(checked);
+    if (m) problems.push(`${name}:${lineOf(checked, m.index)}: имя образца «${m[0]}» в файле страницы`);
   }
 
   return {

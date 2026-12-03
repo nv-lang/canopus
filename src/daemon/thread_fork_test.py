@@ -58,7 +58,7 @@ def check(binary, verify_cli=False):
         key = keys / (machine + ".key")
         key.touch(mode=0o600)
         endpoint, _ = stack.enter_context(daemon_endpoint(binary, root, key, None, root, daemon_id=machine))
-        (state / "daemon.json").write_text(json.dumps(dict(daemons=[dict(id=machine, host="127.0.0.1", cwd=str(root), **endpoint)])))
+        (state / "daemon.json").write_text(json.dumps(dict(daemons=[{**endpoint, "host": "127.0.0.1", "cwd": str(root)}])))
         port = free_port()
         config = root / "config.json"
         config.write_text(json.dumps(dict(port=port, store="files", voice=False, parent_notifications="off", agents=[
@@ -123,6 +123,17 @@ def check(binary, verify_cli=False):
         late_request = next(row["text"] for row in records if row["text"].endswith("\n\nnew latest input"))
         assert "early input" in late_request and "late input" in late_request
 
+        inherited_end = next(row["step"] for row in early_history
+                             if row["kind"] == "agent_done" and row["id"].startswith("fork/"))
+        send("session_archive", trace="early-copy", archived=True)
+        assert event("session_archive_state", "early-copy")["input"]["archived"]
+        create("inherited-copy", fork_from="early-copy", source_seq_end=-inherited_end)
+        meta = event("session_created", "inherited-copy")["input"]
+        assert meta["source_seq_end"] == -inherited_end, meta
+        inherited_history = history("inherited-copy")
+        assert user_text(inherited_history) == ["early input"], inherited_history
+        assert [row["input"]["text"] for row in inherited_history if row["kind"] == "agent_chunk"] == ["early ", "response"]
+
         create("invalid", fork_from="source", source_seq_end=latest + 100000)
         assert event("error", "invalid")["input"]["code"] == "fork_unavailable"
 
@@ -160,6 +171,36 @@ def check(binary, verify_cli=False):
             assert invalid["error"]["code"] == "fork_unavailable", invalid
             denied = cli("fork", "source", "--from-thread", "early-copy", success=False)
             assert denied["error"]["code"] == "refused", denied
+
+        for trace, links in [
+            ("child", {"parent": "source"}),
+            ("grandchild", {"lifecycle_owner": "child"}),
+            ("already-archived", {"parent": "child"}),
+        ]:
+            create(trace, **links)
+            events.until(lambda wire: (row := json.loads(wire))["trace"] == trace
+                         and row["kind"] == "session_setup" and row["input"]["stage"] == "agent"
+                         and row["input"]["status"] == "ready")
+        send("session_archive", trace="already-archived", archived=True)
+        event("session_archive_state", "already-archived")
+        send("session_archive", trace="source", archived=True, confirmed_descendants=["child"])
+        assert event("error", "source")["input"]["code"] == "thread_cascade_changed"
+        send("session_archive", trace="source", archived=True, confirmed_descendants=["grandchild", "child"])
+        archived = event("session_archive_state", "source")["input"]["archived_ids"]
+        assert set(archived) == {"source", "child", "grandchild"}
+
+        send("session_archive", trace="source", archived=False)
+        assert event("session_archive_state", "source")["input"]["archived"] is False
+        assert [row["input"]["archived"] for row in history("child") if row["kind"] == "session_archive_state"] == [True]
+        send("session_delete", trace="source", confirmed_descendants=["child", "grandchild"])
+        assert event("error", "source")["input"]["code"] == "thread_cascade_changed"
+        send("session_delete", trace="source", confirmed_descendants=["child", "already-archived", "grandchild"])
+        deleted = set()
+        for _ in range(4):
+            wire, _ = events.until(lambda wire: json.loads(wire)["kind"] == "session_deleted")
+            deleted.add(json.loads(wire)["trace"])
+        assert deleted == {"source", "child", "already-archived", "grandchild"}
+        assert user_text(history("early-copy")) == ["early input", "new early input"]
 
 
 if __name__ == "__main__":

@@ -63,7 +63,7 @@ test('остановка игнорирует незавершённый HTTP-о
   assert.equal(changes, before); assert.equal(timers.pending(), 0);
 });
 
-test('вид: нет ложного empty, готовые проекты видны до сессий, retry вызывает нужный обработчик', () => {
+test('вид: при первой загрузке один заполнитель до проектов и потоков, retry вызывает нужный обработчик', () => {
   const doc = createFakeDocument(); const refs = {};
   for (const key of ['app', 'side', 'main', 'rail', 'status', 'overlay']) {
     refs[key] = doc.createElement('div'); doc.body.append(refs[key]);
@@ -81,20 +81,26 @@ test('вид: нет ложного empty, готовые проекты вид�
   const empty = refs.side.querySelectorAll('.empty').find((n) => n.textContent.includes('Потоков пока нет'));
   assert.equal(empty.hidden, true);
   assert.equal(refs.side.querySelectorAll('.load-skeleton').length, 4);
+  const loadingRow = refs.side.querySelector('.load-source');
+  const groups = refs.side.querySelector('.groups');
+  assert.equal(groups.hidden, true);
   assert.match(refs.status.textContent, /Загружаем проекты и потоки/);
   ui.projects = [{ id: 'p', name: 'Готовый проект', folders: [] }];
   load.state.projects = { phase: 'ready', data: ui.projects };
   draw();
-  assert.match(refs.side.textContent, /Готовый проект/);
-  assert.doesNotMatch(refs.side.querySelector('.groups').textContent, /В этом проекте пока нет/);
+  assert.equal(groups.hidden, true);
+  assert.equal(refs.side.querySelector('.load-source').textContent, loadingRow.textContent);
   load.threadsError(); draw();
   refs.side.querySelector('.load-source button').click();
   assert.equal(retried, 'sessions');
   model = reduce(model, { id: 'create', trace: 's', step: 0, time: 1, kind: 'session_created', input: { name: 'Сохранённая', project_id: 'p' } });
   ui.selected = 's'; load.threadsReady(); draw();
+  assert.equal(groups.hidden, false);
+  assert.match(groups.textContent, /Готовый проект/);
   load.threadsStart(); draw();
   assert.match(refs.side.textContent, /Сохранённая/);
   assert.equal(ui.selected, 's');
   assert.match(refs.status.textContent, /Обновляем/);
+  assert.equal(refs.side.querySelector('.list-loading').hidden, true);
   load.stop();
 });

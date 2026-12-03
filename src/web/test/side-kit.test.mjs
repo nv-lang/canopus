@@ -129,12 +129,12 @@ test('задача 261: повторный клик, Esc и клик снару�
   assert.equal(s.doc.body.querySelectorAll('.session-menu').length, 0, 'после выбора меню закрыто');
 });
 
-test('меню строки (правая кнопка): закрепить, непрочитанным, переименовать, ссылка, переместить, удалить (красный)', () => {
+test('меню строки (правая кнопка): переименование и ссылка в начале, удаление в конце', () => {
   const s = setup();
   assert.equal(s.row('a').querySelector('.session-menu'), null);
   s.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu'));
   const menu = s.row('a').querySelector('.session-menu');
-  assert.deepEqual(labels(menu), ['Закрепить', 'Отметить непрочитанным', 'Переименовать', 'Скопировать ссылку', 'Переместить в проект', 'Удалить']);
+  assert.deepEqual(labels(menu), ['Переименовать', 'Скопировать ссылку', 'Закрепить', 'Отметить непрочитанным', 'Переместить в проект', 'Удалить']);
   assert.ok(menu.querySelectorAll('.menu-item').at(-1).className.includes('is-danger'));
   assert.equal(s.row('b').querySelector('.session-menu'), null, 'меню только у одной сессии');
   s.doc.dispatchEvent(key('Escape'));
@@ -144,9 +144,9 @@ test('меню строки (правая кнопка): закрепить, н�
 test('меню: закрепить, непрочитанным и ссылка уходят обработчикам', () => {
   const s = setup();
   const pick = (n) => { s.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu')); s.row('a').querySelectorAll('.menu-item')[n].click(); };
-  pick(0);
-  pick(1);
+  pick(2);
   pick(3);
+  pick(1);
   assert.deepEqual(s.calls, [['pin', 'a', true], ['unread', 'a', true], ['copy', 'http://x/#s=a']]);
   assert.equal(s.row('a').querySelector('.session-menu'), null, 'после выбора меню закрыто');
 });
@@ -174,7 +174,7 @@ test('«Переместить в проект»: список проектов 
 
 test('переименование на месте: поле с названием, Enter сохраняет, Esc отменяет, уход из поля сохраняет', () => {
   const s = setup();
-  const start = () => { s.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu')); s.row('a').querySelectorAll('.menu-item')[2].click(); };
+  const start = () => { s.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu')); s.row('a').querySelectorAll('.menu-item')[0].click(); };
   start();
   let input = s.row('a').querySelector('.session-rename');
   assert.equal(input.value, 'Привет');
@@ -204,7 +204,7 @@ test('переименование на месте: поле с название
 test('перерисовка списка во время переименования не сохраняет и не теряет набранное', () => {
   const s = setup();
   s.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu'));
-  s.row('a').querySelectorAll('.menu-item')[2].click();
+  s.row('a').querySelectorAll('.menu-item')[0].click();
   const input = s.row('a').querySelector('.session-rename');
   input.value = 'Набрано';
   input.dispatchEvent(event('input'));
@@ -219,7 +219,7 @@ test('удаление: подтверждение с текстом владе�
   yes.row('a').querySelectorAll('.menu-item')[5].click();
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(yes.asked, ['Удалить поток «Привет»? Это удалит его историю.']);
-  assert.deepEqual(yes.calls, [['delete', 'a']]);
+  assert.deepEqual(yes.calls, [['delete', 'a', '', []]]);
   const no = setup({ answer: false });
   no.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu'));
   no.row('a').querySelectorAll('.menu-item')[5].click();

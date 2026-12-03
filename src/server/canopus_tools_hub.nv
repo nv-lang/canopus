@@ -108,7 +108,7 @@ fn Hub mut @ctl_report_turn(child Dialog, closing_line str) Time -> () {
     if mode == "off" { return }
     ro outcome = line_field(closing_line, "kind")
     if outcome != "agent_refused" && (mode != "auto" || outcome != "agent_done") { return }
-    ro parent = jtext(child.creation_input(), "parent")
+    ro parent = child.thread_parent()
     if parent == "" || parent == child.id { return }
     if @find(parent) < 0 && @restoring.get(parent).is_none() { return }
     mut text = "Автоотчёт. Ход завершён."

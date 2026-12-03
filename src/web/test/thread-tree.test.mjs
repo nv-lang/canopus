@@ -51,6 +51,21 @@ test('334: два проекта, вложенность, счётчик; свё
   assert.deepEqual(reloaded.selected, ['root-c2']);
 });
 
+test('закреплённые появляются с первым потоком и скрываются после открепления', () => {
+  const model = fixture();
+  const p = page(model);
+  const pinned = () => p.refs.side.querySelector('section[aria-label="Закреплённые"]');
+  assert.equal(pinned(), null);
+  const child = model.sessions['root-c1'];
+  child.parentChanged = true;
+  child.pinned = true;
+  p.render();
+  assert.equal(pinned().querySelector('.session-name-text').textContent, 'root-c1');
+  child.pinned = false;
+  p.render();
+  assert.equal(pinned(), null);
+});
+
 test('334: свёртка проекта сохраняется; поиск раскрывает совпадения, не стирая настройки', () => {
   const stored = new Map(), model = fixture();
   const p = page(model, stored);

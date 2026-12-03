@@ -9,6 +9,7 @@
 //   * значки — один спрайт, встроенный в index.html (<use href="#i-имя">), цвет берут из темы; ширина полоски и кольца контекста
 //     ставится свойством --fill / --ring через CSSOM, а не атрибутом style (его запрещает CSP).
 
+import { providerIcon } from './provider-icons.js';
 import { terminalAuthView } from './terminal-auth.js';
 import { daemonAgentAllowed, daemonAddress, daemonContact, daemonDisplayName, daemonStatus } from './daemon-settings.js';
 import { commandName, isHubCommand } from './commands.js';
@@ -43,7 +44,7 @@ import {
   markSent, buildAnswer, buildSkip, digitOption, otherIndex,
 } from './question.js';
 import {
-  STATE_KEYS, threadList, splitBlocks, filterThreads, groupThreads, descendantsOf, effectivePins, timeline, nextSuggestionFor, paragraphs, inlineSpans, codeSpans, normalizeTheme,
+  STATE_KEYS, threadList, splitBlocks, filterThreads, groupThreads, buildTree, descendantsOf, effectivePins, timeline, nextSuggestionFor, paragraphs, inlineSpans, codeSpans, normalizeTheme,
   workSummary, messageTime, groupThousands, ruForm, shownOf, familyOf, filterModels, groupModels, usagePercent, usageLevel, tokenParts, durationLabel, agoParts, fileParts, taskSummary,
 } from './state.js';
 import { attention, SILENT_DEFAULT_MIN } from './attention.js';
@@ -132,6 +133,29 @@ export function createView(doc, refs, deps) {
   } = deps;
   let { registryFailed = false, registryPending = false } = deps;
   const win = doc.defaultView;
+  const archiveName = h(doc, 'span', { class: 'archive-toast-name' });
+  const archiveUndo = h(doc, 'button', { type: 'button', class: 'archive-toast-undo', text: t('session.archive_undo') });
+  const archiveClose = h(doc, 'button', { type: 'button', class: 'voice-toast-close', 'aria-label': t('voice.dismiss'), title: t('voice.dismiss') }, icon(doc, 'i-x'));
+  const archiveNotice = h(doc, 'div', { class: 'archive-toast', hidden: true },
+    icon(doc, 'i-circle-check'),
+    h(doc, 'div', { class: 'archive-toast-body' },
+      h(doc, 'div', { role: 'status' },
+        h(doc, 'strong', { text: t('session.archived_notice') }), archiveName),
+      archiveUndo),
+    archiveClose);
+  refs.app.append(archiveNotice);
+  let undoArchive = null;
+  const archiveToast = createToast({
+    ms: 10000,
+    show(name) { archiveName.textContent = name; archiveNotice.hidden = false; },
+    hide() { archiveNotice.hidden = true; undoArchive = null; },
+  });
+  archiveClose.addEventListener('click', () => archiveToast.hide());
+  archiveUndo.addEventListener('click', () => {
+    const undo = undoArchive;
+    archiveToast.hide();
+    undo?.();
+  });
   const drafts = createDraftStore((() => { try { return win?.localStorage; } catch { return null; } })());
   const attachDrafts = new Map(); // вложения по сессиям: как черновик, живут до отправки
   const workToggles = new Map();
@@ -268,13 +292,14 @@ export function createView(doc, refs, deps) {
     type: 'button', class: 'icon-btn', title: t('settings.title'), 'aria-label': t('settings.title'), 'aria-haspopup': 'dialog',
   }, icon(doc, 'i-gear'));
   settingsButton?.addEventListener('click', () => openSettings());
-  const newChat = h(doc, 'button', { type: 'button', class: 'sidebar-new' }, icon(doc, 'i-plus'), t('sessions.new_chat'));
+  const newChat = h(doc, 'button', { type: 'button', class: 'sidebar-new' }, icon(doc, 'i-chat-plus'), t('sessions.new_chat'));
   newChat.addEventListener('click', () => handlers.onNewToggle(true));
   refs.side.replaceChildren(
-    h(doc, 'div', { class: 'side-head' }, newChat, h(doc, 'span', { class: 'side-head-tools' }, bellButton, soundButton, themeButton, daemonSettingsButton, settingsButton)),
+    h(doc, 'div', { class: 'side-head' }, newChat),
     h(doc, 'div', { class: 'side-tools' },
       h(doc, 'label', { class: 'search' }, icon(doc, 'i-search'), search)),
     agentNotice, retryAgents, loadingBox, groupsBox, listEmpty, notFound,
+    h(doc, 'footer', { class: 'side-actions' }, bellButton, soundButton, themeButton, daemonSettingsButton, settingsButton),
   );
 
   themeButton.addEventListener('click', () => handlers.onTheme());
@@ -298,9 +323,26 @@ export function createView(doc, refs, deps) {
   const sideKit = createSideKit(doc, {
     handlers,
     projects: () => projectsList,
-    confirm: (text, words = {}) => projectsUi.confirm({ title: t('session.delete_title'), text, ok: words.ok || t('session.delete_ok'), cancel: words.cancel || t('session.delete_cancel') }),
-    descendants: (id) => descendantsOf(threadList(current.model), id),
-    lifecycleDependents: (id) => descendantsOf(threadList(current.model).map(s => ({ ...s, parent: s.lifecycleOwner })), id),
+    confirm: (text, words = {}) => projectsUi.confirm({ title: words.title || t('session.delete_title'), text, ok: words.ok || t('session.delete_ok'), cancel: words.cancel || t('session.delete_cancel'), destructive: words.destructive }),
+    threads: () => threadList(current.model).filter(s => !s.draft && !s.archived && !s.sideChat),
+    canNest: (id, parent) => {
+      const sessions = current.model.sessions;
+      if (sessions[id]?.parent === parent) return false;
+      const seen = new Set([id]);
+      for (let cursor = parent; cursor; cursor = sessions[cursor]?.parent) {
+        if (seen.has(cursor)) return false;
+        seen.add(cursor);
+      }
+      return true;
+    },
+    reparent: (id, parent) => {
+      if (parent) {
+        foldedParents.delete(parent);
+        saveSidebar();
+      }
+      return handlers.onReparentThread(id, parent);
+    },
+    descendants: (id) => descendantsOf(threadList(current.model).filter(s => !s.draft), id, { includeLifecycle: true }),
     linkFor: (id) => {
       const loc = win && win.location;
       return `${loc ? loc.origin + loc.pathname : ''}#s=${encodeURIComponent(id)}`;
@@ -349,7 +391,15 @@ export function createView(doc, refs, deps) {
       ? { number: s.indexTaskNumber, title: s.indexTaskTitle } : null);
   }
 
-  function threadRow({ session: s, depth, kids = 0, collapsed = false, hidden = [] }, ui, pins, gctx) {
+  function threadProjectHint(session) {
+    const parent = current.model.sessions[session.parent];
+    const projectId = session.projectId || '';
+    if (!parent || projectId === (parent.projectId || '')) return '';
+    if (!projectId) return t('chat.project_none');
+    return t('session.other_project', { name: projectById(projectId)?.name || session.project || projectId });
+  }
+
+  function threadRow({ session: s, depth, kids = 0, collapsed = false, hidden = [] }, ui, pins, gctx, parent) {
     const active = s.id === ui.selected;
     const pinned = pins.has(s.id);
     const unread = Boolean(ui.unread && ui.unread[s.id] === true);
@@ -363,48 +413,64 @@ export function createView(doc, refs, deps) {
       : s.routeStep < 0 ? s.indexTaskState : '';
     const merge = taskState === 'done' ? { kind: 'done', text: t('task.details_done') } : mergeLabel(task);
     const glyph = branchGlyph(s, hidden, { now: now(), silentMin: ui.silentMin ?? SILENT_DEFAULT_MIN });
-    const glyphText = { running: '◌', question: '?', permission: '◇', silent: '◷', error: '!', done: '✓' };
-    const glyphLabel = { running: t('state.answering'), question: t('ask.need'), permission: t('state.permission'), silent: t('attn.silent', { n: attn.minutes }), error: t('attn.error'), done: t('state.idle') };
-    const dot = h(doc, 'span', { class: 'dot session-glyph', 'data-state': s.state, 'data-attn': attn.state, 'data-glyph': glyph, role: 'img', 'aria-label': glyphLabel[glyph], title: glyphLabel[glyph], text: glyphText[glyph] });
-    if (s.state === 'answering') dot.style.setProperty('--work-delay', `${-Math.max(0, now() - workAnimationStarts.get(s.id))}ms`);
+    const status = glyph !== 'done' ? glyph : merge?.kind || (mailCount || unread ? 'unread' : 'idle');
+    const glyphText = { question: '?', permission: '◇', silent: '◷', error: '!', ready: '↥', unmerged: '↗' };
+    const glyphLabel = {
+      running: t('state.answering'), question: t('ask.need'), permission: t('state.permission'),
+      silent: t('attn.silent', { n: attn.minutes }), error: t('attn.error'), done: t('session.done'),
+      ready: merge?.text, unmerged: merge?.text, unread: mailCount ? t('mail.unviewed', { n: mailCount }) : t('session.unread'),
+    };
+    const statusHint = (status === glyph && attnText) || glyphLabel[status];
+    const statusIcon = status === 'done' ? icon(doc, 'i-check')
+      : status === 'running' ? h(doc, 'span', { class: 'session-loader', 'aria-hidden': 'true' })
+      : status === 'unread' && mailCount ? h(doc, 'span', { class: 'mail-count', text: mailCount, 'aria-hidden': 'true' })
+      : status === 'unread' ? h(doc, 'span', { class: 'unread', 'aria-hidden': 'true' })
+      : glyphText[status] || false;
+    const indicator = h(doc, 'span', {
+      class: 'session-glyph', 'data-glyph': status, role: statusHint ? 'img' : undefined,
+      'aria-label': statusHint, title: statusHint,
+    }, statusIcon);
+    if (status === 'running') indicator.style.setProperty('--work-delay', `${-Math.max(0, now() - (workAnimationStarts.get(s.id) ?? now()))}ms`);
+    const projectHint = threadProjectHint(s);
     const nameText = h(doc, 'span', { class: 'session-name-text', text: s.name });
     const name = h(doc, 'span', { class: 'session-name' }, nameText);
     const sessionId = s.daemonId || 'local';
     const sessionMachine = daemonDisplayName(daemonMachines().find((machine) => machine.id === sessionId) ??
       { id: sessionId, update_mode: sessionId === 'local' ? 'hub-binary' : '' });
-    const item = sideKit.isRenaming(s.id) ? sideKit.renameField(s) : h(doc, 'button', {
+    const renaming = sideKit.isRenaming(s.id);
+    const item = renaming ? sideKit.renameField(s) : h(doc, 'button', {
       type: 'button',
       class: 'session-item',
       'data-thread-menu-id': s.id,
       'data-attn': attn.state,
       'data-blink': attn.blink ? 'true' : false,
-      'data-merge': merge ? merge.kind : false,
       'aria-current': active ? 'true' : 'false',
-      title: t('sessions.time_title', { state: stateLabel, time: formatTime(s.updatedAt) }),
+      title: [s.name, t('sessions.time_title', { state: stateLabel, time: formatTime(s.updatedAt) }),
+        t('daemon.session_host', { id: sessionMachine }), attnText, merge?.text,
+        mailCount ? t('mail.unviewed', { n: mailCount }) : unread ? t('session.unread') : ''].filter(Boolean).join('\n'),
     },
-    dot,
-    depth > 0 ? icon(doc, 'i-branch', 'child-mark') : false,
-    depth > 0 ? h(doc, 'span', { class: 'sr', text: t('sessions.child') }) : false,
-    unread ? h(doc, 'span', { class: 'unread', role: 'img', 'aria-label': t('session.unread'), title: t('session.unread') }) : false,
+    providerIcon(doc, familyOf(s), agentLabel(familyOf(s)) || t('rail.agent')),
     taskInfo ? h(doc, 'span', { class: 'task-no', text: taskInfo.number, title: taskInfo.title ? t('route.task_no_title', { number: taskInfo.number, title: taskInfo.title }) : t('route.task_head_bare', { number: taskInfo.number }) }) : false,
     name,
-    h(doc, 'span', { class: 'session-daemon', text: sessionMachine, title: t('daemon.session_host', { id: sessionMachine }) }),
-    mailCount ? h(doc, 'span', { class: 'mail-count', text: mailCount, title: t('mail.unviewed', { n: mailCount }), 'aria-label': t('mail.unviewed', { n: mailCount }) }) : false,
-    kids > 0 ? h(doc, 'span', { class: 'session-child-count', text: String(kids), title: t('sessions.unfold', { n: kids }) }) : false,
-    attnText ? h(doc, 'span', { class: 'attn-label', 'data-attn': attn.state, title: attn.state === 'question-timeout' ? t('ask.timeout') : attnText, text: attnText }) : false,
-    h(doc, 'span', { class: 'sr', text: stateLabel }),
-    merge ? h(doc, 'span', { class: 'session-merge', 'data-kind': merge.kind, text: merge.text }) : false);
-    if (!sideKit.isRenaming(s.id)) {
+    projectHint ? h(doc, 'span', { class: 'session-project-marker', role: 'img', 'aria-label': projectHint, title: projectHint },
+      icon(doc, 'i-folder-arrow')) : false,
+    h(doc, 'span', { class: 'sr', text: depth > 0 ? `${t('sessions.child')}, ${stateLabel}` : stateLabel }),
+    indicator);
+    if (!renaming) {
       item.addEventListener('click', () => handlers.onSelect(s.id));
       // контекстное меню сессии — правой кнопкой по строке (кнопки «⋯» в строке нет)
+      item.addEventListener('keydown', (e) => {
+        if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return;
+        e.preventDefault();
+        sideKit.openRowMenu(s, e);
+      });
       item.addEventListener('contextmenu', (e) => { e.preventDefault(); sideKit.openRowMenu(s, e); });
     }
     const cls = ['session', active ? 'is-active' : '', pinned ? 'is-pinned' : '', unread ? 'is-unread' : ''].filter(Boolean).join(' ');
-    // родитель с дочерними сворачивается: стрелка перед строкой, число скрытых видно в подсказке
     let fold = false;
-    if (kids > 0) {
+    if (kids > 0 && !renaming) {
       const label = collapsed ? t('sessions.unfold', { n: kids }) : t('sessions.fold');
-      fold = h(doc, 'button', { type: 'button', class: 'icon-btn small fold-btn', 'aria-expanded': String(!collapsed), 'aria-label': label, title: label }, icon(doc, collapsed ? 'i-chevron-right' : 'i-chevron-down'));
+      fold = h(doc, 'button', { type: 'button', class: 'icon-btn small fold-btn', 'aria-expanded': String(!collapsed), 'aria-label': label, title: label }, icon(doc, collapsed ? 'i-chevron-right' : 'i-chevron-down'), h(doc, 'span', { class: 'sr session-child-count', text: String(kids) }));
       fold.addEventListener('click', (e) => {
         e.stopPropagation();
         if (foldedParents.has(s.id)) foldedParents.delete(s.id); else foldedParents.add(s.id);
@@ -413,7 +479,17 @@ export function createView(doc, refs, deps) {
         if (current.ui) renderList(current.model, current.ui);
       });
     }
-    const row = h(doc, 'div', { class: `${cls}${kids > 0 ? ' has-kids' : ''}`, 'data-depth': Math.min(depth, 2) }, fold, item, sideKit.menuFor(s, { pinned, unread }) || false);
+    const archive = sideKit.archiveButton(s);
+    const row = h(doc, 'div', { class: `${cls}${fold ? ' has-kids' : ''}${archive ? ' has-archive' : ''}`,
+      'data-depth': Math.min(depth, 2) }, item, fold, archive, sideKit.menuFor(s, { pinned, unread }) || false);
+    if (fold) {
+      row.addEventListener('click', event => { if (event.target === row) handlers.onSelect(s.id); });
+      row.addEventListener('contextmenu', event => {
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        sideKit.openRowMenu(s, event);
+      });
+    }
     let titleScroll;
     row.addEventListener('pointerenter', () => {
       if (win?.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
@@ -431,7 +507,7 @@ export function createView(doc, refs, deps) {
       titleScroll?.cancel();
       name.classList.remove('is-scrolling');
     });
-    sideKit.rowDnd(row, { id: s.id, group: gctx.key, ids: gctx.ids, projectId: s.projectId || '', enabled: gctx.draggable, reorder: gctx.reorder });
+    sideKit.rowDnd(row, { id: s.id, group: gctx.key, ids: gctx.ids, projectId: s.projectId || '', parent, enabled: gctx.draggable, reorder: gctx.reorder });
     return row;
   }
 
@@ -469,13 +545,15 @@ export function createView(doc, refs, deps) {
     ? sidebarLayout.sessionOrder.filter(entry => Array.isArray(entry) && sectionIds.includes(entry[0]) && Array.isArray(entry[1]))
     : []);
   const collapsedGroups = new Set(Array.isArray(sidebarLayout?.collapsed) ? sidebarLayout.collapsed : []);
+  const hiddenSections = new Set(Array.isArray(sidebarLayout?.hidden)
+    ? sidebarLayout.hidden.filter(id => typeof id === 'string' && id.startsWith('custom:') && sectionIds.includes(id)) : []);
   let sectionOrder = [...new Set([
     ...(Array.isArray(sidebarLayout?.order) ? sidebarLayout.order.filter(id => sectionIds.includes(id)) : []),
     ...sectionIds,
   ])];
 
   function saveSidebar() {
-    try { win?.localStorage?.setItem(sidebarKey, JSON.stringify({ order: sectionOrder, parents: [...foldedParents], collapsed: [...collapsedGroups], custom: customSections, projects: [...projectSections], sessions: [...threadSections], sessionOrder: [...sectionRows] })); }
+    try { win?.localStorage?.setItem(sidebarKey, JSON.stringify({ order: sectionOrder, parents: [...foldedParents], collapsed: [...collapsedGroups], hidden: [...hiddenSections], custom: customSections, projects: [...projectSections], sessions: [...threadSections], sessionOrder: [...sectionRows] })); }
     catch { /* storage unavailable */ }
   }
 
@@ -522,12 +600,13 @@ export function createView(doc, refs, deps) {
         ancestors.length = 0;
         parent = undefined;
       }
-      const row = threadRow(data, ui, pins, gctx);
+      const row = threadRow(data, ui, pins, gctx, parent?.data.session.id || '');
       const item = h(doc, 'li', {}, row);
       (parent?.children || list).append(item);
       const next = rows[index + 1];
       if (next?.depth === data.depth + 1 && next.session.parent === data.session.id) {
         const children = h(doc, 'ul', { class: 'thread-children' });
+        children.style.setProperty('--thread-indent', `${next.depth * 24}px`);
         item.append(children);
         const sticky = stickyRow(row, parent?.sticky || header);
         ancestors.push({ data, children, sticky });
@@ -537,6 +616,11 @@ export function createView(doc, refs, deps) {
   }
 
   /** Группа сессий. group.id пуст — «Без проекта» или проект только по имени (меню «⋯» только у настоящих проектов). */
+  function sectionToggle(title, { project = false, controls } = {}) {
+    return h(doc, 'button', { type: 'button', class: 'sidebar-section-toggle group-toggle', 'aria-controls': controls },
+      project ? icon(doc, 'i-folder', 'group-icon') : false, h(doc, 'span', { text: title }), icon(doc, 'i-chevron-down', 'group-chevron'));
+  }
+
   function groupNode(title, rows, ui, pins, group = null, sectionId = '') {
     const isProject = Boolean(group) && group.id !== '';
     // В проектах порядок хранит сервер, внутри разделов — настройки боковой панели.
@@ -544,26 +628,25 @@ export function createView(doc, refs, deps) {
       key: sectionId || `${group?.id}|${title}`, ids: rows.map(r => r.session.id), draggable: sectionId !== 'archive',
       reorder: sectionId ? ids => { sectionRows.set(sectionId, ids); refreshSidebar(); } : undefined,
     };
-    const toggle = h(doc, 'button', { type: 'button', class: 'sidebar-section-toggle group-toggle' },
-      isProject ? icon(doc, 'i-folder', 'group-icon') : false, h(doc, 'span', { text: title }), icon(doc, 'i-chevron-down', 'group-chevron'));
+    const toggle = sectionToggle(title, { project: isProject });
     const head = h(doc, 'div', { class: 'group-head' }, h(doc, 'h3', { class: 'group-title' }, toggle));
+    const actions = h(doc, 'div', { class: 'group-actions' });
     if (group) {
-      const actions = h(doc, 'div', { class: 'group-actions' });
       const label = isProject ? t('sessions.group_add', { project: title }) : t('sessions.new_chat');
-      const add = h(doc, 'button', { type: 'button', class: 'icon-btn small', 'aria-label': label, title: label }, icon(doc, 'i-plus'));
+      const add = h(doc, 'button', { type: 'button', class: 'icon-btn sidebar-primary-action', 'aria-label': label, title: label }, icon(doc, 'i-chat-plus'));
       add.addEventListener('click', () => handlers.onNewToggle(true, group.id));
-      if (!isProject) actions.append(add);
+      actions.append(add);
       if (group.id !== '') {
         const menuLabel = t('projects.menu', { project: title });
         const more = h(doc, 'button', {
-          type: 'button', class: 'icon-btn small', 'aria-label': menuLabel, title: menuLabel, 'aria-haspopup': 'menu', 'aria-expanded': String(groupMenu === group.id),
+          type: 'button', class: 'icon-btn sidebar-menu-action', 'aria-label': menuLabel, title: menuLabel, 'aria-haspopup': 'menu', 'aria-expanded': String(groupMenu === group.id),
         }, icon(doc, 'i-more'));
         more.addEventListener('click', (e) => {
           e.stopPropagation();
           groupMenu = groupMenu === group.id ? '' : group.id;
           if (current.ui) renderList(current.model, current.ui);
         });
-        actions.append(more, add);
+        actions.append(more);
         if (groupMenu === group.id) {
           const project = projectById(group.id);
           head.append(h(doc, 'div', { class: 'menu group-menu', role: 'menu', 'data-side': 'right' },
@@ -586,8 +669,9 @@ export function createView(doc, refs, deps) {
             menuAction(t('projects.delete'), 'i-trash', () => { closeGroupMenu(); if (project) projectsUi.removeProject(project); }, true)));
         }
       }
-      head.append(actions);
     }
+    if (sectionId && !isProject) bindSectionMenu(head, toggle, actions, { id: sectionId, title });
+    head.append(actions);
     const header = rows.length > 0 && group ? stickyRow(head) : null;
     const body = rows.length === 0 && current.ui?.loading && current.ui.loading.sessions.phase !== 'ready'
       ? h(doc, 'p', { class: 'group-empty', text: t('loading.sessions') })
@@ -623,55 +707,172 @@ export function createView(doc, refs, deps) {
     return section;
   }
 
-  const projectsHeadNew = h(doc, 'button', { type: 'button', class: 'icon-btn small projects-new', title: t('projects.new'), 'aria-label': t('projects.new') }, icon(doc, 'i-plus'));
+  const projectsHeadNew = h(doc, 'button', { type: 'button', class: 'icon-btn sidebar-primary-action', title: t('projects.new'), 'aria-label': t('projects.new') }, icon(doc, 'i-folder-plus'));
   projectsHeadNew.addEventListener('click', () => projectsUi.createByFolder((projectsList || []).map((p) => p.name)));
-  const projectsToggle = h(doc, 'button', { type: 'button', class: 'sidebar-section-toggle', 'aria-controls': 'sidebar-projects' }, t('projects.title'), icon(doc, 'i-chevron-down'));
+  const projectsToggle = sectionToggle(t('projects.title'), { controls: 'sidebar-projects' });
   const projectGroups = h(doc, 'div', { id: 'sidebar-projects' });
-  const newSection = h(doc, 'button', { type: 'button', class: 'icon-btn small projects-new', title: t('sidebar.new_section'), 'aria-label': t('sidebar.new_section') }, icon(doc, 'i-folder'));
-  newSection.addEventListener('click', () => {
-    const title = win?.prompt?.(t('sidebar.section_name'))?.trim().slice(0, 100);
+  async function addSection(after = '') {
+    const title = await projectsUi.askSectionName();
     if (!title) return;
     const id = 'custom:' + globalThis.crypto.randomUUID();
     customSections.push({ id, title });
-    sectionOrder.push(id);
-    saveSidebar();
-    listSig = '';
-    renderList(current.model, current.ui);
+    const index = sectionOrder.indexOf(after);
+    sectionOrder.splice(index < 0 ? sectionOrder.length : index + 1, 0, id);
+    refreshSidebar();
+  }
+
+  let sectionPopup = null;
+  function closeSectionPopup(restoreFocus = false) {
+    if (!sectionPopup) return;
+    const { popup, anchor } = sectionPopup;
+    sectionPopup = null;
+    popup.remove();
+    anchor.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && doc.contains(anchor)) anchor.focus({ preventScroll: true });
+  }
+  function openSectionPopup(anchor, rows, point) {
+    if (sectionPopup?.anchor === anchor && !point) { closeSectionPopup(true); return; }
+    closeSectionPopup();
+    const popup = h(doc, 'div', { class: 'menu section-popup', role: 'menu', 'aria-label': anchor.getAttribute('aria-label') }, ...rows);
+    sectionPopup = { popup, anchor };
+    anchor.setAttribute('aria-expanded', 'true');
+    refs.app.append(popup);
+    if (typeof popup.showPopover === 'function') {
+      popup.setAttribute('popover', 'manual');
+      popup.showPopover();
+    }
+    const box = anchor.getBoundingClientRect?.();
+    const size = popup.getBoundingClientRect?.();
+    if (box && size && win) {
+      popup.style.left = `${Math.max(6, Math.min(point?.x ?? box.right, win.innerWidth - size.width - 6))}px`;
+      popup.style.top = `${Math.max(6, Math.min(point?.y ?? box.top, win.innerHeight - size.height - 6))}px`;
+    }
+    popup.querySelector('.menu-item')?.focus({ preventScroll: true });
+  }
+  function sectionAction(label, iconId, action, danger = false) {
+    return menuAction(label, iconId, () => { closeSectionPopup(true); action(); }, danger);
+  }
+  function sectionMenu(section, anchor, point) {
+    const rows = [sectionAction(t('sidebar.new_section'), 'i-plus', () => addSection(section.id))];
+    if (section.id.startsWith('custom:')) rows.push(
+      h(doc, 'div', { class: 'menu-sep', role: 'separator' }),
+      sectionAction(t('sidebar.rename_section'), 'i-pencil', async () => {
+        const title = await projectsUi.askSectionName(section.title);
+        if (!title) return;
+        section.title = title;
+        refreshSidebar();
+      }),
+      sectionAction(t('sidebar.hide_section'), 'i-eye', () => { hiddenSections.add(section.id); refreshSidebar(); }),
+      h(doc, 'div', { class: 'menu-sep', role: 'separator' }),
+      sectionAction(t('sidebar.remove_section'), 'i-trash', async () => {
+        const ok = await projectsUi.confirm({
+          title: t('sidebar.remove_section'), text: t('sidebar.remove_section_description', { title: section.title }),
+          ok: t('sidebar.remove_section'), cancel: t('project.cancel'),
+        });
+        if (!ok) return;
+        customSections.splice(customSections.indexOf(section), 1);
+        sectionOrder = sectionOrder.filter(id => id !== section.id);
+        collapsedGroups.delete(section.id);
+        hiddenSections.delete(section.id);
+        sectionRows.delete(section.id);
+        for (const placements of [threadSections, projectSections]) {
+          for (const [id, destination] of placements) if (destination === section.id) placements.delete(id);
+        }
+        refreshSidebar();
+      }, true),
+    );
+    openSectionPopup(anchor, rows, point);
+  }
+  function bindSectionMenu(head, toggle, actions, section) {
+    const label = t('sidebar.section_actions', { title: section.title });
+    const more = h(doc, 'button', { type: 'button', class: 'icon-btn sidebar-menu-action', title: label,
+      'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, icon(doc, 'i-more'));
+    actions.append(more);
+    more.addEventListener('click', () => sectionMenu(section, more));
+    head.addEventListener('contextmenu', event => {
+      event.preventDefault();
+      sectionMenu(section, more, { x: event.clientX, y: event.clientY });
+    });
+    toggle.addEventListener('keydown', event => {
+      if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+      event.preventDefault();
+      sectionMenu(section, more);
+    });
+  }
+  doc.addEventListener('click', (event) => {
+    if (sectionPopup && !sectionPopup.popup.contains(event.target) && !sectionPopup.anchor.contains(event.target)) closeSectionPopup();
   });
-  const projectsHead = h(doc, 'div', { class: 'projects-head' }, h(doc, 'h3', {}, projectsToggle),
-    h(doc, 'div', { class: 'group-actions' }, newSection, projectsHeadNew));
+  doc.addEventListener('keydown', (event) => {
+    if (!sectionPopup || projectsUi.openCount()) return;
+    if (event.key === 'Escape') { event.preventDefault(); closeSectionPopup(true); return; }
+    const { popup } = sectionPopup;
+    if (!popup.contains(event.target) || !['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const items = [...popup.querySelectorAll('.menu-item')];
+    const currentItem = items.indexOf(event.target);
+    const step = event.key === 'ArrowUp' ? -1 : 1;
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1
+      : (currentItem + step + items.length) % items.length;
+    items[next]?.focus({ preventScroll: true });
+  });
+  const showHiddenSections = h(doc, 'button', {
+    type: 'button', class: 'link-btn sidebar-hidden-sections', 'aria-label': t('sidebar.hidden_sections'),
+    'aria-haspopup': 'menu', 'aria-expanded': 'false', text: t('sidebar.hidden_sections'),
+  });
+  showHiddenSections.addEventListener('click', () => openSectionPopup(showHiddenSections,
+    customSections.filter(section => hiddenSections.has(section.id)).map(section =>
+      sectionAction(section.title, 'i-eye', () => { hiddenSections.delete(section.id); refreshSidebar(); }))));
+  const projectActions = h(doc, 'div', { class: 'group-actions' }, projectsHeadNew);
+  const projectsHead = h(doc, 'div', { class: 'projects-head' }, h(doc, 'h3', { class: 'group-title' }, projectsToggle), projectActions);
+  bindSectionMenu(projectsHead, projectsToggle, projectActions, { id: 'projects', title: t('projects.title') });
   const projectsSection = h(doc, 'section', { class: 'sidebar-projects-section' }, projectsHead, projectGroups);
   collapseControl(projectsToggle, projectGroups, 'projects');
   sideKit.sectionDnd(projectsSection, projectsHead, 'projects', reorderSection);
 
   function renderList(model, ui) {
     const loading = ui.loading;
-    const loadSig = JSON.stringify(loading);
+    const sources = loading ? Object.values(loading) : [];
+    const initialLoad = sources.some(source => source.phase === 'loading' && source.data === null)
+      && !sources.some(source => source.phase === 'error');
+    const slow = sources.some(source => source.slow);
+    const loadSig = initialLoad ? `initial:${slow}`
+      : JSON.stringify(sources.map(({ phase, slow, refreshing }) => [phase, slow, refreshing]));
     if (loadSig !== loadingSig) {
       loadingSig = loadSig;
       const nodes = [];
-      if (loading) {
+      if (initialLoad) {
+        const row = h(doc, 'div', { class: 'load-source' }, h(doc, 'p', { text: t('loading.all') }),
+          ...Array.from({ length: 4 }, () => h(doc, 'div', { class: 'load-skeleton', 'aria-hidden': 'true' })));
+        if (slow) row.append(h(doc, 'p', { text: t('loading.slow') }));
+        nodes.push(row);
+      } else if (loading) {
         const entries = [
           ['projects', 'loading.projects', 'projects.load_failed', handlers.onRetryProjects],
           ['sessions', 'loading.sessions', 'loading.sessions_error', handlers.onRetryThreads],
         ];
         for (const [key, label, errorLabel, retry] of entries) {
           const source = loading[key];
-          if (source.phase === 'ready') continue;
-          const text = source.phase === 'error' ? t(errorLabel, { reason: t('projects.offline') }) : source.refreshing ? t('loading.refreshing') : t(label);
+          if (source.phase === 'ready' || (source.phase === 'loading' && source.refreshing)) continue;
+          const text = source.phase === 'error' ? t(errorLabel, { reason: t('projects.offline') }) : t(label);
           const row = h(doc, 'div', { class: 'load-source', 'data-source': key }, h(doc, 'p', { text }));
           if (source.phase === 'error') {
             const button = h(doc, 'button', { type: 'button', class: 'link-btn', text: t('loading.retry'), 'aria-label': `${t('loading.retry')}: ${t(label)}` });
             button.addEventListener('click', () => retry?.()); row.append(button);
           } else {
             if (source.slow) row.append(h(doc, 'p', { text: t('loading.slow') }));
-            if (!source.refreshing) row.append(h(doc, 'div', { class: 'load-skeleton', 'aria-hidden': 'true' }), h(doc, 'div', { class: 'load-skeleton', 'aria-hidden': 'true' }));
+            row.append(h(doc, 'div', { class: 'load-skeleton', 'aria-hidden': 'true' }), h(doc, 'div', { class: 'load-skeleton', 'aria-hidden': 'true' }));
           }
           nodes.push(row);
         }
       }
       loadingBox.replaceChildren(...nodes);
       loadingBox.hidden = nodes.length === 0;
+    }
+    groupsBox.hidden = initialLoad;
+    if (initialLoad) {
+      listEmpty.hidden = true;
+      notFound.hidden = true;
+      return;
     }
     projectGroups.hidden = !query.trim() && collapsedGroups.has('projects');
     projectsToggle.setAttribute('aria-expanded', String(!projectGroups.hidden));
@@ -686,22 +887,40 @@ export function createView(doc, refs, deps) {
     activeProject = selectedThread ? (selectedThread.projectId || '') : null;
     const pins = effectivePins(all, ui.pins);
     const matches = filterThreads(all, query);
-    const filtered = matches.filter(s => !threadSections.has(s.id));
-    const groups = groupThreads(filtered, { pinned: pins, projects: projectsList, includeEmpty: query.trim() === '', collapsed: query.trim() ? new Set() : foldedParents });
+    // A manually nested branch follows the parent's sidebar placement, including another project.
+    const byId = new Map(all.map(s => [s.id, s]));
+    const placement = new Map();
+    function homeOf(session, seen) {
+      if (placement.has(session.id)) return placement.get(session.id);
+      if (seen.has(session.id)) return session;
+      seen.add(session.id);
+      const parent = byId.get(session.parent);
+      const parentHome = parent && homeOf(parent, seen);
+      const home = parentHome && (session.parentChanged || parentHome !== parent) ? parentHome : session;
+      placement.set(session.id, home);
+      return home;
+    }
+    for (const session of all) homeOf(session, new Set());
+    const filtered = matches.filter(s => !threadSections.has(placement.get(s.id).id));
+    const groups = groupThreads(filtered, { pinned: pins, projects: projectsList, placement, includeEmpty: query.trim() === '', collapsed: query.trim() ? new Set() : foldedParents });
     const placedRows = new Map();
-    for (const session of matches.sort(byOrder)) {
-      const section = threadSections.get(session.id);
+    for (const session of matches) {
+      const section = threadSections.get(placement.get(session.id).id);
       if (!section) continue;
       const rows = placedRows.get(section) || [];
-      rows.push({ session, depth: 0, kids: 0, collapsed: false });
+      rows.push({ session });
       placedRows.set(section, rows);
     }
     const rowsIn = (section, natural = []) => {
-      const rows = [...natural, ...(placedRows.get(section) || [])];
+      const placed = placedRows.get(section) || [];
       const order = new Map((sectionRows.get(section) || []).map((id, index) => [id, index]));
-      return rows.sort((a, b) => (order.get(a.session.id) ?? Infinity) - (order.get(b.session.id) ?? Infinity));
+      if (!placed.length && !order.size) return natural;
+      const members = new Set([...natural, ...placed].map(row => row.session.id));
+      for (const row of natural) for (const child of row.hidden ?? []) members.add(child.id);
+      return buildTree(matches.filter(s => members.has(s.id)), query.trim() ? new Set() : foldedParents,
+        (a, b) => ((order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity)) || byOrder(a, b));
     };
-    const rowSig = (r) => [branchGlyph(r.session, r.hidden, { now: now(), silentMin: ui.silentMin ?? SILENT_DEFAULT_MIN }), r.depth, r.kids, r.collapsed, r.session.parent, r.session.id, r.session.name, r.session.daemonId, r.session.state, r.session.updatedAt, ui.unviewedMail?.[r.session.id]?.length || 0, r.session.rank, r.session.projectId, (sidebarTask(r.session) || {}).number, ui.unread ? ui.unread[r.session.id] : undefined, Boolean(r.session.pendingQuestion), r.session.waitingReason, r.session.routeState?.task?.state, r.session.indexTaskState, r.session.taskDetails?.status, (mergeLabel(r.session.routeState?.task) || {}).text, (() => { const a = attention(r.session, { now: now(), silentMin: ui.silentMin ?? SILENT_DEFAULT_MIN, unread: Boolean(ui.unread && ui.unread[r.session.id] === true), acked: (ui.acked || {})[r.session.id] || '' }); return `${a.state}:${a.blink}:${a.minutes}`; })()];
+    const rowSig = (r) => [branchGlyph(r.session, r.hidden, { now: now(), silentMin: ui.silentMin ?? SILENT_DEFAULT_MIN }), r.depth, r.kids, r.collapsed, r.session.parent, r.session.id, r.session.name, familyOf(r.session), r.session.daemonId, r.session.state, r.session.updatedAt, ui.unviewedMail?.[r.session.id]?.length || 0, r.session.rank, r.session.projectId, threadProjectHint(r.session), (sidebarTask(r.session) || {}).number, ui.unread ? ui.unread[r.session.id] : undefined, Boolean(r.session.pendingQuestion), r.session.waitingReason, r.session.routeState?.task?.state, r.session.indexTaskState, r.session.taskDetails?.status, (mergeLabel(r.session.routeState?.task) || {}).text, (() => { const a = attention(r.session, { now: now(), silentMin: ui.silentMin ?? SILENT_DEFAULT_MIN, unread: Boolean(ui.unread && ui.unread[r.session.id] === true), acked: (ui.acked || {})[r.session.id] || '' }); return `${a.state}:${a.blink}:${a.minutes}`; })()];
     const sig = JSON.stringify([loading?.sessions.phase, ui.selected, activeProject, query, archived.map(rowSig), groupMenu, [...placedRows].map(([id, rows]) => [id, rows.map(rowSig)]), [...expandedGroups], sideKit.sig(), groups.pinned.map(rowSig), groups.projects.map((p) => [p.project, p.id, p.rows.map(rowSig)])]);
     const shown = groups.pinned.length + groups.projects.length + placedRows.size + archived.length;
     listEmpty.hidden = Boolean(loading && (loading.projects.phase !== 'ready' || loading.sessions.phase !== 'ready')) || visible.length > 0 || (projectsList !== null && projectsList.length > 0);
@@ -716,14 +935,19 @@ export function createView(doc, refs, deps) {
     stickyRows.length = 0;
     sideKit.rebuild(() => {
       const sections = { projects: projectsSection };
-      sections.pinned = groupNode(t('sessions.pinned'), rowsIn('pinned', groups.pinned), ui, pins, null, 'pinned');
+      const pinned = rowsIn('pinned', groups.pinned);
+      if (pinned.length) sections.pinned = groupNode(t('sessions.pinned'), pinned, ui, pins, null, 'pinned');
       if (recent || placedRows.has('recent')) sections.recent = groupNode(t('sessions.no_project'), rowsIn('recent', recent?.rows), ui, pins, { id: '', free: true }, 'recent');
       const projectNodes = (id) => named.filter(p => (projectSections.get(p.id) || 'projects') === id)
         .map(p => groupNode(p.project, p.rows, ui, pins, { id: p.id }));
       projectGroups.replaceChildren(...projectNodes('projects'));
-      for (const { id, title } of customSections) {
-        const toggle = h(doc, 'button', { type: 'button', class: 'sidebar-section-toggle' }, title, icon(doc, 'i-chevron-down'));
-        const head = h(doc, 'div', { class: 'projects-head' }, h(doc, 'h3', {}, toggle));
+      for (const custom of customSections) {
+        const { id, title } = custom;
+        if (hiddenSections.has(id)) continue;
+        const toggle = sectionToggle(title);
+        const actions = h(doc, 'div', { class: 'group-actions' });
+        const head = h(doc, 'div', { class: 'projects-head custom-section-head' }, h(doc, 'h3', { class: 'group-title' }, toggle), actions);
+        bindSectionMenu(head, toggle, actions, custom);
         const rows = rowsIn(id);
         const gctx = { key: id, ids: rows.map(row => row.session.id), draggable: true, reorder: ids => { sectionRows.set(id, ids); refreshSidebar(); } };
         const body = h(doc, 'div', {}, ...projectNodes(id), rows.length ? threadRows(rows, ui, pins, gctx) : false);
@@ -733,7 +957,9 @@ export function createView(doc, refs, deps) {
         sections[id] = section;
       }
       const archive = archived.length ? groupNode('Архив', archived, ui, pins, null, 'archive') : null;
-      groupsBox.replaceChildren(...sectionOrder.map(id => sections[id]).filter(Boolean), ...(archive ? [archive] : []));
+      groupsBox.replaceChildren(...sectionOrder.map(id => sections[id]).filter(Boolean), ...(archive ? [archive] : []),
+        ...(hiddenSections.size ? [showHiddenSections] : []));
+      if (sectionPopup && !sectionPopup.anchor.isConnected) closeSectionPopup();
     });
     if (stickyObserver) measureStickyRows();
     sideKit.afterRender(groupsBox);
@@ -1492,10 +1718,13 @@ export function createView(doc, refs, deps) {
       const rows = list.filter(p => p.name.toLocaleLowerCase().includes(query))
         .map(p => menuRow({ name: p.name, checked: p.id === project?.id, onPick: () => pick(p.id) }));
       menuList.classList.toggle('is-project-list', true);
-      if (!rows.length) rows.push(h(doc, 'div', { class: 'menu-head', text: t('chat.project_not_found') }));
-      menuList.append(h(doc, 'div', { class: 'menu-head', text: t('chat.project_heading') }), ...rows);
-      if (!query) {
-        menuList.append(h(doc, 'div', { class: 'menu-sep', role: 'separator' }),
+      if (list.length) {
+        if (!rows.length) rows.push(h(doc, 'div', { class: 'menu-head', text: t('chat.project_not_found') }));
+        menuList.append(h(doc, 'div', { class: 'menu-head', text: t('chat.project_heading') }), ...rows);
+      }
+      if (!query || !list.length) {
+        if (list.length) menuList.append(h(doc, 'div', { class: 'menu-sep', role: 'separator' }));
+        menuList.append(
           menuRow({ name: t('chat.project_new'), onPick: () => newProject() }),
           menuRow({ name: t('chat.project_none'), checked: !project, onPick: () => pick('') }));
       }
@@ -3175,13 +3404,13 @@ export function createView(doc, refs, deps) {
     input.setSelectionRange(text.length, text.length);
   }
   function forkMessageMenu(item) {
-    if (!handlers.onForkThread || !item.forkSequence || current.session?.archived) return null;
+    if (!handlers.onForkThread || !item.forkSequence) return null;
     const label = 'Действия сообщения';
     const action = h(doc, 'button', { type: 'button', role: 'menuitem', class: 'menu-item', text: 'Ответвить в новый поток' });
     const details = h(doc, 'details', { class: 'message-more' },
       h(doc, 'summary', { class: 'icon-btn small', 'aria-label': label, title: label }, icon(doc, 'i-more')),
       h(doc, 'div', { class: 'menu', role: 'menu' }, action));
-    if (handlers.onOpenSideChat && !current.session?.sideChat) {
+    if (handlers.onOpenSideChat && !current.session?.sideChat && !current.session?.archived) {
       const reply = h(doc, 'button', { type: 'button', role: 'menuitem', class: 'menu-item', text: 'Ответить в боковом чате' });
       let selectedText = '';
       details.querySelector('summary').addEventListener('pointerdown', () => {
@@ -4538,6 +4767,10 @@ export function createView(doc, refs, deps) {
   let formSig = '';
   return {
     tick,
+    showArchived(name, undo) {
+      undoArchive = undo;
+      archiveToast.show(name);
+    },
     openDraftCheckout(project, daemon, choice) { return projectsUi.editCheckout(project, daemon, [], choice); },
     authData(trace, input) { auth.write(trace, input); },
     authClose(trace) { auth.dispose(trace); },

@@ -226,6 +226,8 @@ function applyThreadIndex(entries, refreshHistory = true) {
       model = { ...model, sessions: { ...model.sessions, [event.trace]: {
         ...previous, name, agent, folder, projectId: project_id, rank,
         archived: event.input.archived === true,
+        parent: event.input.sidebar_parent ?? event.input.parent ?? '',
+        parentChanged: typeof event.input.sidebar_parent === 'string',
         workspaceBase: event.input.workspace_base || '', workspaceState: event.input.workspace_state || '',
         indexTaskNumber: task_number || '', indexTaskTitle: task_title || '', indexTaskState: task_state || '',
         ...(ui.historyPending.has(event.trace) ? { indexStatus: list_status, indexWaitKey: list_wait_key, waitingReason: waiting_reason || '' } : {}),
@@ -369,6 +371,28 @@ function send(kind, trace, step, input) {
   const ok = transport.send(makeEvent(kind, trace, step, input, ctx));
   if (!ok) flash(t('conn.send_failed'));
   return ok;
+}
+
+const pendingArchives = new Set();
+
+function archiveThread(trace, archived, confirmedDescendants = []) {
+  const session = model.sessions[trace];
+  if (!session || session.archived === archived || pendingArchives.has(trace)) return;
+  if (archived) pendingArchives.add(trace);
+  if (!send('session_archive', trace, nextStep(model, trace), { archived, confirmed_descendants: confirmedDescendants })) pendingArchives.delete(trace);
+}
+
+function undoArchive(archivedIds) {
+  const pending = new Set(archivedIds.filter(id => model.sessions[id]?.archived));
+  while (pending.size) {
+    const restored = pending.size;
+    for (const id of pending) {
+      if (pending.has(model.sessions[id].lifecycleOwner)) continue;
+      archiveThread(id, false);
+      pending.delete(id);
+    }
+    if (pending.size === restored) break;
+  }
 }
 
 function savedThread(trace) {
@@ -704,17 +728,13 @@ const handlers = {
   },
   onSound() { notifier.setSound(!notifier.soundOn()); render(); },
   onUnread(trace, on) { ui.unread = { ...ui.unread, [trace]: on }; saveUnread(ui.unread); render(); },
+  onReparentThread(trace, parent) { return send('session_reparent', trace, nextStep(model, trace), { parent }); },
   onMoveThread(trace, projectId) { send('session_move', trace, nextStep(model, trace), { project_id: projectId }); },
   onWorktreeLifecycle(trace, action) { send('session_worktree_lifecycle', trace, nextStep(model, trace), { action }); },
-  onArchiveThread(trace, archived) { send('session_archive', trace, nextStep(model, trace), { archived }); },
-  onNewOwnedThread(trace) {
-    const owner = model.sessions[trace];
-    if (!owner || owner.draft || owner.archived) return;
-    handlers.onNewToggle(true, owner.projectId);
-    model = patchDraft(model, ui.selected, { lifecycleOwner: trace, daemonId: owner.daemonId || '' });
-    render();
+  onArchiveThread: archiveThread,
+  onDeleteThread(trace, branch, confirmedDescendants) {
+    send('session_delete', trace, nextStep(model, trace), { branch, confirmed_descendants: confirmedDescendants });
   },
-  onDeleteThread(trace, branch = '') { send('session_delete', trace, nextStep(model, trace), branch ? { branch } : {}); },
   onReorderThreads(ids) { if (ids.length > 0) send('session_reorder', ids[0], nextStep(model, ids[0]), { ids }); },
   // порядок проектов: страница показывает его сразу, сервер запоминает для всех страниц
   async onReorderProjects(ids) {
@@ -787,7 +807,7 @@ const handlers = {
   },
   onForkThread(trace, sequence) {
     const source = model.sessions[trace];
-    if (!source || source.draft || source.archived) return;
+    if (!source || source.draft || !Number.isSafeInteger(sequence) || !sequence) return;
     handlers.onNewToggle(true, source.projectId, null, source);
     model = patchDraft(model, ui.selected, { originKind: 'fork', forkSequence: sequence });
     render();
@@ -1281,6 +1301,7 @@ async function start() {
   document.addEventListener('visibilitychange', () => { notifier.visibilityChanged(); refreshModelMetadata(); render(); });
   globalThis.addEventListener('focus', () => { notifier.visibilityChanged(); refreshModelMetadata(); render(); });
   globalThis.addEventListener('blur', () => notifier.visibilityChanged());
+  loadProjects();
   let socketUrl = picked.url;
   if (picked.mode === 'ws') {
     try {
@@ -1299,6 +1320,7 @@ async function start() {
       }
     } catch { /* Older servers and missing indexes fall back to the socket snapshot. */ }
   }
+  let socketStarted = false;
   transport = createTransport({
     mode: picked.mode, url: socketUrl,
     server: mock ? mock.createMockServer({ now: ctx.now, machines: true }) : undefined,
@@ -1345,6 +1367,11 @@ async function start() {
         }
         if (event.kind === 'usage_report') {
           view.usageReceived(event.trace, event.input, event.time);
+          return;
+        }
+        if (event.kind === 'error' && ['session_reparent_refused', 'thread_cascade_changed', 'thread_delete_busy', 'thread_delete_missing_project'].includes(event.input?.code)) {
+          pendingArchives.delete(event.trace);
+          flash(safeError(event.input.message));
           return;
         }
         if (event.kind === 'route_state') waitingRoute.delete(event.trace);
@@ -1417,6 +1444,15 @@ async function start() {
         }
         const changed = next !== model;
         model = next;
+        const archive = pendingArchives.has(event.trace);
+        if (archive && event.kind === 'session_archive_state' && event.input.archived === true) {
+          pendingArchives.delete(event.trace);
+          const archived = event.input.archived_ids ?? [event.trace];
+          view.showArchived(model.sessions[event.trace].name, () => undoArchive(archived));
+        }
+        if (archive && (event.kind === 'session_deleted' || (event.kind === 'error' && !event.input?.turn))) {
+          pendingArchives.delete(event.trace);
+        }
         if (event.kind === 'cancel' && event.input?.source === 'owner' &&
           model.sessions[event.trace]?.state === 'cancelled') queue.pause(event.trace);
         const reset = ui.routeResets.get(event.trace);
@@ -1457,6 +1493,7 @@ async function start() {
     onStatus(next) {
       status = next;
       if (next.state === 'retry') {
+        pendingArchives.clear();
         ui.terminalAuth.clear();
         view.authDisconnect?.();
         ui.interruptPending.clear();
@@ -1499,8 +1536,9 @@ async function start() {
         threadTransportReady = false;
         requestedHistory.clear();
         warmedHistory.clear();
-        if (loading.state.sessions.data !== null) loadProjects();
-        else loading.threadsStart();
+        if (socketStarted) loadProjects();
+        if (loading.state.sessions.data === null) loading.threadsStart();
+        socketStarted = true;
       }
       else if (phase === 'error') {
         threadTransportReady = false;
@@ -1530,7 +1568,6 @@ async function start() {
     },
   });
   transport.start();
-  loadProjects();
   render();
   globalThis.addEventListener('pagehide', () => { loading.stop(); transport.stop(); }, { once: true });
 }

@@ -32,7 +32,7 @@ export const KINDS = Object.freeze([
   'session_model', 'agent_switched', 'session_renamed', 'session_source', 'agent_selected', 'agent_selection',
   // задача 192.12: набор «роль → семья, модель, усилие», выбранный для сессии
   // задача 192: место сессии в списке проекта (и проект, если её перенесли) и удаление сессии (его шлёт сервер, в журнале его нет)
-  'session_placed', 'session_deleted', 'session_migrated', 'session_archive_state', 'side_chat_forwarded',
+  'session_parent_changed', 'session_placed', 'session_deleted', 'session_migrated', 'session_archive_state', 'side_chat_forwarded',
   // задача 192t: выбранное владельцем значение больше недоступно у агента — строка в ленте
   'setting_dropped',
   'setting_chosen',
@@ -266,6 +266,7 @@ function apply(session, event) {
     }
     case 'side_chat_forwarded':
       return input.turn ? { ...session, sideForwarded: [...new Set([...(session.sideForwarded || []), input.turn])] } : session;
+    case 'session_parent_changed': return { ...session, parent: str(input.parent), parentChanged: true };
     case 'session_archive_state': return { ...session, archived: input.archived === true };
     case 'session_renamed': {
       // владелец переименовал сессию в заголовке (задача 192): последнее имя журнала и есть имя
@@ -359,7 +360,7 @@ function apply(session, event) {
       const userTurn = str(input.turn, event.id);
       const inherited = event.id.startsWith('fork/');
       const user = { key: userKey(userTurn), role: 'user', turn: userTurn, text: str(input.text), images: session.pendingImages ?? [], at: event.time,
-        ...(inherited ? { inherited } : { forkSequence: event.step }) };
+        inherited, forkSequence: inherited ? -event.step : event.step };
       if (session.messages.some((m) => m.key === user.key)) return session;
       const pendingActual = { ...(session.pendingActual || {}) };
       const actual = pendingActual[userTurn] || null;
@@ -413,7 +414,7 @@ function apply(session, event) {
         state: 'idle',
         pending: null,
         pendingQuestion: null,
-        messages: putMessage(session.messages, index, { ...message, status: 'done', doneAt: event.time, ...(message.inherited ? {} : { forkSequence: event.step }) }),
+        messages: putMessage(session.messages, index, { ...message, status: 'done', doneAt: event.time, forkSequence: message.inherited ? -event.step : event.step }),
       };
     }
 
@@ -748,7 +749,8 @@ export function reduce(model, event) {
       workspaceBase: str(event.input.workspace_base),
       workspaceState: str(event.input.workspace_state),
       branch: str(event.input.branch),
-      parent: str(event.input.parent),
+      parent: str(event.input.sidebar_parent ?? event.input.parent),
+      parentChanged: typeof event.input.sidebar_parent === 'string',
       sourceThread: str(event.input.source_thread),
       originKind: str(event.input.origin_kind),
       forkSequence: Number.isSafeInteger(event.input.source_seq_end) ? event.input.source_seq_end : undefined,
@@ -814,7 +816,7 @@ export function reduce(model, event) {
     ? (pausedAt ?? Math.max(changed.turnStartedAt, event.time)) : null;
   const turnPausedMs = (changed.turnPausedMs || 0) + (resumes ? Math.max(0, event.time - pausedAt) : 0);
   // перестановка владельцем не «событие в сессии»: порядок по активности от неё не меняется
-  const quiet = event.kind === 'session_placed';
+  const quiet = event.kind === 'session_placed' || event.kind === 'session_parent_changed';
   const next = {
     ...changed,
     turnPausedAt,

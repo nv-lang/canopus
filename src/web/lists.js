@@ -43,14 +43,14 @@ export function filterThreads(threads, query) {
 }
 
 /** Все потомки сессии (дети, дети детей): им обязан сказать удаляющий родителя. Порядок — от ближних к дальним. */
-export function descendantsOf(threads, id) {
+export function descendantsOf(threads, id, { includeLifecycle = false } = {}) {
   const out = [];
   const seen = new Set([id]);
   let front = [id];
   while (front.length > 0) {
     const next = [];
     for (const s of threads) {
-      if (s.parent && front.includes(s.parent) && !seen.has(s.id)) {
+      if (!seen.has(s.id) && (front.includes(s.parent) || (includeLifecycle && front.includes(s.lifecycleOwner)))) {
         seen.add(s.id);
         out.push(s);
         next.push(s.id);
@@ -96,11 +96,11 @@ export function branchGlyph(thread, descendants = [], ctx = {}) {
  * Дерево сессий группы: потомки под родителем, сирота и участник цикла — на верхнем уровне. У строки `kids` — сколько у неё прямых дочерних;
  * родитель из `collapsed` (множество id) свёрнут: его потомков в списке нет (`collapsed: true` у строки).
  */
-function buildTree(list, collapsed = new Set()) {
+export function buildTree(list, collapsed = new Set(), compare = byOrder) {
   const present = new Set(list.map((s) => s.id));
   const kids = new Map();
   const roots = [];
-  for (const s of [...list].sort(byOrder)) {
+  for (const s of [...list].sort(compare)) {
     if (s.parent && s.parent !== s.id && present.has(s.parent)) {
       if (!kids.has(s.parent)) kids.set(s.parent, []);
       kids.get(s.parent).push(s);
@@ -129,7 +129,7 @@ function buildTree(list, collapsed = new Set()) {
     else hide(s.id);
   };
   for (const r of roots) walk(r, 0);
-  for (const s of [...list].sort(byOrder)) walk(s, 0); // цикл родителей: ничего не теряем
+  for (const s of [...list].sort(compare)) walk(s, 0); // цикл родителей: ничего не теряем
   return rows;
 }
 
@@ -140,7 +140,7 @@ function buildTree(list, collapsed = new Set()) {
  * проекта в нём нет (удалён), сессия уходит в «Без проекта». Сессия только с именем project — в группе по имени (id пуст).
  * includeEmpty добавляет известные проекты без сессий (в конец, по имени): у них тоже есть кнопка «+».
  */
-export function groupThreads(threads, { pinned = new Set(), projects = null, includeEmpty = false, collapsed = new Set() } = {}) {
+export function groupThreads(threads, { pinned = new Set(), projects = null, includeEmpty = false, collapsed = new Set(), placement = new Map() } = {}) {
   const pinnedList = [];
   const known = projects ? new Map(projects.map((p) => [p.id, p])) : null;
   const byKey = new Map();
@@ -149,12 +149,13 @@ export function groupThreads(threads, { pinned = new Set(), projects = null, inc
     return byKey.get(key);
   };
   for (const s of threads) {
-    if (pinned.has(s.id)) { pinnedList.push(s); continue; }
-    if (s.projectId && (!known || known.has(s.projectId))) {
-      const real = known ? known.get(s.projectId) : undefined;
-      slot(`id:${s.projectId}`, real ? real.name : (s.project || s.projectId), s.projectId).list.push(s);
-    } else if (s.project && !s.projectId) {
-      slot(`name:${s.project}`, s.project, '').list.push(s);
+    const home = placement.get(s.id) || s;
+    if (pinned.has(s.id) || pinned.has(home.id)) { pinnedList.push(s); continue; }
+    if (home.projectId && (!known || known.has(home.projectId))) {
+      const real = known ? known.get(home.projectId) : undefined;
+      slot(`id:${home.projectId}`, real ? real.name : (home.project || home.projectId), home.projectId).list.push(s);
+    } else if (home.project && !home.projectId) {
+      slot(`name:${home.project}`, home.project, '').list.push(s);
     } else {
       slot('', '', '').list.push(s);
     }
@@ -172,7 +173,7 @@ export function groupThreads(threads, { pinned = new Set(), projects = null, inc
     })
     .map(({ project, id, list }) => ({ project, id, rows: buildTree(list, collapsed) }));
   return {
-    pinned: pinnedList.sort(byOrder).map((thread) => ({ session: thread, depth: 0, kids: 0, collapsed: false })),
+    pinned: buildTree(pinnedList, collapsed),
     projects: groups,
   };
 }

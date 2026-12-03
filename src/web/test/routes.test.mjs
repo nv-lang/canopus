@@ -503,7 +503,7 @@ test('проводка: карточки над полем, метка в спи
   assert.match(view, /'data-card': 'stale'/);
   assert.doesNotMatch(view, /onRouteKeep|onRoutePublish/);
   assert.doesNotMatch(app, /onRouteKeep|onRoutePublish|routeSignal\.(keep|publish)/);
-  assert.match(view, /class: 'session-merge'/);
+  assert.match(view, /const status = glyph !== 'done' \? glyph : merge\?\.kind/);
   assert.match(view, /\[data-until\]/);
   assert.match(view, /handlers\.onNotice/);
   assert.match(app, /send\('route_run'/);

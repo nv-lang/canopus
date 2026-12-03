@@ -61,7 +61,8 @@ def probe(binary, gateway, env, root, source, worktree, project, daemon, events,
     changed = dispatch("automation-due", dict(schedule, prompt="Changed due payload"), expected=2)
     assert changed["error"]["code"] == "request_id_conflict"
     fresh = dict(schedule, run_id="run-new-tree", environment="new-worktree")
-    assert spawned("automation-due", fresh, "[automation due:daily-review]\n\nCheck fixture", new_tree=True) != auto
+    fresh_auto = spawned("automation-due", fresh, "[automation due:daily-review]\n\nCheck fixture", new_tree=True)
+    assert fresh_auto != auto
     changed_place = dispatch("automation-due", dict(schedule, environment="new-worktree"), expected=2)
     assert changed_place["error"]["code"] == "request_id_conflict"
 
@@ -121,12 +122,14 @@ def probe(binary, gateway, env, root, source, worktree, project, daemon, events,
                               capture_output=True, text=True, check=True).stdout
     assert registry.splitlines().count(f"worktree {fork_path}") == 1
 
-    send("session_archive", trace=source, archived=True)
+    descendants = {worker, another, earlier_owned, auto, fresh_auto, issue_thread, pull_thread}
+    send("session_archive", trace=source, archived=True, confirmed_descendants=sorted(descendants))
     archived = set()
-    for _ in range(4):
+    for _ in range(len(descendants) + 1):
         wire, _ = events.until(lambda line: '"kind":"session_archive_state"' in line, timeout=30)
         row = json.loads(wire)
         assert row["input"]["archived"], row
         archived.add(row["trace"])
-    assert archived == {source, worker, another, earlier_owned}, archived
+    assert archived == descendants | {source}, archived
+    assert set(row["input"]["archived_ids"]) == archived, row
     print("Automations spawn and reuse, Workflow-owned calls, GitHub issue and PR links, Conductor selected fork: passed")

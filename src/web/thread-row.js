@@ -3,7 +3,7 @@
 // view.js; когда состояние меняется, зовётся deps.render(). Текст — только textContent (dom.js).
 //
 // Перетаскивание: сессию можно поставить выше или ниже другой сессии того же проекта (порядок ложится на сервер сигналом
-// session_reorder), бросить на шапку другого проекта (сигнал session_move) или на «Без проекта»; проект можно поставить выше
+// session_reorder), вложить в другую сессию (session_reparent), бросить на шапку другого проекта (сигнал session_move) или на «Без проекта»; проект можно поставить выше
 // или ниже другого проекта (порядок ложится в projects.json). Место вставки — линия над или под строкой, шапка проекта,
 // куда бросают сессию, подсвечивается. Пока тащат, список не перерисовывается: иначе браузер теряет источник и обрывает перенос.
 
@@ -20,7 +20,7 @@ import { commitsText } from './routes.js';
  */
 export function createSideKit(doc, deps) {
   const { handlers, projects, confirm, linkFor, render } = deps;
-  let menu = null; // { id, sub: '' | 'move', at: 'row' | 'head' } — привязка к нажатой кнопке: строка списка или шапка чата (задача 261)
+  let menu = null; // { id, sub: '' | 'move' | 'parent', at: 'row' | 'head' } — привязка к нажатой кнопке: строка списка или шапка чата (задача 261)
   let renaming = null; // { id, draft, fresh }
   let drag = null; // { kind: 'session' | 'project', id, group, project, el }
   let marked = null; // { el, cls }
@@ -35,12 +35,13 @@ export function createSideKit(doc, deps) {
     render();
   }
 
-  function menuRow({ label, iconId, onPick, danger = false, expanded, checked }) {
+  function menuRow({ label, iconId, onPick, danger = false, expanded, checked, submenu }) {
     const row = h(doc, 'button', {
       type: 'button', class: danger ? 'menu-item is-danger' : 'menu-item',
       role: checked === undefined ? 'menuitem' : 'menuitemradio',
       tabindex: -1,
       'aria-checked': checked === undefined ? undefined : String(checked),
+      'data-submenu': submenu,
       'aria-haspopup': expanded === undefined ? undefined : 'menu',
       'aria-expanded': expanded === undefined ? undefined : String(expanded),
     },
@@ -64,30 +65,40 @@ export function createSideKit(doc, deps) {
   function askDelete(session) {
     menu = null;
     render();
-    // у сессии есть дочерние (задача 192.3): владельца спрашивают про них, они не остаются сиротами молча
-    const kids = typeof deps.descendants === 'function' ? deps.descendants(session.id) : [];
-    const dependents = deps.lifecycleDependents?.(session.id) || [];
-    const baseText = kids.length > 0
-      ? t('session.delete_with_kids', { name: session.name, n: kids.length, names: kids.map((k) => `«${k.name}»`).join(', ') })
+    const descendants = deps.descendants?.(session.id) || [];
+    const ids = descendants.map(thread => thread.id);
+    const text = ids.length > 0
+      ? t('session.delete_with_kids', { name: session.name, n: ids.length })
       : t('session.delete_confirm', { name: session.name });
-    const text = dependents.length ? `${baseText}\nЗависимые потоки тоже будут удалены. ${dependents.map(s => `«${s.name}»`).join(', ')}.` : baseText;
-    const words = kids.length > 0 ? { ok: t('session.delete_kids_ok'), cancel: t('session.delete_cancel') } : undefined;
+    const words = ids.length > 0 ? { ok: t('session.delete_kids_ok') } : undefined;
     (words ? confirm(text, words) : confirm(text)).then((yes) => {
       if (!yes) return;
-      for (const k of [...kids].reverse()) handlers.onDeleteThread(k.id);
       // ветка и дерево задачи живут, пока есть сессия; не влитую работу не теряем молча: владелец выбирает
       const task = session.routeState && session.routeState.task;
       const work = task && task.worktree ? task.unmergedCommits : 0;
       // задача 192.4: у работы без задачи свои ветка и дерево wip/<имя>: не влитая работа или изменённые файлы — тот же вопрос
       const where = session.routeState && !task ? session.routeState.where : null;
       const wip = where && where.kind === 'wip' && where.work ? where : null;
-      if (!work && !wip) { handlers.onDeleteThread(session.id); return; }
+      if (!work && !wip) { handlers.onDeleteThread(session.id, '', ids); return; }
       const ask = wip
         ? t('session.delete_wip', { branch: wip.branch, what: wip.unmergedCommits > 0 ? commitsText(wip.unmergedCommits) : t('session.delete_wip_dirty') })
         : t('session.delete_work', { commits: commitsText(work) });
       confirm(ask, { ok: t('session.delete_all'), cancel: t('session.delete_keep') })
-        .then((all) => handlers.onDeleteThread(session.id, all ? 'drop' : 'keep'));
+        .then((all) => handlers.onDeleteThread(session.id, all ? 'drop' : 'keep', ids));
     });
+  }
+
+  async function askArchive(session) {
+    closeMenu();
+    if (session.archived) {
+      handlers.onArchiveThread(session.id, false);
+      return;
+    }
+    const ids = (deps.descendants?.(session.id) || []).filter(thread => !thread.archived).map(thread => thread.id);
+    if (ids.length && !await confirm(t('session.archive_with_kids', { name: session.name, n: ids.length }), {
+      title: t('session.archive_title'), ok: t('session.archive'), destructive: false,
+    })) return;
+    handlers.onArchiveThread(session.id, true, ids);
   }
 
   /** Меню открытой сессии у своей кнопки (или null): at — где открыто, 'row' (строка списка) или 'head' (шапка чата). ctx: { pinned, unread }. */
@@ -98,7 +109,7 @@ export function createSideKit(doc, deps) {
     const moveOpen = menu.sub === 'move';
     const move = menuRow({
       label: t('session.menu_move'), iconId: 'i-folder', expanded: moveOpen,
-      onPick: () => changeMoveMenu(!moveOpen),
+      submenu: 'move', onPick: () => changeSubmenu(moveOpen ? '' : 'move'),
     });
     const destination = (name, id) => {
       const current = (session.projectId || '') === id;
@@ -107,10 +118,33 @@ export function createSideKit(doc, deps) {
         onPick: () => { closeMenu(); if (!current) handlers.onMoveThread(session.id, id); },
       });
     };
-    const submenu = moveOpen ? h(doc, 'div', {
+    const parentOpen = menu.sub === 'parent';
+    const parentLabel = t('session.menu_parent');
+    const pickParent = !session.archived && !session.draft && !session.sideChat && handlers.onReparentThread
+      ? menuRow({ label: parentLabel, iconId: 'i-folder', expanded: parentOpen, submenu: 'parent',
+          onPick: () => changeSubmenu(parentOpen ? '' : 'parent') })
+      : false;
+    const parentOption = (id, name) => menuRow({
+      label: name, checked: (session.parent || '') === id,
+      onPick: () => {
+        closeMenu();
+        if ((session.parent || '') !== id) deps.reparent(session.id, id);
+      },
+    });
+    const submenu = parentOpen ? h(doc, 'div', {
+      class: 'menu thread-project-submenu', role: 'menu', 'aria-label': parentLabel,
+    }, parentOption('', t('session.menu_parent_root')),
+    ...deps.threads().filter(s => s.id === session.parent || deps.canNest(session.id, s.id))
+      .map(s => parentOption(s.id, s.name))) : moveOpen ? h(doc, 'div', {
       class: 'menu thread-project-submenu', role: 'menu', 'aria-label': t('session.menu_move'),
     }, ...(projects() ?? []).map(p => destination(p.name, p.id)), destination(t('sessions.no_project'), '')) : false;
     return h(doc, 'div', attrs,
+      menuRow({ label: t('session.menu_rename'), iconId: 'i-pencil', onPick: () => { if (ctx.rename) { menu = null; render(); ctx.rename(); } else startRename(session); } }),
+      menuRow({
+        label: t('session.menu_link'), iconId: 'i-copy',
+        onPick: () => { menu = null; render(); handlers.onCopy(linkFor(session.id)); },
+      }),
+      separator(),
       menuRow({
         label: ctx.pinned ? t('session.menu_unpin') : t('session.menu_pin'), iconId: 'i-pin',
         onPick: () => { menu = null; render(); handlers.onPin(session.id, !ctx.pinned); },
@@ -119,33 +153,32 @@ export function createSideKit(doc, deps) {
         label: ctx.unread ? t('session.menu_read') : t('session.menu_unread'), iconId: 'i-dot',
         onPick: () => { menu = null; render(); handlers.onUnread(session.id, !ctx.unread); },
       }),
-      ...(!session.archived && handlers.onNewOwnedThread ? [menuRow({
-        label: 'Новый поток с владельцем жизненного цикла', iconId: 'i-plus',
-        onPick: () => { closeMenu(); handlers.onNewOwnedThread(session.id); },
-      })] : []),
       ...(!session.archived && handlers.onNewChild ? [menuRow({ label: t('session.menu_new_child'), iconId: 'i-plus', onPick: () => { closeMenu(); handlers.onNewChild(session.id); } })] : []),
-      ...(!session.archived && handlers.onForkThread ? [menuRow({
-        label: 'Копировать разговор в новый поток', iconId: 'i-copy',
-        onPick: () => { closeMenu(); handlers.onForkThread(session.id); },
-      })] : []),
       ...(!session.archived && handlers.onContinueThread ? [menuRow({ label: 'Продолжить в новом потоке', iconId: 'i-plus', onPick: () => { closeMenu(); handlers.onContinueThread(session.id); } })] : []),
-      menuRow({ label: t('session.menu_rename'), iconId: 'i-pencil', onPick: () => { if (ctx.rename) { menu = null; render(); ctx.rename(); } else startRename(session); } }),
-      separator(),
-      menuRow({
-        label: t('session.menu_link'), iconId: 'i-copy',
-        onPick: () => { menu = null; render(); handlers.onCopy(linkFor(session.id)); },
-      }),
-      move, submenu,
+      move, pickParent, submenu,
       separator(),
       ...(session.workspaceBase && !session.workspaceState && handlers.onWorktreeLifecycle ? [menuRow({
         label: t('session.worktree_close'), iconId: 'i-folder',
         onPick: () => { closeMenu(); handlers.onWorktreeLifecycle(session.id, 'close'); },
       })] : []),
       ...(handlers.onArchiveThread ? [menuRow({
-        label: session.archived ? 'Восстановить из архива' : 'Архивировать поток', iconId: 'i-folder',
-        onPick: () => { closeMenu(); handlers.onArchiveThread(session.id, !session.archived); },
+        label: t(session.archived ? 'session.restore_archive' : 'session.archive'), iconId: session.archived ? 'i-arrow-up' : 'i-archive',
+        onPick: () => askArchive(session),
       })] : []),
-      ...(!session.workspaceState ? [menuRow({ label: t('session.menu_delete'), iconId: 'i-trash', danger: true, onPick: () => askDelete(session) })] : []));
+      menuRow({ label: t('session.menu_delete'), iconId: 'i-trash', danger: true, onPick: () => askDelete(session) }));
+  }
+
+  function archiveButton(session) {
+    if (!handlers.onArchiveThread || isRenamingThread(session.id)) return false;
+    const label = session.archived ? t('session.restore_archive') : t('session.archive');
+    const button = h(doc, 'button', { type: 'button', class: 'session-archive', title: label, 'aria-label': label },
+      icon(doc, session.archived ? 'i-arrow-up' : 'i-archive'));
+    button.addEventListener('click', () => askArchive(session));
+    return button;
+  }
+
+  function isRenamingThread(id) {
+    return renaming?.id === id;
   }
 
   /** Шеврон ⌄ в шапке чата (задача 192.6): открывает то же меню действий сессии. */
@@ -194,7 +227,7 @@ export function createSideKit(doc, deps) {
       popup.setAttribute('popover', 'manual');
       popup.showPopover();
     }
-    const anchor = parent.querySelector('[aria-haspopup="menu"]').getBoundingClientRect();
+    const anchor = parent.querySelector('[aria-expanded="true"][data-submenu]').getBoundingClientRect();
     const bounds = parent.getBoundingClientRect();
     const { width, height } = popup.getBoundingClientRect();
     const inset = 6;
@@ -208,10 +241,11 @@ export function createSideKit(doc, deps) {
     popup.style.top = `${Math.max(inset, Math.min(top, bottom - height))}px`;
   }
 
-  function changeMoveMenu(open) {
-    menu = { ...menu, sub: open ? 'move' : '' };
+  function changeSubmenu(sub) {
+    const trigger = sub || menu.sub;
+    menu = { ...menu, sub };
     render();
-    doc.body.querySelector(open ? '.thread-project-submenu [role="menuitemradio"]' : '.session-menu [aria-haspopup="menu"]')?.focus({ preventScroll: true });
+    doc.body.querySelector(sub ? '.thread-project-submenu [role="menuitemradio"]' : `.session-menu [data-submenu="${trigger}"]`)?.focus({ preventScroll: true });
   }
 
   doc.defaultView?.addEventListener?.('resize', () => {
@@ -243,10 +277,10 @@ export function createSideKit(doc, deps) {
     if (!menu) return;
     const parent = doc.body.querySelector('.session-menu');
     const submenu = parent?.querySelector('.thread-project-submenu');
-    const trigger = parent?.querySelector('[aria-haspopup="menu"]');
+    const sub = e.target?.getAttribute?.('data-submenu');
     if (e.key === 'Escape' || (e.key === 'ArrowLeft' && submenu?.contains(e.target))) {
       e.preventDefault();
-      if (submenu) changeMoveMenu(false);
+      if (submenu) changeSubmenu('');
       else {
         const { id, at } = menu;
         closeMenu();
@@ -256,9 +290,9 @@ export function createSideKit(doc, deps) {
       }
       return;
     }
-    if (e.key === 'ArrowRight' && e.target === trigger) {
+    if (e.key === 'ArrowRight' && sub) {
       e.preventDefault();
-      changeMoveMenu(true);
+      changeSubmenu(sub);
       return;
     }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
@@ -269,7 +303,7 @@ export function createSideKit(doc, deps) {
     const next = e.key === 'Home' ? 0 : e.key === 'End' ? items.length - 1
       : e.key === 'ArrowDown' ? (index + 1) % items.length : (index - 1 + items.length) % items.length;
     e.preventDefault();
-    items[next]?.focus({ preventScroll: true });
+    items[next]?.focus({ preventScroll: currentMenu !== submenu });
   });
 
   // ---------------------------------------------------------------- переименование на месте
@@ -354,29 +388,48 @@ export function createSideKit(doc, deps) {
     if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
   }
 
-  /**
-   * Строку сессии можно тащить; на неё можно бросать сессии того же проекта.
-   * @param info { id, group — ключ группы, ids — id сессий группы сверху вниз, projectId, enabled }
-   */
-  function rowDnd(li, info) {
+  // The centre nests a thread. The upper and lower edges keep the existing ordering gesture.
+  function rowDnd(row, info) {
     if (!info.enabled) return;
-    li.setAttribute('draggable', 'true');
-    li.addEventListener('dragstart', (e) => startDrag(e, li, { kind: 'session', id: info.id, group: info.group, project: info.projectId }));
-    li.addEventListener('dragend', endDrag);
-    li.addEventListener('dragover', (e) => {
-      if (!drag || drag.kind !== 'session' || drag.group !== info.group || drag.id === info.id) return;
+    row.setAttribute('draggable', 'true');
+    row.addEventListener('dragstart', (e) => startDrag(e, row, { kind: 'session', id: info.id, group: info.group, project: info.projectId, parent: info.parent }));
+    row.addEventListener('dragend', endDrag);
+    function target(e) {
+      if (drag?.kind !== 'session' || drag.id === info.id) return '';
+      const rect = row.getBoundingClientRect();
+      const position = (e.clientY - rect.top) / rect.height;
+      if (handlers.onReparentThread && position >= 0.25 && position <= 0.75) {
+        return deps.canNest(drag.id, info.id) ? 'drop-into' : '';
+      }
+      if (drag.group !== info.group) return '';
+      if (handlers.onReparentThread && drag.parent !== info.parent) {
+        if (!info.parent && drag.project !== info.projectId) return '';
+        if (!deps.canNest(drag.id, info.parent)) return '';
+      }
+      return isAfter(row, e) ? 'drop-after' : 'drop-before';
+    }
+    row.addEventListener('dragover', (e) => {
+      const mode = target(e);
+      if (!mode) { clearMark(); return; }
       accept(e);
-      setMark(li, isAfter(li, e) ? 'drop-after' : 'drop-before');
+      setMark(row, mode);
     });
-    li.addEventListener('dragleave', (e) => { if (marked && marked.el === li && !li.contains(e.relatedTarget)) clearMark(); });
-    li.addEventListener('drop', (e) => {
-      if (!drag || drag.kind !== 'session' || drag.group !== info.group || drag.id === info.id) return;
+    row.addEventListener('dragleave', (e) => { if (marked?.el === row && !row.contains(e.relatedTarget)) clearMark(); });
+    row.addEventListener('drop', (e) => {
+      const mode = target(e);
+      if (!mode) return;
       e.preventDefault();
-      const after = isAfter(li, e);
       const moved = drag.id;
+      if (mode === 'drop-into') {
+        endDrag();
+        deps.reparent(moved, info.id);
+        return;
+      }
       clearMark();
-      const ids = moveInOrder(info.ids, moved, info.id, after);
-      if (ids.join('\n') !== info.ids.join('\n')) (info.reorder || handlers.onReorderThreads)(ids);
+      const changingParent = handlers.onReparentThread && drag.parent !== info.parent;
+      if (changingParent && deps.reparent(moved, info.parent) === false) return;
+      const ids = moveInOrder(info.ids, moved, info.id, mode === 'drop-after');
+      if (changingParent || ids.join('\n') !== info.ids.join('\n')) (info.reorder || handlers.onReorderThreads)(ids);
     });
   }
 
@@ -463,8 +516,8 @@ export function createSideKit(doc, deps) {
   }
 
   return {
-    menuFor, openRowMenu, headButton, positionMenus, renameField, afterRender, rowDnd, projectDnd, sectionDnd,
-    isRenaming: (id) => renaming !== null && renaming.id === id,
+    menuFor, openRowMenu, headButton, archiveButton, positionMenus, renameField, afterRender, rowDnd, projectDnd, sectionDnd,
+    isRenaming: isRenamingThread,
     isDragging: () => drag !== null,
     /** Перерисовку отложили, пока тащат: после броска она выполнится сама. */
     deferRender() { deferred = true; },
