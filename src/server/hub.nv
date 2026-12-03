@@ -4443,7 +4443,11 @@ export fn Hub mut @pump(agent_budget_ms int = 0) Fs Proc Detach Time -> int {
     @sweep_side_chats(pumped_at)
     ro finished = now_millis()
     if finished - pumped_at > 5000 {
-        @say_log("hub_slow_pump at_ms=${finished} elapsed_ms=${finished - pumped_at} polls_ms=${polls_end - pumped_at} agents_ms=${agents_end - polls_end} flush_ms=${flush_end - agents_end} routes_ms=${routes_end - flush_end} maintenance_ms=${finished - routes_end} threads=${count} visited=${count - remaining} steps=${made} restoring=${@restoring.keys().len()}")
+        mut active_turns = 0
+        for thread in @threads {
+            if thread.list_status == "running" { active_turns += 1 }
+        }
+        @say_log("hub_slow_pump at_ms=${finished} elapsed_ms=${finished - pumped_at} polls_ms=${polls_end - pumped_at} agents_ms=${agents_end - polls_end} flush_ms=${flush_end - agents_end} routes_ms=${routes_end - flush_end} maintenance_ms=${finished - routes_end} threads=${count} active_turns=${active_turns} pages=${@conns.len()} visited=${count - remaining} steps=${made} restoring=${@restoring.keys().len()}")
     }
     made
 }
