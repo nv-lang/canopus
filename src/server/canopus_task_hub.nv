@@ -272,11 +272,11 @@ fn TaskMarkerInput @answer() -> str {
 fn Hub mut @ct_marker(at int) Proc Detach Time -> () {
     ro s = @threads[at]
     if s.turn == s.rt.marker_turn || s.turn.byte_len() == 0 { return }
+    ro answer = s.task_markers.answer()
     mut me = @threads[at]
     me.rt.marker_turn = s.turn
     me.task_markers = task_marker_input()
     @threads[at] = me
-    ro answer = s.task_markers.answer()
     match proposals_of_marker(answer) {
         Some(items) => {
             ro added = @ct_list_offer(at, items)

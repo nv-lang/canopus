@@ -524,3 +524,21 @@ test "task marker projection keeps split markers, step order and separate marker
     marker.note("canopus_marker", ctj("{\"turn\":\"later\",\"text\":\"[[task]] {}\"}"), "later", 2)
     assert(marker.answer() == "\n[[task]] {}")
 }
+
+test "the hub consumes projected marker input exactly once" {
+    mut rig = rig_open(kit_files("task-marker-projection", 3000))
+    ro at = rig.hub.register_thread("marker-thread", "Marker test", "opencode", "", "", "", "", "")
+    mut thread = rig.hub.threads[at]
+    thread.turn = "new-turn"
+    thread.task_markers.note("agent_chunk", ctj("{\"turn\":\"new-turn\",\"text\":\"[[ta\"}"), "new-turn", 1)
+    mut projected = JsonObject.new()
+    js(projected, "turn", "new-turn")
+    js(projected, "text", "sk]] ${ct_args()}")
+    thread.task_markers.note("agent_chunk", JsonValue.object(projected), "new-turn", 2)
+    rig.hub.ct_marker(at)
+    assert(rig.hub.threads[at].rt.props.len() == 1)
+    assert(rig.hub.threads[at].rt.props[0].title == "Кнопка выхода")
+    rig.hub.ct_marker(at)
+    assert(rig.hub.threads[at].rt.props.len() == 1)
+    rig.shut()
+}
