@@ -906,7 +906,7 @@ fn Hub mut @route_agent_turn(at int, label str, prelude str, source Option[JsonO
             @set_source(s.id, choice)
             if !@source_for_turn(s.id) { return "не удалось применить выбранного агента" }
         }
-        None => ()
+        None => if !@source_for_turn(@threads[at].id) { return "не удалось применить выбранного агента" }
     }
     ro reason = @ensure_client(at)
     if reason.byte_len() > 0 {
