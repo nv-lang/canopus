@@ -251,13 +251,13 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
     c.expect(ctl_ask(rig, p1, "canopus_progress_line", "{\"code\":\"С9\",\"kind\":\"start\",\"n\":1,\"file\":\"notes.md\"}").contains("только в файл"), "the name of the file is fixed")
     ro j6 = ctl_ask(rig, p1, "canopus_log_line", "{\"kind\":\"документ\",\"text\":\"spec.md передан на С2\"}")
     c.expect(j6.contains("Записано в log.md: ") && j6.contains(" документ: spec.md передан на С2") && rk_text("${tdir}/log.md").contains("документ: spec.md"), "canopus_log_line: ${cut_text(j6, 160)}")
-    c.expect(ctl_ask(rig, p1, "canopus_log_line", "{\"kind\":\"мнение\",\"text\":\"x\"}").contains("не из списка"), "a kind outside the closed list is refused")
+    c.expect(ctl_ask(rig, p1, "canopus_log_line", "{\"kind\":\"мнение\",\"text\":\"x\"}").contains("ERR log_line.kind must be one of"), "a kind outside the closed list is refused")
     ro j7 = ctl_ask(rig, p1, "canopus_usage_line", "{\"code\":\"С9\",\"result\":\"готово: 2 из 2\"}")
     c.expect(j7.contains("Записано в usage.log") && rk_text("${tdir}/usage.log").contains("\"v\":1") && rk_text("${tdir}/usage.log").contains("готово: 2 из 2"), "canopus_usage_line: ${cut_text(j7, 200)}")
     ro j8 = ctl_ask(rig, "s-t1", "canopus_progress_line", "{\"code\":\"С9\",\"kind\":\"start\",\"n\":1}")
     c.expect(j8.contains("задачи нет"), "a session with no task has no journals: ${cut_text(j8, 160)}")
     c.expect(ctl_ask(rig, "s-t1", "canopus_log_line", "{\"kind\":\"документ\",\"text\":\"x\"}").contains("задачи нет"), "and no log")
-    c.expect(ctl_ask(rig, p1, "progress_line", "{\"code\":\"С9\",\"kind\":\"start\",\"n\":1}").contains("unknown tool"), "the old name progress_line is not a tool: no alias")
+    c.expect(ctl_ask(rig, p1, "progress_line", "{\"code\":\"С8\",\"kind\":\"start\",\"n\":1}").contains("Записано: С8 0/1"), "the canonical progress_line tool writes to the journal")
     c.expect(ctl_notes_with(rig, p1, "▸ progress_line"), "the calls are in the journal of the session")
 
     // 9. canopus_config is not there; the old canopus_task_list still works as an alias
