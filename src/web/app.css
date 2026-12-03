@@ -77,8 +77,7 @@
   --user-fg: #191919;
   --shadow: 0 10px 30px rgba(0, 0, 0, .18);
   --shadow-soft: 0 1px 3px rgba(0, 0, 0, .08);
-  --thread-menu-shadow: 0 3px 6px rgba(0, 0, 0, .12), 0 10px 24px rgba(0, 0, 0, .22);
-  --thread-submenu-shadow: 0 4px 8px rgba(0, 0, 0, .14), 0 14px 30px rgba(0, 0, 0, .26);
+  --menu-shadow: 0 3px 6px rgba(0, 0, 0, .12), 0 10px 24px rgba(0, 0, 0, .22);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, .06), 0 6px 20px rgba(0, 0, 0, .08);
   --shadow-card-focus: 0 1px 2px rgba(0, 0, 0, .09), 0 8px 26px rgba(0, 0, 0, .13);
   --scrim: rgba(0, 0, 0, .40);
@@ -135,8 +134,7 @@
   --user-fg: #d6d2de;
   --shadow: 0 10px 30px rgba(0, 0, 0, .6);
   --shadow-soft: 0 1px 3px rgba(0, 0, 0, .35);
-  --thread-menu-shadow: 0 3px 7px rgba(0, 0, 0, .50), 0 12px 26px rgba(0, 0, 0, .64);
-  --thread-submenu-shadow: 0 4px 9px rgba(0, 0, 0, .55), 0 16px 34px rgba(0, 0, 0, .70);
+  --menu-shadow: 0 3px 7px rgba(0, 0, 0, .50), 0 12px 26px rgba(0, 0, 0, .64);
   --shadow-card: 0 1px 2px rgba(0, 0, 0, .45), 0 6px 20px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .04);
   --shadow-card-focus: 0 1px 2px rgba(0, 0, 0, .5), 0 8px 26px rgba(0, 0, 0, .6), inset 0 1px 0 rgba(255, 255, 255, .06);
   --scrim: rgba(0, 0, 0, .6);
@@ -170,7 +168,7 @@ button {
 
 button:hover:not(:disabled) { background: var(--hover); }
 button:disabled { opacity: .5; cursor: default; }
-button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+button:focus-visible, input:is([type="checkbox"], [type="radio"], [type="range"]):focus-visible {
   outline: 2px solid var(--fg-muted);
   outline-offset: 1px;
 }
@@ -191,6 +189,13 @@ input, select, textarea {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--surface);
+}
+
+/* Align the focus outline with the field border. */
+:where(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea):focus,
+.search:focus-within {
+  outline: 2px solid var(--fg-muted);
+  outline-offset: -2px;
 }
 
 .sr {
@@ -312,7 +317,6 @@ input, select, textarea {
   background: var(--surface);
   color: var(--fg-muted);
 }
-.search:focus-within { outline: 2px solid var(--fg-muted); outline-offset: 1px; border-color: color-mix(in srgb, var(--fg) 30%, var(--border)); }
 .search-input {
   flex: 1;
   min-width: 0;
@@ -409,12 +413,10 @@ input, select, textarea {
   max-width: min(280px, calc(100vw - 12px));
   padding: 4px;
   border-radius: 8px;
-  box-shadow: var(--thread-menu-shadow);
   font-size: 13px;
 }
 .menu.thread-project-submenu {
   min-width: min(174px, calc(100vw - 12px));
-  box-shadow: var(--thread-submenu-shadow);
 }
 .menu.session-menu[data-pointer-menu],
 .menu.thread-project-submenu {
@@ -449,8 +451,7 @@ input, select, textarea {
 .task-no[hidden] { display: none; }
 .unread { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .session-item.is-renaming { padding: 0 4px 0 6px; }
-.session-rename { width: 100%; min-height: 28px; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; font: inherit; font-weight: 500; outline: none; }
-.session-rename:focus { border-color: var(--accent); }
+.session-rename { width: 100%; min-height: 28px; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: inherit; font: inherit; font-weight: 500; }
 .is-dragging { opacity: .45; }
 :is(.session, .settings-project-orderable).drop-before::before, :is(.session, .settings-project-orderable).drop-after::after, :is(.group, .sidebar-projects-section).drop-before::before, :is(.group, .sidebar-projects-section).drop-after::after {
   content: ""; position: absolute; left: 6px; right: 6px; height: 2px; border-radius: 1px; background: var(--accent); pointer-events: none; z-index: 2;
@@ -789,7 +790,7 @@ pre code { font: inherit; }
 /* чипы без выбора (один агент, агент не предоставляет параметры) видны, но приглушены и не реагируют на наведение */
 .status-btn[aria-disabled="true"] { opacity: .55; cursor: default; }
 .status-btn[aria-disabled="true"]:hover { background: transparent; }
-.menu { position: absolute; bottom: calc(100% + 6px); z-index: 30; min-width: 250px; max-width: min(380px, 92vw); padding: 6px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 8px 28px color-mix(in srgb, var(--fg) 14%, transparent); color: var(--fg); font-size: 14px; }
+.menu { position: absolute; bottom: calc(100% + 6px); z-index: 30; min-width: 250px; max-width: min(380px, 92vw); padding: 6px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: var(--menu-shadow); color: var(--fg); font-size: 14px; }
 .menu[hidden] { display: none; }
 .menu[data-side="left"] { left: 0; }
 .menu[data-side="right"] { right: 0; }
@@ -1280,7 +1281,10 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .browser-item .icon { width: 14px; height: 14px; flex: none; color: var(--fg-muted); }
 .browser-item span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .browser-note { margin: 0; min-height: 1em; font-size: 12px; }
-input[aria-invalid="true"] { border-color: var(--danger); }
+:is(input, select, textarea)[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+:is(input, select, textarea)[aria-invalid="true"]:focus { outline-color: var(--danger); }
 .proj-section { display: grid; gap: 8px; }
 .proj-section-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .proj-section-head h4 { margin: 0; font-size: 13px; font-weight: 600; color: var(--fg-muted); }
@@ -1413,7 +1417,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .rsub-where { margin: 0 0 2px 18px; color: var(--fg-muted); font-size: 12px; overflow-wrap: anywhere; }
 .rsub-more { flex: none; min-height: 28px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--fg-muted); font: inherit; line-height: 1; cursor: pointer; }
 .rsub-more:hover, .rsub-more[aria-expanded="true"] { color: var(--fg); }
-.rsub-menu { position: absolute; top: 30px; right: 0; z-index: 30; min-width: 220px; padding: 6px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 8px 28px color-mix(in srgb, var(--fg) 14%, transparent); font-size: 14px; }
+.rsub-menu { position: absolute; top: 30px; right: 0; z-index: 30; min-width: 220px; padding: 6px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: var(--menu-shadow); font-size: 14px; }
 .item-routenote { font-size: 12px; color: var(--fg-muted); }
 .item-autoext { font-size: 12px; color: var(--fg-muted); }
 .item-autoext .link-btn { margin-left: 8px; }
@@ -1468,7 +1472,7 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .title-text { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; border-radius: 6px; text-overflow: ellipsis; white-space: nowrap; cursor: text; }
 .title-text:hover, .title-text:focus-visible { background: var(--hover); outline: none; }
 .title.is-editing .title-text { visibility: hidden; }
-.title-input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); box-shadow: none; color: inherit; font: inherit; letter-spacing: inherit; outline: none; }
+.title-input { position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface-2); box-shadow: none; color: inherit; font: inherit; letter-spacing: inherit; }
 .title-input[hidden] { display: none; }
 .title[hidden] { display: none; }
 .draft-folder { max-width: min(240px, 30vw); }
@@ -1659,20 +1663,13 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .delivery-actions button:disabled { opacity: .6; cursor: not-allowed; }
 .delivery-error summary { cursor: pointer; margin-top: 8px; }
 
-/* Text fields share a surface and a visible focus ring. */
+/* Text fields share a surface. */
 :is(.menu-search, .menu-family-filter, .project-search, .picker-search, .picker-path-row input, .field input, .env-text, .title-input, .session-rename) {
   background: var(--surface);
   box-shadow: none;
 }
-:is(.menu-search, .menu-family-filter, .project-search, .picker-search, .picker-path-row input, .field input, .env-text, .title-input, .session-rename):focus {
-  outline: 2px solid var(--fg-muted);
-  outline-offset: 1px;
-}
-:is(.menu-search, .menu-family-filter, .project-search, .picker-search, .picker-path-row input, .field input, .env-text, .title-input, .session-rename):focus:not([aria-invalid="true"]) {
-  border-color: color-mix(in srgb, var(--fg) 30%, var(--border));
-}
 
-.menu[data-kind="agent"] { width: min(440px, calc(100vw - 16px)); min-width: 0; max-width: none; box-shadow: none; }
+.menu[data-kind="agent"] { width: min(440px, calc(100vw - 16px)); min-width: 0; max-width: none; }
 .menu[data-kind="agent"] :is(.menu-controls, .menu-item) {
   display: grid; grid-template-columns: clamp(95px, 16vw, 115px) minmax(0, 1fr); gap: 8px; padding-inline: 10px;
 }
@@ -2062,12 +2059,6 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 .ui-fieldset legend { padding-inline: 0 4px; color: var(--fg-muted); font-size: 13px; }
 .settings-agent :is(input, textarea, select) { width: 100%; min-width: 0; }
 .dialog.modal:is(.settings, .daemon-settings) :is(input, textarea, select) { box-shadow: none; }
-.dialog.modal:is(.settings, .daemon-settings) :is(input, textarea, select):focus,
-.dialog.modal.settings .settings-search:focus-within {
-  outline: 2px solid var(--fg-muted);
-  outline-offset: -2px;
-  border-color: var(--border);
-}
 @media (max-width: 720px) {
   .ui-field-group-pair { grid-template-columns: minmax(0, 1fr); }
 }
@@ -2139,7 +2130,6 @@ input[aria-invalid="true"] { border-color: var(--danger); }
 /* Inputs take a slightly different surface from the enclosing dialog. */
 :is(.settings, .dialog.picker, .dialog.proj-editor, .dialog.daemon-settings) :is(input:not([type="checkbox"], [type="radio"], .search-input), select, textarea),
 .settings :is(.settings-search, .settings-file) { background: color-mix(in srgb, var(--surface) 94%, var(--fg)); }
-.dialog.modal.settings .settings-search .search-input:focus { outline: none; }
 .settings-danger-row p { margin: 0 0 var(--ui-field-gap); }
 .ui-switch { display: inline-flex; gap: 8px; align-items: center; min-height: var(--hit); }
 .ui-switch input.ui-switch-control { appearance: none; position: relative; flex: none; width: 40px; height: 24px; margin: 0; padding: 0;
