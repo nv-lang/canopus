@@ -5,7 +5,7 @@ import canopus.config.{layout_with_data_dir}
 
 export fn scenario_family_approvals(settings ServerSettings) Proc Detach Time Net Fs Os -> str {
     mut c = kit_check()
-    ro written = write_file("${settings.data_dir}/inst/presets/pool272.json", "{\"roles\":{},\"pools\":{\"mix\":{\"heavy\":[{\"family\":\"opencode\",\"model\":\"fake-model-b\",\"effort\":\"high\"}]}}}")
+    ro written = write_file("${settings.data_dir}/inst/pools.json", "{\"mix\":{\"heavy\":[{\"family\":\"opencode\",\"model\":\"fake-model-b\",\"effort\":\"high\"}]}}")
     mut configured = ServerSettings { ...settings }
     configured.layout = layout_with_data_dir("${settings.data_dir}/inst", settings.data_dir, "")
     mut rig = rig_open(configured)
@@ -17,7 +17,6 @@ export fn scenario_family_approvals(settings ServerSettings) Proc Detach Time Ne
     c.expect(kit_choose(rig, "s-approval", "model", "fake-model", "\"model_id\":\"fake-model\""), "a legacy owner model choice is saved independently")
     rig.page(1, "session_source", "s-approval", "{\"family\":\"opencode\",\"model\":\"fake-model-b\",\"effort\":\"high\"}")
     c.expect(source_ask(rig, "s-approval", "mode") == "mode: plan model: fake-model-b effort: high", "changing model and effort preserves native approvals")
-    rig.page(1, "session_preset", "s-approval", "{\"preset\":\"pool272\"}")
     rig.page(1, "session_source", "s-approval", "{\"pool\":\"mix\",\"level\":\"heavy\"}")
     c.expect(source_ask(rig, "s-approval", "mode") == "mode: plan model: fake-model-b effort: high", "pool level does not replace the native mode")
     rig.page(1, "session_setting", "s-approval", "{\"family\":\"opencode\",\"setting\":\"mode\",\"value\":\"yolo\"}")

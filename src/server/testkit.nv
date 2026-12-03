@@ -110,7 +110,7 @@ fn kit_settings(store str, name str, idle_ms int, pg PgConfig) -> ServerSettings
         stt_url: "http://127.0.0.1:8178/inference", stt_language: "auto", max_image_bytes: 10485760,
         routes_dir: "docs/routes", route_reviewer_order: ["second"], route_task_limit: 12, route_task_messages: 40, route_fix_attempts: 2, route_worktree_ask: true, route_overlap_seconds: 30, route_keep_days: 30, context_drop_percent: 40,
         route_confirm_word: "задача", route_over_limit_word: "сверх", route_max_active: 3, route_tool: true, route_auto_propose: false, route_children: true, route_wip: true, wip_timeout_ms: 300000, agent_start_ms: 60000, agent_silent_minutes: 5,
-        layout: legacy_layout(data_dir), preset: "default", auto_extend_confidence: "high", task_scope: "session", parent_notifications: "auto"
+        layout: legacy_layout(data_dir), auto_extend_confidence: "high", task_scope: "session", parent_notifications: "auto"
     }
 }
 
@@ -1117,30 +1117,6 @@ export fn scenario_prompt(settings ServerSettings) Proc Detach Time Net Fs Os ->
     c.report()
 }
 
-/// The owner chooses the preset of a session (task 192.12): with the new session or later; a preset that is not there is refused; the journal keeps the choice.
-export fn scenario_preset(settings ServerSettings) Proc Detach Time Net Fs Os -> str {
-    mut c = kit_check()
-    ro written = write_file("${settings.data_dir}/inst/presets/mix.json", "{\"roles\":{\"dev\":{\"family\":\"opencode\"},\"dev_accept\":{\"family\":\"second\"}}}")
-    ro with_layout = ServerSettings { ...settings, layout: layout_with_data_dir("${settings.data_dir}/inst", settings.data_dir, "") }
-    mut rig = rig_open(with_layout)
-    rig.attach(1)
-    rig.page(1, "session_created", "s-pre", "{\"name\":\"Набор\",\"agent\":\"opencode\",\"preset\":\"mix\"}")
-    c.expect(rig.until("\"kind\":\"session_preset\"", 5000), "the preset chosen with the new session is told to the page")
-    c.expect(line_input(first_of(rig.lines_for(1), "session_preset", 0), "preset") == "mix", "the preset is mix")
-    rig.page(1, "session_preset", "s-pre", "{\"preset\":\"nope\"}")
-    rig.run(300)
-    c.expect(kit_with(rig.lines_for(1), "\"kind\":\"session_preset\"") == 1, "a preset that is not there changes nothing")
-    c.expect(kit_with(rig.lines_for(1), "the preset nope is not there") >= 1, "the owner is told")
-    rig.page(1, "session_preset", "s-pre", "{\"preset\":\"default\"}")
-    c.expect(rig.until("\"preset\":\"default\"", 5000), "another preset is chosen")
-    ro before = rig.hub.page_lines("s-pre")
-    rig.shut()
-    mut again = rig_open(with_layout)
-    c.expect(kit_text(again.hub.page_lines("s-pre")) == kit_text(before), "the lines are the same after the restart")
-    again.shut()
-    c.report()
-}
-
 export fn scenario_switch_agent(settings ServerSettings) Proc Detach Time Net Fs Os -> str {
     mut c = kit_check()
     mut rig = rig_open(settings)
@@ -1191,7 +1167,7 @@ fn kit_without_yolo(settings ServerSettings) -> ServerSettings {
         max_image_bytes: settings.max_image_bytes, routes_dir: settings.routes_dir, route_reviewer_order: settings.route_reviewer_order, route_task_limit: settings.route_task_limit,
         route_task_messages: settings.route_task_messages, route_fix_attempts: settings.route_fix_attempts, route_worktree_ask: settings.route_worktree_ask, route_overlap_seconds: settings.route_overlap_seconds, route_keep_days: settings.route_keep_days, context_drop_percent: settings.context_drop_percent,
         route_confirm_word: settings.route_confirm_word, route_over_limit_word: settings.route_over_limit_word, route_max_active: settings.route_max_active, route_tool: settings.route_tool, route_auto_propose: settings.route_auto_propose, route_children: settings.route_children, route_wip: settings.route_wip, wip_timeout_ms: settings.wip_timeout_ms, agent_start_ms: settings.agent_start_ms, agent_silent_minutes: settings.agent_silent_minutes,
-        layout: settings.layout, preset: settings.preset, auto_extend_confidence: settings.auto_extend_confidence, task_scope: settings.task_scope, parent_notifications: settings.parent_notifications
+        layout: settings.layout, auto_extend_confidence: settings.auto_extend_confidence, task_scope: settings.task_scope, parent_notifications: settings.parent_notifications
     }
 }
 

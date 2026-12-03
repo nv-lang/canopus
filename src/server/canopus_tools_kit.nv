@@ -49,19 +49,6 @@ fn ctl_ask(mut rig Rig, trace str, tool str, args str) Proc Detach Time Net Fs O
     said
 }
 
-fn ctl_cli_role(mut rig Rig, trace str, role str) Fs Proc Detach Time -> str {
-    mut input = JsonObject.new()
-    mut arguments = JsonObject.new()
-    js(arguments, "role", role)
-    js(input, "caller", trace)
-    js(input, "tool", "role")
-    jput(input, "arguments", JsonValue.object(arguments))
-    ro ticket = Chan[int].new(1)
-    ro reply = Chan[str].new(1)
-    rig.hub.cli_call(input, now_millis() + 5000, ticket.tx, reply.tx)
-    reply.rx.try_recv() ?? ""
-}
-
 // How many non-empty lines a text has.
 fn ctl_line_count(text str) -> int {
     mut n = 0
@@ -102,7 +89,7 @@ fn ctl_notes_with(rig Rig, trace str, words str) -> bool {
     false
 }
 
-/// Every tool canopus_* is called by a real session of the hub: the roles, the letters (wake and no wake), a question and its answer, a wait for a child, the proposal of a new worker (the card of the owner), the tasks,
+/// Every tool canopus_* is called by a real session of the hub: the letters (wake and no wake), a question and its answer, a wait for a child, the proposal of a new worker (the card of the owner), the tasks,
 /// the timer and the watches, the doctor, the notes of the step and of the branch, the refusals (an action of the owner, a command, the config).
 export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net Fs Os -> str {
     mut c = kit_check()
@@ -117,18 +104,14 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
     c.expect(p1 != "", "the session of the task is made")
     ro n1 = cs_number_int(ck_number(rig, 1, p1))
 
-    // 1. help, the role of a task session, the list
+    // 1. help and the list
     ro r_help = ctl_ask(rig, p1, "canopus_help", "{}")
     c.expect(r_help.contains("wait_event") && r_help.contains("spawn") && !r_help.contains("canopus_config {"), "canopus_help lists the tools and not canopus_config: ${cut_text(r_help, 200)}")
-    ro role1 = ctl_ask(rig, p1, "canopus_role", "{}")
-    c.expect(role1.contains("executor"), "a session with a task and no children is an executor: ${role1}")
-    ro bad_role = ctl_ask(rig, p1, "canopus_role", "{\"role\":\"integrator\"}")
-    c.expect(bad_role.contains("ERR") && bad_role.contains("не назначается"), "a role cannot be taken by a call: ${cut_text(bad_role, 160)}")
     ro list1 = ctl_ask(rig, p1, "canopus_list", "{}")
     c.expect(list1.contains(p1) && list1.contains("Главная работа") && list1.contains("route_max_active"), "canopus_list shows the session, its task and the limit: ${cut_text(list1, 240)}")
 
     // 2. canopus_spawn: a card for the owner, a child only after his yes
-    ro r_spawn = ctl_ask(rig, p1, "canopus_spawn", "{\"goal\":\"Сделать часть работы\",\"criteria\":[\"тест зелёный\"],\"title\":\"Часть главной\",\"touches\":[\"c.txt\"]}")
+    ro r_spawn = ctl_ask(rig, p1, "canopus_spawn", "{\"goal\":\"Сделать часть работы\",\"criteria\":[\"тест зелёный\"],\"title\":\"Часть главной\",\"model\":\"fake-model-b\",\"effort\":\"high\",\"touches\":[\"c.txt\"]}")
     c.expect(r_spawn.contains("карточкой") && r_spawn.contains("wait_event"), "canopus_spawn shows the owner a card and says how to wait: ${cut_text(r_spawn, 200)}")
     c.expect(ck_find(rig, 1, "Часть главной") == "", "no child before the owner says yes")
     c.expect(rk_card_id(ck_state(rig, 1, p1), "Часть главной") > 0, "the card is in the state of the session")
@@ -138,19 +121,11 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
     rig.run(4000)
     ro kid = ck_find(rig, 1, "Часть главной")
     c.expect(kid != "" && ck_parent(rig, 1, kid) == p1, "the child is a session under the session of the task after the yes: ${kid}")
+    c.expect(source_ask(rig, kid, "mode").contains("model: fake-model-b effort: high"), "the approved child runs with the assigned model and effort")
     ro nk = ck_number(rig, 1, kid)
     ro nki = cs_number_int(nk)
-    c.expect(ctl_ask(rig, p1, "canopus_role", "{}").contains("orchestrator"), "the session with a child is an orchestrator")
-    c.expect(ctl_ask(rig, kid, "canopus_role", "{}").contains("executor"), "the child is an executor")
-    c.expect(ctl_ask(rig, kid, "canopus_role", "{}").contains(p1), "and knows its orchestrator")
-
-    ro cli_accept = ctl_cli_role(rig, p1, "orchestrator")
-    ro cli_deny = ctl_cli_role(rig, kid, "orchestrator")
-    ro mcp_accept = ctl_ask(rig, p1, "role", "{\"role\":\"orchestrator\"}")
-    ro mcp_deny = ctl_ask(rig, kid, "role", "{\"role\":\"orchestrator\"}")
-    c.expect(cli_accept.starts_with("ok:") && mcp_accept.contains(cli_accept[3..]), "CLI and MCP permit the actual orchestrator")
-    c.expect(cli_deny.starts_with("err:") && mcp_deny.contains(cli_deny[4..]), "CLI and MCP refuse the executor requesting the orchestrator role")
-
+    ro listed = ctl_ask(rig, kid, "list_sessions", "{}")
+    c.expect(listed.contains("родитель ${p1}"), "the child can discover its parent")
     // 3. letters: wake, no wake, the inbox
     ro r_sent = ctl_ask(rig, p1, "canopus_send", "{\"to\":\"${nk}\",\"text\":\"начни с теста\"}")
     c.expect(r_sent.contains("Отправлено") && r_sent.contains(kid), "canopus_send by the number of the task: ${cut_text(r_sent, 160)}")
@@ -173,8 +148,8 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
     c.expect(r_ask.contains("Вопрос q"), "a question gets a qid: ${cut_text(r_ask, 200)}")
     ro qid = ctl_between(r_ask, "Вопрос ", ":")
     rig.run(2500)
-    c.expect(ck_idle(rig, p1, 90000), "the orchestrator finishes the turn of the question")
-    c.expect(ctl_turns_with(rig, p1, "[вопрос q") >= 1, "the question reached the orchestrator and tells how to answer")
+    c.expect(ck_idle(rig, p1, 90000), "the parent finishes the turn of the question")
+    c.expect(ctl_turns_with(rig, p1, "[вопрос q") >= 1, "the question reached the parent and tells how to answer")
     ro r_answered = ctl_ask(rig, p1, "canopus_send", "{\"reply_to\":\"${qid}\",\"text\":\"три теста\"}")
     c.expect(r_answered.contains("Отправлено") && r_answered.contains(kid), "the answer goes to the one who asked, `to` is not needed: ${cut_text(r_answered, 160)}")
     rig.run(2500)
@@ -200,15 +175,15 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
     ro wfrom = rig.lines_for(1).len()
     rig.page(1, "user_message", p1, ctl_page("w${wfrom}", "canopus_wait", "{\"target\":\"${nk}\",\"seconds\":60}"))
     rig.run(1200)
-    c.expect(!rig.hub.takes_message(p1), "the turn of the orchestrator waits")
+    c.expect(!rig.hub.takes_message(p1), "the turn of the parent waits")
     rig.page(1, "route_subtask_done", kid, "{\"n\":1}")
     c.expect(rig.until(KIT_DONE, 30000), "the wait ends when the child is ready")
     ro r_waited = answer_of(rig.all_lines_for(1), ctl_turn_of(rig, p1))
     c.expect(r_waited.contains("Готово") && r_waited.contains("Часть главной"), "the answer is the state of the child: ${cut_text(r_waited, 200)}")
     ro r_submit = ctl_ask(rig, kid, "canopus_task", "{\"action\":\"submit\",\"text\":\"сделано, тесты зелёные\"}")
-    c.expect(r_submit.contains("Отчёт отправлен"), "the child reports to the orchestrator: ${cut_text(r_submit, 120)}")
+    c.expect(r_submit.contains("Отчёт отправлен"), "the child reports to the parent: ${cut_text(r_submit, 120)}")
     rig.run(2500)
-    c.expect(ck_idle(rig, p1, 90000), "the orchestrator finishes the turn of the report")
+    c.expect(ck_idle(rig, p1, 90000), "the parent finishes the turn of the report")
     c.expect(ctl_turns_with(rig, p1, "сделано, тесты зелёные") >= 1, "the report arrived as a letter")
 
     // 7. the timer and the watches
@@ -219,7 +194,7 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
     ro r_listed = ctl_ask(rig, p1, "canopus_watch", "{}")
     c.expect(r_listed.contains("children") || r_listed.contains("Наблюдений нет"), "the list of the watches: ${cut_text(r_listed, 200)}")
     rig.run(3500)
-    c.expect(ck_idle(rig, p1, 90000), "the orchestrator finishes the turn of the timer")
+    c.expect(ck_idle(rig, p1, 90000), "the parent finishes the turn of the timer")
     rig.run(2500)
     c.expect(ck_idle(rig, p1, 90000), "and of the watch")
     c.expect(ctl_turns_with(rig, p1, "проверка") >= 1, "the timer woke the session with a letter")

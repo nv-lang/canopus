@@ -2,7 +2,7 @@
 // public turn ID in its journal request field, including across a crash during dispatch.
 module canopus.server
 
-import canopus.config.{PoolEntry, Preset, load_presets, preset_named, preset_pick_weight, resolve_pool}
+import canopus.config.{PoolEntry, ModelPool, load_model_pools, resolve_pool}
 import canopus.daemon.{valid_daemon_id, daemon_endpoint, daemon_catalog_ids}
 import canopus.storage.{valid_thread_name}
 import std.net.{Net, real_net}
@@ -74,7 +74,7 @@ fn cli_ids(thread str, turn str) -> JsonObject {
 fn cli_fingerprint(input JsonObject, command str) -> str {
     mut fields = JsonObject.new()
     js(fields, "command", command)
-    for key in ["id", "caller", "agent", "pool", "title", "text", "daemon", "project", "folder", "parent_thread", "lifecycle_owner_thread", "fork_from", "source_seq_end", "new_environment", "base_branch", "environment", "origin_plugin", "origin_plugin_command", "plugin_route", "plugin_preset"] {
+    for key in ["id", "caller", "agent", "pool", "title", "text", "daemon", "project", "folder", "parent_thread", "lifecycle_owner_thread", "fork_from", "source_seq_end", "new_environment", "base_branch", "environment", "origin_plugin", "origin_plugin_command", "plugin_route"] {
         match input.get(key) {
             Some(value) => jput(fields, key, value)
             None => ()
@@ -97,8 +97,6 @@ fn cli_request_id(command str, caller str, thread str, key str) -> str {
 fn Hub @cli_start_source(input JsonObject) Fs Time -> Result[PoolEntry, str] {
     ro selector = jtext(input, "agent")
     ro pool_id = jtext(input, "pool")
-    ro preset = preset_named(load_presets(@settings.layout, @settings.route_reviewer_order)?, @settings.preset)
-    ro pick = match preset { Some(p) => preset_pick_weight(p, "dev", ""), None => None }
     ro project = jtext(input, "project")
     ro daemon = @new_thread_daemon(project, jtext(input, "daemon"), None) ?? ""
     ro catalog = if daemon == "" { []str.new() } else {
@@ -109,30 +107,11 @@ fn Hub @cli_start_source(input JsonObject) Fs Time -> Result[PoolEntry, str] {
             _ => []str.new()
         }
     }
-    ro preferred = @preferred_agent(project)
-    mut family = preferred
-    match pick {
-        Some(p) => if (@settings.agent(p.family).is_some() || catalog.contains(p.family)) { family = p.family }
-        None => ()
-    }
+    mut family = @preferred_agent(project)
     mut model = ""
     mut effort = ""
-    if selector == "" && pool_id == "" {
-        match pick {
-            Some(p) => {
-                if p.pool != "" {
-                    return @cli_pool(preset, p.pool, p.level)
-                }
-                if (@settings.agent(p.family).is_some() || catalog.contains(p.family)) { family = p.family; model = p.model; effort = p.effort }
-            }
-            None => ()
-        }
-        return Ok(PoolEntry { family, model, effort, active: true })
-    }
-    if pool_id != "" {
-        ro level = match pick { Some(p) => if p.pool == pool_id { p.level } else { "" }, None => "" }
-        return @cli_pool(preset, pool_id, level)
-    }
+    if pool_id != "" { return @cli_pool(load_model_pools(@settings.layout)?, pool_id) }
+    if selector == "" { return Ok(PoolEntry { family, model, effort, active: true }) }
 
     ro hash = selector.find("#") ?? selector.byte_len()
     ro source = selector[..hash]
@@ -151,7 +130,7 @@ fn Hub @cli_start_source(input JsonObject) Fs Time -> Result[PoolEntry, str] {
         family = source
         explicit_family = true
     } else { model = source }
-    if @settings.agent(family).is_none() && !catalog.contains(family) && !(selector == "" && family == preferred) { return Err("unknown agent: ${family}") }
+    if @settings.agent(family).is_none() && !catalog.contains(family) { return Err("unknown agent: ${family}") }
     if model != "" {
         mut matches = []PoolEntry.new()
         mut names = []str.new()
@@ -186,17 +165,15 @@ fn Hub @cli_start_source(input JsonObject) Fs Time -> Result[PoolEntry, str] {
     Ok(PoolEntry { family, model, effort, active: true })
 }
 
-fn Hub @cli_pool(preset Option[Preset], id str, preferred str) -> Result[PoolEntry, str] {
-    ro pools = preset.ok_or("no execution pools are configured")?.pools
+fn Hub @cli_pool(pools []ModelPool, id str) -> Result[PoolEntry, str] {
     ro random = with Random = real_random() { Random.bytes(4) }
     mut ticket = 0
     for byte in random { ticket = ticket * 256 + byte as int }
-    if preferred != "" { return resolve_pool(pools, id, preferred, @available_sources(""), ticket) }
     for level in ["medium", "light", "heavy"] {
         ro selected = resolve_pool(pools, id, level, @available_sources(""), ticket)
         if selected.is_ok() { return selected }
     }
-    Err("pool ${id} has no available model in the active preset")
+    Err("pool ${id} has no available model")
 }
 
 fn cli_creation(input JsonObject, source PoolEntry) -> JsonObject {
@@ -213,7 +190,6 @@ fn cli_creation(input JsonObject, source PoolEntry) -> JsonObject {
         js(create, "origin_plugin", jtext(input, "origin_plugin"))
         js(create, "origin_plugin_command", jtext(input, "origin_plugin_command"))
         js(create, "route", jtext(input, "plugin_route"))
-        js(create, "preset", jtext(input, "plugin_preset"))
     }
     ro mode = if jtext(input, "environment") != "" { "reuse" } else { jtext(input, "new_environment") }
     if mode != "" {
@@ -597,7 +573,7 @@ fn Hub mut @cli_thread(input JsonObject, reply ChanTx[str]) Fs Proc Detach Time 
             }
         } else { false }
         if at < 0 || @tool_profile_for(caller) == "" || !access {
-            cli_problem(reply, 403, "refused", "the caller role cannot perform this operation")
+            cli_problem(reply, 403, "refused", "the caller is not allowed to perform this operation")
             return
         }
     }

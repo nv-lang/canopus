@@ -81,7 +81,6 @@ test('виды событий ленты и состояния сессии', ()
     'session_migrated',
     'session_model',
     'session_placed',
-    'session_preset',
     'session_renamed',
     'session_setup',
     'session_source',

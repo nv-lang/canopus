@@ -630,8 +630,6 @@ export const S = Object.freeze({
   // ---- режимы работы по методике (задача 192p)
   'route.task_path': 'Маршрут: {name}',
   'route.label': 'Режим работы',
-  'preset.label': 'Набор: кто какую роль делает',
-  'preset.default_name': 'по умолчанию',
   'route.interactive': 'Выполнение',
   'route.interactive_desc': 'Общаемся с агентом и выполняем задачи',
   'route.fast': 'Быстрая задача',

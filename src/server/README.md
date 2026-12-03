@@ -15,22 +15,13 @@ Build/Plan OpenCode — родные режимы агента, а не унив
 
 ## Agent sources and model pools (269)
 
-`GET /api/presets` additionally returns `pools` for each preset:
+`GET /api/pools` returns the configured pools, keyed by name:
 `{"mix":{"heavy":[{"family":"codex","model":"model-id","effort":"high","active":true}]}}`.
-Levels `light`, `medium`, `heavy` are independent of native model effort and task weight.
-Existing preset role records remain readable; a role can instead use `{"pool":"mix","level":"heavy"}`.
-
-The `session_source` page signal takes either `{family,model,effort}` or `{pool,level}` as its input.
-Preset role assignments also accept `{default: source, by_weight: {light?: source, medium?: source, heavy?: source}}`.
-The optional `role` and `weight` of `session_preset` are journaled; old events mean `dev` and no weight.
-No weight means the role default, never an inferred medium level or effort. Unknown values are refused.
-Independent roles cannot be launched through this user input. The server review operation resolves `dev_accept`
-with the explicit task weight and excludes the actual executor family. Explicit invalid or empty review sources
-fail closed. ACP model/effort requests must all settle before its prompt; `review_selection` and `review_selected`
-record the requested and confirmed independent choice separately from the executor's pinned source.
+Levels `light`, `medium`, and `heavy` group models separately from native effort.
+The `session_source` page signal accepts either `{family,model,effort}` or `{pool,level}`.
 `session_created.input.source` accepts the same source. The source is persisted in the thread journal.
 `agent_selection` records a requested choice; `agent_selected` records the confirmed model and native effort.
-`agent_actual` is emitted for every ACP prompt dispatch after pending settings settle, even when a pinned model does not change. Its journal payload carries the dispatch request id and confirmed family/model/native effort/role; page projection adds canonical `turn` and `turn_id` using the same mapper as `agent_chunk`/`agent_done`. Requested selections are not evidence of the model that produced a response. Missing native model/effort stays unknown, never substituted from a preset or pool level.
+`agent_actual` is emitted for every ACP prompt dispatch after pending settings settle, even when a pinned model does not change. Its journal payload carries the dispatch request id and confirmed family, model, and native effort; page projection adds canonical `turn` and `turn_id` using the same mapper as `agent_chunk`/`agent_done`. Requested selections are not evidence of the model that produced a response. Missing native model/effort stays unknown, never substituted from a pool level.
 The selection stays pinned across turns and restarts while that exact pool entry remains active and available.
 Availability requires the exact family/model pair in the ACP catalog; an empty level is an error, never a fallback.
 ACP prompts wait for source settings to settle; refusal fails closed rather than running the default model.
@@ -112,11 +103,11 @@ There is no silent ignore: a query parameter the route does not know is refused 
 
 ## Configuration internals
 
-### Roles and presets (task 192.12)
+### Model pools and independent checks
 
-A **role** is a place in the process, not a model (`src/config/roles.nv`): `dev` (the executor of a task), `dev_accept` (the acceptor, not the author), `plan`, `plan_accept`, `spec`, `spec_accept`, `delivery`, `delivery_accept` (the stages of the plugin of the owner in short form) and `integrator`. `roles.json` of a layer changes them field by field or adds new ones: `{"dev": {"title": "...", "rule": "...", "independent": false}}`; `independent: true` means the holder must not be the author. A **preset** is a named table `role -> {family, model, effort}` in `presets/<name>.json` (`{"description": "...", "roles": {"dev": {"family": "codex", "model": "...", "effort": "high"}, "dev_accept": {"family": "claude"}}}`); the project's file covers the user's file of the same name. The built-in preset `default`: `dev` and `dev_accept` are the first two families of `route_reviewer_order`. The sets and profiles of the plugin of the owner are not copied here.
-
-The built-in active preset is `default`; a thread may choose its own. A thread chooses by the select under the field of a new thread (`session_created` carries `preset`) or later by the message `session_preset {preset}` (the journal keeps it; the page gets the event `session_preset`; an unknown name is refused with a line to the owner; `""` returns to the preset of the settings). **The independent step** of a mode (`independent`) takes the family of the role `dev_accept` of the preset of the thread; `route_reviewer_order` is the reserve when the preset has none, the family is the author, or it is not an agent of the settings. `GET /api/presets` gives `{"active", "presets":[{name, description, origin, roles}], "roles":[...]}` (a broken file adds `"error": "file:line: reason"` and leaves the built-in preset).
+The hub loads `pools.json` from the configuration roots. A project pool replaces the same named user pool.
+Independent route steps select an available agent from `route_reviewer_order` and exclude the agent that performed the work.
+The review journal keeps the requested and confirmed selection.
 
 ### The texts of the hub in files: `prompts/<name>.md` (task 192.12)
 
@@ -272,13 +263,12 @@ Tool call records use the canonical name in the feed and in the «Машины»
 
 | Tool | What it does in the hub | Differs from the plugin |
 |---|---|---|
-| `list_sessions {all?}` | the threads of the project (role, busy or free, task, epic, parent), the open tasks, «в работе N из route_max_active» | threads, not tabs |
-| `role {role?}` | the role by the mode and the tree: orchestrator (children or an epic), executor (a task or a child), acceptor, worker | not assigned by a call; a different `role` is refused |
+| `list_sessions {all?}` | the threads of the project (busy or free, task, epic, parent), the open tasks, «в работе N из route_max_active» | threads, not tabs |
 | `send_message {to, text, wake?, urgent?, expect_reply?, reply_to?}` | a service letter; `to`: thread id, number of a task, `parent`, `children`; wake=true is a service turn of the recipient when its agent is free (the feed shows «[canopus] Письмо от …»), wake=false waits in `inbox`; urgent=true with wake=true requests cancellation of an open dialog turn | no `tier`, no `project.role`, no `all` |
 | `inbox {limit?}` | the letters of the thread: new ones are handed over (and read), then the read ones | the same |
 | `wait_event {target?, seconds?}` | up to 300 s in the same turn: the answer to a qid; a child by number, id or title until it is «готово» or «слита» (a child that waits for the owner's yes is waited for too); `children`; any letter | the same, wider targets |
 | `spawn {goal, criteria?, title?, touches?, kind?, agent?}` | a work for a NEW worker: a card for the owner; the child (or a task of its own) is made only after his «да», under `route_max_active` | a proposal, not an order of the integrator |
-| `task {action?, …}` | without `action` the old proposal of a task (as before); `list`, `show {n}`, `submit {text}` (a child reports to its orchestrator), `push {n, text}`; the other actions of the plugin are buttons of the owner and are refused with the reason | one tool for both meanings |
+| `task {action?, …}` | without `action` the old proposal of a task (as before); `list`, `show {n}`, `submit {text}` (a child reports to its parent), `push {n, text}`; the other actions of the plugin are buttons of the owner and are refused with the reason | one tool for both meanings |
 | `timer {minutes\|seconds, note?}` | a letter wakes the thread later; up to 719 min, 20 per thread | lives while the hub runs |
 | `watch {on, target?, note?, minutes?}` | a subscription: `child`, `children`, `reply`, `idle`; without `on` the list; `action: cancel` | the hub does not run a `command` (refused with the reason) |
 | `doctor` | the hub and the thread: folder, tree, branch, limit, children that wait, unread letters | no settings |
@@ -306,7 +296,7 @@ The queue follows the hub's data directory for both history stores. Back it up w
 Waits, timers and watches live in memory until they produce a letter. MCP recovery (task 263) continues to replay the late answer from the question's journal marker. Its journaled read marker prevents redelivery after reading.
 
 
-Tests: `src/server/canopus_tools_test.nv` (the definitions, the checks, the roles, the letters), `src/server/canopus_task_test.nv` (the sets), the scenario `scenario_canopus_tools` (`canopus_tools_kit.nv`, run by `src/server_canopus_live/canopus_tools_live_test.nv`;
+Tests: `src/server/canopus_tools_test.nv` (the definitions, the checks and the letters), `src/server/canopus_task_test.nv` (the sets), the scenario `scenario_canopus_tools` (`canopus_tools_kit.nv`, run by `src/server_canopus_live/canopus_tools_live_test.nv`;
 the fake agent calls any tool with the word `ctl <tool> <json>`).
 
 ### The projects of the control panel (task 192m)
@@ -469,10 +459,9 @@ The source check discovers production `hub.nv` and `*_hub.nv` modules, including
 | `setting_chosen` (task 192t) | the hub, `Hub.watch_agent`, when the agent took a choice of the owner | `agent`, `setting`, `value`, `at` (JSON text) | **not known** on purpose, no page event. The last word per `(agent, setting)` is read back at the resume of the hub; every agent that is started for the thread (first start, after a death or a restart of the hub, after a change of the family to that family) is asked for these choices after `session/new` (`AcpClient.set_presets`), and the first summary of the page waits (at most 5 s) until they are settled |
 | `setting_dropped` (task 192t) | the hub, `Hub.watch_agent`, when the new agent does not offer a saved value | `agent`, `setting`, `value`, `used` (JSON text) | **not known** on purpose; the page gets the event `setting_dropped` (a grey line in the feed); the saved choice is dropped (a later start does not ask for it) |
 | `session_created` | the hub, `Hub.create`, from the page | `name`, `agent`, `folder`, `project`, `project_id` (JSON text) | **not known** on purpose (below) |
-| `session_preset` | the hub, `Hub.set_preset` | `preset`, `role`, `weight` (JSON text; old events omit role/weight) | **not known** on purpose: journaled host assignment, not a scenario transition |
 | `session_source` | the hub, `Hub.set_source` | direct `family, model, effort` OR `pool, level` (JSON text) | **not known** on purpose: journaled requested source |
 | `agent_selection`, `agent_selected` | the hub, `Hub.source_for_turn`, `Hub.watch_agent` | `family, model, effort, source_effort, pool, level, role, weight` (JSON text) | **not known** on purpose: requested versus ACP-confirmed executor choice; neither grants permission to retry a turn |
-| `review_selection`, `review_selected` | `Hub.route_start_review`, `Hub.route_review_poll` in `routes_hub.nv` | `family, model, effort, pool?, level?, role, weight` (JSON text) | **not known** on purpose: requested versus ACP-confirmed independent choice, separate from executor pinning; confirmation precedes dispatch |
+| `review_selection`, `review_selected` | `Hub.route_start_review`, `Hub.route_review_poll` in `routes_hub.nv` | `family, model, effort` (JSON text) | **not known** on purpose: requested versus ACP-confirmed independent choice, separate from executor pinning; confirmation precedes dispatch |
 | `agent_chunk` | the client of ACP, `project_update` | `content` (text) | declared: a part of the answer of the party `агент`; the row of `ОЖИДАНИЕ` |
 | `agent_done` | the client of ACP, `stop_event` (`end_turn`) | none | the answer: the row `ответ` of `ОЖИДАНИЕ` |
 | `agent_refused` | the client of ACP, `refused_event` | the code of `FailCode` | the failure: the row `сбой(код)` of `ОЖИДАНИЕ` |

@@ -193,7 +193,7 @@ fn mcp_tools() -> []McpTool {
         cli_action("task list", "List tasks", [], "list"),
         cli_action("task show", "Show a task by number", ["n"], "show"),
         cli_action("task propose", "Send a task proposal for owner confirmation", ["title"], "propose"),
-        cli_action("task submit", "Send the task report to its orchestrator", ["text"], "submit"),
+        cli_action("task submit", "Send the task report to its parent", ["text"], "submit"),
         cli_action("task push", "Send a reminder to the thread working on a task", ["n"], "push")
     ]))
     entries.push(mcp_tool(canopus_task_list_tool_json(), McpTaskList, false, [cli_binding("task proposal list", "Send a list of proposed tasks for owner review", [])]))

@@ -129,7 +129,6 @@ export type AcpClient {
     prelude_native bool,
     presets []AcpPreset,
     strict_source bool,
-    dispatch_role str,
     dispatch_family str,
     required_mode str,
     settled []AcpPreset,
@@ -404,7 +403,7 @@ export fn open_client_full(config AcpConfig, trace_path str, trace_limit int, as
                 link, phase: "initializing", next_rpc: 0, init_rpc: -1, new_rpc: -1, prompt_rpc: -1,
                 session: "", agent: "", model_name: "", modes: JsonValue.null(), models: JsonValue.null(), choices_cfg: JsonValue.null(), mode_now: "", model_now: "", sets: []AcpSet.new(), queue: []AcpQueued.new(), active: "", cancelling: false, interrupt_rpc: -1, interrupted_rpcs: []str.new(), interrupt_result: None, updates: 0, auth_methods: "", auth_launch: AuthLaunch { program: config.program, args: config.args, cwd: config.cwd, env }, auth_descriptor: "", auth_retried: false, auth_terminals: []AuthTerminal.new(), auth_attempt: "", prompt_before: no_prompt(), prompt_updates: 0, prompt_handoff: "", permissions: []AcpPending.new(), handoff_only: false, handoff_context: "", hold_prompt: false, ask, asks: []AcpAsk.new(), mcp_http: false, hint_due: false,
                 ready, taken: []AcpInboxItem.new(), next_seq: next, processed_wire: 0, frame_wire: 0, frame_output: []str.new(), daemon_outgoing: []JsonValue.new(), daemon_command_seq: 0, checkpoint_writes: 0, stderr: "", exit_code: -2, last_error: "", trace,
-                images_ok: false, attached: []AcpImage.new(), prelude: "", prelude_native: false, presets: []AcpPreset.new(), strict_source: false, dispatch_role: "dev", dispatch_family: "", required_mode: "", settled: []AcpPreset.new(), dropped: []AcpDrop.new(), marker: marker_start(), commands: []str.new()
+                images_ok: false, attached: []AcpImage.new(), prelude: "", prelude_native: false, presets: []AcpPreset.new(), strict_source: false, dispatch_family: "", required_mode: "", settled: []AcpPreset.new(), dropped: []AcpDrop.new(), marker: marker_start(), commands: []str.new()
             }
             if resumed {
                 client.restore_checkpoint(checkpoint)
@@ -1161,14 +1160,12 @@ fn AcpClient mut @drive() -> () {
         dispatch_id: JsonValue.str(@active),
         family: JsonValue.str(@dispatch_family),
         model: JsonValue.str(@current_of("model")),
-        effort: JsonValue.str(@current_of("effort")),
-        role: JsonValue.str(@dispatch_role)
+        effort: JsonValue.str(@current_of("effort"))
     }
     @push(Incoming.incoming(EventKind.Progress, "agent_actual", Some(@active), JsonValue.object(actual).to_str()))
     @say(rpc_request_line(@prompt_rpc, "session/prompt", prompt_params(@session, text, pictures)))
 }
 
-export fn AcpClient mut @set_dispatch_role(role str) -> () { @dispatch_role = role }
 export fn AcpClient mut @set_dispatch_family(family str) -> () { @dispatch_family = family }
 
 /// A hidden note for the NEXT request that is sent to the agent (task 192q): it is put before its text in the prompt and is forgotten after.

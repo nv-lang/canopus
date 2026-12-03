@@ -197,7 +197,6 @@ export fn AcpClient mut @end_auth() -> () {
 
 export fn AcpClient mut @continue_after_auth(previous AcpClient, context str) -> () {
     @queue = previous.queue
-    @dispatch_role = previous.dispatch_role
     @dispatch_family = previous.dispatch_family
     @required_mode = previous.required_mode
     @presets = previous.presets

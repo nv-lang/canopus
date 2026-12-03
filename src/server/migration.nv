@@ -79,7 +79,6 @@ fn Hub mut @start_migration(at int, target str) Proc Detach Time -> CtlRes {
             client.stage_handoff()
             client.set_presets(presets_for(s.chosen, s.agent))
             client.set_dispatch_family(s.agent)
-            client.set_dispatch_role(s.dispatch.role)
             mut source = JsonObject.new()
             js(source, "family", s.agent)
             ro transfer = build_transfer(s.lines, s.agent)

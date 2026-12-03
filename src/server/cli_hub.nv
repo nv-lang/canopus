@@ -6,7 +6,7 @@ import std.fs.{real_fs}
 import std.encoding.json.{JsonValue, JsonObject}
 import std.concurrency.nvchan.{ChanTx}
 
-fn cli_thread_row(id str, input JsonObject, role str, restoring bool) -> JsonValue {
+fn cli_thread_row(id str, input JsonObject, restoring bool) -> JsonValue {
     mut row = JsonObject.new()
     js(row, "thread_id", id)
     js(row, "name", jtext(input, "name"))
@@ -16,7 +16,6 @@ fn cli_thread_row(id str, input JsonObject, role str, restoring bool) -> JsonVal
         jput(row, pair.1, if value == "" { JsonValue.null() } else { JsonValue.str(value) })
     }
     js(row, "thread_status", if restoring { "restoring" } else { jtext(input, "list_status") })
-    if role != "" { js(row, "role", role) }
     ro task = jtext(input, "task_number")
     jput(row, "task_number", if task == "" { JsonValue.null() } else { JsonValue.str(task) })
     JsonValue.object(row)
@@ -39,16 +38,14 @@ fn cli_thread_matches(row JsonValue, args JsonObject, project Option[str]) -> bo
 fn Hub @cli_thread_rows(args JsonObject, caller int) -> []JsonValue {
     mut rows = []JsonValue.new()
     ro project = if caller >= 0 && !jflag(args, "all") { Some(@threads[caller].project_id) } else { None }
-    mut at = 0
     for entry in @threads {
         ro event = jobject(thread_index_entry(entry, @index_tasks, @index_states)) ?? JsonObject.new()
-        ro row = cli_thread_row(entry.id, jchild(event, "input") ?? JsonObject.new(), @ctl_role(at), false)
+        ro row = cli_thread_row(entry.id, jchild(event, "input") ?? JsonObject.new(), false)
         if cli_thread_matches(row, args, project) { rows.push(row) }
-        at += 1
     }
     for id in @restoring.keys() {
         ro event = (@restoring.get(id) ?? JsonValue.null()).object() ?? JsonObject.new()
-        ro row = cli_thread_row(id, jchild(event, "input") ?? JsonObject.new(), "", true)
+        ro row = cli_thread_row(id, jchild(event, "input") ?? JsonObject.new(), true)
         if cli_thread_matches(row, args, project) { rows.push(row) }
     }
     rows

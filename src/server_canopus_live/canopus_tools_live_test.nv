@@ -8,6 +8,6 @@ fn canopus_tools_clean(report str) -> () {
     assert(report == "")
 }
 
-test "files: the tools canopus_*: the roles, the letters and the inbox, a question and its answer, spawn as a card of the owner, the waits, the tasks, the timer and the watches, the doctor, the notes, the refusals" {
+test "files: the tools canopus_*: the letters and the inbox, a question and its answer, spawn as a card of the owner, the waits, the tasks, the timer and the watches, the doctor, the notes, the refusals" {
     canopus_tools_clean(scenario_canopus_tools(kit_canopus_tools("canopus-tools")))
 }

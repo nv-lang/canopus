@@ -129,7 +129,6 @@ fn AcpClient @checkpoint(ticket DaemonTicket) -> JsonValue {
     put(o, "last_error", JsonValue.str(@last_error))
     put(o, "handoff_context", JsonValue.str(@handoff_context))
     put(o, "dispatch_family", JsonValue.str(@dispatch_family))
-    put(o, "dispatch_role", JsonValue.str(@dispatch_role))
     put(o, "required_mode", JsonValue.str(@required_mode))
     put(o, "next_rpc", JsonValue.int(@next_rpc))
     put(o, "init_rpc", JsonValue.int(@init_rpc))
@@ -222,7 +221,6 @@ fn AcpClient mut @restore_checkpoint(state JsonValue) -> () {
     @last_error = field_text(state, "last_error") ?? ""
     @handoff_context = field_text(state, "handoff_context") ?? ""
     @dispatch_family = field_text(state, "dispatch_family") ?? ""
-    @dispatch_role = field_text(state, "dispatch_role") ?? ""
     @required_mode = field_text(state, "required_mode") ?? ""
     @next_rpc = field_int(state, "next_rpc") ?? -1
     @init_rpc = field_int(state, "init_rpc") ?? -1

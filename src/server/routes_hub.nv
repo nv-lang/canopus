@@ -6,7 +6,7 @@
 // Every change that must survive a restart is a signal of the journal (`route_set`, `route_task`, `route_step`, `route_note`, `route_review`); `RouteSession.apply` reads them again.
 module canopus.server
 
-import canopus.config.{modes_dirs, PoolEntry, load_presets, preset_named, preset_pick_weight, pick_source_json, resolve_pool_pinned}
+import canopus.config.{modes_dirs}
 import alula.engine.{Incoming, EventKind, Link}
 import canopus.acp.{AcpClient, AcpConfig, AcpPreset, no_ask, acp_link}
 import std.fs.{Fs, real_fs}
@@ -1150,55 +1150,13 @@ fn Hub mut @route_start_review(at int, index int, step RouteStep) Proc Detach Ti
     // D454: boundary override inside non-test code, see module-conventions (Fs/Random would leak through @route_tick/@route_pump into a named fn of hub.nv)
     if !@work_require(at, "execute") { return }
     mut s = @threads[at]
-    mut actual = PoolEntry { family: "", model: "", effort: "", active: true }
-    mut selection = JsonObject.new()
-    ro presets = match with Fs = real_fs() { load_presets(@settings.layout, @settings.route_reviewer_order) } {
-        Ok(list) => list
-        Err(e) => { @tell_error(0, s.id, s.engine.step_number(), "", e); @route_stop(at); return }
-    }
-    match preset_named(presets, @preset_name_of(s)) {
-        Some(p) => match preset_pick_weight(p, "dev_accept", @assignment_weight(s)) {
-            Some(pick) => {
-                selection = pick_source_json(pick).object().unwrap()
-                if p.origin == "built-in" {
-                    actual.family = pick_reviewer_for(pick.family, @settings.route_reviewer_order, @agent_ids(), s.agent)
-                } else if pick.pool.byte_len() > 0 {
-                    mut pinned Option[PoolEntry] = None
-                    for e in history_in(@settings.store == "pg", @settings.data_dir, s) {
-                        if e.kind == EventKind.Input && e.name == "session_preset" { pinned = None }
-                        if e.kind == EventKind.Input && e.name == "review_selected" {
-                            ro previous = jobject(e.input) ?? JsonObject.new()
-                            if jtext(previous, "pool") == pick.pool && jtext(previous, "level") == pick.level {
-                                pinned = Some(PoolEntry { family: jtext(previous, "family"), model: jtext(previous, "model"), effort: jtext(previous, "effort"), active: true })
-                            }
-                        }
-                    }
-                    ro bytes = with Random = real_random() { Random.bytes(4) }
-                    mut ticket = 0
-                    for b in bytes { ticket = ticket * 256 + b as int }
-                    actual = match resolve_pool_pinned(p.pools, pick.pool, pick.level, @available_sources(s.agent), pinned, ticket) {
-                        Ok(selected) => selected
-                        Err(e) => { @tell_error(0, s.id, s.engine.step_number(), "", e); @route_stop(at); return }
-                    }
-                } else {
-                    actual = PoolEntry { family: pick.family, model: pick.model, effort: pick.effort, active: true }
-                }
-            }
-            None => { actual.family = pick_reviewer_for("", @settings.route_reviewer_order, @agent_ids(), s.agent) }
-        }
-        None => { @tell_error(0, s.id, s.engine.step_number(), "", "Пресет проверки не найден"); @route_stop(at); return }
-    }
-    ro family = actual.family
-    if family == s.agent || @settings.agent(family).is_none() {
-        @tell_error(0, s.id, s.engine.step_number(), "", "Источник проверки недоступен или не независим от исполнителя")
-        @route_stop(at)
-        return
-    }
-    if family.byte_len() == 0 {
+    ro family = pick_reviewer(@settings.route_reviewer_order, @agent_ids(), s.agent)
+    if family.byte_len() == 0 || family == s.agent || @settings.agent(family).is_none() {
         @tell_error(0, s.id, s.engine.step_number(), "", "нет независимого проверяющего другой семьи: настройте agents и route_reviewer_order")
         @route_stop(at)
         return
     }
+    mut selection = JsonObject.new()
     ro cwd = @agent_cwd(s)
     ro config = match @settings.agent(family) {
         Some(spec) => acp_config_of(spec.program, spec.args, cwd, "")
@@ -1214,18 +1172,9 @@ fn Hub mut @route_start_review(at int, index int, step RouteStep) Proc Detach Ti
         }
         Ok(client) => {
             mut configured = AcpClient { ...client }
-            // Native family approvals are independent of the reviewer source's model/effort.
-            mut required = presets_for(chosen_without(chosen_without(s.chosen, family, "model"), family, "effort"), family)
-            if actual.model.byte_len() > 0 { required.push(AcpPreset { setting: "model", value: actual.model }) }
-            if actual.effort.byte_len() > 0 { required.push(AcpPreset { setting: "effort", value: actual.effort }) }
-            configured.set_dispatch_role("dev_accept")
             configured.set_dispatch_family(family)
-            configured.set_source(required)
-            jput(selection, "family", JsonValue.str(actual.family))
-            jput(selection, "model", JsonValue.str(actual.model))
-            jput(selection, "effort", JsonValue.str(actual.effort))
-            jput(selection, "role", JsonValue.str("dev_accept"))
-            jput(selection, "weight", JsonValue.str(@assignment_weight(s)))
+            configured.set_source(presets_for(s.chosen, family))
+            jput(selection, "family", JsonValue.str(family))
             accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("review_selection", JsonValue.object(selection).to_str()))
             ro n = s.rt.last_sub()
             ro message = read_file(s.rt.message_path(n)) ?? "(файл постановки не найден)"

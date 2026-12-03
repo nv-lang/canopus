@@ -51,7 +51,6 @@ fn Hub mut @open_side_chat(conn int, trace str, input JsonObject) Proc Detach Ti
     js(creation, "daemon_id", origin.daemon_id)
     js(creation, "project_id", origin.project_id)
     js(creation, "folder", origin.folder)
-    js(creation, "preset", origin.preset)
     jput(creation, "workspace_explicit", JsonValue.bool(true))
     jput(creation, "worktree", JsonValue.bool(false))
     match input.get("source_seq_end") { Some(step) => jput(creation, "source_seq_end", step), None => () }

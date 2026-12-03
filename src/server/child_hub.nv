@@ -334,6 +334,13 @@ fn Hub mut @cs_spawn(at int, p Proposal, how str, queued bool) Proc Detach Time 
         }
     }
     ro cat = @cs_make_thread(cid, p.title, agent, cur.folder, cur.project_id, if pat >= 0 { par.id } else { "" }, ptype, route, daemon_id)
+    if p.model.byte_len() > 0 || p.effort.byte_len() > 0 {
+        mut selected = JsonObject.new()
+        js(selected, "family", agent)
+        js(selected, "model", p.model)
+        js(selected, "effort", p.effort)
+        @set_source(cid, selected)
+    }
     mut binding = JsonObject.new()
     js(binding, "repo", source.rt.result_repo)
     js(binding, "repo_label", source.rt.result_label)

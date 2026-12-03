@@ -32,9 +32,9 @@ def agent(root, binary, control=False):
     def cli(*args):
         return subprocess.run([binary, *args, "--json"], capture_output=True, timeout=20).returncode
 
-    def mcp_role(arguments):
+    def mcp_inbox():
         body = dict(jsonrpc="2.0", id=1, method="tools/call",
-                    params=dict(name="role", arguments=arguments))
+                    params=dict(name="inbox", arguments={}))
         headers = {row["name"]: row["value"] for row in mcp["headers"]}
         headers["Content-Type"] = "application/json"
         request = Request(mcp["url"], json.dumps(body).encode(), headers=headers)
@@ -100,13 +100,13 @@ def agent(root, binary, control=False):
                 other = prompt.split()[-1]
                 token = os.environ.get("CANOPUS_THREAD_TOKEN", "")
                 assert token and "CANOPUS_CLI_OWNER" not in os.environ
-                assert cli("thread", "role") == 0
-                assert cli("thread", "role", "--role", "orchestrator") == 4
-                assert cli("thread", "role", "--from-thread", other) == 4
+                assert cli("thread", "inbox") == 0
+                assert cli("thread", "role") == 2
+                assert cli("thread", "inbox", "--from-thread", other) == 4
                 assert cli("thread", "output", other) == 4
                 assert cli("daemon", "list") == 4
                 assert cli("config", "set", "port", "1") == 4
-                assert mcp_role({}) and not mcp_role({"role": "orchestrator"})
+                assert mcp_inbox()
                 # Exercise the production redaction path using the ephemeral fixture token.
                 print(token, file=sys.stderr, flush=True)
                 answer = "credential probe " + token
@@ -171,11 +171,8 @@ def run(binary):
         config = json.loads(hub.config.read_text())
         config["agents"][0]["args"] = [str(Path(__file__).resolve()), "--agent", str(hub.root), str(binary)]
         hub.config.write_text(json.dumps(config))
-        presets = hub.root / "presets"
-        presets.mkdir()
-        (presets / "default.json").write_text(json.dumps({
-            "roles": {},
-            "pools": {"work": {"medium": [{"family": "fixture", "model": "provider-b/model", "effort": "high"}]}},
+        (hub.root / "pools.json").write_text(json.dumps({
+            "work": {"medium": [{"family": "fixture", "model": "provider-b/model", "effort": "high"}]},
         }))
         stack.callback(stop_daemon, binary, env, instance)
         server = hub.launch(stack, "first")
@@ -311,10 +308,10 @@ def run(binary):
             pid = int(output(identity)["output"])
             token = fixture_process_token(pid)
             old = dict(anonymous, CANOPUS_THREAD_TOKEN=token.decode())
-            assert cli("role", environment=old)
+            assert cli("inbox", environment=old)
             exiting = cli("tell", probe_thread, "exit fixture process")
             assert wait(exiting)["turn_status"] == "failed"
-            assert cli("role", code=4, environment=old)["error"]["code"] == "invalid_credential"
+            assert cli("inbox", code=4, environment=old)["error"]["code"] == "invalid_credential"
             fresh = cli("tell", probe_thread, "fixture process id")
             assert wait(fresh)["turn_status"] == "completed"
             fresh_pid = int(output(fresh)["output"])
@@ -322,8 +319,8 @@ def run(binary):
             fresh_token = fixture_process_token(fresh_pid)
             assert fresh_token != token
             current = dict(anonymous, CANOPUS_THREAD_TOKEN=fresh_token.decode())
-            assert cli("role", environment=current)
-            assert cli("role", code=4, environment=old)["error"]["code"] == "invalid_credential"
+            assert cli("inbox", environment=current)
+            assert cli("inbox", code=4, environment=old)["error"]["code"] == "invalid_credential"
             for item in (home, hub.root):
                 for file in item.rglob("*"):
                     if not file.is_file():
@@ -334,7 +331,7 @@ def run(binary):
                         assert token not in b64decode(frame, validate=True), file.name
             print("exited and replaced ACP credentials refused; fixture files contain no old credential")
             clock_marker.touch()
-            assert cli("role", code=4, environment=current)["error"]["code"] == "invalid_credential"
+            assert cli("inbox", code=4, environment=current)["error"]["code"] == "invalid_credential"
             assert cli("list")
             print("expired credential refused while fixture process is alive; owner remains authorized")
             clock_marker.unlink()
@@ -345,7 +342,7 @@ def run(binary):
             hub.ready(third, "after-daemon-restart")
             wait_for(lambda: cli_process("list").returncode == 0, 10)
             assert record(env, instance)["generation"] != generation
-            assert cli("role", code=4, environment=current)
+            assert cli("inbox", code=4, environment=current)
             assert cli("list")
             print("daemon restart rejects the old generation; owner remains authorized")
 

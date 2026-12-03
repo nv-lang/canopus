@@ -300,7 +300,6 @@ fn Hub mut @plugin_create(item PluginThreadAction) Fs Proc Detach Time -> () {
         js(request, "origin_plugin", entry.plugin.id)
         js(request, "origin_plugin_command", entry.id)
         js(request, "plugin_route", source.rt.route)
-        js(request, "plugin_preset", source.preset)
         js(request, "request_id", jtext(item.action, "request_id"))
         if operation == "spawn" {
             js(request, "parent_thread", source.id)

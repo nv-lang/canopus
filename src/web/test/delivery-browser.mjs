@@ -13,7 +13,7 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const api = {
     '/api/agents': { agents: [{ id: 'opencode', label: 'OpenCode' }] },
-    '/api/presets': { presets: [] }, '/api/projects': { projects: [] },
+    '/api/pools': {}, '/api/projects': { projects: [] },
     '/api/result-repositories': { repositories: [] },
   };
   if (url.pathname in api) { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(api[url.pathname])); return; }

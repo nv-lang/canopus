@@ -1,6 +1,7 @@
 // Agent sources: pool levels are not native model efforts (task 269).
 module canopus.config
 
+import std.fs.{Fs}
 import std.encoding.json.{JsonValue, JsonObject}
 
 export type PoolEntry { family str, model str, effort str, active bool }
@@ -14,11 +15,26 @@ fn pool_text(o JsonObject, key str) -> str => match o.get(key) {
     None => ""
 }
 
+fn pool_name_ok(id str) -> bool {
+    ro b = id.bytes()
+    if b.len() == 0 || b.len() > 40 { return false }
+    mut first = true
+    for c in b {
+        ro letter = c >= (97 as u8) && c <= (122 as u8)
+        ro digit = c >= (48 as u8) && c <= (57 as u8)
+        ro mark = c == (95 as u8) || c == (45 as u8)
+        if first && !letter { return false }
+        if !(letter || digit || mark) { return false }
+        first = false
+    }
+    true
+}
+
 export fn parse_model_pools(value JsonValue) -> Result[[]ModelPool, str] {
     ro table = match value.object() { Some(o) => o, None => return Err("pools must be an object") }
     mut pools = []ModelPool.new()
     for (name, raw) in table {
-        if !preset_name_ok(name) { return Err("invalid pool name: ${name}") }
+        if !pool_name_ok(name) { return Err("invalid pool name: ${name}") }
         ro levels = match raw.object() { Some(o) => o, None => return Err("pool ${name} must be an object") }
         mut parsed = []PoolLevel.new()
         for (level, items) in levels {
@@ -116,16 +132,39 @@ export fn model_pools_json(pools []ModelPool) -> JsonValue {
     JsonValue.object(table)
 }
 
-/// Reuse the preset parser for API sources so storage and wire validation cannot drift.
-export fn parse_agent_source(source JsonObject, pools []ModelPool) -> Result[Pick, str] {
+/// An explicit source of the agent's model and effort, optionally selected from a pool.
+export type AgentSource { family str, model str, effort str, pool str, level str }
+
+export fn parse_agent_source(source JsonObject, pools []ModelPool) -> Result[AgentSource, str] {
     for (key, value) in source {
         if key != "family" && key != "model" && key != "effort" && key != "pool" && key != "level" { return Err("unknown session source key: ${key}") }
+        if value.str().is_none() { return Err("session source ${key} must be a string") }
     }
-    mut roles = JsonObject.new()
-    ign(roles.insert("dev", JsonValue.object(source)))
-    mut root = JsonObject.new()
-    ign(root.insert("roles", JsonValue.object(roles)))
-    ign(root.insert("pools", model_pools_json(pools)))
-    ro preset = parse_preset("source", "session", "agent_source", JsonValue.object(root).to_str())?
-    Ok(preset.picks[0])
+    ro family = pool_text(source, "family")
+    ro model = pool_text(source, "model")
+    ro effort = pool_text(source, "effort")
+    ro pool = pool_text(source, "pool")
+    ro level = pool_text(source, "level")
+    if pool.byte_len() > 0 {
+        if !pool_level_ok(level) { return Err("pool source needs level light, medium or heavy") }
+        if family.byte_len() > 0 || model.byte_len() > 0 || effort.byte_len() > 0 { return Err("pool and direct source are mutually exclusive") }
+        mut found = false
+        for configured in pools { if configured.name == pool { found = true } }
+        if !found { return Err("unknown pool ${pool}") }
+    } else if level.byte_len() > 0 { return Err("level needs a pool") }
+    Ok(AgentSource { family, model, effort, pool, level })
+}
+
+/// Configured pools, with a project definition replacing the user definition of the same pool.
+export fn load_model_pools(layout ConfigLayout) Fs -> Result[[]ModelPool, str] {
+    mut table = JsonObject.new()
+    for folder in [layout.config, layout.project] {
+        if folder.byte_len() == 0 { continue }
+        ro file = "${folder}/pools.json"
+        match read_layer("pools", file)? {
+            Some(layer) => for (name, value) in layer.obj { ign(table.insert(name, value)) }
+            None => ()
+        }
+    }
+    parse_model_pools(JsonValue.object(table))
 }

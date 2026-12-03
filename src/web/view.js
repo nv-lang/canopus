@@ -120,7 +120,7 @@ const AGO_KEY = { now: 'ago.now', min: 'ago.min', hour: 'ago.hour', day: 'ago.da
  */
 export function createView(doc, refs, deps) {
   const {
-    agents, now, handlers, imageSrc = (image) => image.src, projectsApi, presets = () => null, daemonMachines = () => [], openDaemonSettings, openSettings, modelMetadata = () => null,
+    agents, now, handlers, imageSrc = (image) => image.src, projectsApi, pools = () => ({}), daemonMachines = () => [], openDaemonSettings, openSettings, modelMetadata = () => null,
     fetchDiff = (id, path) => doc.defaultView.fetch(`/api/session-diff/${encodeURIComponent(id)}${path ? `?path=${encodeURIComponent(path)}` : ''}`, { cache: 'no-store' }).then((r) => r.json()),
     reviewDiff = (id, action) => doc.defaultView.fetch(`/api/session-diff/${encodeURIComponent(id)}/review`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action),
@@ -1142,7 +1142,6 @@ export function createView(doc, refs, deps) {
     handlers.onResultRepo(trace, registered.body.id);
   }
   resultRepoButton.addEventListener('click', () => toggleMenu('result'));
-  const presetSelect = h(doc, 'select', { class: 'status-btn preset-chip', hidden: true, title: t('preset.label'), 'aria-label': t('preset.label') });
   const daemonName = h(doc, 'span', { class: 'daemon-picker-name' });
   const daemonButton = h(doc, 'button', { type: 'button', class: 'status-btn daemon-picker', hidden: true,
     'aria-haspopup': 'menu', 'aria-expanded': 'false' }, h(doc, 'span', { class: 'daemon-dot', 'aria-hidden': 'true' }), daemonName);
@@ -1155,10 +1154,6 @@ export function createView(doc, refs, deps) {
     icon(doc, 'i-folder'), projectChipName, icon(doc, 'i-chevron-down'));
   projectButton.addEventListener('click', () => toggleMenu('project'));
   daemonBranch.addEventListener('change', () => handlers.onDraftEnvironmentBranch(currentTrace, daemonBranch.value));
-  presetSelect.addEventListener('change', () => {
-    if (!currentTrace) return;
-    if (presetSelect.dataset.draft === 'true') handlers.onDraftPreset(currentTrace, presetSelect.value); else handlers.onThreadPreset(currentTrace, presetSelect.value);
-  });
   // Задача 192.4: где идёт работа (main, ветка папки проекта или своя ветка wip/задачи)
   const whereNote = h(doc, 'p', { class: 'where-note', hidden: true });
   const menu = h(doc, 'div', { class: 'menu composer-menu', role: 'menu', hidden: true });
@@ -1173,7 +1168,7 @@ export function createView(doc, refs, deps) {
     h(doc, 'div', { class: 'box-row' }, urgentLabel, micWrap, cancelButton, sendButton));
   box.append(boxBar, daemonWarning);
   const status = h(doc, 'div', { class: 'composer-status', 'data-empty': 'true' }, whereNote,
-    h(doc, 'div', { class: 'env-row env-result' }, icon(doc, 'i-branch'), h(doc, 'span', { class: 'muted', text: t('rail.result_repo') }), resultRepoButton), presetSelect);
+    h(doc, 'div', { class: 'env-row env-result' }, icon(doc, 'i-branch'), h(doc, 'span', { class: 'muted', text: t('rail.result_repo') }), resultRepoButton));
   const workspaceDiffButton = h(doc, 'button', { type: 'button', class: 'link-btn workspace-diff-btn', text: 'Показать изменения', hidden: true });
   const workspaceDiffPanel = h(doc, 'div', { class: 'workspace-diff-panel', hidden: true });
   status.append(workspaceDiffButton, workspaceDiffPanel);
@@ -1561,9 +1556,7 @@ export function createView(doc, refs, deps) {
       if (!query && !currentThread?.draft && !currentThread?.archived && handlers.onContinueThread) {
         rows.push(menuRow({ name: 'Продолжить в новом потоке', onPick: () => { closeMenu(); handlers.onContinueThread(currentTrace); } }));
       }
-      const sourceInfo = presets() || {};
-      const preset = (sourceInfo.presets || []).find((p) => p.name === (currentThread && currentThread.preset || sourceInfo.active || 'default'));
-      const pools = preset && preset.pools && typeof preset.pools === 'object' ? preset.pools : {};
+      const configuredPools = pools();
       const source = pickerSource;
       const rawMetadata = modelMetadata() || {};
       const metadata = rawMetadata.status === 'ready' && rawMetadata.expiresAt <= now()
@@ -1583,7 +1576,7 @@ export function createView(doc, refs, deps) {
               : 'Каталог не подтверждён';
         if (!query || `${agent.id} ${agentLabel(agent.id)} ${reason}`.toLocaleLowerCase().includes(query)) rows.push(menuRow({ name: reason, family: agentLabel(agent.id), disabled: true }));
       }
-      for (const [poolName, levels] of Object.entries(pools)) for (const level of ['light', 'medium', 'heavy']) {
+      for (const [poolName, levels] of Object.entries(configuredPools)) for (const level of ['light', 'medium', 'heavy']) {
         const choices = Array.isArray(levels && levels[level]) ? levels[level] : [];
         for (const choice of choices) {
           if (choice.active === false || (family && choice.family !== family) || (query && !`${poolName} ${level} ${choice.family} ${choice.model}`.toLocaleLowerCase().includes(query))) continue;
@@ -1747,7 +1740,7 @@ export function createView(doc, refs, deps) {
   // Задача 265: меню не открывается, когда выбирать не из чего или чип выключен; причина — в подсказке чипа.
   const hasOpts = (key) => Boolean(options && options[key].length > 0);
   function openMenu(kind) {
-    if (kind === 'agent' && agents.length === 0 && !Object.values((presets() || {}).presets || {}).some((p) => p && p.pools)) return;
+    if (kind === 'agent' && agents.length === 0 && Object.keys(pools()).length === 0) return;
     if (kind === 'result' && resultRepoButton.disabled) return;
     if (kind === 'daemon' && (daemonButton.hidden || daemonMachines().length === 0)) return;
     if (kind === 'mode' && !current.session) return;
@@ -3379,20 +3372,6 @@ export function createView(doc, refs, deps) {
     worktreeButton.setAttribute('aria-label', workspaceText);
     worktreeButton.setAttribute('aria-haspopup', 'dialog');
     routeButton.title = `${t('route.label')}: ${routeDescription(currentRoute)}`;
-    // набор: показываем, когда сервер отдал больше одного
-    const presetInfo = presets();
-    const presetList = presetInfo && Array.isArray(presetInfo.presets) ? presetInfo.presets : [];
-    presetSelect.hidden = presetList.length < 2;
-    if (presetList.length >= 2) {
-      const chosen = session.preset || (presetInfo.active || 'default');
-      const sig = `${presetList.map((p) => p.name).join('|')}`;
-      if (presetSelect.dataset.sig !== sig) {
-        presetSelect.replaceChildren(...presetList.map((p) => h(doc, 'option', { value: p.name, text: p.name === 'default' ? t('preset.default_name') : p.name, title: p.description || '' })));
-        presetSelect.dataset.sig = sig;
-      }
-      presetSelect.value = chosen;
-      presetSelect.dataset.draft = String(Boolean(session.draft));
-    }
     const machines = daemonMachines();
     const project = ui.projects?.find((p) => p.id === session.projectId);
     daemonProject = project;
@@ -3466,9 +3445,7 @@ export function createView(doc, refs, deps) {
     const pickerLabel = [modelName || daemonAgentLabel || (shown.loading ? t('session.loading') : t('session.model_unknown')), selectedPool].filter(Boolean).join(' / ');
     familyButton.hidden = false;
     familyButton.replaceChildren(h(doc, 'span', { text: pickerLabel || 'Выбрать агента' }));
-    const presetData = presets() || {};
-    const activePreset = (presetData.presets || []).find((p) => p.name === (session.preset || presetData.active || 'default'));
-    const availablePools = activePreset && activePreset.pools && Object.values(activePreset.pools).some((levels) => Object.values(levels || {}).some((entries) => Array.isArray(entries) && entries.some((e) => e.active !== false)));
+    const availablePools = Object.values(pools()).some((levels) => Object.values(levels).some((entries) => entries.some((entry) => entry.active !== false)));
     const hasConfiguredFamilies = agents.length > 0;
     const canChoose = Boolean(hasConfiguredFamilies || availablePools);
     familyButton.setAttribute('aria-disabled', 'false');
@@ -3505,7 +3482,7 @@ export function createView(doc, refs, deps) {
     whereNote.hidden = !worktreeButton.hidden;
     whereNote.textContent = whereNote.hidden ? '' : whereText(session);
     whereNote.title = whereNote.textContent;
-    status.dataset.empty = String(worktreeButton.hidden && !whereNote.textContent && resultRepoButton.hidden && presetSelect.hidden);
+    status.dataset.empty = String(worktreeButton.hidden && !whereNote.textContent && resultRepoButton.hidden);
     boxBar.dataset.empty = 'false';
     if (menuKind === 'agent') renderMenu();
     else if (menuKind === 'effort') {

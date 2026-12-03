@@ -27,11 +27,6 @@ fn Hub @ctl_busy(i int) -> bool {
     s.rt.running || s.rt.awaiting || s.rt.reviewing || s.rt.job.byte_len() > 0 || !@takes_message_at(i)
 }
 
-fn Hub @ctl_role(i int) -> str {
-    ro s = @threads[i]
-    ctl_role_word(s.rt.kind == "child", @cs_kids(s.id).len() > 0, s.rt.epic, s.rt.reviewing, s.rt.task_open && !s.rt.task_closed)
-}
-
 fn Hub @ctl_state_word(i int) -> str {
     ro st = @cs_state(i)
     if st == "merged" { return "слита" }
@@ -66,11 +61,11 @@ fn Hub @ctl_find(at int, tgt str) -> int {
     -1
 }
 
-// The recipients of an address: `parent` (`orchestrator`), `children`, or one session; the sender itself is never one.
+// The recipients of an address: `parent`, `children`, or one session; the sender itself is never one.
 fn Hub @ctl_addr(at int, to str) -> []int {
     mut out = []int.new()
     ro me = @threads[at]
-    if to == "parent" || to == "orchestrator" {
+    if to == "parent" {
         if me.rt.parent.byte_len() > 0 {
             ro p = @find(me.rt.parent)
             if p >= 0 { out.push(p) }
@@ -91,7 +86,7 @@ fn Hub @ctl_addr(at int, to str) -> []int {
 fn Hub @ctl_thread_text(i int) -> str {
     ro s = @threads[i]
     mut parts = []str.new()
-    parts.push("Поток ${s.id} «${s.name}», роль ${@ctl_role(i)}, ${if @ctl_busy(i) { "занят" } else { "свободен" }}")
+    parts.push("Поток ${s.id} «${s.name}», ${if @ctl_busy(i) { "занят" } else { "свободен" }}")
     ro waiting = @mcp_waiting(s.id)
     if waiting.byte_len() > 0 { parts.push("ждёт ответа владельца: ${cut_text(waiting, 140)}") }
     if s.rt.task_open && s.rt.number.byte_len() > 0 {
@@ -376,7 +371,7 @@ fn Hub @ctl_list(at int, a JsonObject) -> CtlRes {
     while i < @threads.len() {
         ro s = @threads[i]
         if every || s.project_id == project {
-            mut line = "${if i == at { "* " } else { "  " }}${s.id} — «${s.name}», роль ${@ctl_role(i)}, ${if @ctl_busy(i) { "занят" } else { "свободен" }}, агент ${s.agent}"
+            mut line = "${if i == at { "* " } else { "  " }}${s.id} — «${s.name}», ${if @ctl_busy(i) { "занят" } else { "свободен" }}, агент ${s.agent}"
             // task 263: a session that waits for the answer of the owner to a question of the tool names the blocker
             ro waiting = @mcp_waiting(s.id)
             if waiting.byte_len() > 0 { line = "${line}, ждёт ответа владельца: ${cut_text(waiting, 100)}" }
@@ -395,22 +390,6 @@ fn Hub @ctl_list(at int, a JsonObject) -> CtlRes {
     ro tail = if tasks.len() > 0 { "\nОткрытые задачи:\n${joined(tasks, "\n")}" } else { "" }
     ro limit = "\nВ работе ${@cs_active_all()} из ${@settings.route_max_active} (route_max_active)."
     ctl_ok("${joined(rows, "\n")}${tail}${limit}")
-}
-
-fn Hub @ctl_role_call(at int, a JsonObject) -> CtlRes {
-    ro role = @ctl_role(at)
-    ro want = jtext(a, "role").trim_ascii().to_ascii_lower()
-    ro s = @threads[at]
-    mut lines = []str.new()
-    lines.push("Техническая роль Canopus: ${role} (поток ${s.id}). Она определяется состоянием задачи и связями потока. Поручение владельца в чате задаёт, чем заниматься.")
-    if role == "worker" { lines.push("Этот поток не выполняет роль исполнителя задачи, оркестратора или приёмщика.") }
-    if s.rt.parent.byte_len() > 0 { lines.push("Оркестратор — поток ${s.rt.parent}: ему сдают отчёт (task submit) и пишут send_message {to: \"parent\"}.") }
-    ro kids = @cs_kids(s.id).len()
-    if kids > 0 { lines.push("Дочерних потоков: ${kids} (list_sessions, wait_event {target: \"children\"}).") }
-    if want.byte_len() > 0 && want != role && want != "assistant" {
-        return ctl_err("Роль «${want}» вызовом не назначается: в продукте она выводится из режима и дерева потоков (сейчас ${role}). ${joined(lines, " ")}")
-    }
-    ctl_ok(joined(lines, "\n"))
 }
 
 fn Hub mut @ctl_send(at int, a JsonObject) Proc Detach Time -> CtlRes {
@@ -434,7 +413,7 @@ fn Hub mut @ctl_send(at int, a JsonObject) Proc Detach Time -> CtlRes {
     if to.byte_len() == 0 { return ctl_err("Не отправлено: адресат не назван и вопрос ${reply_to} не найден среди твоих писем.") }
     mut targets = []str.new()
     for i in @ctl_addr(at, to) { targets.push(@threads[i].id) }
-    ro address = if to == "parent" || to == "orchestrator" { me.rt.parent } else { to }
+    ro address = if to == "parent" { me.rt.parent } else { to }
     if targets.len() == 0 && address != me.id && @restoring.get(address).is_some() { targets.push(address) }
     if targets.len() == 0 { return ctl_err("Не отправлено: адресат «${to}» не найден (или это сам этот поток). Адреса: id потока, номер задачи, parent, children; list_sessions покажет потоки.") }
     ro wake = match a.get("wake") {
@@ -571,7 +550,14 @@ fn Hub mut @ctl_spawn(at int, a JsonObject) Proc Detach Time -> CtlRes {
         Ok(p0) => {
             mut p = proposal_copy(p0)
             ro agent = jtext(a, "agent").trim_ascii()
-            if agent.byte_len() > 0 && @agent_ids().contains(agent) { p.agent = agent }
+            if agent.byte_len() > 0 && !@agent_ids().contains(agent) { return ctl_err("Неизвестный агент: ${agent}") }
+            p.agent = agent
+            p.model = jtext(a, "model").trim_ascii()
+            p.effort = jtext(a, "effort").trim_ascii()
+            if p.model.byte_len() > 0 || p.effort.byte_len() > 0 {
+                if !has_task { return ctl_err("Модель и усилие в поручении требуют дочернего потока") }
+                if p.agent.byte_len() == 0 { p.agent = me.agent }
+            }
             ro shown = @ct_offer(at, p)
             ro limit = if limit_reached(@cs_active_all(), @settings.route_max_active) { " Сейчас в работе ${@cs_active_all()} из ${@settings.route_max_active}: после «да» работа встанет в очередь или владелец скажет «сверх»." } else { "" }
             ro own = if has_task { "" } else { "\nУ этого потока ещё нет задачи: принятая работа станет задачей ЭТОГО ЖЕ потока (в его дереве), а новый исполнитель появляется, когда у потока уже есть задача." }
@@ -623,12 +609,12 @@ fn Hub mut @ctl_task(at int, a JsonObject) Proc Detach Time -> CtlRes {
     if action == "show" { return @ctl_task_show(at, a) }
     if action == "submit" {
         if me.rt.parent.byte_len() == 0 || (@find(me.rt.parent) < 0 && @restoring.get(me.rt.parent).is_none()) {
-            return ctl_err("Некому сдавать: у этого потока нет оркестратора. Готовность задачи отмечает владелец кнопками потока.")
+            return ctl_err("Некому сдавать: у этого потока нет родителя. Готовность задачи отмечает владелец кнопками потока.")
         }
         ro text = jtext(a, "text").trim_ascii()
         if text.byte_len() == 0 { return ctl_err("task submit: нужен text — отчёт (что сделано, как проверено, что осталось)") }
         if !@ctl_letter(me.id, me.name, me.rt.parent, "Отчёт по задаче ${me.rt.number} «${me.rt.title}»: ${text}", true, "", "") { return ctl_err("Не удалось сохранить письмо в очереди.") }
-        return ctl_ok("Отчёт отправлен оркестратору (поток ${me.rt.parent}). Остановись: дальше решает он и владелец.")
+        return ctl_ok("Отчёт отправлен родительскому потоку ${me.rt.parent}. Остановись: дальше решает он и владелец.")
     }
     if action == "push" {
         ro n = jint(a, "n")
@@ -721,7 +707,7 @@ fn Hub mut @ctl_doctor(at int) Proc -> CtlRes {
     mut unread = 0
     for l in @ctl_letters { if l.to == s.id && !l.taken { unread += 1 } }
     if unread > 0 { notes.push("непрочитанных писем: ${unread} (inbox)") }
-    notes.push("ожиданий хаба: ${@ctl_waits.len()}, потоков: ${@threads.len()}, роль ${@ctl_role(at)}")
+    notes.push("ожиданий хаба: ${@ctl_waits.len()}, потоков: ${@threads.len()}")
     ro head = if problems.len() > 0 { "doctor — есть проблемы:\n- ${joined(problems, "\n- ")}" } else { "doctor: всё в порядке (хаб отвечает, поток известен, каталоги на месте)." }
     ctl_ok("${head}\nК сведению:\n- ${joined(notes, "\n- ")}")
 }
@@ -776,7 +762,6 @@ fn Hub mut @ctl_next(at int, arguments JsonObject) Proc Detach Time -> CtlRes {
 
 fn Hub mut @ctl_run(at int, tool str, a JsonObject, msg McpMsg) Proc Detach Time -> CtlRes {
     if tool == "list_sessions" { return @ctl_list(at, a) }
-    if tool == "role" { return @ctl_role_call(at, a) }
     if tool == "send_message" { return @ctl_send(at, a) }
     if tool == "next_message" { return @ctl_next(at, a) }
     if tool == "inbox" { return @ctl_inbox(at, a) }

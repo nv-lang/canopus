@@ -524,7 +524,7 @@ test('проводка: чип режима первым в нижней пан�
   assert.equal(S['route.label'], 'Режим работы');
   assert.match(view, /const routeButton = h\(doc, 'button', \{[^}]*'aria-label': t\('route\.label'\)/);
   assert.match(view, /class: 'box-bar', 'data-empty': 'true' \},\s*plusButton, projectButton, daemonButton, worktreeButton, daemonBranch, draftFolder, routeButton, taskRouteLabel, h\(doc, 'span', \{ class: 'grow' \}\), modeButton, modeError, statusGroup, modelButton,/);
-  assert.match(view, /class: 'composer-status', 'data-empty': 'true' \}, whereNote,\s*h.*resultRepoButton\), presetSelect\)/);
+  assert.match(view, /class: 'composer-status', 'data-empty': 'true' \}, whereNote,\s*h.*resultRepoButton\)\)/);
   assert.doesNotMatch(view, /routeButton\.replaceChildren\([^;]*icon\(/, 'шеврона в разметке чипа нет (он — псевдоэлементом в CSS)');
   assert.doesNotMatch(css, /\.box-bar \.status-btn::after \{[^}]*clip-path: polygon/);
   assert.match(view, /boxBar\.dataset\.empty = /);

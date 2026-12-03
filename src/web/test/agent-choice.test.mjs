@@ -78,10 +78,10 @@ test('ответ реестра снимает loading: ошибка, пусто
 test('компактный селектор отправляет direct source и сохраняет выбор черновика', () => {
   const doc = createFakeDocument(); const refs = {}; const sources = []; const draftSources = [];
   for (const key of ['app', 'side', 'main', 'rail', 'status', 'overlay']) { refs[key] = doc.createElement('div'); doc.body.append(refs[key]); }
-  const presets = { active: 'default', presets: [{ name: 'default', roles: {}, pools: { team: { light: [{ family: 'opencode', model: 'm1', effort: 'low', active: true }] } } }] };
+  const pools = { team: { light: [{ family: 'opencode', model: 'm1', effort: 'low', active: true }] } };
   const agents = [{ id: 'opencode' }];
   const metadata = { status: 'ready', family: 'opencode', source: 'opencode.api.model', sourceVersion: '2.2.5', observedAt: 1, expiresAt: 1000, complete: false, permissionsStatus: 'blocked', models: [{ id: 'm1', name: 'Model One', efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] }] };
-  const view = createView(doc, refs, { agents, now: () => 0, presets: () => presets, modelMetadata: () => metadata, handlers: {
+  const view = createView(doc, refs, { agents, now: () => 0, pools: () => pools, modelMetadata: () => metadata, handlers: {
     queued: () => 0, queuedItems: () => [], onSource: (...args) => sources.push(args), onDraftSource: (...args) => draftSources.push(args),
   } });
   const model = reduce(initialModel(), { id: 'create', trace: 's', step: 0, time: 1, kind: 'session_created', input: { name: 'Проверка', agent: 'opencode', source: { family: 'opencode', model: 'm1', effort: 'low' } } });
@@ -113,9 +113,9 @@ test('компактный селектор отправляет direct source �
 test('пустой effort источника не перекрывает выбранное усилие сессии (задача 292)', () => {
   const doc = createFakeDocument(); const refs = {};
   for (const key of ['app', 'side', 'main', 'rail', 'status', 'overlay']) { refs[key] = doc.createElement('div'); doc.body.append(refs[key]); }
-  const presets = { active: 'default', presets: [{ name: 'default', roles: {}, pools: {} }] };
+  const pools = {};
   const metadata = { status: 'ready', family: 'opencode', source: 'opencode.api.model', sourceVersion: '2.2.5', observedAt: 1, expiresAt: 1000, complete: false, permissionsStatus: 'blocked', models: [{ id: 'm1', name: 'Model One', efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }, { id: 'xhigh', name: 'XHigh' }] }] };
-  const view = createView(doc, refs, { agents: [{ id: 'opencode' }], now: () => 0, presets: () => presets, modelMetadata: () => metadata, handlers: { queued: () => 0, queuedItems: () => [] } });
+  const view = createView(doc, refs, { agents: [{ id: 'opencode' }], now: () => 0, pools: () => pools, modelMetadata: () => metadata, handlers: { queued: () => 0, queuedItems: () => [] } });
   let model = reduce(initialModel(), { id: 'create', trace: 's', step: 0, time: 1, kind: 'session_created', input: { name: 'Проверка', agent: 'opencode' } });
   // смена агента выбрала xhigh, а session_source из job.source пришёл с пустым effort
   model = reduce(model, { id: 'sel', trace: 's', step: 1, time: 2, kind: 'agent_selected', input: { family: 'opencode', model: 'm1', effort: 'xhigh', pool: '', level: '' } });

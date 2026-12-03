@@ -24,9 +24,8 @@ import canopus.acp.{AcpConfig, AcpClient, AcpImage, AcpPreset, AcpQueued, AskSet
 import canopus.daemon.{daemon_source_id_exists, valid_daemon_id, daemon_endpoint, daemon_ids, daemon_configured, daemon_revocation, connect_daemon, daemon_instance_root, resume_daemon, daemon_launch_pending, clear_daemon_launch, daemon_prepare_workspace, PreparedWorkspace, DaemonEndpoint, begin_turn_diff}
 import canopus.agent_config.{opencode_env}
 import canopus.process.{ShellRaw}
-import canopus.config.{pick_prompt, resolve_install_program, ConfigLayout, load_presets, preset_named, preset_family, DEFAULT_PRESET, presets_reply}
-import canopus.config.{PoolEntry, ModelPool, parse_agent_source, preset_pick_weight, pick_source_json, pool_level_ok, resolve_pool_pinned}
-import canopus.config.{load_roles, role_of}
+import canopus.config.{pick_prompt, resolve_install_program, ConfigLayout}
+import canopus.config.{PoolEntry, ModelPool, load_model_pools, parse_agent_source, resolve_pool_pinned}
 import canopus.projects.{EnvEntry, projects_get, parse_dotenv, normalize_folder_path, project_has_folder, project_default_daemon, project_default_agent, project_daemon_sources, valid_project_id}
 import canopus.storage.{read_thread_index, secret_redact, remove_thread_dir, open_data_dir, file_journal, file_replay_journal, replay_history, file_store, list_threads, valid_thread_name, thread_file_made, migrate_flat_threads, image_ext, decode_image, save_image, find_image, replace_file, replace_file_parts}
 import canopus.pgstore.{PgWorld, pg_journal, pg_store}
@@ -100,7 +99,6 @@ type Dialog {
     rank int,
     rt RouteThread,
     chosen []SavedChoice,
-    preset str
 }
 
 // The dispatch facts are projected from accepted inputs during live delivery and journal replay.
@@ -111,8 +109,6 @@ type DispatchHistory {
     source Option[JsonObject],
     pinned Option[JsonObject],
     selected Option[JsonObject],
-    role str,
-    weight str,
     has_messages bool,
     provider_failure str,
     provider_turn str,
@@ -121,7 +117,7 @@ type DispatchHistory {
 }
 
 fn dispatch_history_new() -> DispatchHistory {
-    DispatchHistory { receipts: JsonObject.new(), cli_turns: JsonObject.new(), cli_failed: JsonObject.new(), source: None, pinned: None, selected: None, role: "dev", weight: "", has_messages: false, provider_failure: "", provider_turn: "", provider_attempts: 0, provider_pause: "" }
+    DispatchHistory { receipts: JsonObject.new(), cli_turns: JsonObject.new(), cli_failed: JsonObject.new(), source: None, pinned: None, selected: None, has_messages: false, provider_failure: "", provider_turn: "", provider_attempts: 0, provider_pause: "" }
 }
 
 fn DispatchHistory mut @accept(e Incoming) -> () {
@@ -156,13 +152,6 @@ fn DispatchHistory mut @accept(e Incoming) -> () {
             }
             None => ()
         }
-    } else if e.name == "session_preset" {
-        ro assignment = jobject(e.input) ?? JsonObject.new()
-        ro role = jtext(assignment, "role")
-        @role = if role.byte_len() == 0 { "dev" } else { role }
-        @weight = jtext(assignment, "weight")
-        @source = None
-        @pinned = None
     } else if e.name == "session_source" {
         @source = jobject(e.input)
         @pinned = None
@@ -1861,7 +1850,7 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
         None => @say_log("the session ${id} cannot be resumed: no usable snapshot")
         Some(restored) => {
             ro engine = restored.engine
-            mut s = Dialog { id, name: id, agent: "", daemon_id: "", daemon_moves: 0, archived: false, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", usage_index: new_usage_index(), turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder: "", project_id: "", has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
+            mut s = Dialog { id, name: id, agent: "", daemon_id: "", daemon_moves: 0, archived: false, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", usage_index: new_usage_index(), turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder: "", project_id: "", has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new() }
             mut tail_start = restored.events.len()
             mut tail_count = 0
             while tail_start > 0 && tail_count < MACHINE_JOURNAL_LINES {
@@ -1916,13 +1905,6 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
                 if e.name == "session_renamed" && e.kind == EventKind.Input {
                     match jobject(e.input) {
                         Some(change) => { if jtext(change, "name").byte_len() > 0 { s.name = jtext(change, "name") } }
-                        None => ()
-                    }
-                }
-                // the owner chose the preset of the session (task 192.12): the last word is the preset
-                if e.name == "session_preset" && e.kind == EventKind.Input {
-                    match jobject(e.input) {
-                        Some(change) => { s.preset = jtext(change, "preset") }
                         None => ()
                     }
                 }
@@ -2145,7 +2127,7 @@ fn Hub mut @cs_make_thread(cid str, name str, agent str, folder str, project_id 
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, cid)
     ro engine = begin_thread_engine(pg, root, world, @machine, cid)
-    mut s = Dialog { id: cid, name, agent, daemon_id, daemon_moves: 0, archived: false, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", usage_index: new_usage_index(), turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
+    mut s = Dialog { id: cid, name, agent, daemon_id, daemon_moves: 0, archived: false, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", usage_index: new_usage_index(), turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new() }
     accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, "", project_id, parent, pkind, daemon_id)))
     @add_thread(s)
     ro at = @threads.len() - 1
@@ -2294,7 +2276,7 @@ fn Hub mut @create(conn int, trace str, input JsonObject, side_chat Option[JsonO
     ro stage = if environment == "worktree" { "worktree" } else { "directory" }
     if environment != "" && daemon_id != "" && project_id != "" && (daemon_id != "local" || environment == "reuse") {
         mut plan = JsonObject.new()
-        for field in ["environment_mode", "environment_path", "source_branch", "route", "worktree", "workspace_explicit", "preset", "approvals", "source"] {
+        for field in ["environment_mode", "environment_path", "source_branch", "route", "worktree", "workspace_explicit", "approvals", "source"] {
             match input.get(field) {
                 Some(value) => jput(plan, field, value)
                 None => ()
@@ -2450,7 +2432,6 @@ fn Hub mut @finish_create(at int, conn int, input JsonObject, tree bool) Proc De
         @tell_error(conn, trace, 1, "", workspace_error)
         return
     }
-    if jtext(input, "preset").byte_len() > 0 { @set_preset(trace, jtext(input, "preset"), input) }
     match jchild(input, "approvals") {
         Some(approvals) => for (family, mode) in approvals { @family_approval(trace, family, mode.str() ?? "", false) }
         None => ()
@@ -2485,7 +2466,7 @@ fn Hub mut @register_thread(trace str, name str, agent str, folder str, project 
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, trace)
     ro engine = begin_thread_engine(pg, root, world, @machine, trace)
-    mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, archived: false, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", usage_index: new_usage_index(), turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new(), preset: "" }
+    mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, archived: false, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", usage_index: new_usage_index(), turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new() }
     accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, parent, if parent == "" { "" } else { "session" }, daemon_id, continuation: continuation, lifecycle_owner: lifecycle_owner, fork_from: fork_from, source_seq_end: source_seq_end, side_chat: side_chat, plugin_origin: plugin_origin)))
     @add_thread(s)
     ro at = @threads.len() - 1
@@ -3051,38 +3032,6 @@ fn send_transfer(mut s Dialog, request PartyRequest[str]) -> () {
     }
 }
 
-// ----- the presets (task 192.12): the table role -> {family, model, effort}; the independent step takes the family of dev_accept from the preset of the session -----
-
-fn preset_text(name str) -> str {
-    mut o = JsonObject.new()
-    jput(o, "preset", JsonValue.str(name))
-    JsonValue.object(o).to_str()
-}
-
-// The preset of the session: its own, else the one of the settings, else `default`.
-fn Hub @preset_name_of(s Dialog) -> str {
-    if s.preset.byte_len() > 0 { return s.preset }
-    if @settings.preset.byte_len() > 0 { return @settings.preset }
-    DEFAULT_PRESET
-}
-
-// The family of the role in the preset of the session ("" - the preset does not say, or a file of a preset is broken: the line goes to the log, the reserve order of the settings acts).
-fn Hub @preset_family_of(s Dialog, role str) Fs -> str {
-    // the effect is in this signature; the handler comes from the caller (one with at the entry)
-    match load_presets(@settings.layout, @settings.route_reviewer_order) {
-        Ok(list) => match preset_named(list, @preset_name_of(s)) {
-            Some(p) => preset_family(p, role)
-            None => ""
-        }
-        Err(reason) => {
-            ro sent = @notes_tx.send("the presets: ${reason}")
-            ""
-        }
-    }
-}
-
-fn Hub @assignment_weight(s Dialog) -> str => s.dispatch.weight
-
 fn Hub @available_sources(exclude str) -> []PoolEntry {
     mut available = []PoolEntry.new()
     for (family, record) in @catalog {
@@ -3098,52 +3047,6 @@ fn Hub @available_sources(exclude str) -> []PoolEntry {
         }
     }
     available
-}
-
-// The owner chose the preset of the session (a name of a preset that exists; "" - the preset of the settings): the same session and journal, every page is told by the event `session_preset`.
-fn Hub mut @set_preset(trace str, name str, assignment JsonObject) Proc Detach Time -> () {
-    ro at = @find(trace)
-    if at < 0 { return }
-    if !@takes_message_at(at) { @tell_error(0, trace, @threads[at].engine.step_number(), "", "Нельзя менять назначение во время хода"); return }
-    for key in ["role", "weight"] {
-        match assignment.get(key) {
-            Some(v) => if v.str().is_none() { @tell_error(0, trace, @threads[at].engine.step_number(), "", "Поле ${key} должно быть строкой"); return }
-            None => ()
-        }
-    }
-    ro role = jtext(assignment, "role")
-    ro weight = jtext(assignment, "weight")
-    if weight.byte_len() > 0 && !pool_level_ok(weight) { @tell_error(0, trace, @threads[at].engine.step_number(), "", "Неизвестный вес задачи: ${weight}"); return }
-    if role.byte_len() > 0 {
-        // D454: boundary override inside non-test code, see module-conventions
-        ro roles = match with Fs = real_fs() { load_roles(@settings.layout) } {
-            Ok(list) => list
-            Err(e) => { @tell_error(0, trace, @threads[at].engine.step_number(), "", e); return }
-        }
-        match role_of(roles, role) {
-            Some(r) => if r.independent { @tell_error(0, trace, @threads[at].engine.step_number(), "", "Независимую роль запускает только серверная операция проверки"); return }
-            None => { @tell_error(0, trace, @threads[at].engine.step_number(), "", "Неизвестная роль: ${role}"); return }
-        }
-    }
-    if name.byte_len() > 0 {
-        // D454: boundary override inside non-test code, see module-conventions
-        ro known = match with Fs = real_fs() { load_presets(@settings.layout, @settings.route_reviewer_order) } {
-            Ok(list) => preset_named(list, name).is_some()
-            Err(reason) => false
-        }
-        if !known {
-            @tell_error(0, trace, @threads[at].engine.step_number(), "", "the preset ${name} is not there")
-            return
-        }
-    }
-    mut s = @threads[at]
-    s.preset = name
-    mut selected = jobject(preset_text(name)).unwrap()
-    jput(selected, "role", JsonValue.str(if role.byte_len() > 0 { role } else { "dev" }))
-    jput(selected, "weight", JsonValue.str(weight))
-    accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("session_preset", JsonValue.object(selected).to_str()))
-    @threads[at] = s
-    @drain(at)
 }
 
 fn renamed_text(name str) -> str {
@@ -3397,7 +3300,6 @@ fn set_handoff_source(mut client AcpClient, s Dialog, source JsonObject) -> () {
         if value.byte_len() > 0 { required.push(AcpPreset { setting: key, value }) }
     }
     client.set_dispatch_family(family)
-    client.set_dispatch_role(s.dispatch.role)
     client.set_source(required)
 }
 
@@ -3501,7 +3403,7 @@ fn Hub mut @start_model_probe(conn int, trace str, input JsonObject) Proc Detach
         @model_probe_result(listener, "unavailable")
         return
     }
-    ro key = JsonValue.array([JsonValue.str(family), JsonValue.str(model), JsonValue.str(s.project_id), JsonValue.str(@preset_name_of(s))]).to_str()
+    ro key = JsonValue.array([JsonValue.str(family), JsonValue.str(model), JsonValue.str(s.project_id)]).to_str()
     match jchild(@probe_results, key) {
         Some(result) => if jnumber(result, "until") > now_millis() {
             @model_probe_result(listener, jtext(result, "status"))
@@ -3779,18 +3681,6 @@ fn Hub mut @poll_context_handoffs() Proc Detach Time -> () {
     @handoffs = remaining
 }
 
-// Sources are journal metadata: old sessions need no rewrite, and restart restores the last source.
-fn Hub @source_pools(s Dialog) -> []ModelPool {
-    // D454: boundary override inside non-test code, see module-conventions
-    match with Fs = real_fs() { load_presets(@settings.layout, @settings.route_reviewer_order) } {
-        Ok(list) => match preset_named(list, @preset_name_of(s)) {
-            Some(p) => p.pools
-            None => []ModelPool.new()
-        }
-        Err(e) => []ModelPool.new()
-    }
-}
-
 fn Hub mut @set_source(trace str, input JsonObject) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
@@ -3799,7 +3689,11 @@ fn Hub mut @set_source(trace str, input JsonObject) Proc Detach Time -> () {
         @tell_coded_error(0, trace, s.engine.step_number(), "", "conflict", "Нельзя менять источник во время хода")
         return
     }
-    match parse_agent_source(input, @source_pools(s)) {
+    ro pools = match with Fs = real_fs() { load_model_pools(@settings.layout) } {
+        Ok(value) => value
+        Err(e) => { @tell_coded_error(0, trace, s.engine.step_number(), "", "invalid_parameter", e); return }
+    }
+    match parse_agent_source(input, pools) {
         Err(e) => { @tell_coded_error(0, trace, s.engine.step_number(), "", "invalid_parameter", e); return }
         Ok(p) => {
             if p.pool.byte_len() == 0 && !@can_select_agent(p.family, s.daemon_id) {
@@ -3815,36 +3709,13 @@ fn Hub mut @set_source(trace str, input JsonObject) Proc Detach Time -> () {
 fn Hub mut @source_for_turn(trace str) Proc Detach Time -> bool {
     ro at = @find(trace)
     mut s = @threads[at]
-    mut source = s.dispatch.source
-    ro pinned = s.dispatch.pinned
-    ro role = s.dispatch.role
-    ro weight = s.dispatch.weight
-    if source.is_none() {
-        // D454: boundary override inside non-test code, see module-conventions
-        match with Fs = real_fs() { load_presets(@settings.layout, @settings.route_reviewer_order) } {
-            Ok(list) => match preset_named(list, @preset_name_of(s)) {
-                Some(p) => match preset_pick_weight(p, role, weight) {
-                    Some(k) => {
-                        mut o = JsonObject.new()
-                        if k.pool.byte_len() > 0 {
-                            jput(o, "pool", JsonValue.str(k.pool))
-                            jput(o, "level", JsonValue.str(k.level))
-                        } else {
-                            jput(o, "family", JsonValue.str(k.family))
-                            jput(o, "model", JsonValue.str(k.model))
-                            jput(o, "effort", JsonValue.str(k.effort))
-                        }
-                        if p.origin != "built-in" { source = Some(o) }
-                    }
-                    None => ()
-                }
-                None => ()
-            }
-            Err(e) => { @tell_error(0, trace, s.engine.step_number(), "", e); return false }
-        }
-    }
+    ro source = s.dispatch.source
     if source.is_none() { return true }
-    ro pools = @source_pools(s)
+    ro pinned = s.dispatch.pinned
+    ro pools = match with Fs = real_fs() { load_model_pools(@settings.layout) } {
+        Ok(value) => value
+        Err(e) => { @tell_error(0, trace, s.engine.step_number(), "", e); return false }
+    }
     ro pick = match parse_agent_source(source.unwrap(), pools) {
         Ok(p) => p
         Err(e) => { @tell_error(0, trace, s.engine.step_number(), "", e); return false }
@@ -3917,7 +3788,6 @@ fn Hub mut @source_for_turn(trace str) Proc Detach Time -> bool {
     mut required = presets_for(preserved, actual.family)
     if actual.model.byte_len() > 0 { required.push(AcpPreset { setting: "model", value: actual.model }) }
     if actual.effort.byte_len() > 0 { required.push(AcpPreset { setting: "effort", value: actual.effort }) }
-    s.clients[0].set_dispatch_role(role)
     s.clients[0].set_dispatch_family(s.agent)
     s.clients[0].set_source(required)
     if s.clients[0].phase() == "failed" {
@@ -3933,8 +3803,6 @@ fn Hub mut @source_for_turn(trace str) Proc Detach Time -> bool {
     jput(selected, "model", JsonValue.str(actual.model))
     jput(selected, "effort", JsonValue.str(actual.effort))
     jput(selected, "source_effort", JsonValue.str(actual.effort))
-    jput(selected, "role", JsonValue.str(role))
-    jput(selected, "weight", JsonValue.str(weight))
     jput(selected, "pool", JsonValue.str(pick.pool))
     jput(selected, "level", JsonValue.str(pick.level))
     accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("agent_selection", JsonValue.object(selected).to_str()))
@@ -4179,7 +4047,7 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
             @auth_end(active_at, "cancelled", "Вход отменён.")
             return
         }
-        if ["session_agent", "session_source", "session_setting", "session_context_handoff", "session_move", "session_delete", "session_workspace", "session_worktree", "session_preset", "session_route", "route_run"].contains(kind) {
+        if ["session_agent", "session_source", "session_setting", "session_context_handoff", "session_move", "session_delete", "session_workspace", "session_worktree", "session_route", "route_run"].contains(kind) {
             @tell_error(conn, trace, @threads[active_at].engine.step_number(), "", "Дождитесь завершения входа агента.")
             return
         }
@@ -4208,7 +4076,7 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         }
     }
     if active_at >= 0 && @migration_pending(trace) &&
-        ["session_preset", "session_workspace", "session_worktree", "session_result_repo", "session_move", "route_run"].contains(kind) {
+        ["session_workspace", "session_worktree", "session_result_repo", "session_move", "route_run"].contains(kind) {
         @tell_error(conn, trace, @threads[active_at].engine.step_number(), "", "Дождитесь завершения переноса на другой демон.")
         return
     }
@@ -4256,8 +4124,6 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         @move(trace, jtext(input, "project_id"))
     } else if kind == "session_rename" {
         @rename(trace, jtext(input, "name"))
-    } else if kind == "session_preset" {
-        @set_preset(trace, jtext(input, "preset"), input)
     } else if kind == "session_setting" {
         if jtext(input, "setting") == "mode" && active_at >= 0 {
             ro family = if jtext(input, "family").byte_len() > 0 { jtext(input, "family") } else { @threads[active_at].agent }

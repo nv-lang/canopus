@@ -28,7 +28,7 @@ export fn policy_keys() -> []KeySpec => [
     ks("route_tool", "b", "true"), ks("route_auto_propose", "b", "false"), ks("route_children", "b", "true"), ks("route_wip", "b", "true"),
     ks("wip_timeout_seconds", "i", "300"), ks("agent_start_timeout_seconds", "i", "60"), ks("agent_silent_minutes", "i", "5"), ks("auto_extend_confidence", "s", "\"off\""), ks("task_scope", "s", "\"session\""),
     ks("voice.url", "s", "\"http://127.0.0.1:8178/inference\""), ks("voice.language", "s", "\"auto\""), ks("voice.managed", "b", "true"), ks("voice.dir", "s", "\"\""), ks("voice.model", "s", "\"small\""),
-    ks("preset", "s", "\"default\""), ks("tools_dir", "s", "\"\""),
+    ks("tools_dir", "s", "\"\""),
     ks("parent_notifications", "parent_notifications", "\"auto\"")
 ]
 

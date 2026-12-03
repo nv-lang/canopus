@@ -43,10 +43,11 @@ fn has_name(names []str, name str) -> bool {
 test "canopus_tools: every set but the old one lists the control tools and canopus_task, canopus_config is not among them" {
     for set in ["all", "list", "asklist", "task"] {
         ro names = tnames(mcp_handle_for("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", set).text)
-        for want in ["list_sessions", "role", "send_message", "next_message", "inbox", "wait_event", "spawn", "timer", "watch", "doctor", "step_note", "branch_note", "help", "task", "task_list", "progress_line", "log_line", "usage_line"] {
+        for want in ["list_sessions", "send_message", "next_message", "inbox", "wait_event", "spawn", "timer", "watch", "doctor", "step_note", "branch_note", "help", "task", "task_list", "progress_line", "log_line", "usage_line"] {
             assert(has_name(names, want))
         }
         assert(!has_name(names, "canopus_config"))
+        assert(!has_name(names, "role"))
     }
     ro old = tnames(mcp_handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").text)
     assert(old.len() == 1)
@@ -101,12 +102,7 @@ test "canopus_tools: canopus_task with an action is the work with the tasks, wit
     assert(tl.kind == "tasklist")
 }
 
-test "canopus_tools: the roles, the numbers, the terms" {
-    assert(ctl_role_word(true, false, false, false, true) == "executor")
-    assert(ctl_role_word(false, true, false, false, true) == "orchestrator")
-    assert(ctl_role_word(false, false, true, false, true) == "orchestrator")
-    assert(ctl_role_word(false, false, false, true, true) == "acceptor")
-    assert(ctl_role_word(false, false, false, false, false) == "worker")
+test "canopus_tools: the numbers and the terms" {
     assert(ctl_same_number("012", "12"))
     assert(ctl_same_number(" 7", "007"))
     assert(!ctl_same_number("012", "13"))

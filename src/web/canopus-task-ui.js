@@ -118,6 +118,11 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
     } else submit(session, canopus, [p.id], () => handlers.onCanopusProp(session.id, p.id, action));
   }
 
+  function assignment(p) {
+    if (!p.model && !p.effort) return false;
+    return h(doc, 'span', { class: 'muted', text: [p.agent, p.model, p.effort].filter(Boolean).join(' · ') });
+  }
+
   // Список кандидатов: одна кнопка внизу применяет решения по всем строкам.
   function proposalCard(session, canopus, rows, problems) {
     const choiceOf = (p) => choices.get(`${session.id}:${p.id}`) || DEFAULT_CHOICE;
@@ -140,6 +145,7 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
       return h(doc, 'li', { class: 'canopus-proposal', 'data-choice': choiceOf(p), 'data-id': String(p.id) },
         h(doc, 'strong', { class: 'canopus-title', text: p.title }),
         p.summary ? h(doc, 'p', { class: 'canopus-summary muted', text: p.summary }) : false,
+        assignment(p),
         h(doc, 'div', { class: 'canopus-choices', role: 'group', 'aria-label': p.title }, ...radios),
         choiceOf(p) === 'work' ? wayControls(session, canopus, p) : false,
         files);
@@ -240,6 +246,7 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
       h(doc, 'strong', { class: 'route-card-title', text: t('canopustask.single_title', { title: p.title }) }),
       h(doc, 'span', { class: 'canopus-proposes', text: proposesText(p) }),
       p.summary ? h(doc, 'span', { class: 'route-card-text muted', text: p.summary }) : false,
+      assignment(p),
       controls,
       problem ? h(doc, 'span', { class: 'canopus-row-problem', text: problem }) : false,
       h(doc, 'div', { class: 'route-actions' },

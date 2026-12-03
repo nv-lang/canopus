@@ -31,7 +31,6 @@ export const KINDS = Object.freeze([
   'background_task', 'background_task_update',
   'session_model', 'agent_switched', 'session_renamed', 'session_source', 'agent_selected', 'agent_selection',
   // задача 192.12: набор «роль → семья, модель, усилие», выбранный для сессии
-  'session_preset',
   // задача 192: место сессии в списке проекта (и проект, если её перенесли) и удаление сессии (его шлёт сервер, в журнале его нет)
   'session_placed', 'session_deleted', 'session_migrated', 'session_archive_state', 'side_chat_forwarded',
   // задача 192t: выбранное владельцем значение больше недоступно у агента — строка в ленте
@@ -272,10 +271,6 @@ function apply(session, event) {
       // владелец переименовал сессию в заголовке (задача 192): последнее имя журнала и есть имя
       const name = str(input.name).trim();
       return name ? { ...session, name } : session;
-    }
-    case 'session_preset': {
-      // владелец выбрал набор сессии (задача 192.12): последнее слово журнала; пусто — набор из настроек
-      return { ...session, preset: str(input.preset) };
     }
     case 'session_source':
       return { ...session, source: input.pool ? { pool: str(input.pool), level: str(input.level) } : { family: str(input.family), model: str(input.model), effort: str(input.effort) } };
@@ -872,7 +867,7 @@ export function addDraft(model, { id, agent, daemonId = '', projectId = '', proj
   const session = next.sessions[id];
   if (!session) return model;
   // режим по умолчанию у человека — «Интерактивный»; Worktree по умолчанию выключен (выбор владельца приходит параметром)
-  return { ...next, sessions: { ...next.sessions, [id]: { ...session, draft: true, route: INTERACTIVE_STATE.route, worktree: worktree === true, preset: '', source: null } } };
+  return { ...next, sessions: { ...next.sessions, [id]: { ...session, draft: true, route: INTERACTIVE_STATE.route, worktree: worktree === true, source: null } } };
 }
 
 /** Убрать все черновики (кроме `keep`). */

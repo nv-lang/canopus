@@ -20,17 +20,21 @@ test "269: pools strict schema and native effort do not depend on level" {
     assert(parse_model_pools(Json.parse("{\"x\":{\"max\":[]}}").unwrap()).is_err())
     assert(parse_model_pools(Json.parse("{\"x\":{\"light\":[{\"family\":\"a\",\"model\":\"m\",\"active\":\"yes\"}]}}").unwrap()).is_err())
     assert(parse_model_pools(Json.parse("{\"x\":{\"light\":[{\"family\":\"a\"}]}}").unwrap()).is_err())
-    assert(parse_preset("p", "user", "p.json", "{\"roles\":{\"dev\":{\"pool\":\"x\",\"level\":\"light\",\"family\":\"a\"}},\"pools\":{\"x\":{}}}").is_err())
-    assert(parse_preset("p", "user", "p.json", "{\"roles\":{\"dev\":{\"pool\":\"unknown\",\"level\":\"light\"}}}").is_err())
 }
 
-test "269: sources legacy roles and explicit model effort survive roundtrip" {
-    ro old = parse_preset("p", "user", "p.json", "{\"roles\":{\"dev\":{\"family\":\"a\",\"model\":\"m\",\"effort\":\"high\"}}}").unwrap()
-    ro pick = preset_pick(old, "dev").unwrap()
+test "269: explicit sources accept model and effort or a configured pool" {
+    ro direct = Json.parse("{\"family\":\"a\",\"model\":\"m\",\"effort\":\"high\"}").unwrap().object().unwrap()
+    ro pick = parse_agent_source(direct, []).unwrap()
     assert(pick.family == "a" && pick.model == "m" && pick.effort == "high")
-    assert(pick.pool == "" && pick.level == "" && old.pools.len() == 0)
-    ro body = presets_json([old], "p", builtin_roles())
-    assert(body.contains("high") && body.contains("pools"))
+    assert(pick.pool == "" && pick.level == "")
+    ro pool = Json.parse("{\"pool\":\"mix\",\"level\":\"light\"}").unwrap().object().unwrap()
+    ro pools = [ModelPool { name: "mix", levels: [] }]
+    assert(parse_agent_source(pool, pools).unwrap().pool == "mix")
+    assert(parse_agent_source(pool, []).is_err())
+    ro conflicting = Json.parse("{\"pool\":\"mix\",\"level\":\"light\",\"model\":\"m\"}").unwrap().object().unwrap()
+    assert(parse_agent_source(conflicting, pools).is_err())
+    ro role = Json.parse("{\"role\":\"dev\"}").unwrap().object().unwrap()
+    assert(parse_agent_source(role, pools).is_err())
 }
 
 test "269: pools retain a pinned selection, replace a disabled or unavailable entry across families" {

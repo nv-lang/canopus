@@ -9,7 +9,7 @@
 module canopus.server.front
 
 import canopus.server.{HubCommand, Outgoing, ServerSettings, run_hub_loop}
-import canopus.config.{ConfigLayout, presets_reply, work_dir_now}
+import canopus.config.{ConfigLayout, load_model_pools, model_pools_json, work_dir_now}
 import canopus.projects.{projects_load, project_daemon_sources, normalize_folder_path}
 import canopus.daemon.{daemon_source_id_exists, DaemonAdminRequest, DaemonAdminReply, DaemonCliHandler, run_daemon_admin, serve_enrollment, daemon_ingress, daemon_dispatch_key, daemon_relay, run_relay_client, hub_local_daemon_id, daemon_service_running, valid_daemon_id}
 import canopus.model_metadata.{MetadataHook, model_metadata_reply, read_metadata_snapshot}
@@ -563,14 +563,14 @@ fn trace_route(data_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
     }
 }
 
-// ----- the presets: GET /api/presets (task 192.12) -----
-
-// The presets (the table role -> family, model, effort) and the roles of the process, from the files of the layers; read each time. `active` is the preset of the settings; a broken file gives `error`.
-fn presets_route(layout ConfigLayout, active str, order []str, port int) -> fn(ServerRequest) -> ServerResponse {
+fn pools_route(layout ConfigLayout, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
         // D454: boundary override inside non-test code, see module-conventions (polaris Handler is effect-free)
-        json_reply(200, with Fs = real_fs() { presets_reply(layout, order, active) })
+        match with Fs = real_fs() { load_model_pools(layout) } {
+            Ok(pools) => json_reply(200, model_pools_json(pools).to_str())
+            Err(e) => json_reply(500, api_error_json("pool_configuration", e))
+        }
     }
 }
 
@@ -941,7 +941,7 @@ fn image_get_route(data_dir str) -> fn(ServerRequest) -> ServerResponse {
     }
 }
 
-fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx ChanTx[HubCommand], reg_tx ChanTx[Reg], agents []AgentChoice, stt_url str, stt_language str, stt_model str, stt_asks ChanTx[SttAsk], stt_mgr ChanTx[SttMgrAsk], stt_models ChanTx[SttModelAsk], data_dir str, image_limit int, layout ConfigLayout, preset str, reviewer_order []str, metadata_source Option[MetadataHook], metadata_directory str, diff_source ReviewSource, cli_timeout_ms int = 310000, default_agent str = "") -> Result[Router, HttpError] {
+fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx ChanTx[HubCommand], reg_tx ChanTx[Reg], agents []AgentChoice, stt_url str, stt_language str, stt_model str, stt_asks ChanTx[SttAsk], stt_mgr ChanTx[SttMgrAsk], stt_models ChanTx[SttModelAsk], data_dir str, image_limit int, layout ConfigLayout, metadata_source Option[MetadataHook], metadata_directory str, diff_source ReviewSource, cli_timeout_ms int = 310000, default_agent str = "") -> Result[Router, HttpError] {
     mut router = Router.new()
     ro r1 = router.get("/", files_route(web_dir))?
     ro r2 = router.get("/health", fn(req ServerRequest) -> ServerResponse => ServerResponse.text(StatusCode.OK, "ok"))?
@@ -997,7 +997,7 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
     ro settings_added = router.route("/api/settings", settings)?
     ro settings_agents = router.get("/api/settings/agents", strict_query(["project"], settings_agents_route(settings_deps, port)))?
     ro metadata_added = router.get("/api/model-metadata", strict_query([]str.new(), model_metadata_route(metadata_source, port, layout.state, agents, metadata_directory)))?
-    ro r4r = router.get("/api/presets", strict_query([]str.new(), presets_route(layout, preset, reviewer_order, port)))?
+    ro r4r = router.get("/api/pools", strict_query([]str.new(), pools_route(layout, port)))?
     ro r4t = router.get("/api/session-trace/{id}", strict_query(["from", "to", "mail_at", "mail_bytes"], trace_route(data_dir, port)))?
     ro threads = router.get("/api/sessions-index", strict_query([]str.new(), thread_index_route(layout.cache, port)))?
     ro history = router.get("/api/session-history/{id}", strict_query([]str.new(), history_preview_route(data_dir, port)))?
@@ -1107,7 +1107,7 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
         exit_process(code)
     }
     ro diff_source = ReviewSource { data: settings.data_dir, state: settings.layout.state, store: hub_settings.store, pg: hub_settings.pg }
-    match build_router(settings.web_dir, settings.port, daemon_admin.tx, commands.tx, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, settings.stt_model, stt_asks.tx, stt_mgr.tx, model_asks.tx, settings.data_dir, settings.max_image_bytes, settings.layout, settings.preset, settings.reviewer_order, meta_source, work_dir_now(), diff_source, default_agent: hub_settings.default_agent) {
+    match build_router(settings.web_dir, settings.port, daemon_admin.tx, commands.tx, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, settings.stt_model, stt_asks.tx, stt_mgr.tx, model_asks.tx, settings.data_dir, settings.max_image_bytes, settings.layout, meta_source, work_dir_now(), diff_source, default_agent: hub_settings.default_agent) {
         Err(e) => {
             log_line("the routes cannot be set: ${e}")
             exit_process(2)

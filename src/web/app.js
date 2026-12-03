@@ -108,7 +108,7 @@ try {
 for (const saved of [...delivery.sessions(), ...(restoredDraft ? [restoredDraft] : [])]) {
   if (model.sessions[saved.id]) continue;
   model = addDraft(model, { ...saved, now: saved.createdAt || Date.now() });
-  model = patchDraft(model, saved.id, { route: saved.route, worktree: saved.worktree, sourceBranch: saved.sourceBranch || '', environmentPath: saved.environmentPath || '', source: saved.source || null, preset: saved.preset || '', approvals: saved.approvals || {} });
+  model = patchDraft(model, saved.id, { route: saved.route, worktree: saved.worktree, sourceBranch: saved.sourceBranch || '', environmentPath: saved.environmentPath || '', source: saved.source || null, approvals: saved.approvals || {} });
 }
 let status = { state: 'connecting' };
 const UNREAD_KEY = 'canopus-console-unread';
@@ -178,7 +178,7 @@ const pendingHandoffApprovals = new Map();
 let view = null;
 let queued = false;
 let transport = null;
-let presetInfo = null; // наборы с сервера (задача 192.12): {active, presets, roles}
+let poolInfo = {};
 let agentList = [];
 let defaultAgentId = "";
 let modelMetadata = { status: 'unavailable', reason: 'metadata_not_loaded', family: '', models: [] };
@@ -375,7 +375,7 @@ function savedThread(trace) {
   const s = model.sessions[trace];
   return s ? { id: trace, agent: s.agent, projectId: s.projectId, project: s.project, folder: s.folder, branch: s.branch,
     daemonId: s.daemonId, parent: s.parent || '', sourceThread: s.sourceThread || '', originKind: s.originKind || '', forkSequence: s.forkSequence, lifecycleOwner: s.lifecycleOwner || '',
-    route: normalizeRoute(s.route), worktree: s.worktree === true, sourceBranch: s.sourceBranch || '', environmentPath: s.environmentPath || '', source: s.source || null, preset: s.preset || '', approvals: s.approvals || {}, createdAt: s.createdAt } : null;
+    route: normalizeRoute(s.route), worktree: s.worktree === true, sourceBranch: s.sourceBranch || '', environmentPath: s.environmentPath || '', source: s.source || null, approvals: s.approvals || {}, createdAt: s.createdAt } : null;
 }
 function sendMessage(trace, text, images = [], reserved = null, urgent = false, asText = false) {
   if (reserved) return attemptMessage({ ...reserved, trace, text, images, asText });
@@ -983,7 +983,6 @@ const handlers = {
       input.worktree = Boolean(draft.projectId && draft.folder) && input.worktree;
       input.workspace_explicit = true; // new UI always states the chosen place, unlike old journal defaults
       if (draft.projectId && draft.sourceBranch) input.source_branch = draft.sourceBranch;
-      if (draft.preset) input.preset = draft.preset;
       if (draft.daemonId || machine?.transport === 'direct' || remote || (draft.parent && daemonId)) input.daemon_id = daemonId;
       if (draft.projectId && draft.environmentPath) {
         input.environment_mode = 'reuse';
@@ -1094,9 +1093,7 @@ const handlers = {
     if (model.sessions[trace] && model.sessions[trace].draft) { model = patchDraft(model, trace, { route: normalizeRoute(route) }); render(); return; }
     send(...signal(trace, routeSignal.set(route)));
   },
-  onDraftPreset(trace, name) { model = patchDraft(model, trace, { preset: name }); render(); },
   onDraftSource(trace, source) { model = patchDraft(model, trace, { source, ...(source.family ? { agent: source.family } : {}) }); render(); },
-  onThreadPreset(trace, name) { send('session_preset', trace, nextStep(model, trace), { preset: name }); },
   onDraftWorktree(trace, on) { saveWorktreePref(on === true); model = patchDraft(model, trace, { worktree: on === true }); render(); },
   onWorkspace(trace, folder, choice) {
     const s = model.sessions[trace];
@@ -1191,11 +1188,9 @@ async function start() {
   const registryFailed = false;
   if (picked.mode === 'mock') globalThis.fetch = mock.mockFetch(globalThis.fetch.bind(globalThis));
   agentList = agents;
-  // задача 192.12: наборы «роль → семья, модель, усилие» (GET /api/presets); без ответа выбора набора нет
-  // Эти справочники не задерживают ни каркас, ни загрузку проектов и сессий.
-  fetch('/api/presets', { cache: 'no-store' }).then(async (response) => {
-    if (response.ok) { presetInfo = await response.json(); render(); }
-  }).catch(() => { /* выбор набора просто не показывается */ });
+  fetch('/api/pools', { cache: 'no-store' }).then(async (response) => {
+    if (response.ok) { poolInfo = await response.json(); render(); }
+  }).catch(() => {});
   let daemonSettings;
   function openDaemonSettings(add = false) {
     daemonSettings ||= createDaemonSettings(document, {
@@ -1253,7 +1248,7 @@ async function start() {
     app: document.getElementById('app'), side: document.getElementById('side'),
     main: document.getElementById('main'), rail: document.getElementById('rail'),
     status: document.getElementById('status'), overlay: document.getElementById('overlay'),
-  }, { agents, now: ctx.now, handlers, registryFailed, registryPending: picked.mode === 'ws', imageSrc: mock ? mock.mockImageSrc : undefined, projectsApi, presets: () => presetInfo, daemonMachines: () => ui.daemonMachines, openDaemonSettings: picked.mode === 'ws' ? openDaemonSettings : undefined, openSettings: picked.mode === 'ws' ? openSettings : undefined, modelMetadata: () => modelMetadata });
+  }, { agents, now: ctx.now, handlers, registryFailed, registryPending: picked.mode === 'ws', imageSrc: mock ? mock.mockImageSrc : undefined, projectsApi, pools: () => poolInfo, daemonMachines: () => ui.daemonMachines, openDaemonSettings: picked.mode === 'ws' ? openDaemonSettings : undefined, openSettings: picked.mode === 'ws' ? openSettings : undefined, modelMetadata: () => modelMetadata });
   let metadataRequest = null;
   function refreshModelMetadata() {
     if (picked.mode !== 'ws' || !agentList.length || metadataRequest) return;

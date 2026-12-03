@@ -7,7 +7,7 @@ import std.time.{Time}
 import canopus.storage.{valid_thread_name, ensure_thread_dir}
 import std.os.{Os, real_os}
 import std.fs.{Fs, real_fs}
-import canopus.config.{load_presets, preset_named, preset_pick, install_paths}
+import canopus.config.{install_paths}
 import std.encoding.json.{JsonValue, JsonObject}
 
 // Removed public controls remain named code policy, ready for explicit future exposure.
@@ -87,21 +87,6 @@ fn Hub @preparation_config(mut s Dialog) -> Result[AcpConfig, str] {
             }
         }
     }
-    if model.byte_len() == 0 {
-        // D454: boundary override inside non-test code, see module-conventions
-        match with Fs = real_fs() { load_presets(@settings.layout, @settings.route_reviewer_order) } {
-            Ok(list) => match preset_named(list, @preset_name_of(s)) {
-                Some(preset) => match preset_pick(preset, "dev") {
-                    Some(pick) => {
-                        if pick.family == s.agent { model = pick.model; variant = pick.effort }
-                    }
-                    None => ()
-                }
-                None => ()
-            }
-            Err(reason) => ()
-        }
-    }
     // D454: existing Hub adapter boundary; installation discovery inherits these handlers.
     ro installed = with Os = real_os() { with Fs = real_fs() { install_paths() } }
     ro local = "${installed.root}/src/server/${PREPARATION_ADAPTER_FILE}"
@@ -162,7 +147,6 @@ fn Hub mut @preparation_handoff(s Dialog, source JsonObject) Proc Detach Time ->
     ro config = @restricted_handoff_config(s, family, source)?
     mut client = @open_agent(family, config, "", 0, no_ask(), []EnvEntry.new())?
     client.set_dispatch_family(family)
-    client.set_dispatch_role(s.dispatch.role)
     client.set_source(preparation_source_settings(source))
     ro transfer = build_transfer(s.lines, s.agent)
     client.hold_handoff_prompt("История текущего чата приведена как контекст. Ответь на новое сообщение после истории.\n\n${transfer.text}")

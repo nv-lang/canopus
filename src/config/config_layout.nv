@@ -1,7 +1,7 @@
 // config_layout.nv - where the configuration and the data of the control panel lie, and how the layers of the settings are put together (task 192.12, ADR-0016).
 //
 // The selected config file's parent is the instance root; default ~/.canopus/config.json.
-// Root resources: secrets.json, roles.json, presets/, modes/, prompts/; data/threads holds durable records.
+// Root resources: secrets.json, pools.json, modes/, prompts/; data/threads holds durable records.
 // state/ contains process/log/diagnostic state, cache/ derived data, tools/ installed tools, backups/ safety copies.
 // File precedence: code defaults < selected global config < repository .canopus/config.json.
 // secrets.json is adjacent to the selected global file and accepts only secret/infrastructure keys.
@@ -367,7 +367,7 @@ fn env_keys() -> []EnvKey => [
     ek("CANOPUS_VOICE_URL", "voice.url", "s"), ek("CANOPUS_VOICE_LANGUAGE", "voice.language", "s"), ek("CANOPUS_VOICE_MANAGED", "voice.managed", "b"),
     ek("CANOPUS_VOICE_DIR", "voice.dir", "s"), ek("CANOPUS_VOICE_MODEL", "voice.model", "s"),
     ek("CANOPUS_PG_HOST", "pg.host", "s"), ek("CANOPUS_PG_PORT", "pg.port", "i"), ek("CANOPUS_PG_DATABASE", "pg.database", "s"), ek("CANOPUS_PG_USER", "pg.user", "s"), ek("CANOPUS_PG_PASSWORD", "pg.password", "s"),
-    ek("CANOPUS_PRESET", "preset", "s"), ek("CANOPUS_TOOLS_DIR", "tools_dir", "s")
+    ek("CANOPUS_TOOLS_DIR", "tools_dir", "s")
 ]
 
 /// The layer of the variables CANOPUS_*. A variable with a wrong value (a number that is not one) is skipped here: the settings of the hub say what is wrong.
@@ -518,22 +518,6 @@ export fn modes_dirs(layout ConfigLayout) -> []str {
     mut out = []str.new()
     if layout.project.byte_len() > 0 { out.push("${layout.project}/modes") }
     if layout.config.byte_len() > 0 { out.push("${layout.config}/modes") }
-    out
-}
-
-/// The folders of the presets in order of priority: the project, the user.
-export fn presets_dirs(layout ConfigLayout) -> []str {
-    mut out = []str.new()
-    if layout.project.byte_len() > 0 { out.push("${layout.project}/presets") }
-    if layout.config.byte_len() > 0 { out.push("${layout.config}/presets") }
-    out
-}
-
-/// The files of the roles in order of priority: the project, the user.
-export fn roles_files(layout ConfigLayout) -> []str {
-    mut out = []str.new()
-    if layout.project.byte_len() > 0 { out.push("${layout.project}/roles.json") }
-    if layout.config.byte_len() > 0 { out.push("${layout.config}/roles.json") }
     out
 }
 

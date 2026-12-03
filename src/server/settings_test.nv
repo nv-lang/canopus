@@ -264,7 +264,6 @@ test "layers: the defaults of the schema are the defaults of the settings" {
     assert(d.get("route_confirm_word").unwrap().str() == Some(s.route_confirm_word))
     assert(d.get("ask_timeout_seconds").unwrap().int() == Some(s.ask_timeout_ms / 1000))
     assert(d.get("idle_term_seconds").unwrap().int() == Some(s.idle_term_ms / 1000))
-    assert(d.get("preset").unwrap().str() == Some(s.preset))
     assert(d.get("voice").unwrap().object().unwrap().get("url").unwrap().str() == Some(s.stt_url))
 }
 
