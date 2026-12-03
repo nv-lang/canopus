@@ -37,7 +37,7 @@ def dhash(text):
 def tree_files(lib_hash=None, executable=True):
     tree = {"kind": "machine", "alula_version": "0.28",
             "includes": [{"hash": lib_hash or dhash(LIB), "file": "libs/call_cancel.alula.md"}]}
-    files = {"src/server/preparation-research.mjs": "// fixture read-only tools\n", "src/server/kimi-preparation.mjs": "// fixture restricted native backend\n", "src/server/kimi-preparation.md": "tools: []\n", "scripts/start-live.ps1": "# fixture launcher\n", "scripts/native-acp-catalog.mjs": "// fixture catalog\n", "scripts/zcode-acp/package.json": "{}", "scripts/zcode-acp/package-lock.json": "{}", "scripts/zai-acp.mjs": "// fixture Z.ai ACP\n", "scripts/acp-silence.mjs": "// fixture bridge silence\n", "scripts/hub-processes.ps1": "# fixture process registry\n", "nova.lock.toml": LOCK,
+    files = {"src/server/preparation-research.mjs": "// fixture read-only tools\n", "src/server/kimi-preparation.mjs": "// fixture restricted native backend\n", "src/server/kimi-preparation.md": "tools: []\n", "scripts/start-live.ps1": "# fixture launcher\n", "scripts/native-acp-catalog.mjs": "// fixture catalog\n", "scripts/hub-health-probe.mjs": "// fixture health probe\n", "scripts/zcode-acp/package.json": "{}", "scripts/zcode-acp/package-lock.json": "{}", "scripts/zai-acp.mjs": "// fixture Z.ai ACP\n", "scripts/acp-silence.mjs": "// fixture bridge silence\n", "scripts/hub-processes.ps1": "# fixture process registry\n", "nova.lock.toml": LOCK,
              "src/server/preparation-agent.mjs": "// fixture adapter\n",
              'scripts/task-store.mjs': "// fixture shared adapter\n",
              'scripts/task-store/shared-task-store.ts': "// fixture shared adapter\n",
@@ -96,7 +96,7 @@ def main():
         assert proc.returncode == 0, proc.out + proc.err
         listed = sorted(os.path.relpath(os.path.join(b, n), kit).replace("\\", "/")
                         for b, _, names in os.walk(kit) for n in names)
-        assert listed == sorted([*['kimi-preparation.mjs', 'kimi-preparation.md', 'preparation-research.mjs', 'start.ps1', 'scripts/native-acp-catalog.mjs', 'scripts/zai-acp.mjs', 'scripts/acp-silence.mjs', 'scripts/hub-processes.ps1', 'scripts/zcode-acp/package.json', 'scripts/zcode-acp/package-lock.json', 'scripts/task-store.mjs', 'scripts/task-store/shared-task-store.ts', 'scripts/task-store/shared-task-config.ts', 'scripts/task-store/shared-task-snapshot.ts', 'scripts/task-store/task-numbers.ts', 'scripts/task-store/task-assignment.ts'], "canopus.exe", "machines/product/dialog.alula.json",
+        assert listed == sorted([*['kimi-preparation.mjs', 'kimi-preparation.md', 'preparation-research.mjs', 'start.ps1', 'scripts/native-acp-catalog.mjs', 'scripts/hub-health-probe.mjs', 'scripts/zai-acp.mjs', 'scripts/acp-silence.mjs', 'scripts/hub-processes.ps1', 'scripts/zcode-acp/package.json', 'scripts/zcode-acp/package-lock.json', 'scripts/task-store.mjs', 'scripts/task-store/shared-task-store.ts', 'scripts/task-store/shared-task-config.ts', 'scripts/task-store/shared-task-snapshot.ts', 'scripts/task-store/task-numbers.ts', 'scripts/task-store/task-assignment.ts'], "canopus.exe", "machines/product/dialog.alula.json",
                           "machines/product/dialog.alula.md", "machines/product/family-approval.alula.json",
                           "machines/product/family-approval.alula.md", "machines/product/journal.md",
                            "machines/product/libs/call_cancel.alula.md", "machines/product/work-mode.alula.json",

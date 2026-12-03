@@ -4409,6 +4409,7 @@ export fn Hub mut @pump(agent_budget_ms int = 0) Fs Proc Detach Time -> int {
     @pump_plugin_thread_actions()
     @poll_context_handoffs()
     @poll_model_probes()
+    ro polls_end = now_millis()
     mut made = 0
     ro count = @threads.len()
     mut at = if agent_budget_ms > 0 && @pump_cursor < count { @pump_cursor } else { 0 }
@@ -4430,14 +4431,20 @@ export fn Hub mut @pump(agent_budget_ms int = 0) Fs Proc Detach Time -> int {
     }
     // Resume the agent sweep after serving pending WebSocket attachments.
     @pump_cursor = at
+    ro agents_end = now_millis()
     @catalog_save(false)
     @prompt_flush()
     @wip_poll()
+    ro flush_end = now_millis()
     @route_pump()
+    ro routes_end = now_millis()
     @machine_pump()
     @orphan_sweep()
     @sweep_side_chats(pumped_at)
-    if now_millis() - pumped_at > 5000 { @say_log("slow: the pump took ${now_millis() - pumped_at} ms") }
+    ro finished = now_millis()
+    if finished - pumped_at > 5000 {
+        @say_log("hub_slow_pump at_ms=${finished} elapsed_ms=${finished - pumped_at} polls_ms=${polls_end - pumped_at} agents_ms=${agents_end - polls_end} flush_ms=${flush_end - agents_end} routes_ms=${routes_end - flush_end} maintenance_ms=${finished - routes_end} threads=${count} visited=${count - remaining} steps=${made} restoring=${@restoring.keys().len()}")
+    }
     made
 }
 

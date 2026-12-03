@@ -152,11 +152,15 @@ export fn run_hub_loop(settings ServerSettings, commands ChanRx[HubCommand], eve
             mut preview_due = Time.now().unix_millis() + 250
             mut running = true
             while running {
+                ro pass_started = Time.now().unix_millis()
+                ro commands_before = commands.len()
+                mut commands_handled = 0
                 mut busy = false
                 mut more = true
                 while more {
                     match commands.try_recv() {
                         Some(cmd) => {
+                            commands_handled += 1
                             busy = true
                             if trace_ready {
                                 match cmd {
@@ -172,6 +176,7 @@ export fn run_hub_loop(settings ServerSettings, commands ChanRx[HubCommand], eve
                         None => { more = false }
                     }
                 }
+                ro commands_end = Time.now().unix_millis()
                 ro outgoing = running_hub.hub.take_output()
                 for o in outgoing {
                     if stdio { to_front("${o.conn}\t${o.complete_text()}") }
@@ -184,11 +189,12 @@ export fn run_hub_loop(settings ServerSettings, commands ChanRx[HubCommand], eve
                     busy = true
                 }
                 // Flush answers to newly attached pages before installing the next restored session.
-                ro restore_started = if trace_ready { Time.now().unix_millis() } else { 0 }
+                ro restore_started = Time.now().unix_millis()
                 if running { running_hub.hub.pump_restores() }
                 trace_ready_stage(trace_ready, "restore", restore_started)
                 // A preview is a cache. Give the browser time to submit after receiving the history.
                 if outgoing.len() > 0 { preview_due = Time.now().unix_millis() + 250 }
+                ro restore_end = Time.now().unix_millis()
                 ro metadata_changed = if running { running_hub.hub.pump_thread_index_metadata() } else { false }
                 if metadata_changed || saved_index.byte_len() == 0 || outgoing.len() > 0 {
                     ro index_started = if trace_ready { Time.now().unix_millis() } else { 0 }
@@ -196,17 +202,22 @@ export fn run_hub_loop(settings ServerSettings, commands ChanRx[HubCommand], eve
                     if index != saved_index && replace_file(index_path, index) { saved_index = index }
                     trace_ready_stage(trace_ready, "index", index_started)
                 }
+                ro pump_started = Time.now().unix_millis()
                 if running {
-                    ro pump_started = if trace_ready { Time.now().unix_millis() } else { 0 }
                     ro made = running_hub.hub.pump(agent_budget_ms: if stdio { 0 } else { 40 })
                     trace_ready_stage(trace_ready, "pump", pump_started)
                     if made > 0 { busy = true }
                 }
+                ro pump_end = Time.now().unix_millis()
                 if !busy && preview_due > 0 && Time.now().unix_millis() >= preview_due && !running_hub.hub.prioritize_agent_start() {
                     ro preview_started = if trace_ready { Time.now().unix_millis() } else { 0 }
                     running_hub.hub.save_history_previews()
                     trace_ready_stage(trace_ready, "preview", preview_started)
                     preview_due = 0
+                }
+                ro pass_end = Time.now().unix_millis()
+                if pass_end - pass_started > 5000 {
+                    to_log("hub_slow_loop at_ms=${pass_end} elapsed_ms=${pass_end - pass_started} commands_ms=${commands_end - pass_started} publish_ms=${restore_started - commands_end} restore_ms=${restore_end - restore_started} index_ms=${pump_started - restore_end} pump_ms=${pump_end - pump_started} preview_ms=${pass_end - pump_end} commands_before=${commands_before} commands_handled=${commands_handled} commands_after=${commands.len()} events=${outgoing.len()}")
                 }
                 for line in running_hub.hub.take_log() { to_log(line) }
                 if !busy { 8.to_millis().sleep() }

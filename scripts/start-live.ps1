@@ -1,44 +1,101 @@
-param([string]$Config = (Join-Path $env:USERPROFILE '.canopus/config.json'))
+param(
+  [string]$Config = (Join-Path $env:USERPROFILE '.canopus/config.json'),
+  [string]$Program,
+  [switch]$GcStats
+)
 $ErrorActionPreference = 'Stop'
-Set-Location -LiteralPath $PSScriptRoot
-$program = Join-Path $PSScriptRoot 'canopus.exe'
-$worker = Join-Path $PSScriptRoot 'scripts/native-acp-catalog.mjs'
-$gcLog = Join-Path $PSScriptRoot 'canopus.gc.log'
-$gcBefore = Get-Item -LiteralPath $gcLog -ErrorAction SilentlyContinue
-$gcBeforeModified = if ($gcBefore) { $gcBefore.LastWriteTimeUtc } else { $null }
-$gcBeforeLength = if ($gcBefore) { $gcBefore.Length } else { $null }
-$started = [DateTime]::UtcNow
-$app = Start-Process -FilePath $program -ArgumentList @('hub','start','--config',('"'+$Config+'"')) -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru
+$Config = [IO.Path]::GetFullPath($Config).Replace('\','/')
+$instance = Split-Path -Parent $Config
+$install = $PSScriptRoot
+if (!(Test-Path -LiteralPath (Join-Path $install 'canopus.exe'))) {
+  $install = Split-Path -Parent $PSScriptRoot
+}
+if (!$Program) {
+  $Program = Join-Path $install 'canopus.exe'
+  if (!(Test-Path -LiteralPath $Program)) { $Program = Join-Path $install 'target/canopus.exe' }
+}
+$Program = [IO.Path]::GetFullPath($Program)
+Set-Location -LiteralPath $install
+$node = (Get-Command node.exe -ErrorAction Stop).Source
+$state = Join-Path $instance 'state'
+[void][IO.Directory]::CreateDirectory($state)
+$lease = [IO.File]::Open((Join-Path $state 'hub-launcher.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+$app = $null
 $catalog = $null
+$probe = $null
+$started = [DateTime]::UtcNow
+$exitCode = 1
 try {
-  $node = (Get-Command node.exe -ErrorAction Stop).Source
-  $catalog = Start-Process -FilePath $node -ArgumentList @(('"'+$worker+'"'),'--config',('"'+$Config+'"'),'--owner-pid',$app.Id) -WorkingDirectory $PSScriptRoot -WindowStyle Hidden -PassThru
-  $app.WaitForExit()
-  $exitCode = $app.ExitCode
-  $gcAfter = Get-Item -LiteralPath $gcLog -ErrorAction SilentlyContinue
-  $gcTail = @()
-  $gcChanged = $gcAfter -and $gcAfter.LastWriteTimeUtc -ge $started -and (
-    $gcAfter.LastWriteTimeUtc -ne $gcBeforeModified -or $gcAfter.Length -ne $gcBeforeLength
-  )
-  if ($exitCode -ne 0 -and $gcChanged -and !$env:GC_LOG_FILE) {
-    $gcTail = @(Get-Content -LiteralPath $gcLog -Tail 30 -ErrorAction SilentlyContinue | ForEach-Object { '{0}' -f $_ })
+  $stamp = $started.ToString('yyyyMMddTHHmmssfffZ')
+  $logs = Join-Path $state "hub-$stamp"
+  [void][IO.Directory]::CreateDirectory($logs)
+  $gcLog = Join-Path $logs 'hub.gc.log'
+  $stdoutLog = Join-Path $logs 'hub.stdout.log'
+  $previousGcLog = $env:GC_LOG_FILE
+  $previousGcStats = $env:GC_PRINT_STATS
+  try {
+    $env:GC_LOG_FILE = $gcLog
+    if ($GcStats) { $env:GC_PRINT_STATS = '1' }
+    $app = Start-Process -FilePath $Program -ArgumentList @('hub','start','--config',('"'+$Config+'"')) `
+      -WorkingDirectory $install -WindowStyle Hidden -PassThru `
+      -RedirectStandardOutput $stdoutLog `
+      -RedirectStandardError (Join-Path $logs 'hub.stderr.log')
+  } finally {
+    $env:GC_LOG_FILE = $previousGcLog
+    $env:GC_PRINT_STATS = $previousGcStats
   }
+
+  # Start the probe only after this PID has announced its listener. A failed
+  # bind must never cause the probe to contact another instance on that port.
+  $port = 0
+  $startupLog = Join-Path $logs 'hub.stderr.log'
+  $deadline = [DateTime]::UtcNow.AddSeconds(30)
+  while (!$app.HasExited -and [DateTime]::UtcNow -lt $deadline) {
+    $ready = Select-String -LiteralPath $startupLog -Pattern 'listening on http://127[.]0[.]0[.]1:([0-9]+)/' |
+      Select-Object -First 1
+    if ($ready) {
+      $port = [int]$ready.Matches[0].Groups[1].Value
+      break
+    }
+    Start-Sleep -Milliseconds 200
+  }
+  if (!$port) { throw "Canopus did not announce a panel listener. See $startupLog." }
+
+  $catalogScript = Join-Path $install 'scripts/native-acp-catalog.mjs'
+  $probeScript = Join-Path $install 'scripts/hub-health-probe.mjs'
+  $catalog = Start-Process -FilePath $node -ArgumentList @(('"'+$catalogScript+'"'),'--config',('"'+$Config+'"'),'--owner-pid',$app.Id) `
+    -WorkingDirectory $install -WindowStyle Hidden -PassThru
+  $probe = Start-Process -FilePath $node -ArgumentList @(('"'+$probeScript+'"'),$app.Id,$port,('"'+$instance+'"'),('"'+$gcLog+'"')) `
+    -WorkingDirectory $install -WindowStyle Hidden -PassThru `
+    -RedirectStandardError (Join-Path $logs 'probe.stderr.log')
+  [ordered]@{ hub_pid = $app.Id; probe_pid = $probe.Id; started = $started.ToString('o'); port = $port } |
+    ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $logs 'processes.json') -Encoding UTF8
+
+  while (!$app.WaitForExit(2000)) {
+    if ($probe -and $probe.HasExited) {
+      Write-Warning "Canopus health probe exited with code $($probe.ExitCode); see $logs/probe.stderr.log."
+      $probe = $null
+    }
+  }
+  $exitCode = $app.ExitCode
+  $gcFile = Get-Item -LiteralPath $gcLog -ErrorAction SilentlyContinue
   $entry = [ordered]@{
     time = [DateTime]::UtcNow.ToString('o')
     pid = $app.Id
     started = $started.ToString('o')
     exitCode = $exitCode
     gcLog = $gcLog
-    gcLogModified = if ($gcAfter) { $gcAfter.LastWriteTimeUtc.ToString('o') } else { $null }
-    gcTail = $gcTail
+    gcLogModified = if ($gcFile) { $gcFile.LastWriteTimeUtc.ToString('o') } else { $null }
+    gcTail = if ($exitCode -ne 0 -and $gcFile) { @(Get-Content -LiteralPath $gcLog -Tail 30) } else { @() }
   }
-  $exitLog = Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($Config))) 'canopus-exit.jsonl'
-  try {
-    $entry | ConvertTo-Json -Compress | Add-Content -LiteralPath $exitLog -Encoding UTF8
-  } catch {
-    Write-Warning "Could not write the Canopus exit log: $_"
-  }
+  $entry | ConvertTo-Json -Compress | Add-Content -LiteralPath (Join-Path $instance 'canopus-exit.jsonl') -Encoding UTF8
 } finally {
-  if($catalog -and (Get-Process -Id $catalog.Id -ErrorAction SilentlyContinue)) { & taskkill.exe /PID $catalog.Id /T /F | Out-Null }
+  foreach ($child in @($probe, $catalog, $app)) {
+    if ($child -and !$child.HasExited) {
+      Stop-Process -InputObject $child -Force -ErrorAction SilentlyContinue
+      [void]$child.WaitForExit(5000)
+    }
+  }
+  $lease.Dispose()
 }
 exit $exitCode
