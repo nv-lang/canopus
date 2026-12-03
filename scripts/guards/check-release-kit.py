@@ -34,7 +34,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib
 import guardlib  # noqa: E402
 
 PREFIX = "machines/product/"
-KIT_PROGRAMS = ("kimi-preparation.mjs", "kimi-preparation.md", "preparation-research.mjs", "start.ps1", "scripts/native-acp-catalog.mjs", "scripts/zai-acp.mjs", "scripts/acp-silence.mjs", "scripts/hub-processes.ps1", "scripts/zcode-acp/package.json", "scripts/zcode-acp/package-lock.json", "stt-model-download.mjs", "stt-manifest.json", "whisper/LICENSE", "preparation-agent.mjs", 'scripts/task-store.mjs', 'opencode-plugin/shared-task-store.ts', 'opencode-plugin/shared-task-config.ts', 'opencode-plugin/shared-task-snapshot.ts', 'opencode-plugin/task-numbers.ts', 'opencode-plugin/task-assignment.ts')
+KIT_PROGRAMS = ("kimi-preparation.mjs", "kimi-preparation.md", "preparation-research.mjs", "start.ps1", "scripts/native-acp-catalog.mjs", "scripts/zai-acp.mjs", "scripts/acp-silence.mjs", "scripts/hub-processes.ps1", "scripts/zcode-acp/package.json", "scripts/zcode-acp/package-lock.json", "stt-model-download.mjs", "stt-manifest.json", "whisper/LICENSE", "preparation-agent.mjs", 'scripts/task-store.mjs', 'scripts/task-store/shared-task-store.ts', 'scripts/task-store/shared-task-config.ts', 'scripts/task-store/shared-task-snapshot.ts', 'scripts/task-store/task-numbers.ts', 'scripts/task-store/task-assignment.ts')
 KIT_CHECKS = ("scripts/checks.toml", "scripts/task-check.py", "scripts/task-check.Dockerfile")
 KIT_ROUTES = tuple("docs/routes/%s.md" % name for name in ("fast", "full", "interactive", "planning"))
 KIT_MACHINES = ("dialog.alula.json", "dialog.alula.md", "work-mode.alula.json", "work-mode.alula.md", "family-approval.alula.json", "family-approval.alula.md", "journal.md")

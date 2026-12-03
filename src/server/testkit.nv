@@ -83,7 +83,7 @@ fn kit_install_task_adapter() -> () {
     if installed.root == source { return }
     ro temporary = with Os = real_os() { temp_dir().display().replace("\\", "/") }
     if !kit_real_path(installed.root).starts_with("${kit_real_path(temporary)}/") { panic("test adapter destination is not temporary") }
-    for file in ["scripts/task-store.mjs", "scripts/hub-processes.ps1", "opencode-plugin/shared-task-store.ts", "opencode-plugin/shared-task-config.ts", "opencode-plugin/shared-task-snapshot.ts", "opencode-plugin/task-numbers.ts", "opencode-plugin/task-assignment.ts"] {
+    for file in ["scripts/task-store.mjs", "scripts/hub-processes.ps1", "scripts/task-store/shared-task-store.ts", "scripts/task-store/shared-task-config.ts", "scripts/task-store/shared-task-snapshot.ts", "scripts/task-store/task-numbers.ts", "scripts/task-store/task-assignment.ts"] {
         ro text = with Fs = real_fs() {
             match read_text(Path.from_bytes("${source}/${file}".bytes())) {
                 Ok(body) => body

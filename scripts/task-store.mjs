@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // 288: application adapter to the same record API used by the plugin. No agent transport.
 import fs from "node:fs"
-import {templateMessage,firstLogLine,ymdhm} from "../opencode-plugin/task-assignment.ts"
+import {templateMessage,firstLogLine,ymdhm} from "./task-store/task-assignment.ts"
 import {createHash} from "node:crypto"
 import path from "node:path"
 import os from "node:os"
-import {sharedTaskContext,bindSharedTaskContext,executionHoldBlocked} from "../opencode-plugin/shared-task-config.ts"
-import {taskEntries,recordFile,readTaskFile,writeTaskFile,withTaskLock,slugify,taskInputDirectory} from "../opencode-plugin/shared-task-store.ts"
+import {sharedTaskContext,bindSharedTaskContext,executionHoldBlocked} from "./task-store/shared-task-config.ts"
+import {taskEntries,recordFile,readTaskFile,writeTaskFile,withTaskLock,slugify,taskInputDirectory} from "./task-store/shared-task-store.ts"
 const args=process.argv.slice(2),action=args.shift()
 const option=name=>{const i=args.indexOf(name);return i<0?undefined:args[i+1]}
 const config=option("--config")??path.join(os.homedir(),".canopus/plugin/config.json")
@@ -45,13 +45,13 @@ else if(action === "snapshot"){
  if(["paused","backlog","cancelled","done","accepted"].includes(t.status))throw Error("Task status blocks publication: "+t.status)
  const hold=taskHold(t.project,t.n)
  if(hold&&(executionHeld(hold)||hold.gate===true||hold.scope==="gate"))throw Error("HOLD blocks task publication")
- const {snapshotTaskDocuments}=await import("../opencode-plugin/shared-task-snapshot.ts")
+ const {snapshotTaskDocuments}=await import("./task-store/shared-task-snapshot.ts")
  console.log(JSON.stringify(snapshotTaskDocuments(tasks.taskFile(project,t.n),t,{stage:input.stage!==false,withdraw:typeof input.withdraw==="string"?input.withdraw:undefined})))
 }
 else if (action === "reserve") {
   // Reserves a numbered directory, optionally with draft documents. Only the accepted journal event opens a task.
   
-  const {usedNumbers}=await import("../opencode-plugin/task-numbers.ts")
+  const {usedNumbers}=await import("./task-store/task-numbers.ts")
   const root=tasks.taskStorageRoot(project)
   const result=withTaskLock(root,()=>{
     const used=main ? usedNumbers(main,path.relative(main,root).replace(/\\/g,"/")) : []

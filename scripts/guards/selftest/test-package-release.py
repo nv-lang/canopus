@@ -40,9 +40,9 @@ def tree_files(lib_hash=None, executable=True):
     files = {"src/server/preparation-research.mjs": "// fixture read-only tools\n", "src/server/kimi-preparation.mjs": "// fixture restricted native backend\n", "src/server/kimi-preparation.md": "tools: []\n", "scripts/start-live.ps1": "# fixture launcher\n", "scripts/native-acp-catalog.mjs": "// fixture catalog\n", "scripts/zcode-acp/package.json": "{}", "scripts/zcode-acp/package-lock.json": "{}", "scripts/zai-acp.mjs": "// fixture Z.ai ACP\n", "scripts/acp-silence.mjs": "// fixture bridge silence\n", "scripts/hub-processes.ps1": "# fixture process registry\n", "nova.lock.toml": LOCK,
              "src/server/preparation-agent.mjs": "// fixture adapter\n",
              'scripts/task-store.mjs': "// fixture shared adapter\n",
-             'opencode-plugin/shared-task-store.ts': "// fixture shared adapter\n",
-             'opencode-plugin/shared-task-config.ts': "// fixture shared adapter\n", 'opencode-plugin/shared-task-snapshot.ts': "// fixture snapshot adapter\n",
-             'opencode-plugin/task-assignment.ts': "// fixture task assignment\n", 'opencode-plugin/task-numbers.ts': "// fixture shared adapter\n",
+             'scripts/task-store/shared-task-store.ts': "// fixture shared adapter\n",
+             'scripts/task-store/shared-task-config.ts': "// fixture shared adapter\n", 'scripts/task-store/shared-task-snapshot.ts': "// fixture snapshot adapter\n",
+             'scripts/task-store/task-assignment.ts': "// fixture task assignment\n", 'scripts/task-store/task-numbers.ts': "// fixture shared adapter\n",
              "machines/product/dialog.alula.json": json.dumps(tree),
              "machines/product/dialog.alula.md": "# Машина: Диалог\n\n- alula_version: 0.28\n",
              "machines/product/work-mode.alula.json": json.dumps({"alula_version": "0.28"}),
@@ -94,13 +94,14 @@ def main():
         assert proc.returncode == 0, proc.out + proc.err
         listed = sorted(os.path.relpath(os.path.join(b, n), kit).replace("\\", "/")
                         for b, _, names in os.walk(kit) for n in names)
-        assert listed == sorted([*['kimi-preparation.mjs', 'kimi-preparation.md', 'preparation-research.mjs', 'start.ps1', 'scripts/native-acp-catalog.mjs', 'scripts/zai-acp.mjs', 'scripts/acp-silence.mjs', 'scripts/hub-processes.ps1', 'scripts/zcode-acp/package.json', 'scripts/zcode-acp/package-lock.json', 'scripts/task-store.mjs', 'opencode-plugin/shared-task-store.ts', 'opencode-plugin/shared-task-config.ts', 'opencode-plugin/shared-task-snapshot.ts', 'opencode-plugin/task-numbers.ts', 'opencode-plugin/task-assignment.ts'], "canopus.exe", "machines/product/dialog.alula.json",
+        assert listed == sorted([*['kimi-preparation.mjs', 'kimi-preparation.md', 'preparation-research.mjs', 'start.ps1', 'scripts/native-acp-catalog.mjs', 'scripts/zai-acp.mjs', 'scripts/acp-silence.mjs', 'scripts/hub-processes.ps1', 'scripts/zcode-acp/package.json', 'scripts/zcode-acp/package-lock.json', 'scripts/task-store.mjs', 'scripts/task-store/shared-task-store.ts', 'scripts/task-store/shared-task-config.ts', 'scripts/task-store/shared-task-snapshot.ts', 'scripts/task-store/task-numbers.ts', 'scripts/task-store/task-assignment.ts'], "canopus.exe", "machines/product/dialog.alula.json",
                           "machines/product/dialog.alula.md", "machines/product/family-approval.alula.json",
                           "machines/product/family-approval.alula.md", "machines/product/journal.md",
                            "machines/product/libs/call_cancel.alula.md", "machines/product/work-mode.alula.json",
                            "machines/product/work-mode.alula.md", "preparation-agent.mjs", "stt-model-download.mjs", "stt-manifest.json",
                            "whisper/whisper-server.exe", "whisper/LICENSE", "web/fonts/fixture.woff2",
                            *("docs/routes/%s.md" % route for route in ("fast", "full", "interactive", "planning"))]), listed
+        assert not os.path.exists(os.path.join(kit, "opencode-plugin"))
         assert stlib.has_line(proc, "ок: осмотрено"), proc.out
 
     def relative_kit():
