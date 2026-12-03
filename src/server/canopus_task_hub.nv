@@ -233,13 +233,39 @@ fn Hub mut @ct_tool_call(msg McpMsg) Proc Detach Time -> () {
     }
 }
 
-/// The markers the client of ACP cut out of the answers of the turn (`canopus_marker`, task 192.9), one in a line.
-export fn markers_of(lines []str, turn str) -> str {
-    mut parts = []str.new()
-    for line in lines {
-        if line_field(line, "kind") == "canopus_marker" && line_input(line, "turn") == turn { parts.push(line_input(line, "text")) }
+type TaskMarkerInput {
+    chunks []str,
+    steps []int,
+    markers []str,
+    has_bracket bool
+}
+
+fn task_marker_input() -> TaskMarkerInput =>
+    { chunks: []str.new(), steps: []int.new(), markers: []str.new(), has_bracket: false }
+
+// Keep only the current turn. Use the same projection as the page so route
+// notes and marker events are included with the same text and turn.
+fn TaskMarkerInput mut @note(kind str, value JsonValue, turn str, step int) -> () {
+    if kind != "agent_chunk" && kind != "canopus_marker" { return }
+    ro input = value.object() ?? JsonObject.new()
+    if jtext(input, "turn") != turn { return }
+    ro text = jtext(input, "text")
+    if kind == "canopus_marker" {
+        @markers.push(text)
+    } else {
+        if !@has_bracket && text.contains("[") { @has_bracket = true }
+        mut at = @steps.len()
+        while at > 0 && step < @steps[at - 1] { at -= 1 }
+        @steps.insert(at, step)
+        @chunks.insert(at, text)
     }
-    joined(parts, "\n")
+}
+
+fn TaskMarkerInput @answer() -> str {
+    // Every inline marker starts with '['. Keep chunks even before the first
+    // bracket so split markers and all preceding text keep their meaning.
+    ro answer = if @has_bracket { joined(@chunks, "") } else { "" }
+    "${answer}\n${joined(@markers, "\n")}"
 }
 
 // The marker line of an agent that has no tools: when its turn is over the last answer is looked at once.
@@ -248,8 +274,9 @@ fn Hub mut @ct_marker(at int) Proc Detach Time -> () {
     if s.turn == s.rt.marker_turn || s.turn.byte_len() == 0 { return }
     mut me = @threads[at]
     me.rt.marker_turn = s.turn
+    me.task_markers = task_marker_input()
     @threads[at] = me
-    ro answer = "${answer_of(s.lines, s.turn)}\n${markers_of(s.lines, s.turn)}"
+    ro answer = s.task_markers.answer()
     match proposals_of_marker(answer) {
         Some(items) => {
             ro added = @ct_list_offer(at, items)

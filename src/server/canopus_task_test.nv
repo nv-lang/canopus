@@ -504,3 +504,23 @@ test "extension instructions always require explicit owner confirmation (313)" {
     assert(TASKS_HINT_TEXT.contains("явного подтверждения владельца"))
     assert(RECOGNIZE_TEXT.contains("после явного подтверждения владельца"))
 }
+
+test "task marker projection keeps split markers, step order and separate marker events" {
+    mut marker = task_marker_input()
+    ro second = ctj("{\"turn\":\"new\",\"text\":\"task]] {}\"}")
+    ro first = ctj("{\"turn\":\"new\",\"text\":\"[[\"}")
+    ro other = ctj("{\"turn\":\"old\",\"text\":\"ignored\"}")
+    marker.note("agent_chunk", second, "new", 20)
+    marker.note("agent_chunk", first, "new", 10)
+    marker.note("agent_chunk", other, "new", 15)
+    marker.note("agent_thought", second, "new", 30)
+    marker.note("canopus_marker", second, "new", 30)
+    marker.note("canopus_marker", first, "new", 25)
+    assert(marker.answer() == "[[task]] {}\ntask]] {}\n[[")
+
+    marker = task_marker_input()
+    marker.note("agent_chunk", ctj("{\"turn\":\"later\",\"text\":\"plain answer\"}"), "later", 1)
+    assert(marker.answer() == "\n")
+    marker.note("canopus_marker", ctj("{\"turn\":\"later\",\"text\":\"[[task]] {}\"}"), "later", 2)
+    assert(marker.answer() == "\n[[task]] {}")
+}

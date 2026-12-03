@@ -20,7 +20,7 @@ module canopus.server
 import alula.engine.{Engine, Incoming, EventKind, Journal, Store, Link, PartyRequest, FailCode, start_engine, resume_engine, decode_snapshot}
 import canopus.product_machines.{find_machines_dir, load_product_machines}
 import alula.machine_run.{AlulaMachine, AlulaState}
-import canopus.acp.{AcpConfig, AcpClient, AcpImage, AcpPreset, AcpQueued, AskSetup, no_ask, open_client_full, daemon_resume, acp_link, page_event, refused_event, daemon_revoked_event, acp_context_overflow, acp_auth_signal, TRACE_LIMIT}
+import canopus.acp.{AcpConfig, AcpClient, AcpImage, AcpPreset, AcpQueued, AskSetup, no_ask, open_client_full, daemon_resume, acp_link, page_input_of, page_event_line, refused_event, daemon_revoked_event, acp_context_overflow, acp_auth_signal, TRACE_LIMIT}
 import canopus.daemon.{daemon_source_id_exists, valid_daemon_id, daemon_endpoint, daemon_ids, daemon_configured, daemon_revocation, connect_daemon, daemon_instance_root, resume_daemon, daemon_launch_pending, clear_daemon_launch, daemon_prepare_workspace, PreparedWorkspace, DaemonEndpoint, begin_turn_diff}
 import canopus.agent_config.{opencode_env}
 import canopus.process.{ShellRaw}
@@ -76,6 +76,7 @@ type Dialog {
     world PgWorld,
     clients []AcpClient,
     turn str,
+    task_markers TaskMarkerInput,
     turn_diff ThreadTurnDiff,
     usage_index UsageIndex,
     lines []str,
@@ -562,13 +563,22 @@ fn line_of(mut s Dialog, e Incoming) -> Option[str] {
         s.workspace_token = jtext(change, "token")
     }
 
-    if e.kind == EventKind.Input && e.name == "user_message" { s.turn = e.id }
+    if e.kind == EventKind.Input && e.name == "user_message" {
+        s.turn = e.id
+        s.task_markers = task_marker_input()
+    }
     ro failure = provider_failure_of(s, e)
     if failure != "" { s.dispatch.provider_failure = failure }
     ro shown = Incoming { id: "${s.id}/${e.id}", trace: s.id, step: e.step,
         kind: if failure != "" { EventKind.Refused } else { e.kind },
         name: if failure != "" { failure } else { e.name }, request: e.request, input: e.input, at: e.at }
-    ro projected = page_event(shown, s.turn)
+    ro projected = page_input_of(shown, s.turn)
+    if s.turn != "" && s.turn != s.rt.marker_turn {
+        match projected {
+            Some(page) => s.task_markers.note(page.kind, page.input, s.turn, shown.step)
+            None => ()
+        }
+    }
     if e.name == "tool_call" && projected.is_some() {
         match jobject(e.input) {
             Some(input) => req_note_tool(s.rt.req_tools, input)
@@ -600,7 +610,10 @@ fn line_of(mut s Dialog, e Incoming) -> Option[str] {
             s.list_permission = ""
         }
     }
-    projected
+    match projected {
+        Some(page) => Some(page_event_line(shown, page))
+        None => None
+    }
 }
 
 // Task 192.3: the session may be a child of another session (`parent` is the id of the epic, `parent_kind` "epic"; the old journals also hold "subtask"); the page nests it under the parent.
@@ -1859,7 +1872,7 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
         None => @say_log("the session ${id} cannot be resumed: no usable snapshot")
         Some(restored) => {
             ro engine = restored.engine
-            mut s = Dialog { id, name: id, agent: "", daemon_id: "", daemon_moves: 0, archived: false, sidebar_parent: None, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", usage_index: new_usage_index(), turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder: "", project_id: "", has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new() }
+            mut s = Dialog { id, name: id, agent: "", daemon_id: "", daemon_moves: 0, archived: false, sidebar_parent: None, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", task_markers: task_marker_input(), usage_index: new_usage_index(), turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder: "", project_id: "", has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new() }
             mut tail_start = restored.events.len()
             mut tail_count = 0
             while tail_start > 0 && tail_count < MACHINE_JOURNAL_LINES {
@@ -2136,7 +2149,7 @@ fn Hub mut @cs_make_thread(cid str, name str, agent str, folder str, project_id 
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, cid)
     ro engine = begin_thread_engine(pg, root, world, @machine, cid)
-    mut s = Dialog { id: cid, name, agent, daemon_id, daemon_moves: 0, archived: false, sidebar_parent: None, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", usage_index: new_usage_index(), turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new() }
+    mut s = Dialog { id: cid, name, agent, daemon_id, daemon_moves: 0, archived: false, sidebar_parent: None, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", task_markers: task_marker_input(), usage_index: new_usage_index(), turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new() }
     accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, "", project_id, parent, pkind, daemon_id)))
     @add_thread(s)
     ro at = @threads.len() - 1
@@ -2475,7 +2488,7 @@ fn Hub mut @register_thread(trace str, name str, agent str, folder str, project 
     ro root = @settings.data_dir
     mut world = PgWorld.open(@settings.pg, trace)
     ro engine = begin_thread_engine(pg, root, world, @machine, trace)
-    mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, archived: false, sidebar_parent: None, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", usage_index: new_usage_index(), turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new() }
+    mut s = Dialog { id: trace, name, agent, daemon_id, daemon_moves: 0, archived: false, sidebar_parent: None, workspace_cwd: "", workspace_checkout: "", workspace_base: "", workspace_state: "", workspace_token: "", workspace_busy: false, setup_started: 0, setup_stage: "", setup_blocked: false, setup_request: false, setup_waiting: false, setup_plan: JsonObject.new(), setup_first: JsonObject.new(), engine, world, clients: []AcpClient.new(), turn: "", task_markers: task_marker_input(), usage_index: new_usage_index(), turn_diff: ThreadTurnDiff { local: None, remote: None }, lines: []str.new(), list_status: "idle", list_question: "", list_permission: "", machine_tail: []Incoming.new(), dispatch: dispatch_history_new(), letter_receipts: JsonObject.new(), announced: false, approval_pending: "", model_announced: false, started_at: 0, slow_told: false, agent_event_at: 0, client_updates: 0, auth_told: "", auth: empty_auth(), folder, project_id, has_rank: false, rank: 0, rt: route_thread_new(), chosen: []SavedChoice.new() }
     accept_in(pg, root, s, Incoming.signal("session_created", meta_text_child(name, agent, folder, project, project_id, parent, if parent == "" { "" } else { "session" }, daemon_id, continuation: continuation, lifecycle_owner: lifecycle_owner, fork_from: fork_from, source_seq_end: source_seq_end, side_chat: side_chat, plugin_origin: plugin_origin)))
     @add_thread(s)
     ro at = @threads.len() - 1

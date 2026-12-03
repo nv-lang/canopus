@@ -644,7 +644,7 @@ export fn stop_event(request str, stop_reason str) -> Incoming {
 // ----- engine event -> page event -----
 
 /// PageInput: the kind and the input object of a page event.
-type PageInput { kind str, input JsonValue }
+export type PageInput { kind str, input JsonValue }
 
 fn page_input(kind str, input JsonValue) -> Option[PageInput] => Some(PageInput { kind, input })
 
@@ -717,7 +717,7 @@ fn refusal_input(reason str, turn str) -> Option[PageInput] {
     page_input("agent_refused", JsonValue.object(o))
 }
 
-fn page_input_of(e Incoming, turn str) -> Option[PageInput] {
+export fn page_input_of(e Incoming, turn str) -> Option[PageInput] {
     match e.kind {
         EventKind.Input => {
             if ["message_delivery", "letter_received", "file_diff", "next_suggestion", "agent_auth_result", "session_setup", "session_first_request", "session_workspace_prepared", "session_worktree_state", "session_archive_state", "session_parent_changed", "side_chat_forwarded"].contains(e.name) {
@@ -877,6 +877,10 @@ fn page_input_of(e Incoming, turn str) -> Option[PageInput] {
 /// update, a note, a name nobody knows) or the input is not what the kind needs.
 export fn page_event(e Incoming, turn str) -> Option[str] {
     ro page = page_input_of(e, turn)?
+    Some(page_event_line(e, page))
+}
+
+export fn page_event_line(e Incoming, page PageInput) -> str {
     mut o = JsonObject.new()
     put(o, "id", JsonValue.str(e.id))
     put(o, "trace", JsonValue.str(e.trace))
@@ -884,5 +888,5 @@ export fn page_event(e Incoming, turn str) -> Option[str] {
     put(o, "kind", JsonValue.str(page.kind))
     put(o, "input", page.input)
     put(o, "time", JsonValue.int(e.at))
-    Some(JsonValue.object(o).to_str())
+    JsonValue.object(o).to_str()
 }
