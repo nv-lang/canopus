@@ -68,7 +68,7 @@ else if (action === "reserve") {
         const now=new Date()
         const title=input.title.replace(/[\r\n]+/g," ").trim()
         const message=templateMessage({
-          title,goal:summary||title,author_role:"оркестратор хаба",
+          title,goal:summary||title,author:"владелец",
           owner_words:source?.trim() ? `Владелец, ${ymdhm(now).slice(0,10)}, исходное сообщение сессии:\n\n${source.trim().replace(/^/gm,"> ")}` : undefined,
         },now,{via:"карточки задачи"})
         fs.writeFileSync(path.join(dir,"message.md"),(epic ? `Эпик: ${epic}\n\n` : "")+message,{flag:"wx"})
@@ -96,7 +96,7 @@ else if (action === "reserve") {
     if(!t){
       const e=JSON.parse(evidence.text)
       if(evidence.name!=="route_task" || e.op!=="open" || Number(e.number)!==n || path.resolve(e.dir)!==path.resolve(statementDir(file))) throw Error("No persisted task open event for reserved directory")
-      t={project,n,slug:path.basename(path.dirname(file)).replace(/^\d+-/,""),title:e.title,goal:e.title,author:input.session,author_role:"application",executor:input.session,priority:"P2",tier:"light",role:"worker",qid:"",status:"running",kind:"application",directory:main,executors:[],attempt:1,history:[{at:Date.now(),by:input.session,status:"running",note:"Application journal: task opened"}],created:Date.now(),application:{session:input.session,events:[]}}
+      t={project,n,slug:path.basename(path.dirname(file)).replace(/^\d+-/,""),title:e.title,goal:e.title,author:input.session,executor:input.session,priority:"P2",tier:"light",qid:"",status:"running",kind:"application",directory:main,executors:[],attempt:1,history:[{at:Date.now(),by:input.session,status:"running",note:"Application journal: task opened"}],created:Date.now(),application:{session:input.session,events:[]}}
     }
     if(t.application?.session!==input.session) throw Error("Task belongs to another client; it was not overwritten")
     const digest=createHash("sha256").update(JSON.stringify(evidence)).digest("hex")

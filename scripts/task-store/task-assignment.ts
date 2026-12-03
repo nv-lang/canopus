@@ -45,7 +45,7 @@ export function numberedPoints(goal: string): string {
 export type MessageFields = {
   title: string
   goal: string
-  author_role: string
+  author: string
   criteria?: string
   boundaries?: string
   open_questions?: string
@@ -55,14 +55,14 @@ export type MessageFields = {
   project?: string
 }
 
-/** Задание по образцу из полей задачи (интегратор не передал текст message): разделы по порядку, цель пунктами, пустой — «нет: …». */
+/** Задание по образцу из полей задачи (текст постановки собран из полей карточки): разделы по порядку, цель пунктами, пустой — «нет: …». */
 export function templateMessage(t: MessageFields, now: Date = new Date(), opts: { target?: string; via?: string; numberCriteria?: boolean } = {}): string {
-  const none = (field: string, what: string) => `нет: интегратор ${what} не назвал (поле ${field} не передано)`
+  const none = (field: string, what: string) => `нет данных для поля ${field} (${what})`
   const part = (name: string, body: string | undefined, field: string, what: string) => ["", `## ${name}`, "", body?.trim() || none(field, what)]
   return [
     `# Задание: ${t.title}`,
     "",
-    `Заказчик: ${t.author_role}; задание собрано плагином из полей ${opts.via ?? "canopus_spawn"}.`,
+    `Заказчик: ${t.author}. Задание собрано из полей ${opts.via ?? "карточки задачи"}.`,
     `Репозиторий: ${t.project ? `проект ${t.project}` : "проект задачи"}${opts.target ? `, ветка ${opts.target}` : ""}. Дата задания: ${ymdhm(now).slice(0, 10)}.`,
     `Источник: слова владельца с датой — раздел «${OWNER_SECTION}».`,
     TECH_WRITING_AUTHOR,

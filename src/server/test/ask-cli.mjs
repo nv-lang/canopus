@@ -375,7 +375,7 @@ try {
     const humanList = await expectCommand(0, ["thread", "list"]);
     assert.match(humanList.stdout, /CLI probe/);
     const rows = await jsonCommand(0, "thread", "list");
-    assert.ok(rows.some(row => row.thread_id === thread && row.name === "CLI probe" && row.role === "worker"));
+    assert.ok(rows.some(row => row.thread_id === thread && row.name === "CLI probe" && !Object.hasOwn(row, "role")));
     assert.ok(rows.every(row => row.agent !== "missing-agent"));
     const created = await jsonCommand(0, "thread", "ask", "--agent", "fixture", "--prompt", "mode", "--timeout", "15s");
     assert.match(created.output, /model: fake-model /);
@@ -394,14 +394,13 @@ try {
     assert.equal(refused.details.turn_status, "failed");
     console.log("PASS spawn, listing, persisted asks, prompts by thread ID and turn failure");
 
-    const role = await jsonCommand(0, "thread", "role", "--from-thread", thread, "--role", "worker");
-    const overMcp = await prompt(thread, 'ctl role {"role":"worker","__names":true}');
-    const advertised = /ctl role: ([^|]+) \|/u.exec(overMcp.output)?.[1].trim().split(",");
+    const guidance = await jsonCommand(0, "thread", "tools", "help", "--from-thread", thread);
+    const overMcp = await prompt(thread, 'ctl help {"__names":true}');
+    const advertised = /ctl help: ([^|]+) \|/u.exec(overMcp.output)?.[1].trim().split(",");
     assert.deepEqual(new Set(advertised), new Set(catalog.commands.flatMap(command => command.tool ? [command.tool] : [])));
-    assert.ok(overMcp.output.includes(role));
-    const denied = await jsonCommand(4, "thread", "role", "--from-thread", thread, "--role", "executor");
-    const deniedMcp = await prompt(thread, 'ctl role {"role":"executor"}');
-    assert.ok(deniedMcp.output.includes(`ERR ${denied.message}`));
+    assert.ok(overMcp.output.includes(guidance));
+    assert.ok(!advertised.includes("role"));
+    await expectCommand(2, ["thread", "role"], /unknown command/);
     const profileDenied = await jsonCommand(4, "thread", "question", "ask", "--from-thread", restricted, "--title", "?");
     const profileMcp = await prompt(restricted, 'ctl ask_user_question {"title":"?"}');
     assert.ok(profileMcp.output.includes(`ERR ${profileDenied.message}`));
@@ -410,7 +409,7 @@ try {
     assert.match((await prompt(thread, 'ctl wait_event {"seconds":"zero"}')).output, /ERR.*expects integer/);
     await jsonCommand(0, "thread", "message", "send", restricted, "CLI service letter", "--wake=false", "--from-thread", thread);
     assert.match((await jsonCommand(0, "thread", "inbox", "--from-thread", restricted)), /CLI service letter/);
-    console.log(`PASS registry parity for ${advertised.length} tools, MCP/CLI role and profile checks, type validation`);
+    console.log(`PASS registry parity for ${advertised.length} tools, MCP/CLI profile checks, type validation`);
 
     const task = await expectCommand(0, ["task", "show", "345"], undefined, repo);
     assert.match(task.stdout, /345-daemon-workspaces/);
