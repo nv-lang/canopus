@@ -325,8 +325,6 @@ async function prompt(id, params) {
         const names = ((tools.body && tools.body.result && tools.body.result.tools) || []).map((t) => t.name).join(",");
         const args = JSON.parse(plain.slice(plain.indexOf(" ") + 1));
         const called = await post({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: word === "tasklist" ? "canopus_task_list" : "canopus_task", arguments: args } });
-        // ACP and HTTP are independent transports. In this probe both must arrive before the terminal reply.
-        if (plain === "askmcp cancel-ack") await cancelAck;
         const content = called.body && called.body.result && called.body.result.content;
         chunk(word + ": " + names + " | " + (content && content[0] ? content[0].text : JSON.stringify(called.body)));
       } catch (e) {
@@ -391,6 +389,8 @@ async function prompt(id, params) {
         const tools = await post({ jsonrpc: "2.0", id: 2, method: "tools/list" });
         const names = ((tools.body && tools.body.result && tools.body.result.tools) || []).map((t) => t.name).join(",");
         const called = await post({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "ask_user_question", arguments: { questions: [{ question: "Какой формат?", header: "Формат", multiSelect: false, options: [{ label: "JSON", description: "машинный" }, { label: "YAML", description: "" }] }] } } });
+        // ACP and HTTP are independent transports. In this probe both must arrive before the terminal reply.
+        if (plain === "askmcp cancel-ack") await cancelAck;
         const content = called.body && called.body.result && called.body.result.content;
         const textOut = content && content[0] ? content[0].text : JSON.stringify(called.body);
         chunk("askmcp: " + init.status + " " + names + " | " + textOut);
