@@ -6,13 +6,13 @@ param(
 $ErrorActionPreference = 'Stop'
 $Config = [IO.Path]::GetFullPath($Config).Replace('\','/')
 $instance = Split-Path -Parent $Config
-$install = $PSScriptRoot
-if (!(Test-Path -LiteralPath (Join-Path $install 'canopus.exe'))) {
-  $install = Split-Path -Parent $PSScriptRoot
-}
+# Packaging copies scripts/start-live.ps1 to start.ps1 at the kit root.
+# Resolve assets from that layout even when another EXE is in scripts/.
+$fromCheckout = $MyInvocation.MyCommand.Name -eq 'start-live.ps1'
+$install = if ($fromCheckout) { Split-Path -Parent $PSScriptRoot } else { $PSScriptRoot }
 if (!$Program) {
-  $Program = Join-Path $install 'canopus.exe'
-  if (!(Test-Path -LiteralPath $Program)) { $Program = Join-Path $install 'target/canopus.exe' }
+  $relativeProgram = if ($fromCheckout) { 'target/canopus.exe' } else { 'canopus.exe' }
+  $Program = Join-Path $install $relativeProgram
 }
 $Program = [IO.Path]::GetFullPath($Program)
 Set-Location -LiteralPath $install
@@ -65,7 +65,7 @@ try {
   $probeScript = Join-Path $install 'scripts/hub-health-probe.mjs'
   $catalog = Start-Process -FilePath $node -ArgumentList @(('"'+$catalogScript+'"'),'--config',('"'+$Config+'"'),'--owner-pid',$app.Id) `
     -WorkingDirectory $install -WindowStyle Hidden -PassThru
-  $probe = Start-Process -FilePath $node -ArgumentList @(('"'+$probeScript+'"'),$app.Id,$port,('"'+$instance+'"'),('"'+$gcLog+'"')) `
+  $probe = Start-Process -FilePath $node -ArgumentList @(('"'+$probeScript+'"'),$app.Id,$port,('"'+$instance+'"'),('"'+$gcLog+'"'),('"'+$stdoutLog+'"')) `
     -WorkingDirectory $install -WindowStyle Hidden -PassThru `
     -RedirectStandardError (Join-Path $logs 'probe.stderr.log')
   [ordered]@{ hub_pid = $app.Id; probe_pid = $probe.Id; started = $started.ToString('o'); port = $port } |
