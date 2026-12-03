@@ -4,7 +4,7 @@ module canopus.acp_live
 
 import canopus.acp.{AcpConfig, AcpClient, open_client, acp_link}
 import alula.engine.{Engine, Incoming, EventKind, Journal, Store, Link, MemoryWorld, JournalEntry, start_engine, resume_engine, memory_time, FailCode}
-import canopus.chat.{ChatSession, ChatState, chat_session, encode_chat_state, user_says, user_cancels}
+import canopus.chat.{ChatThread, ChatState, chat_thread, encode_chat_state, user_says, user_cancels}
 import canopus.storage.{open_data_dir, file_journal, file_store}
 import std.fs.{Fs, real_fs, remove_dir_all}
 import std.os.{Os, real_os, temp_dir, pid}
@@ -24,35 +24,35 @@ fn e2e_config(root str) -> AcpConfig {
     { program: base.program, args: base.args, cwd: base.cwd, inbox_path: "${root}/chat-1.inbox" }
 }
 
-fn e2e_begin(root str, mut world MemoryWorld, mut client AcpClient) -> Engine[ChatSession, ChatState] {
+fn e2e_begin(root str, mut world MemoryWorld, mut client AcpClient) -> Engine[ChatThread, ChatState] {
     with Journal = file_journal(root, "chat-1"), Store = file_store(root), Link = acp_link(client), Time = memory_time(world) {
-        start_engine(chat_session(), "chat-1")
+        start_engine(chat_thread(), "chat-1")
     }
 }
 
-fn e2e_resume(root str, mut world MemoryWorld, mut client AcpClient) -> Engine[ChatSession, ChatState] {
+fn e2e_resume(root str, mut world MemoryWorld, mut client AcpClient) -> Engine[ChatThread, ChatState] {
     with Journal = file_journal(root, "chat-1"), Store = file_store(root), Link = acp_link(client), Time = memory_time(world) {
-        match resume_engine(chat_session(), "chat-1") {
+        match resume_engine(chat_thread(), "chat-1") {
             Some(e) => e
             None => panic("no snapshot")
         }
     }
 }
 
-fn e2e_feed(root str, mut e Engine[ChatSession, ChatState], mut world MemoryWorld, mut client AcpClient, event Incoming) -> () {
+fn e2e_feed(root str, mut e Engine[ChatThread, ChatState], mut world MemoryWorld, mut client AcpClient, event Incoming) -> () {
     with Journal = file_journal(root, "chat-1"), Store = file_store(root), Link = acp_link(client), Time = memory_time(world) {
         e.feed(event)
     }
 }
 
-fn e2e_pump(root str, mut e Engine[ChatSession, ChatState], mut world MemoryWorld, mut client AcpClient) -> int {
+fn e2e_pump(root str, mut e Engine[ChatThread, ChatState], mut world MemoryWorld, mut client AcpClient) -> int {
     with Journal = file_journal(root, "chat-1"), Store = file_store(root), Link = acp_link(client), Time = memory_time(world) {
         e.pump()
     }
 }
 
 // pump (with the clock of the world, frozen) and sleep (with the real clock) until the session ends
-fn run_to_end(root str, mut e Engine[ChatSession, ChatState], mut world MemoryWorld, mut client AcpClient, rounds int) Time -> bool {
+fn run_to_end(root str, mut e Engine[ChatThread, ChatState], mut world MemoryWorld, mut client AcpClient, rounds int) Time -> bool {
     mut i = 0
     while i < rounds {
         ro made = e2e_pump(root, e, world, client)
@@ -76,9 +76,9 @@ fn occurrences(hay str, needle str) -> int {
 }
 
 // The state of the machine as text, to look into it.
-fn state_text(e Engine[ChatSession, ChatState]) -> str => encode_chat_state(e.state())
+fn state_text(e Engine[ChatThread, ChatState]) -> str => encode_chat_state(e.state())
 
-fn answer_text(e Engine[ChatSession, ChatState]) -> str {
+fn answer_text(e Engine[ChatThread, ChatState]) -> str {
     match e.outcome() {
         Some(response) => match response {
             Answer(reply) => reply.result

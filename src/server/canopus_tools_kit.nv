@@ -35,6 +35,7 @@ fn ctl_ask(mut rig Rig, trace str, tool str, args str) Proc Detach Time Net Fs O
         ro from = rig.all_lines_for(1).len()
         rig.forget()
         rig.page(1, "user_message", trace, ctl_page("c${from}-${attempt}", tool, args))
+        ctl_hold_continuation(rig, trace)
         // the end of a turn that is not ours (a letter that woke the session before) must not be taken for ours: the answer has to carry the name of the tool
         mut waited = 0
         while waited < 20000 && said == "" {
@@ -47,6 +48,12 @@ fn ctl_ask(mut rig Rig, trace str, tool str, args str) Proc Detach Time Net Fs O
         attempt += 1
     }
     said
+}
+
+// The scenario drives turns explicitly; the fake agent never completes the task.
+fn ctl_hold_continuation(mut rig Rig, trace str) Proc Detach Time -> () {
+    ro at = rig.hub.find(trace)
+    if at >= 0 { rig.hub.task_continue_record(at, "", 0, "decision: fixture drives the next turn") }
 }
 
 // How many non-empty lines a text has.
@@ -102,6 +109,7 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
     rig.run(4000)
     ro p1 = ck_find(rig, 1, "Главная работа")
     c.expect(p1 != "", "the session of the task is made")
+    ctl_hold_continuation(rig, p1)
     ro n1 = cs_number_int(ck_number(rig, 1, p1))
 
     // 1. help and the list
@@ -123,6 +131,7 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
     c.expect(kid != "" && ck_parent(rig, 1, kid) == p1, "the child is a session under the session of the task after the yes: ${kid}")
     ro first_dispatch = first_of(rig.hub.page_lines(kid), "agent_actual", 0)
     c.expect(line_input(first_dispatch, "model") == "fake-model-b" && line_input(first_dispatch, "effort") == "high", "the approved child starts with the assigned model and effort")
+    ctl_hold_continuation(rig, kid)
     ro nk = ck_number(rig, 1, kid)
     ro nki = cs_number_int(nk)
     ro listed = ctl_ask(rig, kid, "list_sessions", "{}")
@@ -175,6 +184,7 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
     rig.forget()
     ro wfrom = rig.lines_for(1).len()
     rig.page(1, "user_message", p1, ctl_page("w${wfrom}", "canopus_wait", "{\"target\":\"${nk}\",\"seconds\":60}"))
+    ctl_hold_continuation(rig, p1)
     rig.run(1200)
     c.expect(!rig.hub.takes_message(p1), "the turn of the parent waits")
     rig.page(1, "route_subtask_done", kid, "{\"n\":1}")

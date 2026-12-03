@@ -15,7 +15,7 @@ export fn acp_auth_signal(text str) -> bool {
     lower.contains("login") || lower.contains("sign in") || lower.contains("signin") || lower.contains("unauthorized") || lower.contains("unauthenticated") || lower.contains("not authorized") || lower.contains("auth required") || lower.contains("authentication required") || lower.contains("credential") || lower.contains("401")
 }
 
-fn auth_failure(code int, description str) -> bool => code == -32000 || acp_auth_signal(description)
+fn auth_failure(code int, description str) -> bool => !acp_context_overflow(description) && (code == -32000 || acp_auth_signal(description))
 
 fn safe_method_env(key str) -> bool {
     ro name = key.to_ascii_lower()

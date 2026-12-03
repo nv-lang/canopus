@@ -668,7 +668,7 @@ fn AcpClient mut @on_failure(id JsonValue, code int, message str) -> () {
             @cancelling = true
             @push(provider_refusal(request, provider))
         }
-        else { @refuse(request, if acp_context_overflow(why) { FailCode.CeilingReached } else { FailCode.NoResult }) }
+        else { @refuse(request, if acp_context_overflow(message) { FailCode.CeilingReached } else { FailCode.NoResult }) }
         return
     }
     if @fail_set(key, why) { return }

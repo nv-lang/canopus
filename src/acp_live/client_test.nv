@@ -167,7 +167,7 @@ fn dispatch_matches(event Incoming, request str) -> bool {
         dispatch_text(actual, "family") == Some("") &&
         dispatch_text(actual, "model") == Some("fake-model") &&
         dispatch_text(actual, "effort") == Some("medium") &&
-        dispatch_text(actual, "role") == Some("dev")
+        !actual.contains("role")
 }
 
 fn dispatch_first(events []Incoming, request str) -> bool {
@@ -180,13 +180,13 @@ fn dispatch_first(events []Incoming, request str) -> bool {
 fn dispatch_fixture(request str, body str) -> Incoming => Incoming.incoming(EventKind.Progress, "agent_actual", Some(request), body)
 
 test "dispatch oracle: exact typed request snapshot is required" {
-    ro body = "{\"dispatch_id\":\"agent-1\",\"family\":\"\",\"model\":\"fake-model\",\"effort\":\"medium\",\"role\":\"dev\"}"
+    ro body = "{\"dispatch_id\":\"agent-1\",\"family\":\"\",\"model\":\"fake-model\",\"effort\":\"medium\"}"
     assert(dispatch_matches(dispatch_fixture("agent-1", body), "agent-1"))
     assert(!dispatch_matches(dispatch_fixture("foreign", body), "agent-1"))
     assert(!dispatch_matches(dispatch_fixture("agent-1", body.replace("agent-1", "foreign")), "agent-1"))
     assert(!dispatch_matches(dispatch_fixture("agent-1", body.replace("fake-model", "other-model")), "agent-1"))
     assert(!dispatch_matches(dispatch_fixture("agent-1", body.replace("medium", "high")), "agent-1"))
-    assert(!dispatch_matches(dispatch_fixture("agent-1", body.replace("dev", "other-role")), "agent-1"))
+    assert(!dispatch_matches(dispatch_fixture("agent-1", body.replace("\"effort\":", "\"role\":\"dev\",\"effort\":")), "agent-1"))
     assert(!dispatch_matches(dispatch_fixture("agent-1", body.replace("\"family\":\"\"", "\"family\":\"foreign\"")), "agent-1"))
     assert(!dispatch_matches(dispatch_fixture("agent-1", body.replace("\"family\":\"\",", "")), "agent-1"))
     assert(!dispatch_matches(dispatch_fixture("agent-1", body.replace("\"fake-model\"", "1")), "agent-1"))
@@ -195,7 +195,7 @@ test "dispatch oracle: exact typed request snapshot is required" {
 }
 
 test "dispatch oracle: missing duplicate foreign or late snapshot is rejected" {
-    ro body = "{\"dispatch_id\":\"agent-1\",\"family\":\"\",\"model\":\"fake-model\",\"effort\":\"medium\",\"role\":\"dev\"}"
+    ro body = "{\"dispatch_id\":\"agent-1\",\"family\":\"\",\"model\":\"fake-model\",\"effort\":\"medium\"}"
     mut events = []Incoming.new()
     assert(!dispatch_first(events, "agent-1"))
     events.push(dispatch_fixture("agent-1", body))
@@ -249,7 +249,7 @@ test "agent: context overflow preserves the partial answer and tool result" {
         }
         assert(completed == 1)
         ro refusal = last_of(events)
-        assert(refusal.kind == EventKind.Refused && refusal.input == FailCode.CeilingReached.name())
+        if refusal.kind != EventKind.Refused || refusal.input != FailCode.CeilingReached.name() { panic("overflow: ${refusal.name} ${refusal.input}") }
         Link.send(req("agent-2", "continue"))
         assert(text_of(collect_turn(10000)) == "Echo: continue")
     }

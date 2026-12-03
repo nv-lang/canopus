@@ -1453,7 +1453,7 @@ fn Hub @open_agent(agent_id str, config AcpConfig, trace str, trace_limit int, a
                 if pair.key == "PATH" || (windows && pair.key.to_ascii_upper() == "PATH") { search = pair.value }
             }
             ro program = with Fs = real_fs() { resolve_install_program(config.program, config.cwd, search, windows).display() }
-            ro launch = AcpConfig { program, args: config.args, cwd: config.cwd, inbox_path: config.inbox_path }
+            ro launch = acp_config_of(program, config.args, config.cwd, config.inbox_path)
             open_client_full(launch, trace, trace_limit, ask, effective)
         }
         Some(endpoint) => {
