@@ -156,7 +156,7 @@ fn Hub mut @cli_incoming(at int, reply ChanTx[str]) Time -> () {
 }
 
 fn Hub @cli_work_ready(at int, target str, reply ChanTx[str]) -> () {
-    ro kids = @cs_kids(@threads[at].id)
+    ro kids = @ctl_children(@threads[at].id)
     ro child = if target == "children" { -1 } else { @ctl_find(at, target) }
     if child >= 0 && !kids.contains(child) {
         cli_problem(reply, 403, "refused", "only child work can be observed")
@@ -169,13 +169,18 @@ fn Hub @cli_work_ready(at int, target str, reply ChanTx[str]) -> () {
     }
     mut rows = []JsonValue.new()
     for i in selected {
-        if !@ctl_done(i) {
+        ro child_thread = @threads[i]
+        ro task_child = child_thread.rt.task_open || child_thread.rt.kind == "child"
+        ro ready = if task_child { @ctl_done(i) } else {
+            !@ctl_busy(i) && jtext(cli_observed_turn(child_thread, ""), "turn_status") == "completed"
+        }
+        if !ready {
             cli_problem(reply, 425, "work_pending", "child work is not ready")
             return
         }
         mut row = JsonObject.new()
         js(row, "thread_id", @threads[i].id)
-        js(row, "work_status", @cs_state(i))
+        js(row, "work_status", if task_child { @cs_state(i) } else { "ready" })
         rows.push(JsonValue.object(row))
     }
     mut data = JsonObject.new()

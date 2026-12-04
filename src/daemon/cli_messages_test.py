@@ -103,6 +103,13 @@ def run(binary):
         assert mail(sender, "spawn", "--agent", "fixture", "--parent-thread", target, expected=4)["error"]["code"] == "refused"
         child = mail(sender, "spawn", "--agent", "fixture", "--title", "Implicit parent")
         assert cli("list", "--parent-thread", sender, "--thread", child["thread_id"])[0]["parent_thread_id"] == sender
+        notice = mail(sender, "tell", "children", "Mail to an ordinary child")
+        assert notice["messages"][0]["to_thread_id"] == child["thread_id"]
+        wait_for(lambda: mail(sender, "delivery", str(notice["messages"][0]["message_id"]))["delivery_status"] == "delivered", 15)
+        assert mail(sender, "wait", child["thread_id"], "--status", "idle", "--timeout", "10s")["thread_status"] == "idle"
+        assert mail(sender, "wait", "--ready", child["thread_id"], "--timeout", "10s")["children"] == [dict(thread_id=child["thread_id"], work_status="ready")]
+        back = mail(child["thread_id"], "tell", "parent", "Mail back to the parent")
+        assert back["messages"][0]["to_thread_id"] == sender
 
         active = cli("tell", target, "cancel me")
         wait_for(lambda: "cancel me" in log.read_text(), 15)

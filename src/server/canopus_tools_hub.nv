@@ -59,19 +59,35 @@ fn Hub @ctl_find(at int, tgt str) -> int {
     -1
 }
 
+fn ctl_parent(thread Dialog) -> str =>
+    if thread.rt.parent != "" { thread.rt.parent } else { jtext(thread.creation_input(), "parent") }
+
+// A task child and a plain child spawned through the CLI both receive mail.
+fn Hub @ctl_children(parent str) -> []int {
+    mut children = []int.new()
+    for i in 0..@threads.len() {
+        ro child = @threads[i]
+        if child.id != parent && ctl_parent(child) == parent {
+            children.push(i)
+        }
+    }
+    children
+}
+
 // The recipients of an address: `parent`, `children`, or one session; the sender itself is never one.
 fn Hub @ctl_addr(at int, to str) -> []int {
     mut out = []int.new()
     ro me = @threads[at]
     if to == "parent" {
-        if me.rt.parent.byte_len() > 0 {
-            ro p = @find(me.rt.parent)
+        ro parent = ctl_parent(me)
+        if parent != "" {
+            ro p = @find(parent)
             if p >= 0 { out.push(p) }
         }
         return out
     }
-    if to == "children" || to == "all-children" {
-        for i in @cs_kids(me.id) { out.push(i) }
+    if to == "children" {
+        for i in @ctl_children(me.id) { out.push(i) }
         return out
     }
     ro i = @ctl_find(at, to)
@@ -416,7 +432,15 @@ fn Hub mut @ctl_send(at int, a JsonObject) Proc Detach Time -> CtlRes {
     if to.byte_len() == 0 { return ctl_err("Не отправлено: адресат не назван и вопрос ${reply_to} не найден среди твоих писем.") }
     mut targets = []str.new()
     for i in @ctl_addr(at, to) { targets.push(@threads[i].id) }
-    ro address = if to == "parent" { me.rt.parent } else { to }
+    if to == "children" {
+        for id in @restoring.keys() {
+            ro entry = jchild(@restoring, id) ?? JsonObject.new()
+            if jtext(jchild(entry, "input") ?? JsonObject.new(), "parent") == me.id && !targets.contains(id) {
+                targets.push(id)
+            }
+        }
+    }
+    ro address = if to == "parent" { ctl_parent(me) } else { to }
     if targets.len() == 0 && address != me.id && @restoring.get(address).is_some() { targets.push(address) }
     if targets.len() == 0 { return ctl_err("Не отправлено: адресат «${to}» не найден (или это сам этот поток). Адреса: id потока, номер задачи, parent, children; list_sessions покажет потоки.") }
     ro wake = match a.get("wake") {

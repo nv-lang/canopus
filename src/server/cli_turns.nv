@@ -582,6 +582,8 @@ fn Hub mut @cli_thread(mut input JsonObject, reply ChanTx[str]) Fs Proc Detach T
             ro source_access = if fork_from == "" { parent == caller } else { fork_from == caller && (parent == "" || parent == caller) }
             at >= 0 && source_access && (owner == "" || owner == caller) && @work_allowed(at, "execute")
         } else if caller == thread { true }
+        else if command == "thread wait" && jtext(input, "turn") == "" && jtext(input, "event") == "" &&
+            ["", "idle"].contains(jtext(input, "status")) && @ctl_children(caller).contains(@find(thread)) { true }
         else if command == "thread wait" || command == "thread output" {
             match @cli_request(jtext(input, "turn")) {
                 Some(accepted) => accepted.thread == thread && jtext(accepted.record, "caller") == caller
