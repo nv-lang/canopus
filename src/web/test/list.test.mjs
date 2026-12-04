@@ -306,3 +306,10 @@ test('inlineSpans разбирает жирный текст и ссылки HTT
   const unsafe = '[ссылка](javascript:alert(1)) <img>';
   assert.deepEqual(st.inlineSpans(unsafe), [{ text: unsafe, code: false }]);
 });
+
+test('inline Markdown renders Windows file references as readable text', () => {
+  for (const destination of ['/C:/work/src/app.js:18', 'C:/work/src/app.js:18', '</C:/work/My Project/app.js:18>']) {
+    const path = destination.replace(/^<?\/?|>$/gu, '');
+    assert.deepEqual(st.inlineSpans('[Source](' + destination + ')'), [{ text: 'Source (' + path + ')', code: false }]);
+  }
+});

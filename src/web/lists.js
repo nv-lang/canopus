@@ -461,7 +461,7 @@ export function timeline(thread) {
 export function inlineSpans(text) {
   const spans = [];
   const s = String(text);
-  const tokens = /`([^\x60\n]+)`|\*\*([^\n]+?)\*\*|__([^\n]+?)__|\[([^\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)/gu;
+  const tokens = /`([^\x60\n]+)`|\*\*([^\n]+?)\*\*|__([^\n]+?)__|\[([^\]\n]+)\]\((<\/?[A-Za-z]:[\\/][^<>\r\n]+>|(?:[^()\s]|\([^()\s]*\))+)\)/gu;
   const pushText = (value) => {
     if (!value) return;
     const last = spans.at(-1);
@@ -474,6 +474,10 @@ export function inlineSpans(text) {
     pushText(s.slice(pos, match.index));
     if (code !== undefined) spans.push({ text: code, code: true });
     else if (stars !== undefined || underscores !== undefined) spans.push({ text: stars ?? underscores, strong: true });
+    else if (/^<?\/?[A-Za-z]:[\\/]/u.test(destination)) {
+      const path = destination.replace(/^<?\/?|>$/gu, '');
+      pushText(label === path ? path : `${label} (${path})`);
+    }
     else {
       try {
         const url = new URL(destination);
