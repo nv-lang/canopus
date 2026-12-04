@@ -100,12 +100,12 @@ def agent(root, binary, control=False):
             if prompt.startswith("check CLI credential "):
                 other = prompt.split()[-1]
                 token = os.environ.get("CANOPUS_THREAD_TOKEN", "")
-                assert token and "CANOPUS_CLI_OWNER" not in os.environ
+                assert token
                 assert cli("thread", "inbox") == 0
                 assert cli("thread", "role") == 2
                 assert cli("thread", "inbox", "--from-thread", other) == 4
                 assert cli("thread", "output", other) == 4
-                assert cli("daemon", "list") == 4
+                assert cli("daemon", "list") == 0
                 assert cli("config", "set", "port", "1") == 4
                 assert mcp_call("inbox")
                 guidance = subprocess.run([binary, "thread", "tools", "help"], capture_output=True,
@@ -164,7 +164,7 @@ def run(binary):
         root = Path(scratch)
         home = root / "home"
         home.mkdir()
-        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CANOPUS_CLI_OWNER="1")
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
         env.pop("CANOPUS_THREAD_TOKEN", None)
         env.pop("CANOPUS_DAEMON_ID", None)
         clock_marker = fixture_clock(root, env) if sys.platform.startswith("linux") else None
@@ -202,9 +202,7 @@ def run(binary):
             log = hub.root / "prompts.jsonl"
             return log.exists() and prompt in [json.loads(line) for line in log.read_text().splitlines()]
 
-        anonymous = dict(env)
-        del anonymous["CANOPUS_CLI_OWNER"]
-        assert cli("list", code=4, environment=anonymous)["error"]["code"] == "credential_required"
+        assert isinstance(cli("list"), list)
         forged = dict(env, CANOPUS_THREAD_TOKEN=".".join((instance, record(env, instance)["generation"], secrets.token_hex(32))))
         assert cli("list", code=4, environment=forged)["error"]["code"] == "invalid_credential"
         assert cli("list", "--from-thread", "unknown", code=4)["error"]["code"] == "wrong_caller"
@@ -212,10 +210,7 @@ def run(binary):
         def lose_reply(command, **arguments):
             gateway = record(env, instance)
             body = json.dumps(dict(op="thread", command=f"thread {command}", **arguments)).encode()
-            registry_dir = Path(env["HOME"]) / ".canopus"
-            key = json.loads((registry_dir / "managed-daemons" / instance / "identity.json").read_text())["key"]
             headers = (f"POST /api/cli HTTP/1.1\r\nHost: 127.0.0.1:{gateway['port']}\r\n"
-                       f"Authorization: Canopus-Owner {key}\r\n"
                        f"X-Canopus-Daemon-Generation: {gateway['generation']}\r\n"
                        f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
                        "Connection: close\r\n\r\n").encode()

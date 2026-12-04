@@ -31,7 +31,7 @@ const agents = [{
     ask: "native",
 }];
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
-const env = { ...process.env, HOME: dir, USERPROFILE: dir, ProgramData: dir, CANOPUS_CLI_OWNER: "1" };
+const env = { ...process.env, HOME: dir, USERPROFILE: dir, ProgramData: dir };
 const registry = process.platform === "win32"
     ? join(dir, "CanopusDaemon", "daemon-instances")
     : join(dir, ".canopus", "daemon-instances");

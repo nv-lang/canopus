@@ -29,7 +29,7 @@ def run(binary, baseline=False):
         root = Path(directory)
         home = root / "home"
         home.mkdir()
-        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CANOPUS_CLI_OWNER="1")
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
         for key in ("CANOPUS_THREAD_TOKEN", "CANOPUS_DAEMON_ID"):
             env.pop(key, None)
         instance = "cold-letter-" + secrets.token_hex(4)

@@ -65,13 +65,10 @@ fn cli_forward_route(row DaemonCliInstance, inbox ChanTx[DaemonCliRequest], stop
         }
         ro authorization = req.header("Authorization")
         mut bearer = ""
-        mut owner = false
         if authorization.is_some() {
             ro supplied = authorization.unwrap()
             if supplied.starts_with("Bearer ") && daemon_cli_token_matches(row, supplied[7..]) {
                 bearer = supplied[7..]
-            } else if supplied.starts_with("Canopus-Owner ") && managed_daemon_stop_authorized(key, supplied[14..]) {
-                owner = true
             } else {
                 return cli_http_reply(admin_error(403, "invalid_credential", "invalid local CLI credential"))
             }
@@ -98,13 +95,13 @@ fn cli_forward_route(row DaemonCliInstance, inbox ChanTx[DaemonCliRequest], stop
             ro signalled = stop.try_send(1)
             return cli_http_reply(DaemonAdminReply { status: 200, body: "{}" })
         }
-        if authorization.is_none() && op != "plugin_catalog" {
+        if authorization.is_none() && !row.managed && op != "plugin_catalog" {
             return cli_http_reply(admin_error(403, "credential_required", "this CLI operation requires an authorized agent or owner"))
         }
         ro stream = op == "thread" && ((input.get("stream") ?? JsonValue.null()).bool() ?? false)
         ro reply = Chan[DaemonAdminReply].new(if stream { 64 } else { 1 })
         ro deadline = Time.now().unix_millis() + DAEMON_CLI_TIMEOUT_MS
-        if !inbox.try_send(DaemonCliRequest { input, reply: reply.tx, deadline, bearer, owner }) {
+        if !inbox.try_send(DaemonCliRequest { input, reply: reply.tx, deadline, bearer }) {
             return cli_http_reply(admin_error(503, "busy", "the local daemon CLI queue is full"))
         }
         if stream { return cli_stream(reply.rx, deadline) }

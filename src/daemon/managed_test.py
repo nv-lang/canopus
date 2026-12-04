@@ -247,7 +247,7 @@ def run(binary, use_relay=False):
         root = Path(scratch)
         home = root / "home"
         home.mkdir()
-        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CANOPUS_CLI_OWNER="1")
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
         env.pop("CANOPUS_THREAD_TOKEN", None)
         env.pop("CANOPUS_DAEMON_ID", None)
         if os.name == "nt":

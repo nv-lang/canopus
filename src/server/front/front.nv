@@ -517,17 +517,16 @@ fn daemon_cli_handler(hub ChanTx[HubCommand], admin ChanTx[DaemonAdminRequest], 
             ro field = input.insert(key, value)
         }
         ro op = cli_field(input, "op")
-        ro owner = local && ((principal.get("owner") ?? JsonValue.null()).bool() ?? false)
         ro caller = cli_field(principal, "thread")
         ro claimed = cli_field(input, "caller")
         if claimed != "" && claimed != caller {
             return cli_reply(403, api_error_json("wrong_caller", "the CLI credential does not authorize the claimed caller"))
         }
-        if !owner && caller == "" && op != "plugin_catalog" {
+        if !local && caller == "" && op != "plugin_catalog" {
             return cli_reply(403, api_error_json("credential_required", "this CLI operation requires an authorized agent or owner"))
         }
         if op == "daemon_list" {
-            if !owner { return cli_reply(403, api_error_json("owner_required", "this command requires owner authorization")) }
+            if !local { return cli_reply(403, api_error_json("local_gateway_required", "this command requires the local hub gateway")) }
             ro reply = Chan[DaemonAdminReply].new(1)
             if !admin.try_send(DaemonAdminRequest { op: "list", input: JsonObject.new(), reply: reply.tx }) {
                 return cli_reply(503, api_error_json("daemon_admin_busy", "daemon management is busy"))

@@ -78,7 +78,7 @@ export fn daemon_cli_instances_at(dir Path) Fs -> Result[[]DaemonCliInstance, st
     Ok(rows)
 }
 
-export type DaemonCliRequest { input JsonObject, reply ChanTx[DaemonAdminReply], deadline int, bearer str, owner bool }
+export type DaemonCliRequest { input JsonObject, reply ChanTx[DaemonAdminReply], deadline int, bearer str }
 
 export fn daemon_cli_frame(answer DaemonAdminReply) -> JsonObject {
     mut row = JsonObject.new()
@@ -100,7 +100,6 @@ fn cli_send(mut outgoing JsonObject, inbox ChanRx[DaemonCliRequest], mut pending
         mut request = match inbox.try_recv() { Some(value) => value, None => { break } }
         if now_ms() >= request.deadline { continue }
         mut principal = JsonObject.new()
-        if request.owner { put(principal, "owner", JsonValue.bool(true)) }
         if request.bearer != "" {
             ro auth = Chan[str].new(1)
             ro submitted = agents.try_send(DaemonRequest { body: JsonObject.new(), reply: auth.tx, cli_bearer: request.bearer })

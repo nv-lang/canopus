@@ -137,7 +137,7 @@ def run(binary, event_adapter=None):
             subprocess.run(["cc", "-Wall", "-Wextra", "-Werror", str(plugin_source), "-o", str(executable)], check=True)
         home = root / "home"
         home.mkdir()
-        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CANOPUS_CLI_OWNER="1")
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
         env.pop("CANOPUS_THREAD_TOKEN", None)
         env.pop("CANOPUS_DAEMON_ID", None)
         instance = "qa360-plugin-" + secrets.token_hex(4)

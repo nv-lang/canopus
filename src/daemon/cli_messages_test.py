@@ -22,7 +22,7 @@ def run(binary):
         root = Path(scratch)
         home = root / "home"
         home.mkdir()
-        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home), CANOPUS_CLI_OWNER="1")
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
         env.pop("CANOPUS_THREAD_TOKEN", None)
         env.pop("CANOPUS_DAEMON_ID", None)
         if os.name == "nt":
@@ -133,6 +133,16 @@ def run(binary):
         assert cli("wait", target, "--turn", active["turn_id"], "--timeout", "15s")["turn_status"] == "cancelled"
         followup = cli("tell", target, "a new message after stop")
         assert cli("wait", target, "--turn", followup["turn_id"], "--timeout", "15s")["turn_status"] == "completed"
+
+        foreign = cli("tell", target, "cancel me")
+        wait_for(lambda: log.read_text().count('"cancel me"') == 2, 15)
+        assert mail(sender, "stop", target) == {"thread_id": target}
+        assert cli("wait", target, "--turn", foreign["turn_id"], "--timeout", "15s")["turn_status"] == "cancelled"
+
+        own = cli("tell", sender, "cancel me")
+        wait_for(lambda: log.read_text().count('"cancel me"') == 3, 15)
+        assert mail(sender, "stop") == {"thread_id": sender}
+        assert cli("wait", sender, "--turn", own["turn_id"], "--timeout", "15s")["turn_status"] == "cancelled"
 
         stop_process(server)
         start("third")

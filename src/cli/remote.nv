@@ -3,7 +3,7 @@ module canopus.cli
 
 import canopus.acp.{CLI_BEARER_ENV}
 import canopus.server.{CliCommand, CliParameter}
-import canopus.daemon.{DaemonCliInstance, DAEMON_CLI_TIMEOUT_MS, daemon_cli_instances, daemon_cli_token_matches, daemon_process_birth, managed_daemon_key, valid_daemon_id}
+import canopus.daemon.{DaemonCliInstance, DAEMON_CLI_TIMEOUT_MS, daemon_cli_instances, daemon_cli_token_matches, daemon_process_birth, valid_daemon_id}
 import http.{Http, HttpConfig}
 import http.client.{HttpClient, RedirectPolicy}
 import http.transport.{real_http}
@@ -188,10 +188,7 @@ fn cli_authorization(row DaemonCliInstance) Fs Os -> Result[str, str] {
         }
         None => ()
     }
-    if (env("CANOPUS_CLI_OWNER") ?? "") != "1" { return Ok("") }
-    if !row.managed { return Err("owner CLI requires the hub-managed local daemon") }
-    ro key = managed_daemon_key(row.id)?
-    Ok("Canopus-Owner ${key}")
+    Ok("")
 }
 
 export fn remote_command(id str, request JsonObject, raw bool = false, stream bool = false, timeout_ms int = 0) Fs Os Time Proc Net Detach Io -> CliOutput {
