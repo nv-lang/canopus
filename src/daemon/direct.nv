@@ -494,7 +494,9 @@ fn direct_local_request(request DaemonAdminRequest, state_dir str, health JsonOb
             else if verb == "start" && !catalog_allows(observed, text(command, "agent")) { "agent is unavailable on the selected daemon" }
             else { "" }
         if reason != "" {
-            ro sent = request.reply.try_send(DaemonAdminReply { status: 200, body: error("agent_unavailable", reason) })
+            mut declined = parse_object(error("agent_unavailable", reason)) ?? JsonObject.new()
+            put(declined, "dispatch_preflight", JsonValue.bool(true))
+            ro sent = request.reply.try_send(admin_ok(declined))
             return true
         }
         if verb == "instance_info" {

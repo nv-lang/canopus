@@ -8,6 +8,7 @@ import std.encoding.base64.{Base64}
 import std.encoding.hex.{Hex}
 import std.encoding.json.{Json, JsonObject, JsonValue}
 import std.fs.{Fs, Path, read_text, try_exists, remove_file, real_fs}
+import std.io.{stderr}
 import std.net.{Net, SocketAddr, TcpStream}
 import std.prelude.effects.{real_random}
 
@@ -200,10 +201,20 @@ fn exchange_direct(endpoint DaemonEndpoint, input JsonObject) Net Time -> Result
     mut reason = "daemon dispatch is unavailable"
     for attempt in 0..attempts {
         with Fs = real_fs() { daemon_revocation(endpoint.state_dir, endpoint.id) }?
+        ro began = Time.now().unix_millis()
         ro reply = supervised(timeout: (request_timeout(body) + 1500).to_millis(), on_timeout: |_e| Err("daemon dispatch timed out")) {
             with Fs = real_fs() { direct_bridge(endpoint.state_dir, body) }
         }
         with Fs = real_fs() { daemon_revocation(endpoint.state_dir, endpoint.id) }?
+        ro elapsed = Time.now().unix_millis() - began
+        if verb == "start" && elapsed >= 250 {
+            ro outcome = match reply {
+                Ok(result) => if text(result, "code") == "" { "reply" } else { "dispatch_error" }
+                Err(reason) => if reason == "daemon dispatch timed out" { "timeout" } else { "transport_error" }
+            }
+            mut err = stderr()
+            ro ignored = err.write("canopus-hub: daemon_start_dispatch attempt=${attempt + 1} elapsed_ms=${elapsed} outcome=${outcome}\n".bytes())
+        }
         match reply {
             Ok(result) => {
                 if text(result, "code") == "" { return Ok(result) }
@@ -544,6 +555,16 @@ export fn daemon_launch_pending(endpoint DaemonEndpoint, inbox str) Fs -> bool {
     endpoint.direct && inbox != "" && (try_exists(launch_path(inbox)) ?? false)
 }
 
+// A previous agent can also have an inbox checkpoint. Resume only the ticket
+// belonging to this still-uncommitted launch.
+export fn daemon_launch_matches(endpoint DaemonEndpoint, inbox str, session str) Fs -> bool {
+    if !daemon_launch_pending(endpoint, inbox) { return false }
+    match json_file(launch_path(inbox)) {
+        Ok(row) => text(row, "id") == endpoint.id && text(row, "session") == session
+        Err(_) => false
+    }
+}
+
 export fn clear_daemon_launch(endpoint DaemonEndpoint, inbox str) Fs -> () {
     if endpoint.direct { clear_launch_file(inbox) }
 }
@@ -602,7 +623,10 @@ export fn connect_daemon(endpoint DaemonEndpoint, agent_id str, program str, arg
     // The exchange takes the endpoint; the cleanup after a refusal needs only its mode.
     ro direct = endpoint.direct
     ro result = exchange(endpoint, body)?
-    if direct && text(result, "error") != "" && !["command_unknown", "command_storage", "command_conflict"].contains(text(result, "error")) {
+    // A broker preflight can only reject this attempt. A previous attempt
+    // with the same ID may already have launched the agent.
+    ro preflight = (result.get("dispatch_preflight") ?? JsonValue.bool(false)).bool() ?? false
+    if direct && !preflight && text(result, "error") != "" && !["command_unknown", "command_storage", "command_conflict"].contains(text(result, "error")) {
         with Fs = real_fs() { clear_launch_file(inbox) }
     }
     ro started = checked_reply(agent, result)?

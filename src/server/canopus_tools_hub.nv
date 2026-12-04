@@ -158,7 +158,7 @@ fn Hub mut @ctl_take(j int) Time -> () {
 // A letter that wakes the agent goes to it as a service turn when the agent is free (with the letters that were sent without waking it).
 fn Hub mut @ctl_deliver(at int, selected int = 0, context str = "") Proc Detach Time -> () {
     ro s = @threads[at]
-    if @migration_pending(s.id) { return }
+    if s.archived || @migration_pending(s.id) || @letter_start_index(s.id) >= 0 { return }
     if selected == 0 && jint(@ctl_retry, s.id) > now_millis() { return }
     if s.dispatch.provider_pause != "" { return }
     if s.rt.running || s.rt.awaiting || s.rt.reviewing || s.rt.job.byte_len() > 0 { return }
@@ -196,8 +196,12 @@ fn Hub mut @ctl_deliver(at int, selected int = 0, context str = "") Proc Detach 
     }
     ro lead_label = "[canopus] Письмо от ${who}${asked}: ${lead.text}"
     ro label = if extra.len() > 0 { "${lead_label}\n\n${joined(extra, "\n\n")}" } else { lead_label }
-    ro reason = @route_agent_turn(at, label, full, context: context, letter_receipt: "letters:${joined(ids, ",")}")
+    // A selected letter follows a confirmed interrupt on a running client.
+    // Finish that dispatch here while its continuation context is available.
+    ro reason = @route_agent_turn(at, label, full, context: context, letter_receipt: "letters:${joined(ids, ",")}", cold_letter: selected == 0)
+    if reason == LETTER_START_PENDING { return }
     if reason != "" {
+        @letter_start_failed(at, reason)
         ji(@ctl_retry, s.id, now_millis() + 2000)
         return
     }
@@ -324,6 +328,7 @@ fn Hub mut @ctl_check_waits() Proc Detach Time -> () {
 
 /// At every pump: the waits that came true are answered, the letters that wake an agent are handed over.
 fn Hub mut @ctl_pump() Proc Detach Time -> () {
+    @collect_letter_starts()
     @ctl_reconcile()
     if @ctl_waits.len() > 0 { @ctl_check_waits() }
     if @ctl_letters.len() == 0 { return }

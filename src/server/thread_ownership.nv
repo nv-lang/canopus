@@ -60,7 +60,7 @@ fn Hub mut @archive_thread(conn int, trace str, archived bool, confirmed []JsonV
         ro child = @threads[@find(id)]
         // A closed worktree can retain the setup stage for an agent that never received a turn.
         ro preparing = child.setup_stage != "" && child.workspace_state != "closed"
-        if archived && !child.archived && (preparing || child.workspace_busy || @migration_pending(id)) {
+        if archived && !child.archived && (preparing || child.workspace_busy || @migration_pending(id) || @letter_start_index(id) >= 0) {
             @tell_error(conn, trace, s.engine.step_number(), "", "Дождитесь завершения подготовки потоков перед архивированием.")
             return
         }
@@ -98,7 +98,7 @@ fn Hub mut @delete_thread_cascade(conn int, trace str, branch str, confirmed []J
     }
     for id in ids {
         ro s = @threads[@find(id)]
-        if s.setup_waiting || s.workspace_busy || s.auth.id != "" || @migration_pending(id) {
+        if s.setup_waiting || s.workspace_busy || s.auth.id != "" || @migration_pending(id) || @letter_start_index(id) >= 0 {
             @tell_coded_error(conn, trace, @threads[at].engine.step_number(), "", "thread_delete_busy", "Дождитесь завершения подготовки, переноса или входа агента перед удалением потоков.")
             return
         }

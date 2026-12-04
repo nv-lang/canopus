@@ -884,7 +884,7 @@ fn Hub mut @route_mark_progress(at int, title str, skipped bool) -> () {
 // ----- the run of the steps -----
 
 // A turn of the agent with a hidden note: the visible line is `label`, the note goes before it in the prompt. "" - sent, else why not.
-fn Hub mut @route_agent_turn(at int, label str, prelude str, source Option[JsonObject] = None, context str = "", letter_receipt str = "") Proc Detach Time -> str {
+fn Hub mut @route_agent_turn(at int, label str, prelude str, source Option[JsonObject] = None, context str = "", letter_receipt str = "", cold_letter bool = false) Proc Detach Time -> str {
     if @threads[at].rt.result_repo.byte_len() > 0 {
         match @route_target(@threads[at].id) {
             Ok(t) => ()
@@ -918,9 +918,12 @@ fn Hub mut @route_agent_turn(at int, label str, prelude str, source Option[JsonO
             @set_source(s.id, choice)
             if !@source_for_turn(s.id) { return "не удалось применить выбранного агента" }
         }
-        None => if !@source_for_turn(@threads[at].id) { return "не удалось применить выбранного агента" }
+        None => if !@source_for_turn(@threads[at].id, letter: cold_letter) {
+            if cold_letter && @letter_start_index(@threads[at].id) >= 0 { return LETTER_START_PENDING }
+            return "не удалось применить выбранного агента"
+        }
     }
-    ro reason = @ensure_client(at)
+    ro reason = @ensure_client(at, letter: cold_letter)
     if reason.byte_len() > 0 {
         @req_drop(at)
         return reason
@@ -939,6 +942,7 @@ fn Hub mut @route_agent_turn(at int, label str, prelude str, source Option[JsonO
     s.rt.awaiting = true
     @threads[at] = s
     @drain(at)
+    if letter_receipt != "" && !@takes_message_at(at) { @clear_letter_launch(at) }
     ""
 }
 

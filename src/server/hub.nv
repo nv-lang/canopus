@@ -21,7 +21,7 @@ import alula.engine.{Engine, Incoming, EventKind, Journal, Store, Link, PartyReq
 import canopus.product_machines.{find_machines_dir, load_product_machines}
 import alula.machine_run.{AlulaMachine, AlulaState}
 import canopus.acp.{AcpConfig, AcpClient, AcpImage, AcpPreset, AcpQueued, AskSetup, no_ask, open_client_full, daemon_resume, acp_link, page_input_of, page_event_line, refused_event, daemon_revoked_event, acp_context_overflow, acp_auth_signal, TRACE_LIMIT}
-import canopus.daemon.{daemon_source_id_exists, valid_daemon_id, daemon_endpoint, daemon_ids, daemon_configured, daemon_revocation, connect_daemon, daemon_instance_root, resume_daemon, daemon_launch_pending, clear_daemon_launch, daemon_prepare_workspace, PreparedWorkspace, DaemonEndpoint, begin_turn_diff}
+import canopus.daemon.{daemon_source_id_exists, valid_daemon_id, daemon_endpoint, daemon_ids, daemon_configured, daemon_revocation, connect_daemon, daemon_instance_root, resume_daemon, daemon_launch_pending, daemon_launch_matches, clear_daemon_launch, daemon_prepare_workspace, PreparedWorkspace, DaemonEndpoint, begin_turn_diff}
 import canopus.agent_config.{opencode_env}
 import canopus.process.{ShellRaw}
 import canopus.config.{pick_prompt, resolve_install_program, ConfigLayout}
@@ -285,7 +285,17 @@ type RestoreCommand { conn int, trace str, text str }
 type HistoryPreviewDone { thread str, marker str, written bool, elapsed int }
 const HISTORY_PREVIEW_SCAN_LIMIT = 4
 
+// Limit cold letter launches so the loopback daemon listener retains slots for polls and stops.
+const LETTER_START_LIMIT = 2
+const LETTER_START_PENDING = "Запускается агент для доставки письма"
+
+type LetterAgentResult { opened Result[AcpClient, str] }
+
+type LetterAgentStart { thread str, agent str, daemon str, project str, workspace str, config AcpConfig, preparation bool, result ChanRx[LetterAgentResult] }
+
 export type Hub {
+    letter_starts []LetterAgentStart,
+    letter_start_errors JsonObject,
     plugin_commands []RegisteredPluginCommand,
     plugin_actions_rx ChanRx[PluginThreadAction],
     plugin_actions_tx ChanTx[PluginThreadAction],
@@ -1459,13 +1469,17 @@ fn Hub @has_daemon_checkpoint(s Dialog) -> bool {
 fn hub_host_env(key str) -> str => with Os = real_os() { env(key) ?? "" }
 
 fn Hub @open_agent(agent_id str, config AcpConfig, trace str, trace_limit int, ask AskSetup, env []EnvEntry, recovering bool = false, daemon_id str = "", project_id str = "", workspace_cwd str = "", exclusive_checkout bool = false, cli_thread str = "") Proc Detach Time -> Result[AcpClient, str] {
+    open_agent(@settings, agent_id, config, trace, trace_limit, ask, env, recovering: recovering, daemon_id: daemon_id, project_id: project_id, workspace_cwd: workspace_cwd, exclusive_checkout: exclusive_checkout, cli_thread: cli_thread)
+}
+
+fn open_agent(settings ServerSettings, agent_id str, config AcpConfig, trace str, trace_limit int, ask AskSetup, env []EnvEntry, recovering bool = false, daemon_id str = "", project_id str = "", workspace_cwd str = "", exclusive_checkout bool = false, cli_thread str = "", letter bool = false) Proc Detach Time -> Result[AcpClient, str] {
     // D454: the production ACP transport runs outside the simulated hub's filesystem and network handlers.
     ro saved = with Fs = real_fs() { daemon_resume(config.inbox_path) }?
     ro pinned = match saved { Some(resume) => resume.ticket.daemon_id, None => daemon_id }
     if daemon_id != "" && daemon_id != pinned { return Err("daemon checkpoint belongs to ${pinned}, session is bound to ${daemon_id}") }
-    ro selected = with Fs = real_fs() { daemon_endpoint(@settings.layout.state, pinned) }?
+    ro selected = with Fs = real_fs() { daemon_endpoint(settings.layout.state, pinned) }?
     if pinned != "" && selected.is_none() { return Err("daemon ${pinned} is no longer configured") }
-    ro machine_cwd = if workspace_cwd == "" { @project_machine_cwd(project_id, pinned)? } else { "" }
+    ro machine_cwd = if workspace_cwd == "" { project_machine_cwd(settings.layout, project_id, pinned)? } else { "" }
     ro remote_cwd = match selected {
         Some(endpoint) => if endpoint.direct && workspace_cwd == "" && machine_cwd == "" && endpoint.cwd == "" {
             with Net = real_net() { daemon_instance_root(endpoint) }?
@@ -1475,8 +1489,8 @@ fn Hub @open_agent(agent_id str, config AcpConfig, trace str, trace_limit int, a
     match saved {
         Some(resume) => {
             ro endpoint = selected.ok_or("daemon ${resume.ticket.daemon_id} is no longer configured")?
-            if recovering {
-                with Fs = real_fs() { clear_daemon_launch(endpoint, config.inbox_path) }
+            if recovering || (letter && with Fs = real_fs() { daemon_launch_matches(endpoint, config.inbox_path, resume.ticket.session) }) {
+                if !letter { with Fs = real_fs() { clear_daemon_launch(endpoint, config.inbox_path) } }
                 ro link = with Net = real_net(), Random = real_random() {
                     resume_daemon(endpoint, resume.ticket, resume.after)
                 }
@@ -1495,7 +1509,7 @@ fn Hub @open_agent(agent_id str, config AcpConfig, trace str, trace_limit int, a
     }
     match selected {
         None => {
-            ro configured = match @settings.agent(agent_id) { Some(spec) => spec.environment, None => JsonObject.new() }
+            ro configured = match settings.agent(agent_id) { Some(spec) => spec.environment, None => JsonObject.new() }
             if configured.len() == 0 { return open_client_full(config, trace, trace_limit, ask, env) }
             ro windows = hub_host_env("OS").to_ascii_lower() == "windows_nt"
             mut effective = []EnvEntry.new()
@@ -1521,7 +1535,7 @@ fn Hub @open_agent(agent_id str, config AcpConfig, trace str, trace_limit int, a
                 connect_daemon(endpoint, agent_id, config.program, config.args, cwd, env, inbox: config.inbox_path, exclusive_checkout: exclusive_checkout, cli_thread: cli_thread)
             }?
             ro client = open_client_full(config, trace, trace_limit, ask, env, transport: Some(link), session_cwd: cwd)?
-            with Fs = real_fs() { clear_daemon_launch(endpoint, config.inbox_path) }
+            if !letter { with Fs = real_fs() { clear_daemon_launch(endpoint, config.inbox_path) } }
             Ok(client)
         }
     }
@@ -1590,7 +1604,14 @@ fn Hub @execution_problem(at int) Proc Detach Time -> str {
 }
 
 // Make sure the session has a live agent: start one if there is none or the old one is gone.
-fn Hub mut @ensure_client(at int, recovering bool = false) Proc Detach Time -> str {
+fn Hub @letter_start_index(trace str) -> int {
+    for i in 0..@letter_starts.len() { if @letter_starts[i].thread == trace { return i } }
+    -1
+}
+
+fn Hub mut @ensure_client(at int, recovering bool = false, letter bool = false) Proc Detach Time -> str {
+    ro pending = @letter_start_index(@threads[at].id)
+    if pending >= 0 { return LETTER_START_PENDING }
     if @threads[at].rt.manual_draft.is_some() { return "Ручной черновик задачи не использует агента." }
     if @threads[at].archived { return "Восстановите поток из архива, чтобы продолжить." }
     if @threads[at].setup_blocked { return "Инициализация потока завершилась ошибкой." }
@@ -1637,9 +1658,102 @@ fn Hub mut @ensure_client(at int, recovering bool = false) Proc Detach Time -> s
         if same && !unanswered_cancel && (phase == "ready" || phase == "initializing" || phase == "opening" || phase == "auth_wait") { return "" }
         s.clients[0].close()
         s.clients = []AcpClient.new()
+        @threads[at] = s
     }
-    @setup_event(at, "agent")
-    ro opened = match @open_agent(if preparation { "${s.agent}-preparation" } else { s.agent }, config, @trace_path_of(s), TRACE_LIMIT, if preparation { no_ask() } else { @ask_for(s.agent, s.id) }, if preparation { []EnvEntry.new() } else { @agent_env(s.agent, @env_of(s)) }, recovering: recovering, daemon_id: s.daemon_id, project_id: s.project_id, workspace_cwd: s.workspace_cwd, exclusive_checkout: s.workspace_base == "" && s.workspace_checkout != "", cli_thread: if preparation { "" } else { s.id }) {
+    ro launched = {
+        if letter && @letter_starts.len() >= LETTER_START_LIMIT { return LETTER_START_PENDING }
+        @setup_event(at, "agent")
+        ro settings = @settings
+        ro agent = if preparation { "${s.agent}-preparation" } else { s.agent }
+        ro trace = @trace_path_of(s)
+        ro ask = if preparation { no_ask() } else { @ask_for(s.agent, s.id) }
+        ro env = if preparation { []EnvEntry.new() } else { @agent_env(s.agent, @env_of(s)) }
+        ro daemon_id = s.daemon_id
+        ro project_id = s.project_id
+        ro workspace_cwd = s.workspace_cwd
+        ro exclusive_checkout = s.workspace_base == "" && s.workspace_checkout != ""
+        ro cli_thread = if preparation { "" } else { s.id }
+        if letter {
+            ro job = Chan[LetterAgentResult].new(1)
+            ro launch_config = config
+            ro tx = job.tx
+            if jtext(@letter_start_errors, s.id) == "" { @letter_start_note(at, "${LETTER_START_PENDING}.") }
+            @letter_starts.push(LetterAgentStart { thread: s.id, agent: s.agent, daemon: daemon_id, project: project_id, workspace: workspace_cwd, config, preparation, result: job.rx })
+            @threads[at].clients = []AcpClient.new()
+            detach {
+                ro result = open_agent(settings, agent, launch_config, trace, TRACE_LIMIT, ask, env, daemon_id: daemon_id, project_id: project_id, workspace_cwd: workspace_cwd, exclusive_checkout: exclusive_checkout, cli_thread: cli_thread, letter: true)
+                ro sent = tx.try_send(LetterAgentResult { opened: result })
+            }
+            return LETTER_START_PENDING
+        }
+        open_agent(settings, agent, config, trace, TRACE_LIMIT, ask, env, recovering: recovering, daemon_id: daemon_id, project_id: project_id, workspace_cwd: workspace_cwd, exclusive_checkout: exclusive_checkout, cli_thread: cli_thread)
+    }
+    @finish_client(at, config, preparation, recovering, launched, letter)
+}
+
+fn Hub @clear_letter_launch(at int) -> () {
+    ro s = @threads[at]
+    if s.clients.len() == 0 { return }
+    ro ticket = s.clients[0].cli_daemon_ticket() ?? return
+    ro inbox = s.clients[0].config.inbox_path
+    with Fs = real_fs() {
+        match daemon_endpoint(@settings.layout.state, ticket.daemon_id) {
+            Ok(Some(endpoint)) => if daemon_launch_matches(endpoint, inbox, ticket.session) { clear_daemon_launch(endpoint, inbox) }
+            _ => ()
+        }
+    }
+}
+
+fn Hub mut @collect_letter_starts() Proc Detach Time -> () {
+    mut remaining = []LetterAgentStart.new()
+    for job in @letter_starts {
+        ro completed = job.result.try_recv()
+        if completed.is_none() {
+            remaining.push(job)
+            continue
+        }
+        ro result = completed.unwrap().opened
+        ro at = @find(job.thread)
+        if at < 0 {
+            match result { Ok(mut client) => client.close(), Err(_) => () }
+            continue
+        }
+        ro s = @threads[at]
+        ro current = !s.archived && s.clients.len() == 0 && s.agent == job.agent && s.daemon_id == job.daemon &&
+            s.project_id == job.project && s.workspace_cwd == job.workspace && job.preparation == !@work_allowed(at, "execute")
+        if !current {
+            match result { Ok(mut client) => client.close(), Err(_) => () }
+            continue
+        }
+        ro reason = @finish_client(at, job.config, job.preparation, false, result, true)
+        if reason == "" {
+            @letter_start_note(at, "Агент запущен для доставки письма.")
+            js(@letter_start_errors, job.thread, "")
+        } else {
+            @letter_start_failed(at, reason)
+            ji(@ctl_retry, job.thread, now_millis() + 2000)
+        }
+    }
+    @letter_starts = remaining
+}
+
+fn Hub mut @letter_start_note(at int, text str) Time -> () {
+    mut note = JsonObject.new()
+    js(note, "command", "доставка письма")
+    js(note, "text", text)
+    @thread_record(at, "route_note", note)
+}
+
+fn Hub mut @letter_start_failed(at int, reason str) Time -> () {
+    ro thread = @threads[at].id
+    if reason == jtext(@letter_start_errors, thread) { return }
+    js(@letter_start_errors, thread, reason)
+    @letter_start_note(at, "Доставка письма ждёт запуска агента: ${secret_redact(reason)}")
+}
+
+fn Hub mut @finish_client(at int, config AcpConfig, preparation bool, recovering bool, launched Result[AcpClient, str], letter bool) Proc Detach Time -> str {
+    mut s = @threads[at]
+    ro opened = match launched {
             Ok(client) => {
                 s.clients.push(client)
                 if !s.clients[0].managed() { @roster_note(s.clients[0].pid(), s.agent) }
@@ -1672,8 +1786,9 @@ fn Hub mut @ensure_client(at int, recovering bool = false) Proc Detach Time -> s
             }
             Err(reason) => reason
     }
-    if opened != "" { @setup_finish(at, reason: "Не удалось запустить агентский процесс.") }
-    else if s.setup_stage == "agent" {
+    if opened != "" {
+        if !letter { @setup_finish(at, reason: "Не удалось запустить агентский процесс.") }
+    } else if s.setup_stage == "agent" {
         ro path = s.clients[0].session_cwd
         ro local = s.daemon_id == "" || s.daemon_id == "local"
         ro branch = if local && s.project_id != "" { wip_head_branch(path) } else { "" }
@@ -1748,7 +1863,7 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool) Proc
         plugin_commands: plugins.0, plugin_failures: plugins.1, plugin_actions_rx: plugin_actions.rx, plugin_actions_tx: plugin_actions.tx,
         cli_requests, cli_pending,
         preparation_fixtures: []PreparationFixture.new(),
-        handoffs: []ContextHandoff.new(), interrupts: []TurnInterrupt.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, threads: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, orphan_swept_at: 0, side_chat_swept_at: 0, orphan_running: false, orphan_tx: orphan_jobs.tx, orphan_rx: orphan_jobs.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, ctl_delivered: JsonObject.new(), ctl_retry: JsonObject.new(), catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), history_pending: false, history_at: 0, history_rescan: false, history_tx: history_previews.tx, history_rx: history_previews.rx, catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, check_pending: false, check_tx: checks.tx, check_rx: checks.rx, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), workspace_lifecycle_rx: workspace_lifecycle.rx, workspace_lifecycle_tx: workspace_lifecycle.tx, setup_rx: setup_chan.rx, setup_tx: setup_chan.tx, setup_messages: []RestoreCommand.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
+        handoffs: []ContextHandoff.new(), interrupts: []TurnInterrupt.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, threads: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, orphan_swept_at: 0, side_chat_swept_at: 0, orphan_running: false, orphan_tx: orphan_jobs.tx, orphan_rx: orphan_jobs.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, letter_starts: []LetterAgentStart.new(), letter_start_errors: JsonObject.new(), ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, ctl_delivered: JsonObject.new(), ctl_retry: JsonObject.new(), catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), history_pending: false, history_at: 0, history_rescan: false, history_tx: history_previews.tx, history_rx: history_previews.rx, catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, check_pending: false, check_tx: checks.tx, check_rx: checks.rx, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), workspace_lifecycle_rx: workspace_lifecycle.rx, workspace_lifecycle_tx: workspace_lifecycle.tx, setup_rx: setup_chan.rx, setup_tx: setup_chan.tx, setup_messages: []RestoreCommand.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
     }
     for failure in plugins.1 { hub.say_log("external plugin rejected: ${failure}") }
     if settings.agents.len() > 0 { ro started = hub.start_mcp() }
@@ -2131,13 +2246,16 @@ fn thread_daemon_choice(ids []str, wanted str, parent Option[str], project_defau
     ""
 }
 
-fn Hub @project_machine_cwd(project_id str, daemon_id str) -> Result[str, str] {
+fn Hub @project_machine_cwd(project_id str, daemon_id str) -> Result[str, str] =>
+    project_machine_cwd(@settings.layout, project_id, daemon_id)
+
+fn project_machine_cwd(layout ConfigLayout, project_id str, daemon_id str) -> Result[str, str] {
     if project_id == "" || daemon_id == "" { return Ok("") }
-    ro project = match projects_get(@settings.layout.data, project_id) {
+    ro project = match projects_get(layout.data, project_id) {
         Ok(value) => value
         Err(f) => return Err(f.message)
     }
-    ro sources = project_daemon_sources(project, @settings.layout.home, data_dir: @settings.layout.data, hub_id_in_use: with Fs = real_fs() { daemon_source_id_exists(@settings.layout.state, "hub") ?? true })?
+    ro sources = project_daemon_sources(project, layout.home, data_dir: layout.data, hub_id_in_use: with Fs = real_fs() { daemon_source_id_exists(layout.state, "hub") ?? true })?
     ro cwd = (sources.get(daemon_id) ?? JsonValue.str("")).str() ?? ""
     if cwd == "" { return Err("Для проекта нет рабочей папки на машине ${daemon_id}.") }
     Ok(cwd)
@@ -3175,6 +3293,10 @@ fn Hub mut @reorder(ids []JsonValue) Proc Detach Time -> () {
 fn Hub mut @move(trace str, project_id str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
+    if @letter_start_index(trace) >= 0 {
+        @tell_error(0, trace, @threads[at].engine.step_number(), "", LETTER_START_PENDING)
+        return
+    }
     mut name = ""
     if project_id.byte_len() > 0 {
         match projects_get(@settings.layout.data, project_id) {
@@ -3231,6 +3353,10 @@ fn delete_files(root str, id str) Fs -> bool => remove_thread_dir(root, id)
 fn Hub mut @delete(conn int, trace str, branch str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
+    if @letter_start_index(trace) >= 0 {
+        @tell_error(conn, trace, @threads[at].engine.step_number(), "", LETTER_START_PENDING)
+        return
+    }
     if @settings.store == "pg" {
         @tell_error(conn, trace, @threads[at].engine.step_number(), "", "a session cannot be deleted over PostgreSQL")
         return
@@ -3293,6 +3419,10 @@ fn Hub mut @delete(conn int, trace str, branch str) Proc Detach Time -> () {
 fn Hub mut @switch_agent(trace str, agent str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
+    if @letter_start_index(trace) >= 0 {
+        @tell_error(0, trace, @threads[at].engine.step_number(), "", LETTER_START_PENDING)
+        return
+    }
     if !@work_require(at, "execute") { return }
     mut s = @threads[at]
     if agent == s.agent { return }
@@ -3775,7 +3905,7 @@ fn Hub mut @set_source(trace str, input JsonObject) Proc Detach Time -> () {
     @drain(at)
 }
 
-fn Hub mut @source_for_turn(trace str) Proc Detach Time -> bool {
+fn Hub mut @source_for_turn(trace str, letter bool = false) Proc Detach Time -> bool {
     ro at = @find(trace)
     mut s = @threads[at]
     ro source = s.dispatch.source
@@ -3832,8 +3962,11 @@ fn Hub mut @source_for_turn(trace str) Proc Detach Time -> bool {
             @tell_error(0, trace, s.engine.step_number(), "", "Для смены агента в Подготовке отправьте новое сообщение вместе с выбранным источником")
             return false
         }
-        ro restricted = @ensure_client(at)
-        if restricted.byte_len() > 0 { @tell_error(0, trace, s.engine.step_number(), "", restricted); return false }
+        ro restricted = @ensure_client(at, letter: letter)
+        if restricted.byte_len() > 0 {
+            if !letter { @tell_error(0, trace, s.engine.step_number(), "", restricted) }
+            return false
+        }
         if @has_registered_preparation(s.agent) {
             mut ready = @threads[at]
             mut selection = JsonObject.new()
@@ -3847,9 +3980,9 @@ fn Hub mut @source_for_turn(trace str) Proc Detach Time -> bool {
     }
     @switch_agent(trace, actual.family)
     if @threads[at].agent != actual.family { return false }
-    ro start_error = @ensure_client(at)
+    ro start_error = @ensure_client(at, letter: letter)
     if start_error.byte_len() > 0 {
-        @tell_error(0, trace, s.engine.step_number(), "", start_error)
+        if !letter { @tell_error(0, trace, s.engine.step_number(), "", start_error) }
         return false
     }
     s = @threads[at]
