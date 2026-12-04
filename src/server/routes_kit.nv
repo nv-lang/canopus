@@ -842,3 +842,37 @@ export fn scenario_route_notree(settings ServerSettings) Proc Detach Time Net Fs
     rig.shut()
     c.report()
 }
+
+export fn scenario_manual_task_draft(settings ServerSettings) Proc Detach Time Net Fs Os -> str {
+    mut c = kit_check()
+    ro repo = settings.workdir
+    ro branches = git_run(repo, ["branch", "--list"]).text
+    ro trees = git_run(repo, ["worktree", "list", "--porcelain"]).text
+    mut rig = rig_open(settings)
+    rig.attach(1)
+    rk_project_page(rig, 1, "s-manual", "{\"name\":\"Черновик\",\"agent\":\"opencode\",\"worktree\":true}")
+    c.expect(rig.until("\"kind\":\"session_created\"", 5000), "the ordinary thread is available")
+    rig.page(1, "task_draft_save", "s-manual", "{\"base\":\"\",\"text\":\"Ручная постановка\"}")
+    c.expect(rig.until("Ручная постановка", 5000), "the draft is included in the live route state")
+    rig.page(1, "task_draft_save", "s-manual", "{\"base\":\"\",\"text\":\"Устаревшая правка\"}")
+    c.expect(rig.until("Черновик изменился", 5000), "an edit from another window is refused")
+    rig.page(1, "session_route", "s-manual", "{\"route\":\"interactive\"}")
+    rig.page(1, "session_worktree", "s-manual", "{\"on\":true}")
+    rig.page(1, "route_run", "s-manual", "{}")
+    rig.page(1, "user_message", "s-manual", "{\"turn\":\"attempt\",\"text\":\"Запусти код\"}")
+    rig.run(200)
+    ro at = rig.hub.find("s-manual")
+    c.expect(rig.hub.threads[at].rt.route == "planning", "the old route switch does not remove protection")
+    c.expect(rig.hub.threads[at].clients.len() == 0, "the manual draft never launches a client")
+    c.expect(rig.hub.threads[at].rt.number == "", "the manual draft has no allocated number")
+    c.expect(git_run(repo, ["branch", "--list"]).text == branches, "no branch was created")
+    c.expect(git_run(repo, ["worktree", "list", "--porcelain"]).text == trees, "no worktree was created")
+    rig.shut()
+
+    mut restored = rig_open(settings)
+    restored.attach(1)
+    c.expect(jtext(rk_state(restored), "manual_draft") == "Ручная постановка", "the same draft is restored")
+    c.expect(jtext(rk_state(restored), "route") == "planning", "the protection is restored with the draft")
+    restored.shut()
+    c.report()
+}

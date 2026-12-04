@@ -1,5 +1,46 @@
 module canopus.server
 
+import canopus.acp.{AcpClient}
+import std.encoding.json.{JsonValue, JsonObject}
+
+// Commit the first edit and the preparation policy in the same journal event.
+fn Hub mut @save_manual_task_draft(at int, conn int, input JsonObject) Proc Detach Time -> () {
+    ro s = @threads[at]
+    ro text = match input.get("text") {
+        Some(value) => value.str()
+        None => None
+    }
+    if text.is_none() || (text ?? "").byte_len() > 65536 {
+        @tell_error(conn, s.id, s.engine.step_number(), "", "Для черновика нужен текст до 64 КиБ.")
+        return
+    }
+    if s.archived || s.auth.id != "" || s.workspace_busy || s.rt.wip_prep > 0 ||
+        s.setup_blocked || s.list_status == "running" || s.engine.open_ids().len() > 0 ||
+        s.rt.running || s.rt.awaiting || s.rt.reviewing || s.rt.testing || s.rt.job != "" || s.rt.number != "" {
+        @tell_error(conn, s.id, s.engine.step_number(), "", "Черновик можно открыть после завершения текущей работы.")
+        return
+    }
+    ro previous = s.rt.manual_draft ?? ""
+    if s.rt.manual_draft.is_some() && previous == (text ?? "") { @route_broadcast(at, true); return }
+    if previous != jtext(input, "base") {
+        @tell_error(conn, s.id, s.engine.step_number(), "", "Черновик изменился. Откройте свежую версию перед сохранением.")
+        @route_broadcast(at, true)
+        return
+    }
+    if s.rt.manual_draft.is_none() {
+        mut next = @threads[at]
+        mut i = 0
+        while i < next.clients.len() { next.clients[i].close(); i += 1 }
+        next.clients = []AcpClient.new()
+        @threads[at] = next
+    }
+    mut entry = JsonObject.new()
+    js(entry, "route", "planning")
+    js(entry, "manual_draft", text ?? "")
+    @rt_journal(at, "route_set", JsonValue.object(entry).to_str())
+    @route_broadcast(at, true)
+}
+
 // A confirmed proposal in Preparation writes only its statement, never starts a child or wakes another executor.
 fn Hub mut @ct_prepare(at int, p Proposal) Proc Detach Time -> () {
     if !@threads[at].rt.task_open { ro note = @route_on_message(at, p.title) }

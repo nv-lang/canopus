@@ -389,6 +389,7 @@ export type RouteThread {
     continue_reason str,
     run_source Option[JsonObject],
     route str,
+    manual_draft Option[str],
     told bool,
     states []str,
     running bool,
@@ -501,7 +502,7 @@ export type RouteThread {
 
 export fn route_thread_new() -> RouteThread => {
     check: task_check_new(), continue_turn: "", continue_count: 0, continue_reason: "",
-    run_source: None, route: "interactive", told: false, states: []str.new(), running: false, current: -1, awaiting: false, reviewing: false,
+    run_source: None, route: "interactive", manual_draft: None, told: false, states: []str.new(), running: false, current: -1, awaiting: false, reviewing: false,
     task_open: false, task_closed: false, by_crew: false, task_id: "", number: "", task_dir: "", canonical_docs: false, task_shown: "", branch: "", worktree: "", title: "",
     messages: 0, subs: []SubRec.new(), merged_into: 0, force: "", last_state: "", last_check: 0, cwd_now: "", base: "", tstate: "active", tnote: "", unmerged: 0, unmerged_at: 0,
     job: "", attempt: 0, use_tree: true, source_branch: "", workspace_explicit: false, workspace_failed: false, workspace_late_tree: "", workspace_late_base: "", result_repo: "", result_label: "", repo_dir: "", result_common: "", result_url: "", result_remote: "", result_ref: "", active_at: 0, extra: task_extra_none(), testing: false, dirty: false, ci_at: 0, diff: []DiffRec.new(), ov_n: 0, ov_with: 0, ov_files: []str.new(), ov_until: 0, asked: []int.new(), conflict_files: []str.new(),
@@ -746,8 +747,12 @@ export fn RouteThread mut @apply(name str, text str) -> () {
             }
             None => ()
         }
-        ro route = jtext(o, "route")
-        if route_valid(route) {
+        match o.get("manual_draft") {
+            Some(v) => { if v.str().is_some() { @manual_draft = v.str() } }
+            None => ()
+        }
+        ro route = if @manual_draft.is_some() { "planning" } else { jtext(o, "route") }
+        if route_valid(route) && (@manual_draft.is_none() || @route != route) {
             @route = route
             @told = false
             @states = []str.new()

@@ -1552,6 +1552,7 @@ fn Hub @execution_problem(at int) Proc Detach Time -> str {
 
 // Make sure the session has a live agent: start one if there is none or the old one is gone.
 fn Hub mut @ensure_client(at int, recovering bool = false) Proc Detach Time -> str {
+    if @threads[at].rt.manual_draft.is_some() { return "Ручной черновик задачи не использует агента." }
     if @threads[at].archived { return "Восстановите поток из архива, чтобы продолжить." }
     if @threads[at].setup_blocked { return "Инициализация потока завершилась ошибкой." }
     ro problem = @execution_problem(at)
@@ -4051,6 +4052,11 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
     if kind == "model_probe" { @start_model_probe(conn, trace, input); return }
     if kind == "session_history_get" { @send_history(conn, trace, input); return }
     ro active_at = @find(trace)
+    if active_at >= 0 && @threads[active_at].rt.manual_draft.is_some() &&
+        ["user_message", "agent_auth_start", "session_worktree_lifecycle", "session_retry_setup", "session_context_handoff"].contains(kind) {
+        @tell_error(conn, trace, @threads[active_at].engine.step_number(), "", "Сначала завершите подготовку ручного черновика задачи.")
+        return
+    }
     if kind == "session_reparent" {
         if active_at >= 0 {
             match input.get("parent") {
@@ -4103,7 +4109,7 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         @tell_error(conn, trace, 1, "", "Рабочая папка не готова. Повторите подготовку потока.")
         return
     }
-    if kind == "user_message" || kind == "session_source" || kind == "session_agent" || kind == "session_setting" || kind == "session_route" {
+    if kind == "user_message" || kind == "session_source" || kind == "session_agent" || kind == "session_setting" || kind == "session_route" || kind == "task_draft_save" {
         for pending in @handoffs {
             if pending.trace == trace && active_at >= 0 {
                 @tell_error(conn, trace, @threads[active_at].engine.step_number(), "", "Дождитесь завершения переноса контекста.")
@@ -4112,7 +4118,7 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         }
     }
     if active_at >= 0 && @migration_pending(trace) &&
-        ["session_workspace", "session_worktree", "session_result_repo", "session_move", "route_run"].contains(kind) {
+        ["session_workspace", "session_worktree", "session_result_repo", "session_move", "route_run", "task_draft_save"].contains(kind) {
         @tell_error(conn, trace, @threads[active_at].engine.step_number(), "", "Дождитесь завершения переноса на другой демон.")
         return
     }
@@ -4171,6 +4177,8 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         @machine_get(trace)
     } else if kind == "request_get" {
         @req_get(trace, jint(input, "turn"))
+    } else if kind == "task_draft_save" {
+        if active_at >= 0 { @save_manual_task_draft(active_at, conn, input) }
     } else if kind == "session_route" {
         @route_set(trace, jtext(input, "route"))
     } else if kind == "route_run" {

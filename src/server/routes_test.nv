@@ -659,3 +659,14 @@ test "305: «Готово и влить» on a subtask that is not there tells t
     assert(line.contains("слита, закрыта или относится к другому потоку"), "the reason says what to check: ${line}")
     rig.shut()
 }
+
+test "a saved manual draft restores preparation and ignores a legacy route change" {
+    mut restored = route_thread_new()
+    restored.apply("route_set", "{\"route\":\"planning\"}")
+    assert(restored.manual_draft.is_none())
+    restored.apply("route_set", "{\"route\":\"planning\",\"manual_draft\":\"Постановка\"}")
+    restored.apply("route_set", "{\"route\":\"interactive\",\"worktree\":false}")
+    assert(restored.route == "planning")
+    assert(restored.manual_draft == Some("Постановка"))
+    assert(!restored.use_tree)
+}

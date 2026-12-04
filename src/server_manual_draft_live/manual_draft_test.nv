@@ -1,0 +1,9 @@
+module canopus.server_manual_draft_live
+
+import canopus.server.{kit_routes_git, scenario_manual_task_draft}
+
+test "files: manual task draft survives restart and refuses launch signals" {
+    ro report = scenario_manual_task_draft(kit_routes_git("manual-task-draft"))
+    if report != "" { panic(report) }
+    assert(report == "")
+}
