@@ -199,20 +199,61 @@ fn rk_card_state(st JsonObject, title str) -> str {
 
 fn rk_number(o JsonObject, key str) -> int => (o.get(key) ?? JsonValue.null()).int() ?? 0
 
-/// The agent lists the works (a turn of the fake agent) and the card is shown: true when the card of the first title is there.
-fn Rig mut @list_tasks(thread str, turn str, items []JsonValue, first_title str) Proc Detach Time -> bool {
-    // a service turn of the hub (the decision of the owner) may still be open: the message of the owner is then ignored, so it is sent again
-    mut attempt = 0
-    while attempt < 3 {
-        @run(1500)
-        @page(1, "user_message", thread, rk_tasklist_page("${turn}-${attempt}", items))
-        if @until(KIT_DONE, 20000) {
-            @run(300)
-            if rk_card_id(rk_last(@all_lines_for(1), "route_state"), first_title) > 0 { return true }
+// These scenarios model an agent waiting for the owner's next decision after
+// a service turn. Use the same blocker note as an ACP tool call, then drain the
+// turn and any already queued decisions. Continuation itself is tested separately.
+fn Rig mut @route_owner_idle(thread str, limit_ms int) Proc Detach Time -> bool {
+    ro deadline = Time.now().unix_millis() + limit_ms
+    while Time.now().unix_millis() < deadline {
+        ro at = @hub.find(thread)
+        if at < 0 { return false }
+        ro s = @hub.threads[at]
+        if s.rt.route == "interactive" && s.rt.task_open && !s.rt.task_closed &&
+            s.rt.tstate == "active" && s.rt.continue_reason == "" {
+            ro note = kit_json_object("{\"stop\":\"decision\",\"reason\":\"Ожидаю следующего решения владельца о подзадаче.\"}")
+            ro recorded = @hub.ctl_step_note(at, note)
         }
-        attempt += 1
+        if @hub.takes_message_at(at) && @hub.threads[at].rt.kicks.len() == 0 { return true }
+        @run(50)
     }
     false
+}
+
+// The hub assigns its own turn ID. Match the fresh user event by thread and
+// original text, then accept completion only for the assigned turn.
+fn Rig mut @route_message(thread str, input str, limit_ms int) Proc Detach Time -> str {
+    ro text = jtext(kit_json_object(input), "text")
+    mut from = @lines_for(1).len()
+    mut sent = ""
+    mut turn = ""
+    @page(1, "user_message", thread, input)
+    ro deadline = Time.now().unix_millis() + limit_ms
+    while Time.now().unix_millis() < deadline {
+        ro lines = @lines_for(1)
+        while from < lines.len() {
+            ro line = lines[from]
+            from += 1
+            if line_field(line, "trace") != thread { continue }
+            ro kind = line_field(line, "kind")
+            if turn == "" && kind == "user_message" && line_input(line, "text") == text {
+                sent = line
+                turn = line_input(line, "turn")
+            }
+            if turn != "" && kind == "agent_done" && line_input(line, "turn") == turn {
+                return if @route_owner_idle(thread, limit_ms) { sent } else { "" }
+            }
+        }
+        @run(50)
+    }
+    ""
+}
+
+/// The agent lists the works (a turn of the fake agent) and the card is shown: true when the card of the first title is there.
+fn Rig mut @list_tasks(thread str, turn str, items []JsonValue, first_title str) Proc Detach Time -> bool {
+    if !@route_owner_idle(thread, 20000) { return false }
+    if @route_message(thread, rk_tasklist_page(turn, items), 20000) == "" { return false }
+    @run(300)
+    rk_card_id(rk_last(@all_lines_for(1), "route_state"), first_title) > 0
 }
 
 /// The owner presses a button of the card with this title.
@@ -231,8 +272,7 @@ fn Rig mut @seed_task(thread str, turn str, title str, touches []str) Proc Detac
         @run(200)
         waited += 200
     }
-    @run(2500)
-    !rk_task_is_null(rk_last(@all_lines_for(1), "route_state"))
+    @route_owner_idle(thread, 20000) && !rk_task_is_null(rk_last(@all_lines_for(1), "route_state"))
 }
 
 /// The mode "Fast task" in a plain folder: the task in the data folder, the instruction in front of the message, a message that extends the subtask, the run of the steps with the review
@@ -263,10 +303,9 @@ export fn scenario_route_fast(settings ServerSettings) Proc Detach Time Net Fs O
     c.expect(rk_array(st, "steps").len() == 6, "fast has six steps: ${rk_array(st, "steps").len()}")
     c.expect(rk_steps_in(st, "pending") == 6, "all the steps are pending")
 
-    rig.page(1, "user_message", "s-r1", "{\"turn\":\"t1\",\"text\":\"готово?\"}")
-    c.expect(rig.until(KIT_DONE, 15000), "fast: the first message is answered")
+    ro um = rig.route_message("s-r1", "{\"turn\":\"t1\",\"text\":\"готово?\"}", 15000)
+    c.expect(um != "", "fast: the first message is answered")
     ro lines1 = rig.lines_for(1)
-    ro um = first_of(lines1, "user_message", 3)
     c.expect(line_input(um, "text") == "готово?", "the feed shows the message as the owner wrote it: ${line_input(um, "text")}")
     ro echo = answer_of(lines1, line_input(um, "turn"))
     c.expect(echo.contains("Режим «Быстрая задача»"), "the instruction of the mode is put before the message: ${echo}")
@@ -419,6 +458,9 @@ fn rk_repo(root str) Proc -> str {
     ro made = write_file("${repo}/docs/tasks/.keep", "")
     ro readme = write_file("${repo}/README.md", "# test\n")
     ro a = rk_git(repo, ["init", "-b", "main"])
+    ro name = rk_git(repo, ["config", "user.name", "Test"])
+    ro mail = rk_git(repo, ["config", "user.email", "test@example.com"])
+    ro sign = rk_git(repo, ["config", "commit.gpgsign", "false"])
     ro b = rk_git(repo, ["add", "."])
     ro d = rk_git(repo, ["commit", "-m", "init"])
     repo
@@ -444,8 +486,8 @@ export fn scenario_route_tree(settings ServerSettings) Proc Detach Time Net Fs O
     rig.run(300)
     c.expect(rk_task_is_null(rk_last(rig.all_lines_for(1), "route_state")), "a talk in a repository makes no task, no tree and no file (task 192.2)")
     c.expect(rig.seed_task("s-r3", "t1", "Дерево", ["a.txt"]), "the agent lists a work, the owner starts it: the task is there")
-    rig.page(1, "user_message", "s-r3", "{\"turn\":\"t1p\",\"text\":\"pwd\"}")
-    c.expect(rig.until(KIT_DONE, 20000), "the message in the task is answered")
+    ro pwd = rig.route_message("s-r3", "{\"turn\":\"t1p\",\"text\":\"pwd\"}", 20000)
+    c.expect(pwd != "", "the message in the task is answered")
     rig.run(300)
     ro st = rk_last(rig.all_lines_for(1), "route_state")
     ro task = rk_task(st)
@@ -460,7 +502,7 @@ export fn scenario_route_tree(settings ServerSettings) Proc Detach Time Net Fs O
     c.expect(jtext(task, "state") == "active", "the task is active")
     c.expect(!((task.get("finish") ?? JsonValue.null()).bool() ?? false), "a tree with no work is not offered to finish (task 192)")
     ro lines = rig.lines_for(1)
-    ro answer = answer_of(lines, rk_last_turn(lines)).replace("\\", "/")
+    ro answer = answer_of(lines, line_input(pwd, "turn")).replace("\\", "/")
     c.expect(answer.contains("/repo-${id}"), "the agent works in the tree: ${answer}")
     c.expect(rk_git(settings.workdir, ["diff", "--quiet"]) && git_run(settings.workdir, ["status", "--porcelain", "--", ".", ":(exclude)docs/tasks/${id}"]).text.byte_len() == 0, "the repository has only its canonical task documents; source and unrelated files stay clean")
 
@@ -550,9 +592,6 @@ fn rk_repo_remote(root str) Proc -> str {
     ro origin = "${root}/origin.git"
     ro made = write_file("${origin}/.keep", "")
     ro bare = rk_git(origin, ["init", "--bare", "-b", "main"])
-    ro name = rk_git(repo, ["config", "user.name", "Test"])
-    ro mail = rk_git(repo, ["config", "user.email", "test@example.com"])
-    ro sign = rk_git(repo, ["config", "commit.gpgsign", "false"])
     ro remote = rk_git(repo, ["remote", "add", "origin", origin])
     ro pushed = rk_git(repo, ["push", "origin", "main"])
     repo
