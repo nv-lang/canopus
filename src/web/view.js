@@ -1058,7 +1058,34 @@ export function createView(doc, refs, deps) {
   const railButton = h(doc, 'button', { type: 'button', class: 'icon-btn', 'aria-label': t('rail.toggle'), title: t('rail.toggle'), 'aria-pressed': 'true' }, icon(doc, 'i-panel'));
   const sideToggle = h(doc, 'button', { type: 'button', class: 'icon-btn', 'aria-label': 'Боковые чаты', title: 'Боковые чаты', 'aria-pressed': 'false', hidden: true }, icon(doc, 'i-panel'));
   sideToggle.addEventListener('click', () => handlers.onToggleSideChat(currentTrace));
-  const topbar = h(doc, 'header', { class: 'topbar' }, backButton, titleBlock, sideToggle, railButton);
+  const waitingThreads = h(doc, 'details', { class: 'waiting-threads', hidden: true });
+  const waitingCount = h(doc, 'summary', { 'aria-label': 'Ожидающие вопросы' });
+  const waitingList = h(doc, 'ul');
+  waitingThreads.append(waitingCount, waitingList);
+  const topbar = h(doc, 'header', { class: 'topbar' }, backButton, titleBlock, waitingThreads, sideToggle, railButton);
+  let waitingSignature = '';
+
+  function renderWaitingThreads(model) {
+    const threads = Object.values(model.sessions).filter(s => !s.archived &&
+      (s.pendingQuestion || s.indexWaitKey?.startsWith('q:')));
+    const signature = JSON.stringify(threads.map(s => [s.id, s.name, s.pendingQuestion?.questions.length || 1]));
+    if (signature === waitingSignature) return;
+    waitingSignature = signature;
+    waitingThreads.hidden = threads.length === 0;
+    if (!threads.length) waitingThreads.open = false;
+    const count = threads.reduce((sum, s) => sum + (s.pendingQuestion?.questions.length || 1), 0);
+    waitingCount.textContent = 'Вопросы · ' + count;
+    waitingList.replaceChildren(...threads.map(s => {
+      const link = h(doc, 'a', { href: '#s=' + encodeURIComponent(s.id), text: s.name });
+      link.addEventListener('click', event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button > 0) return;
+        event.preventDefault();
+        waitingThreads.open = false;
+        handlers.onSelect(s.id);
+      });
+      return h(doc, 'li', {}, link);
+    }));
+  }
 
   const pick = h(doc, 'p', { class: 'pick', text: t('chat.pick') });
   const thread = h(doc, 'div', { class: 'thread' });
@@ -2389,6 +2416,7 @@ export function createView(doc, refs, deps) {
   newSide.addEventListener('click', () => handlers.onOpenSideChat(currentTrace));
   const sidePicker = h(doc, 'select', { 'aria-label': 'Выбрать боковой чат', hidden: true });
   sidePicker.addEventListener('change', () => handlers.onSelectSideChat(currentTrace, sidePicker.value));
+  const sideRecipient = h(doc, 'a', { class: 'side-chat-recipient', hidden: true });
   const sideQuote = h(doc, 'blockquote', { class: 'side-chat-quote', hidden: true });
   const sideNotice = h(doc, 'p', { class: 'side-chat-notice', role: 'status', hidden: true });
   const sideRetry = h(doc, 'button', { class: 'link-btn', type: 'button', hidden: true, text: 'Повторить открытие' });
@@ -2399,7 +2427,7 @@ export function createView(doc, refs, deps) {
   const sideForm = h(doc, 'form', { class: 'side-chat-form' }, sideInput, sideSend);
   const side = h(doc, 'section', { class: 'side-chat-panel', 'aria-label': 'Боковой чат', hidden: true },
     h(doc, 'header', { class: 'side-chat-head' }, h(doc, 'h3', { text: 'Боковой чат' }), sidePicker, newSide, closeSide),
-    sideQuote, sideNotice, sideRetry, sideFeed, sideForm);
+    sideRecipient, sideQuote, sideNotice, sideRetry, sideFeed, sideForm);
   let sideTrace = '';
   let sideSignature = '';
   let sideSubmitting = false;
@@ -2431,6 +2459,11 @@ export function createView(doc, refs, deps) {
     side.hidden = !open;
     if (!open) return;
     const target = model.sessions[panel.id];
+    sideRecipient.hidden = !target;
+    if (target) {
+      sideRecipient.href = '#s=' + encodeURIComponent(target.id);
+      sideRecipient.textContent = target.name;
+    }
     const idChanged = sideTrace !== panel.id;
     if (idChanged) {
       sideTrace = panel.id;
@@ -2471,7 +2504,22 @@ export function createView(doc, refs, deps) {
       return h(doc, 'div', { class: message.role === 'user' ? 'side-chat-user' : 'side-chat-agent' },
         h(doc, 'div', { class: 'prose' }, ...proseNodes(message.text)), forward);
     });
-    if (target?.pending || target?.pendingQuestion || blocked) {
+    const pendingQuestion = target?.pendingQuestion;
+    if (pendingQuestion?.questions.length === 1 && !pendingQuestion.questions[0].multiSelect) {
+      const question = pendingQuestion.questions[0];
+      const options = question.options.map(option => {
+        const button = h(doc, 'button', { type: 'button', class: 'link-btn', text: option.label, title: option.description });
+        button.addEventListener('click', () => {
+          if (handlers.onAnswer(panel.id, { request: pendingQuestion.request, skipped: false,
+            answers: [{ index: 0, selected: [option.label], other: '' }] })) {
+            for (const choice of options) choice.disabled = true;
+          }
+        });
+        return button;
+      });
+      rows.push(h(doc, 'div', { class: 'side-chat-question' }, h(doc, 'p', { text: question.question }), ...options));
+    }
+    if (target?.pending || pendingQuestion || blocked) {
       const openChat = h(doc, 'button', { type: 'button', class: 'link-btn', text: 'Открыть боковой поток для ответа' });
       openChat.addEventListener('click', () => handlers.onSelect(panel.id));
       rows.push(openChat);
@@ -4879,6 +4927,7 @@ export function createView(doc, refs, deps) {
       renderTheme(ui.theme);
       renderToggles(ui);
       renderList(model, ui);
+      renderWaitingThreads(model);
       renderChat(model, ui);
       renderSideChat(model, ui, session);
       auth.update(session?.id, ui.terminalAuth?.get(session?.id), session?.authResult);

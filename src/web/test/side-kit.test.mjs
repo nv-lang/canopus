@@ -134,7 +134,7 @@ test('меню строки (правая кнопка): переименова�
   assert.equal(s.row('a').querySelector('.session-menu'), null);
   s.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu'));
   const menu = s.row('a').querySelector('.session-menu');
-  assert.deepEqual(labels(menu), ['Переименовать', 'Скопировать ссылку', 'Закрепить', 'Отметить непрочитанным', 'Переместить в проект', 'Удалить']);
+  assert.deepEqual(labels(menu), ['Переименовать', 'Скопировать ссылку', 'Скопировать ID потока', 'Закрепить', 'Отметить непрочитанным', 'Переместить в проект', 'Удалить']);
   assert.ok(menu.querySelectorAll('.menu-item').at(-1).className.includes('is-danger'));
   assert.equal(s.row('b').querySelector('.session-menu'), null, 'меню только у одной сессии');
   s.doc.dispatchEvent(key('Escape'));
@@ -144,17 +144,18 @@ test('меню строки (правая кнопка): переименова�
 test('меню: закрепить, непрочитанным и ссылка уходят обработчикам', () => {
   const s = setup();
   const pick = (n) => { s.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu')); s.row('a').querySelectorAll('.menu-item')[n].click(); };
-  pick(2);
   pick(3);
+  pick(4);
   pick(1);
-  assert.deepEqual(s.calls, [['pin', 'a', true], ['unread', 'a', true], ['copy', 'http://x/#s=a']]);
+  pick(2);
+  assert.deepEqual(s.calls, [['pin', 'a', true], ['unread', 'a', true], ['copy', 'http://x/#s=a'], ['copy', 'a']]);
   assert.equal(s.row('a').querySelector('.session-menu'), null, 'после выбора меню закрыто');
 });
 
 test('«Переместить в проект»: список проектов с отметкой текущего и «Без проекта»', () => {
   const s = setup();
   s.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu'));
-  s.row('a').querySelectorAll('.menu-item')[4].click();
+  s.row('a').querySelector('[aria-haspopup="menu"]').click();
   const submenu = () => s.row('a').querySelector('.thread-project-submenu');
   const items = submenu().querySelectorAll('.menu-item');
   assert.equal(items.length, 3);
@@ -164,7 +165,7 @@ test('«Переместить в проект»: список проектов 
   assert.deepEqual(s.calls, []);
   const toProject = (n) => {
     s.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu'));
-    s.row('a').querySelectorAll('.menu-item')[4].click();
+    s.row('a').querySelector('[aria-haspopup="menu"]').click();
     submenu().querySelectorAll('.menu-item')[n].click();
   };
   toProject(1);
@@ -216,13 +217,13 @@ test('перерисовка списка во время переименова
 test('удаление: подтверждение с текстом владельца, «Нет» ничего не удаляет', async () => {
   const yes = setup({ answer: true });
   yes.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu'));
-  yes.row('a').querySelectorAll('.menu-item')[5].click();
+  yes.row('a').querySelectorAll('.menu-item').at(-1).click();
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(yes.asked, ['Удалить поток «Привет»? Это удалит его историю.']);
   assert.deepEqual(yes.calls, [['delete', 'a', '', []]]);
   const no = setup({ answer: false });
   no.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu'));
-  no.row('a').querySelectorAll('.menu-item')[5].click();
+  no.row('a').querySelectorAll('.menu-item').at(-1).click();
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(no.calls, []);
 });

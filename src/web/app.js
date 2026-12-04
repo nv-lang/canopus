@@ -150,7 +150,11 @@ function readLastThread() {
 }
 let savedThreadId = readLastThread();
 
-const linked = /^#s=(.+)$/.exec(globalThis.location ? globalThis.location.hash : '');
+function linkedThread() {
+  const match = /^#s=(.+)$/.exec(globalThis.location?.hash || '');
+  if (!match) return null;
+  try { return decodeURIComponent(match[1]); } catch { return null; }
+}
 const ui = {
   interruptPending: new Set(),
   terminalAuth: new Map(),
@@ -158,7 +162,7 @@ const ui = {
   historyPreview: new Set(),
   sidePanel: null,
   restoreQueued: new Map(),
-  selected: null, projects: null, daemonMachines: [], pane: 'list', flash: '', flashTone: 'error', awaiting: linked ? decodeURIComponent(linked[1]) : null, theme: readTheme(), pins: readPins(), unread: readUnread(), unviewedMail: readUnviewedMail(), acked: {}, silentMin: SILENT_DEFAULT_MIN, notify: { bell: notifier.bellOn(), sound: notifier.soundOn(), denied: false },
+  selected: null, projects: null, daemonMachines: [], pane: 'list', flash: '', flashTone: 'error', awaiting: linkedThread(), theme: readTheme(), pins: readPins(), unread: readUnread(), unviewedMail: readUnviewedMail(), acked: {}, silentMin: SILENT_DEFAULT_MIN, notify: { bell: notifier.bellOn(), sound: notifier.soundOn(), denied: false },
 };
 // A failed first create has no server row to select. Reopen its saved local copy on reload;
 // an explicit session link always takes precedence. This never resends anything.
@@ -359,6 +363,13 @@ function render() {
   requestAnimationFrame(draw);
   timers.set(draw, 60);
 }
+
+globalThis.addEventListener('hashchange', () => {
+  const trace = linkedThread();
+  if (!trace) return;
+  if (model.sessions[trace]) handlers.onSelect(trace);
+  else { ui.awaiting = trace; render(); }
+});
 
 function flash(text, tone = 'error') {
   ui.flash = text;

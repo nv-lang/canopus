@@ -144,6 +144,12 @@ export function createSideKit(doc, deps) {
         label: t('session.menu_link'), iconId: 'i-copy',
         onPick: () => { menu = null; render(); handlers.onCopy(linkFor(session.id)); },
       }),
+      menuRow({ label: 'Скопировать ID потока', iconId: 'i-copy',
+        onPick: () => { closeMenu(); handlers.onCopy(session.id); } }),
+      ...(session.threadDataPath ? [menuRow({ label: 'Скопировать путь к данным потока', iconId: 'i-copy',
+        onPick: () => { closeMenu(); handlers.onCopy(session.threadDataPath); } })] : []),
+      ...(session.workspaceBase && session.workspaceCwd ? [menuRow({ label: 'Скопировать путь к рабочему дереву', iconId: 'i-copy',
+        onPick: () => { closeMenu(); handlers.onCopy(session.workspaceCwd); } })] : []),
       separator(),
       menuRow({
         label: ctx.pinned ? t('session.menu_unpin') : t('session.menu_pin'), iconId: 'i-pin',

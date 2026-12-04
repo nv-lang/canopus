@@ -745,6 +745,7 @@ export function reduce(model, event) {
       project: str(event.input.project),
       projectId: str(event.input.project_id),
       folder: str(event.input.folder),
+      threadDataPath: str(event.input.thread_data_path),
       workspaceCwd: str(event.input.workspace_cwd),
       workspaceBase: str(event.input.workspace_base),
       workspaceState: str(event.input.workspace_state),

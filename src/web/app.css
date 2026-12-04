@@ -2261,3 +2261,27 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .task-draft-card textarea { width: 100%; resize: vertical; }
 .task-draft-card p { margin: 0; }
 .task-draft-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.waiting-threads { position: relative; }
+.waiting-threads > summary { cursor: pointer; white-space: nowrap; }
+.waiting-threads > ul {
+  position: absolute;
+  right: 0;
+  z-index: 20;
+  min-width: 13rem;
+  max-height: 45vh;
+  overflow: auto;
+  margin: .4rem 0 0;
+  padding: .5rem 1.5rem;
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+}
+.waiting-threads li + li { margin-top: .35rem; }
+.side-chat-recipient, .side-chat-question {
+  border: 1px solid var(--border);
+  border-radius: .5rem;
+  padding: .4rem .65rem;
+}
+.side-chat-question > p { margin: 0 0 .35rem; }
