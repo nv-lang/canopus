@@ -106,7 +106,7 @@ def run(binary):
 
         active = cli("tell", target, "cancel me")
         wait_for(lambda: "cancel me" in log.read_text(), 15)
-        events, send = open_page(stack, hub.port)
+        events, _ = open_page(stack, hub.port)
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
         for disposition in ["answered", "skipped", "cancelled"]:
             question = pool.submit(mail, target, "question", "Choose an option", "--options", '["One","Two"]', "--timeout", "15s")
@@ -116,11 +116,9 @@ def run(binary):
             opened = cli("interactions", "list", "--thread", target)
             assert [row["interaction_id"] for row in opened] == [key]
             assert cli("interactions", "show", key, "--thread", target)["questions"][0]["question"] == "Choose an option"
-            if disposition == "cancelled":
-                assert cli("interactions", "cancel", key, "--thread", target)["interaction_status"] == "cancelled"
-            else:
-                send("question_answer", trace=target, request=key, skipped=disposition == "skipped",
-                     answers=[dict(index=0, selected=["One"], other="")] if disposition == "answered" else [])
+            action = {"answered": "answer", "skipped": "skip", "cancelled": "cancel"}[disposition]
+            answer = ["--answers", json.dumps([dict(index=0, selected=["One"], other="")])] if action == "answer" else []
+            assert cli("interactions", action, key, "--thread", target, *answer)["interaction_status"] == disposition
             assert question.result()["interaction_status"] == disposition
             assert cli("interactions", "list", "--thread", target) == []
 

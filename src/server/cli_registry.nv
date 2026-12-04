@@ -139,6 +139,13 @@ export fn cli_commands() -> []CliCommand {
         local_cli("thread interactions show", "Show a pending owner interaction", [
             cli_param("interaction_id", "string", positional: true, required: true), cli_param("thread", "string")
         ]),
+        local_cli("thread interactions answer", "Answer one pending question", [
+            cli_param("interaction_id", "string", positional: true, required: true),
+            cli_param("answers", "array", required: true), cli_param("thread", "string")
+        ]),
+        local_cli("thread interactions skip", "Decline one pending question", [
+            cli_param("interaction_id", "string", positional: true, required: true), cli_param("thread", "string")
+        ]),
         local_cli("thread interactions cancel", "Cancel one pending question", [
             cli_param("interaction_id", "string", positional: true, required: true), cli_param("thread", "string")
         ]),

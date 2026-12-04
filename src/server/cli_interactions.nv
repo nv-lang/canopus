@@ -41,8 +41,8 @@ fn Hub mut @cli_interaction(input JsonObject, call_id int, reply ChanTx[str]) Pr
         return
     }
     ro command = jtext(input, "command")
-    if command == "thread interactions cancel" && caller != "" {
-        cli_problem(reply, 403, "owner_required", "cancelling an interaction requires the owner credential")
+    if ["thread interactions answer", "thread interactions skip", "thread interactions cancel"].contains(command) && caller != "" {
+        cli_problem(reply, 403, "owner_required", "resolving an interaction requires the owner credential")
         return
     }
     if command == "thread stop" {
@@ -92,12 +92,34 @@ fn Hub mut @cli_interaction(input JsonObject, call_id int, reply ChanTx[str]) Pr
         } else if jtext(entry, "interaction_kind") != "question" {
             cli_problem(reply, 400, "wrong_interaction_kind", "this interaction is not a question")
         } else {
-            @answer(thread, withdrawn_answer(key, "interaction"))
+            ro cancelled = command == "thread interactions cancel"
+            ro skipped = command == "thread interactions skip"
+            mut answer = JsonObject.new()
+            js(answer, "request", key)
+            jput(answer, "cancelled", JsonValue.bool(cancelled))
+            jput(answer, "skipped", JsonValue.bool(skipped || cancelled))
+            if !skipped && !cancelled {
+                ro answers = jlist(input, "answers")
+                if answers.len() == 0 {
+                    cli_problem(reply, 400, "invalid_arguments", "provide at least one answer")
+                    return
+                }
+                for value in answers {
+                    ro choice = value.object() ?? JsonObject.new()
+                    if (choice.get("index") ?? JsonValue.null()).int().is_none() ||
+                        (jlist(choice, "selected").len() == 0 && jtext(choice, "other").trim_ascii() == "") {
+                        cli_problem(reply, 400, "invalid_arguments", "each answer needs an index and a selected label or free text")
+                        return
+                    }
+                }
+                jput(answer, "answers", JsonValue.array(answers))
+            }
+            @answer(thread, answer)
             mut data = JsonObject.new()
             js(data, "thread_id", thread)
             js(data, "interaction_id", key)
-            js(data, "interaction_status", "cancelled")
-            cli_answer(reply, 200, "Question cancelled", JsonValue.object(data))
+            js(data, "interaction_status", if cancelled { "cancelled" } else if skipped { "skipped" } else { "answered" })
+            cli_answer(reply, 200, "Question resolved", JsonValue.object(data))
         }
         return
     }
