@@ -40,18 +40,13 @@ fn wk_tree(rig Rig, conn int, trace str) -> str {
 
 // The answer of the fake agent to "pwd" in this session (the folder it works in), waited for at most 20 s.
 fn wk_pwd(mut rig Rig, thread str, turn str) Proc Detach Time -> str {
-    rig.page(1, "user_message", thread, "{\"turn\":\"${turn}\",\"text\":\"pwd\"}")
-    ro deadline = Time.now().unix_millis() + 20000
-    mut answer = ""
-    while Time.now().unix_millis() < deadline && !answer.contains("cwd:") {
-        rig.run(200)
-        mut mine = []str.new()
-        for line in rig.all_lines_for(1) {
-            if line_field(line, "trace") == thread { mine.push(line) }
-        }
-        answer = answer_of(mine, rk_last_turn(mine)).replace("\\", "/")
+    ro sent = rig.route_message(thread, "{\"turn\":\"${turn}\",\"text\":\"pwd\"}", 20000)
+    if sent == "" { return "" }
+    mut mine = []str.new()
+    for line in rig.lines_for(1) {
+        if line_field(line, "trace") == thread { mine.push(line) }
     }
-    answer
+    answer_of(mine, line_input(sent, "turn")).replace("\\", "/")
 }
 
 /// The start of a session and "В работу" of its first work: the first message makes a tree on a detached head from a fresh origin/main and the agent works in it (no number, no folder of the task);
