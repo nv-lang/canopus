@@ -36,7 +36,7 @@ test "files: projectless sessions reject Git signals and moving a session clears
     route_clean(scenario_projectless_git_guard(kit_routes_wip("route-projectless")))
 }
 
-test "files: the recognition of the tasks: the list of the agent, the quick answer, the code words, the overlap, the limit, the queue, forget, extend" {
+test "files: the recognition of the tasks: one question request, independent decisions, replay, overlap, limit and extension" {
     route_clean(scenario_route_recognize(kit_routes_recognize("route-recognize")))
 }
 

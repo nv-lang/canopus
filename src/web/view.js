@@ -4763,7 +4763,7 @@ export function createView(doc, refs, deps) {
       return;
     }
     // задача 294: форма строится по показанному списку (displayQuestions мог отбраковать пустые вопросы)
-    if (!askForms.has(key)) askForms.set(key, createForm(displayQuestions(session, pq)));
+    if (!askForms.has(key)) askForms.set(key, createForm(displayQuestions(session, pq), { preselect: !pq.persistent }));
     buildAsk(session.id, pq, key);
     askCard.hidden = false;
     askWrap.hidden = false;

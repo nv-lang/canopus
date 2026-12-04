@@ -1,9 +1,4 @@
-// canopus-task.js — задача 192.2/192.5: распознавание задач агентом и подтверждение владельцем; чистый модуль без DOM.
-//
-// Хаб кладёт в route_state поля `proposals` (карточки), `active`, `max_active`, `confirm_word`, `over_word`, `candidates`, `targets`. Главный путь — кнопка «Распознать задачи»:
-// агент присылает список (`listed`), страница показывает ТАБЛИЦУ кандидатов: у каждой строки три переключателя «В работу / Обсудить / Забыть» (по умолчанию «Обсудить»), для «В работу» —
-// выпадающий «Способ» (Сделать одной задачей · Дочерняя задача эпика K · Эпик · Дополнить K), внизу одна кнопка «Применить: N в работу · M обсудить · K забыть». Одиночное предложение
-// агента (`canopus_task`, настройка route_auto_propose) — карточка с кодовым словом. Здесь — разбор payload и сборка сигналов; рисует canopus-task-ui.js.
+// Модель карточек отдельных предложений и сведений о задачах.
 
 import { t } from './strings.js';
 
@@ -88,7 +83,7 @@ export const canopusSignal = Object.freeze({
   apply: (items) => ({ kind: 'route_apply', input: { items: items.map((x) => ({ id: x.id, action: x.action, ...(x.action === 'work' ? { mode: x.mode || 'new', target: x.target || 0 } : {}), ...(x.action === 'work' && x.agent ? { agent: x.agent } : {}), ...(x.action === 'work' && x.run ? { run: x.run } : {}) })) } }),
 });
 
-/** Строки списка «Распознать задачи» (по порядку, номера с 1). */
+/** Строки предложений из старых журналов (номера с 1). */
 export function listedItems(canopus) {
   return canopus.proposals.filter((p) => p.listed).map((p, i) => ({ ...p, number: i + 1 }));
 }
@@ -270,5 +265,5 @@ export function subWaitsText(sub) {
   return sub.waitsFor > 0 ? t('canopustask.waits_for', { n: sub.waitsFor }) : t('canopustask.waits_queue');
 }
 
-/** Видна ли кнопка «Распознать задачи»: в сессии, не в черновике. */
+/** Виден ли блок задач в текущей сессии. */
 export const recognizeShown = (session) => Boolean(session) && !session.draft;

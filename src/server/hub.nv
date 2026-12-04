@@ -211,7 +211,7 @@ fn dropped_text(agent str, setting str, value str, used str) -> str {
 // A call of the tool `ask_user_question` (task 192i) that waits for the owner: the key the page answers by, the call of the MCP server, the session, the
 // questions as the page got them, and where the text for the agent goes. `late` (task 263): the call itself is gone (its term passed or the hub
 // restarted) — the answer is a stale non-waking recovery record, never a new command or a result through `reply`.
-type McpPending { key str, call int, thread str, questions JsonValue, reply ChanTx[str], late bool, opening str, task str }
+type McpPending { key str, call int, thread str, questions JsonValue, reply ChanTx[str], late bool, opening str, task str, task_review bool, proposals []Proposal }
 type McpRecovery { key str, text str }
 
 fn mcp_recovery_text(p McpPending, answer JsonObject) -> str => "stale: поздний ответ владельца — только запись, НЕ разрешение действовать. Исходный вызов завершён; требуется новое подтверждение владельца для текущих ворот. Не применять ответ к другой задаче или вопросу.\nsession=${p.thread}; question=${p.key}; opening=${p.opening}; task=${p.task}\n\n${ask_result_text(p.questions, JsonValue.object(answer))}"
@@ -1288,7 +1288,7 @@ const NEXT_HINT = "[canopus] Если уместно предложить сле
 
 fn Hub @mcp_url_tools(id str, tools str) -> str => if tools == "all" { @mcp_url_for(id) } else { "${@mcp_url_for(id)}/${tools}" }
 
-const TASK_HINT = "[canopus] Когда замечаешь реальную работу над файлами проекта (не вопрос и не беседу), вызови инструмент task (сервер canopus) до первой правки файла."
+const TASK_HINT = "[canopus] Когда замечаешь реальную работу над файлами проекта (не вопрос и не беседу), объясни предложения в чате и вызови task_list (сервер canopus) для решения владельца до первой правки файла."
 
 // The note put before the first prompt of an agent that was given the MCP tool: it is not in the journal and not in the feed (the client puts it before the prompt).
 
@@ -2143,7 +2143,7 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
                                     Some(questions) => {
                                         mut seen = false
                                         for p in open_mcp { if p.key == key { seen = true } }
-                                        if !seen { open_mcp.push(McpPending { key, call: 0, thread: id, questions, reply: Chan[str].new(1).tx, late: true, opening: jtext(q, "opening"), task: jtext(q, "task") }) }
+                                        if !seen { open_mcp.push(McpPending { key, call: 0, thread: id, questions, reply: Chan[str].new(1).tx, late: true, opening: jtext(q, "opening"), task: jtext(q, "task"), task_review: jflag(q, "task_review"), proposals: []Proposal.new() }) }
                                     }
                                     None => ()
                                 }
@@ -2967,8 +2967,8 @@ fn Hub mut @cancel(trace str, source str = "") Proc Detach Time -> () {
         }
         index += 1
     }
-    if s.clients.len() == 0 { return }
     @mcp_withdraw(trace)
+    if s.clients.len() == 0 { return }
     // a question that waits for the owner goes first: the page takes the form away, and the agent is answered "cancel" (task 192i)
     for key in s.clients[0].withdraw_questions() {
         mut withdrawn = JsonObject.new()
@@ -3017,10 +3017,18 @@ fn Hub mut @answer(trace str, input JsonObject) Proc Detach Time -> () {
                     None => ()
                 }
             }
-            jput(settled, "mcp_recovery", JsonValue.bool(pending.late))
+            jput(settled, "mcp_recovery", JsonValue.bool(pending.late && !pending.task_review))
+            jput(settled, "task_review", JsonValue.bool(pending.task_review))
+            if pending.task_review { js(settled, "answered_by", "owner") }
             // The answer and the need for recovery are one durable journal input, before materializing the inbox.
             @mcp_settled(at, settled)
-            if pending.late {
+            if pending.task_review {
+                if pending.late {
+                    @ct_note(at, "Решение по предложениям устарело после перезапуска. Попросите агента показать их снова.")
+                } else {
+                    @ct_apply_review(at, pending.proposals, input)
+                }
+            } else if pending.late {
                 // The original call cannot be resumed. Never turn a late decision into a new agent command.
                 // Conservatively stale even if the visible context looks unchanged: no proof that the old gate is current.
                 @mcp_recovery_letter(pending.thread, pending.key, mcp_recovery_text(pending, input))
@@ -3180,15 +3188,26 @@ fn Hub mut @mcp_message(msg McpMsg) Proc Detach Time -> () {
         Ok(v) => v
         Err(e) => JsonValue.array([]JsonValue.new())
     }
+    @open_mcp_question(at, questions, msg.call, msg.reply, []Proposal.new())
+}
+
+fn Hub mut @open_mcp_question(at int, questions JsonValue, call int, reply ChanTx[str], proposals []Proposal) Proc Detach Time -> () {
     @mcp_serial += 1
     ro key = "mcp-${@mcp_serial}"
-    @mcp_pending.push(McpPending { key, call: msg.call, thread: msg.thread, questions, reply: msg.reply, late: false, opening: @threads[at].turn, task: @threads[at].rt.number })
+    ro trace = @threads[at].id
+    ro task_review = proposals.len() > 0
+    @mcp_pending.push(McpPending { key, call, thread: trace, questions, reply, late: false, opening: @threads[at].turn, task: @threads[at].rt.number, task_review, proposals })
     mut o = JsonObject.new()
     jput(o, "request", JsonValue.str(key))
     jput(o, "opening", JsonValue.str(@threads[at].turn))
     jput(o, "task", JsonValue.str(@threads[at].rt.number))
     jput(o, "tool_call", JsonValue.str(""))
     jput(o, "questions", questions)
+    if task_review {
+        jput(o, "task_review", JsonValue.bool(true))
+        jput(o, "persistent", JsonValue.bool(true))
+        js(o, "proposed_by", @threads[at].agent)
+    }
     mut s = @threads[at]
     accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("question_request", JsonValue.object(o).to_str()))
     @drain(at)

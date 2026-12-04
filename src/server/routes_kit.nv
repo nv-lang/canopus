@@ -66,7 +66,7 @@ fn rk_offer_tasks(mut rig Rig, thread str, items []JsonValue, title str) Proc De
     ro reply = Chan[str].new(1)
     rig.hub.ct_list_call(McpMsg { kind: "canopus_task_list", call: 1, thread, text: JsonValue.object(body).to_str(), reply: reply.tx })
     rig.collect()
-    rk_card_id(ck_state(rig, 1, thread), title) > 0
+    rk_review_has(rk_last(rig.all_lines_for(1), "question_request"), title)
 }
 
 fn rk_settings(name str, workdir str) -> ServerSettings {
@@ -248,18 +248,32 @@ fn Rig mut @route_message(thread str, input str, limit_ms int) Proc Detach Time 
     ""
 }
 
-/// The agent lists the works (a turn of the fake agent) and the card is shown: true when the card of the first title is there.
+fn rk_review_has(review JsonObject, title str) -> bool {
+    for value in rk_array(review, "questions") {
+        if mtext_of(value, "question").starts_with("${title}\n") { return true }
+    }
+    false
+}
+
 fn Rig mut @list_tasks(thread str, turn str, items []JsonValue, first_title str) Proc Detach Time -> bool {
     if !@route_owner_idle(thread, 20000) { return false }
     if @route_message(thread, rk_tasklist_page(turn, items), 20000) == "" { return false }
     @run(300)
-    rk_card_id(rk_last(@all_lines_for(1), "route_state"), first_title) > 0
+    rk_review_has(rk_last(@all_lines_for(1), "question_request"), first_title)
 }
 
-/// The owner presses a button of the card with this title.
 fn Rig mut @press(thread str, title str, action str) Proc Detach Time -> () {
-    ro id = rk_card_id(rk_last(@all_lines_for(1), "route_state"), title)
-    @page(1, "route_prop", thread, "{\"id\":${id},\"action\":\"${action}\"}")
+    ro lines = @all_lines_for(1)
+    ro review = rk_last(lines, "question_request")
+    ro request = jtext(review, "request")
+    if rk_review_has(review, title) && request != jtext(rk_last(lines, "question_answer"), "request") {
+        ro question = rk_array(review, "questions")[0].object() ?? JsonObject.new()
+        ro label = mtext_of(rk_array(question, "options")[if action == "extend" { 1 } else { 0 }], "label")
+        @page(1, "question_answer", thread, "{\"request\":\"${request}\",\"answers\":[{\"index\":0,\"selected\":[${JsonValue.str(label).to_str()}]}]}")
+    } else {
+        ro id = rk_card_id(rk_last(lines, "route_state"), title)
+        @page(1, "route_prop", thread, "{\"id\":${id},\"action\":\"${action}\"}")
+    }
     @run(300)
 }
 
@@ -739,12 +753,10 @@ export fn scenario_route_planning(settings ServerSettings) Proc Detach Time Net 
     ro items_text = "{\"tasks\":${JsonValue.array([rk_item("new", "Черновик", 0, ["src/code.nv"])]).to_str()}}"
     ro items = match proposals_of_list_text(items_text) { Ok(items) => items, Err(e) => panic(e) }
     ro prep_at = rig.hub.find("s-r5")
-    ro offered = rig.hub.ct_list_offer(prep_at, items)
-    rig.hub.route_broadcast(prep_at, true)
+    ro review_error = rig.hub.ct_review(prep_at, items)
     rig.run(100)
-    c.expect(offered == 1, "recognised statements are accepted without starting an executor")
-    ro recognized = rk_state(rig)
-    rig.page(1, "route_prop", "s-r5", "{\"id\":${rk_card_id(recognized, "Черновик")},\"action\":\"start\",\"mode\":\"new\",\"run\":\"full\"}")
+    c.expect(review_error == "", "recognised statements are accepted without starting an executor")
+    rig.press("s-r5", "Черновик", "start")
     rig.run(500)
     c.expect(rk_text("${dir}/drafts/${task_slug("Черновик")}/input/message.md").contains("сделать: Черновик"), "confirmation writes a statement, not implementation")
     c.expect(jtext(rk_state(rig), "route") == "planning", "confirmation keeps preparation selected")

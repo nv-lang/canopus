@@ -1231,12 +1231,9 @@ const handlers = {
   onRouteTestsRun(trace) { send(...signal(trace, routeSignal.testsRun())); },
   onRouteTreeDrop(trace, force) { send(...signal(trace, routeSignal.treeDrop(force))); },
   onRouteSubtaskParallel(trace, n, on) { send(...signal(trace, routeSignal.subtaskParallel(n, on))); },
-  // Распознавание задач (задача 192.2): кнопка «Распознать задачи», кнопки карточек, быстрый ответ
-  onCanopusRecognize(trace) { send(...signal(trace, canopusSignal.recognize())); },
   onExtUndo(trace, id) { send(...signal(trace, canopusSignal.extUndo(id))); },
   onCanopusProp(trace, id, action, opts) { return send(...signal(trace, canopusSignal.prop(id, action, opts))); },
   onChildrenMerge(trace) { send(...signal(trace, canopusSignal.childrenMerge())); },
-  onCanopusApply(trace, items) { return send(...signal(trace, canopusSignal.apply(items))); },
   onRouteSubtaskChoose(trace, n, tree) { send(...signal(trace, routeSignal.subtaskChoose(n, tree))); },
   // «Закончить задачу»: переключить режим и сразу прогнать шаги окончания — два сигнала подряд, шаг события у каждого свой
   onRouteFinish(trace, route) {

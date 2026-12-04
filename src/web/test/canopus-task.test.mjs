@@ -84,79 +84,16 @@ function mount(extra = {}) {
   return { doc, ui, log, session };
 }
 
-test('панель и таблица: кнопка «Распознать задачи», строка на кандидата, по умолчанию «Обсудить», одиночная карточка с «Только обсуждение»', () => {
+test('распознанные предложения используют общий вопрос, правая панель сохраняет сведения о задачах', () => {
   const { ui, log, session } = mount();
-  const el = ui.el;
-  const byText = (text) => el.querySelectorAll('button').filter((b) => b.textContent === text);
-  assert.equal(byText('Распознать задачи').length, 0);
-  ui.panel(session).querySelector('button').click();
-  assert.deepEqual(log.pop(), ['recognize', 's1']);
-  // таблица: заголовки и две строки, у каждой три переключателя, выбран «Обсудить»
-  const rows = el.querySelectorAll('.canopus-proposal');
-  assert.equal(rows.length, 2);
-  assert.match(rows[0].textContent, /Кнопка выхода/);
-  assert.match(rows[0].textContent, /сделать кнопку/);
-  assert.match(rows[0].textContent, /src\/web\/view\.js/);
-  assert.equal(rows[0].querySelector('summary').textContent, 'Затронутые файлы и папки (1)');
-  assert.equal(rows[0].querySelector('details').hasAttribute('open'), false);
-  assert.deepEqual(rows[0].querySelectorAll('input').map((r) => [r.value, r.checked]), [['discuss', true], ['work', false], ['forget', false]]);
-  assert.deepEqual(rows[0].querySelectorAll('label').map((l) => l.textContent), ['Продолжить обсуждение', 'В работу', 'Забыть']);
-  assert.equal(rows[0].querySelectorAll('select').length, 0, 'способ виден только у «В работу»');
-  assert.equal(el.querySelectorAll('.canopus-apply')[0].textContent, 'Применить: 0 в работу · 2 обсудить · 0 забыть');
-  assert.equal(el.querySelectorAll('.canopus-quick').length, 0, 'текстового быстрого ответа нет');
-  // одиночная карточка
-  byText('Только обсуждение')[0].click();
+  assert.doesNotMatch(ui.panel(session).textContent, /Распознать задачи/);
+  assert.equal(ui.el.querySelector('.canopus-proposals'), null);
+  assert.equal(ui.el.querySelector('.canopus-apply'), null);
+  const dismiss = ui.el.querySelectorAll('button').find((button) => button.textContent === 'Только обсуждение');
+  dismiss.click();
   assert.deepEqual(log.pop(), ['prop', 's1', 3, 'dismiss']);
   assert.match(ui.panel(session).textContent, /в работе 2 из лимита 3/);
   assert.match(ui.panel(session).textContent, /Кандидаты: 1/);
-  assert.doesNotMatch(el.textContent, /или напишите слово/);
-  assert.match(byText('В работу').at(-1).getAttribute('title'), /Enter в поле ввода со словом «задача» тоже подтверждает/);
-});
-
-test('таблица: выбор «В работу» открывает «Способ», подпись кнопки считает, «Применить» шлёт всю таблицу одним вызовом', () => {
-  const targets = [{ number: 3, title: 'Старая', session: 's9', epic: false }];
-  const { ui, log, session } = mount({ targets });
-  const el = ui.el;
-  const radio = (row, value) => el.querySelectorAll('.canopus-proposal')[row].querySelectorAll('input').filter((r) => r.value === value)[0];
-  const choose = (row, value) => { const r = radio(row, value); r.checked = true; r.dispatchEvent({ type: 'change', target: r }); };
-  choose(0, 'work');
-  assert.equal(el.querySelectorAll('.canopus-apply')[0].textContent, 'Применить: 1 в работу · 1 обсудить · 0 забыть');
-  let way = el.querySelectorAll('.canopus-proposal')[0].querySelectorAll('select')[0];
-  assert.ok(way, 'у «В работу» есть «Способ»');
-  assert.deepEqual(way.querySelectorAll('option').map((o) => o.textContent), ['Сделать одной задачей', 'Дочерняя задача к 3 · Старая', 'Оформить как эпик и разбить на дочерние задачи', 'Дополнить 3 · Старая']);
-  choose(1, 'forget');
-  assert.equal(el.querySelectorAll('.canopus-apply')[0].textContent, 'Применить: 1 в работу · 0 обсудить · 1 забыть');
-  way = el.querySelectorAll('.canopus-proposal')[0].querySelectorAll('select')[0];
-  way.value = 'child:3';
-  way.dispatchEvent({ type: 'change', target: way });
-  const run = el.querySelector('.canopus-run');
-  run.value = 'fast';
-  run.dispatchEvent({ type: 'change', target: run });
-  const apply = el.querySelector('.canopus-apply');
-  apply.click();
-  assert.equal(el.querySelector('.canopus-apply').disabled, true);
-  assert.ok(el.querySelector('.spinner'));
-  apply.click();
-  assert.equal(log.length, 1);
-  assert.deepEqual(log.pop(), ['apply', 's1', [{ id: 1, action: 'work', mode: 'child', target: 3, agent: '', run: 'fast' }, { id: 2, action: 'forget' }]]);
-  ui.render(session);
-  assert.equal(el.querySelector('.canopus-apply').disabled, true);
-  const canopus = session.routeState.canopus;
-  ui.render({ ...session, routeState: { canopus: { ...canopus, proposals: canopus.proposals.filter((p) => p.id !== 1 && p.id !== 2) } } });
-  assert.equal(el.querySelector('.canopus-pending'), null);
-  assert.ok(session);
-});
-
-test('таблица: без открытых задач «Способ» — только «Сделать одной задачей» и «Эпик»; пометка агента про несуществующую задачу не выбирается', () => {
-  const { ui } = mount({ proposals: [prop({ id: 1, kind: 'child', epic: 55 }), prop({ id: 2, kind: 'epic', title: 'Большая' })] });
-  const el = ui.el;
-  const choose = (row) => { const r = el.querySelectorAll('.canopus-proposal')[row].querySelectorAll('input').filter((x) => x.value === 'work')[0]; r.checked = true; r.dispatchEvent({ type: 'change', target: r }); };
-  choose(0);
-  choose(1);
-  const ways = el.querySelectorAll('.canopus-proposal').map((row) => row.querySelectorAll('select')[0]);
-  assert.deepEqual(ways[0].querySelectorAll('option').map((o) => o.textContent), ['Сделать одной задачей', 'Оформить как эпик и разбить на дочерние задачи']);
-  assert.equal(ways[0].value, 'new:0');
-  assert.equal(ways[1].value, 'epic:0', 'пометка «эпик» от агента выбрана');
 });
 
 test('сводка и план таблицы: счёт по решениям, способ и агент только у «В работу»; строки с пересечением в таблицу не входят', () => {

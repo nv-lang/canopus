@@ -14,11 +14,11 @@ const RAW = [
 ];
 const qs = () => normalizeQuestions(RAW);
 
-test('вопросы из события: до четырёх, пустое отбрасывается, поля приводятся к виду', () => {
+test('вопросы из события: до восьми, пустое отбрасывается, поля приводятся к виду', () => {
   assert.deepEqual(normalizeQuestions(null), []);
   assert.deepEqual(normalizeQuestions([{ question: '  ' }, 5, null]), []);
-  const many = Array.from({ length: 6 }, (_, i) => ({ question: `в${i}`, options: [{ label: 'х' }] }));
-  assert.equal(normalizeQuestions(many).length, 4);
+  const many = Array.from({ length: 10 }, (_, i) => ({ question: `в${i}`, options: [{ label: 'х' }] }));
+  assert.equal(normalizeQuestions(many).length, 8);
   const [q] = normalizeQuestions([{ question: 'Q', header: 7, multiSelect: 'yes', options: [{ label: '' }, { label: 'ok' }, 'bad'] }]);
   assert.deepEqual(q, { question: 'Q', header: '', multiSelect: false, options: [{ label: 'ok', description: '' }] });
 });
@@ -29,6 +29,7 @@ test('одиночный выбор: новый пункт заменяет пр
   assert.equal(isAnswered(f, q, 0), false, 'в форме с вкладками нужен явный выбор');
   assert.deepEqual(f.answers[0].picked, []);
   assert.equal(isAnswered(createForm([q[0]]), [q[0]], 0), true, 'у отдельного вопроса сохраняется вариант по умолчанию');
+  assert.equal(isAnswered(createForm([q[0]], { preselect: false }), [q[0]], 0), false);
   f = selectOption(f, q, 0, 1);
   assert.deepEqual(f.answers[0], { picked: [1], other: false, text: '' });
   f = selectOption(f, q, 0, 2);

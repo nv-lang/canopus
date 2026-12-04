@@ -1,21 +1,17 @@
-// canopus-task-ui.js — задача 192.2/192.5: рисование карточек распознанных задач (над полем ввода), полоса «Распознать задачи» и блок задач в правой панели.
-// Список распознанных — ТАБЛИЦА кандидатов: по строке на кандидата (№, название, краткое содержание, затронет: файлы), три переключателя «В работу / Обсудить / Забыть» (по умолчанию «Обсудить»),
-// для «В работу» — выпадающий «Способ», внизу одна кнопка «Применить: N в работу · M обсудить · K забыть». Логика — в canopus-task.js; здесь только DOM. Текст попадает в DOM через h() (textContent).
+// Карточки отдельных предложений и сведения о задачах в правой панели.
 
 import { t } from './strings.js';
 import { h } from './dom.js';
 import { daemonAddress, daemonStatus } from './daemon-settings.js';
 import {
-  EMPTY_CREW, CHOICES, DEFAULT_CHOICE, singleCard, activeText, tableRows, problemRows, rowText, rowActions, problemText, wordHint, recognizeShown, kindText, defaultWay, wayOptions, parseWay,
-  applyCounts, applyLabel, applyPlan, DEFAULT_RUN, runOptions, proposesText, wayHint, childrenPicked,
+  EMPTY_CREW, singleCard, activeText, problemRows, rowText, rowActions, problemText, wordHint, recognizeShown, kindText, defaultWay, wayOptions, parseWay,
+  DEFAULT_RUN, runOptions, proposesText, wayHint, childrenPicked,
 } from './canopus-task.js';
 
-// подписи переключателей: ключи литералами (проверка strings.test.mjs ищет их в исходниках)
-const choiceLabel = (c, preparation = false) => (c === 'work' ? (preparation ? 'Подготовить задание' : t('canopustask.choice_work')) : c === 'forget' ? t('canopustask.choice_forget') : t('canopustask.choice_discuss'));
 const actionLabel = (a, session) => session.route === 'planning' && ['start', 'extend', 'wait', 'parallel', 'over', 'queue'].includes(a.action) ? 'Сохранить постановку' : a.label;
 
 /**
- * handlers: { onCanopusProp(trace, id, action, opts), onCanopusRecognize(trace), onCanopusApply(trace, items), onSelect(trace), onChildrenMerge(trace) }.
+ * handlers: { onCanopusProp(trace, id, action, opts), onSelect(trace), onChildrenMerge(trace) }.
  * deps: { agents() — семьи агентов, из которых можно выбрать для сессии новой задачи }.
  */
 export function createCanopusTaskUi(doc, handlers, deps = {}) {
@@ -24,8 +20,6 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
   const daemons = new Map();
   const ways = new Map(); // «сессия:карточка» -> выбранный способ «способ:номер» (переживает перерисовку)
   const agents = new Map(); // «сессия:карточка» -> семья агента для сессии задачи ('' — как у этой)
-  const expandedFiles = new Set();
-  const choices = new Map(); // «сессия:карточка» -> work | discuss | forget
   const runs = new Map(); // «сессия:карточка» -> режим выполнения (interactive | fast | full)
   const kidsOff = new Map(); // «сессия:карточка» -> множество номеров частей эпика, с которых снята отметка
   const el = h(doc, 'div', { class: 'canopus-over', hidden: true });
@@ -82,29 +76,6 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
     return field(t('chat.draft_daemon'), picker, warning);
   }
 
-  function wayControls(session, canopus, p) {
-    if (p.state !== 'open') return false;
-    const { key, way, agent } = chosen(session, canopus, p);
-    const select = h(doc, 'select', { class: 'canopus-way', 'aria-label': t('canopustask.way_label') },
-      ...wayOptions(p, canopus).map((o) => h(doc, 'option', { value: o.value, text: o.label, selected: o.value === way })));
-    select.value = way;
-    select.addEventListener('change', () => { ways.set(key, select.value); sig = ''; render(current); });
-    const families = agentList();
-    const family = families.length > 1 ? h(doc, 'select', { class: 'canopus-agent', 'aria-label': t('canopustask.agent_label'), title: t('canopustask.agent_label') },
-      h(doc, 'option', { value: '', text: t('canopustask.agent_same'), selected: agent === '' }),
-      ...families.map((a) => h(doc, 'option', { value: a, text: a, selected: a === agent }))) : false;
-    if (family) {
-      family.value = agent;
-      family.addEventListener('change', () => { agents.set(key, family.value); });
-    }
-    const run = runs.get(key) || DEFAULT_RUN;
-    const runSelect = h(doc, 'select', { class: 'canopus-run', 'aria-label': t('canopustask.run_label') },
-      ...runOptions().map((o) => h(doc, 'option', { value: o.value, text: o.label, selected: o.value === run })));
-    runSelect.value = run;
-    runSelect.addEventListener('change', () => { runs.set(key, runSelect.value); });
-    return h(doc, 'div', { class: 'canopus-way-row' }, select, session.route === 'planning' ? false : runSelect, family, childMachine(key, way));
-  }
-
   function press(session, canopus, p, action) {
     const { way, agent } = chosen(session, canopus, p);
     const { mode, target } = parseWay(way);
@@ -123,60 +94,12 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
     return h(doc, 'span', { class: 'muted', text: [p.agent, p.model, p.effort].filter(Boolean).join(' · ') });
   }
 
-  // Список кандидатов: одна кнопка внизу применяет решения по всем строкам.
-  function proposalCard(session, canopus, rows, problems) {
-    const choiceOf = (p) => choices.get(`${session.id}:${p.id}`) || DEFAULT_CHOICE;
-    const local = new Map(rows.map((p) => [p.id, choiceOf(p)]));
-    const body = rows.map((p) => {
-      const key = `${session.id}:${p.id}`;
-      const radios = CHOICES.map((c) => {
-        const input = h(doc, 'input', { type: 'radio', name: `canopus-choice-${key}`, value: c, 'aria-label': choiceLabel(c, session.route === 'planning') });
-        input.checked = choiceOf(p) === c;
-        input.addEventListener('change', () => { choices.set(key, c); sig = ''; render(current); });
-        return h(doc, 'label', { class: 'canopus-choice', 'data-choice': c }, input, h(doc, 'span', { text: choiceLabel(c, session.route === 'planning') }));
-      });
-      const fileCount = p.touches.length;
-      const files = fileCount > 0 ? h(doc, 'details', { class: 'canopus-files', open: expandedFiles.has(key) },
-        h(doc, 'summary', { text: t('canopustask.touches_count', { n: fileCount }) }),
-        h(doc, 'ul', {}, ...p.touches.map(path => h(doc, 'li', {}, h(doc, 'code', { text: path }))))) : null;
-      files?.addEventListener('toggle', () => {
-        if (files.open) expandedFiles.add(key); else expandedFiles.delete(key);
-      });
-      return h(doc, 'li', { class: 'canopus-proposal', 'data-choice': choiceOf(p), 'data-id': String(p.id) },
-        h(doc, 'strong', { class: 'canopus-title', text: p.title }),
-        p.summary ? h(doc, 'p', { class: 'canopus-summary muted', text: p.summary }) : false,
-        assignment(p),
-        h(doc, 'div', { class: 'canopus-choices', role: 'group', 'aria-label': p.title }, ...radios),
-        choiceOf(p) === 'work' ? wayControls(session, canopus, p) : false,
-        files);
-    });
-    const counts = applyCounts(rows, local);
-    const apply = button(session.route === 'planning' ? 'Применить без запуска исполнения' : applyLabel(counts), 'primary canopus-apply', () => {
-      const selectedRuns = new Map(rows.map((p) => [p.id, runs.get(`${session.id}:${p.id}`)]));
-      const selectedDaemons = new Map(rows.map((p) => [p.id, daemons.get(`${session.id}:${p.id}`)]));
-      submit(session, canopus, rows.filter((p) => choiceOf(p) !== 'discuss' || p.choice !== 'discuss').map((p) => p.id), () => handlers.onCanopusApply(session.id, applyPlan(rows, local, ways_for(session), agents_for(session), canopus, selectedRuns, selectedDaemons)));
-    });
-    const list = rows.length > 0 ? h(doc, 'ol', { class: 'canopus-proposals' }, ...body) : false;
-    const problemList = problems.length === 0 ? false : h(doc, 'ul', { class: 'canopus-rows' }, ...problems.map((p) => h(doc, 'li', { class: 'canopus-row', 'data-state': p.state },
+  function problemCard(session, canopus, problems) {
+    const problemList = h(doc, 'ul', { class: 'canopus-rows' }, ...problems.map((p) => h(doc, 'li', { class: 'canopus-row', 'data-state': p.state },
       h(doc, 'span', { class: 'canopus-row-text', text: rowText(p, p.number) }),
       h(doc, 'span', { class: 'canopus-row-problem', text: problemText(p, canopus) }),
       h(doc, 'span', { class: 'route-actions' }, ...rowActions(p, '').map((a) => button(actionLabel(a, session), a.primary ? 'primary' : '', () => press(session, canopus, p, a.action)))))));
-    return h(doc, 'section', { class: 'route-card canopus-list', 'data-card': 'canopus-list' },
-      h(doc, 'strong', { class: 'route-card-title', text: t('canopustask.list_title') }),
-      list, problemList,
-      rows.length > 0 ? h(doc, 'div', { class: 'canopus-apply-row' }, apply) : false);
-  }
-
-  // выбранные способы и семьи, переведённые из «сессия:карточка» в «карточка» для applyPlan
-  function ways_for(session) {
-    const out = new Map();
-    for (const [k, v] of ways) if (k.startsWith(`${session.id}:`)) out.set(Number.parseInt(k.slice(session.id.length + 1), 10), v);
-    return out;
-  }
-  function agents_for(session) {
-    const out = new Map();
-    for (const [k, v] of agents) if (k.startsWith(`${session.id}:`)) out.set(Number.parseInt(k.slice(session.id.length + 1), 10), v);
-    return out;
+    return h(doc, 'section', { class: 'route-card canopus-list', 'data-card': 'canopus-list' }, problemList);
   }
 
   // Поле с подписью и пояснением мелким серым под ним (пояснение меняется вместе с выбранным пунктом)
@@ -264,7 +187,6 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
   function render(session) {
     current = session;
     const canopus = (session && session.routeState && session.routeState.canopus) || EMPTY_CREW;
-    const rows = tableRows(canopus);
     const problems = problemRows(canopus);
     const single = singleCard(canopus);
     const show = recognizeShown(session);
@@ -274,14 +196,14 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
       pending.delete(session.id);
       operation = undefined;
     }
-    const next = JSON.stringify([operation?.waiting, session && session.id, session && session.route, show, canopus, [...ways], [...agents], [...choices], [...runs], [...kidsOff].map(([k, v]) => [k, [...v]]), agentList(), show ? daemonMachines().map(({ id, host, port, status }) => [id, host, port, status]) : []]);
+    const next = JSON.stringify([operation?.waiting, session && session.id, session && session.route, show, canopus, [...ways], [...agents], [...runs], [...kidsOff].map(([k, v]) => [k, [...v]]), agentList(), show ? daemonMachines().map(({ id, host, port, status }) => [id, host, port, status]) : []]);
     if (next === sig) return;
     sig = next;
     if (!show) { el.hidden = true; el.replaceChildren(); return }
     const progress = operation && h(doc, 'div', { class: 'canopus-pending muted', role: 'status' },
       operation.waiting ? h(doc, 'span', { class: 'spinner', 'aria-hidden': 'true' }) : false,
       h(doc, 'span', { text: t(operation.waiting ? 'canopustask.applying' : 'canopustask.applying_unconfirmed') }));
-    el.replaceChildren(...[rows.length + problems.length > 0 ? proposalCard(session, canopus, rows, problems) : false,
+    el.replaceChildren(...[problems.length > 0 ? problemCard(session, canopus, problems) : false,
       single ? singleCardEl(session, canopus, single) : false, progress].filter(Boolean));
     if (operation) {
       for (const tag of ['button', 'select', 'input']) {
@@ -320,9 +242,7 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
     return h(doc, 'section', { class: 'card canopus-panel' },
       h(doc, 'h3', { class: 'card-title', text: t('canopustask.panel_title') }),
       h(doc, 'p', { class: 'rsub-task', text: activeText(canopus) }),
-      button(t('canopustask.recognize'), '', () => handlers.onCanopusRecognize(session.id)),
       canopus.candidates > 0 ? h(doc, 'p', { class: 'rsub-task', text: t('canopustask.candidates', { n: canopus.candidates }) }) : false,
-      button(t('canopustask.recognize'), '', () => handlers.onCanopusRecognize(session.id)),
       parent,
       epic,
       list ? h(doc, 'h4', { class: 'canopus-kids-title', text: t('canopustask.kids_title', { merged: kids.merged, total: kids.total }) }) : false,

@@ -1,6 +1,6 @@
 // question.js — модель формы вопросов агента (задача 192): выбор, проверка, сбор ответа. Ни DOM, ни часов.
 //
-// Агент задаёт 1–4 вопроса с готовыми вариантами. Вопрос — { question, header, multiSelect, options: [{ label, description }] };
+// Агент задаёт 1–8 вопроса с готовыми вариантами. Вопрос — { question, header, multiSelect, options: [{ label, description }] };
 // к вариантам агента форма всегда добавляет последний пункт «Другое» со свободным текстом (его номер — options.length).
 // Форма — обычное значение: каждая функция возвращает новую форму, старая не меняется. view.js только рисует её
 // и вызывает эти функции; состояние DOM в форму не входит.
@@ -10,12 +10,12 @@
 //   { request, skipped: true }
 // index — номер вопроса в списке, с нуля.
 
-export const MAX_QUESTIONS = 4;
+export const MAX_QUESTIONS = 8;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const str = (v) => (typeof v === 'string' ? v : '');
 
-/** Привести вопросы из события к виду формы: до четырёх, пустые вопросы и варианты без названия отбрасываются. */
+/** Привести вопросы из события к виду формы: до восьми, пустые вопросы и варианты без названия отбрасываются. */
 export function normalizeQuestions(raw) {
   if (!Array.isArray(raw)) return [];
   const out = [];
@@ -33,13 +33,13 @@ export function normalizeQuestions(raw) {
 }
 
 /** Новая форма: в форме из одного вопроса выбран первый вариант, открыт первый вопрос, указатель на первом пункте каждого. */
-export function createForm(questions) {
+export function createForm(questions, { preselect = true } = {}) {
   return {
     active: 0,
     sent: false,
     cursor: questions.map(() => 0),
     // В форме с вкладками выбор делается отдельно для каждого вопроса.
-    answers: questions.map((q) => ({ picked: questions.length === 1 && !q.multiSelect && q.options.length > 0 ? [0] : [], other: false, text: '' })),
+    answers: questions.map((q) => ({ picked: preselect && questions.length === 1 && !q.multiSelect && q.options.length > 0 ? [0] : [], other: false, text: '' })),
   };
 }
 

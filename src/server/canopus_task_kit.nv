@@ -36,8 +36,7 @@ fn rk_sub_state(st JsonObject, at int) -> str => jtext(rk_sub(st, at), "state")
 
 fn rk_state(rig Rig) -> JsonObject => rk_last(rig.all_lines_for(1), "route_state")
 
-/// The agent recognises the works by the button, the owner answers with the table of the candidates (one button "Применить") and the code words: a task is made only then; a work that touches the files of a running one
-/// waits for it; over the limit the word "сверх" or the queue; "Забыть" is remembered; a work that extends a task is added to its file.
+/// The agent proposes tasks in chat, the owner answers a shared question, and only the accepted work starts.
 export fn scenario_route_recognize(settings ServerSettings) Proc Detach Time Net Fs Os -> str {
     mut c = kit_check()
     mut rig = rig_open(settings)
@@ -53,29 +52,24 @@ export fn scenario_route_recognize(settings ServerSettings) Proc Detach Time Net
     c.expect(jtext(st0, "confirm_word") == "задача" && jtext(st0, "over_word") == "сверх", "the page is told the code words")
     c.expect(rk_number(st0, "max_active") == 2, "and the limit")
 
-    // the list of three works: a card with three rows, still no task
-    c.expect(rig.list_tasks("s-r7", "t1", [rk_item("new", "Работа А", 0, ["src/a.js"]), rk_item("new", "Работа Б", 0, ["src/b.js"]), rk_item("new", "Работа В", 0, ["docs/"])], "Работа А"), "the list of the agent is shown as cards")
-    ro st1 = rk_state(rig)
-    c.expect(rk_cards(st1).len() == 3 && rk_task_is_null(st1), "three rows and no task before the answer")
-    // the table of the candidates, the button "Применить": А into work, В to be discussed
-    rig.page(1, "route_apply", "s-r7", "{\"items\":[{\"id\":${rk_card_id(st1, "Работа А")},\"action\":\"work\",\"mode\":\"new\"},{\"id\":${rk_card_id(st1, "Работа В")},\"action\":\"discuss\"}]}")
+    c.expect(rig.list_tasks("s-r7", "t1", [rk_item("new", "Работа А", 0, ["src/a.js"]), rk_item("new", "Работа Б", 0, ["src/b.js"])], "Работа А"), "the agent opens a review")
+    ro question = rk_last(rig.all_lines_for(1), "question_request")
+    c.expect(rk_array(question, "questions").len() == 2 && rk_task_is_null(rk_state(rig)), "one request with two questions and no task before the answer")
+    ro request = jtext(question, "request")
+    ro answer = "{\"request\":\"${request}\",\"answers\":[{\"index\":0,\"selected\":[\"Создать задачу\"]},{\"index\":1,\"selected\":[\"Пропустить\"]}]}"
+    rig.page(1, "question_answer", "s-r7", answer)
     rig.run(2500)
     ro st2 = rk_state(rig)
     ro id = jtext(rk_task(st2), "id")
     ro dir = ck_dir(rig, "s-r7")
     c.expect(id.starts_with("001-"), "the task is made: ${id}")
-    c.expect(rk_text("${dir}/message.1.md").contains("сделать: Работа А"), "message.1.md holds the summary of the agent")
-    c.expect(rk_card_state(st2, "Работа А") == "none" && rk_card_state(st2, "Работа В") == "open", "the started work is not a card any more, the discussed one stays")
-    c.expect(rk_number(st2, "candidates") == 1 && rk_cards(st2).len() == 2, "one candidate and one open row")
-    c.expect(kit_with(rig.lines_for(1), "Решение по задаче") >= 1, "the agent is told the decision by a service turn")
-    // forget: the work goes and is not offered again
-    rig.page(1, "route_apply", "s-r7", "{\"items\":[{\"id\":${rk_card_id(rk_state(rig), "Работа Б")},\"action\":\"forget\"}]}")
+    c.expect(rk_text("${dir}/message.1.md").contains("сделать: Работа А"), "the accepted summary is written")
+    c.expect(rk_array(rk_task(st2), "subtasks").len() == 1 && rk_cards(st2).len() == 0, "the skipped work has no effect")
+    c.expect(jtext(rk_last(rig.all_lines_for(1), "question_answer"), "request") == request, "the answer is in history")
+    c.expect(kit_with(rig.all_lines_for(1), "«Работа Б»: пропущено") >= 1, "the result is in history")
+    rig.page(1, "question_answer", "s-r7", answer)
     rig.run(300)
-    c.expect(rk_card_state(rk_state(rig), "Работа Б") == "none", "the forgotten work is gone")
-    c.expect(rig.route_owner_idle("s-r7", 20000), "the first decision is delivered")
-    ro forgotten = rk_tasklist_page("t2", [rk_item("new", "Работа Б", 0, ["src/b.js"])])
-    c.expect(rig.route_message("s-r7", forgotten, 20000) != "", "the agent actually proposes the forgotten work again")
-    c.expect(rk_card_id(rk_state(rig), "Работа Б") == 0, "a forgotten work is not offered again")
+    c.expect(rk_array(rk_task(rk_state(rig)), "subtasks").len() == 1, "replaying the answer has no effect")
     // the single proposal and the code word: the word answers the card and is not sent to the agent
     c.expect(rig.route_owner_idle("s-r7", 20000), "the agent is free for the single proposal")
     ro single = rk_tasktool_page("t3", rk_item("new", "Кодовое", 0, ["z.txt"]))

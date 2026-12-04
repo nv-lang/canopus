@@ -701,6 +701,9 @@ fn question_input(value JsonValue, turn str) -> Option[PageInput] {
     put(o, "request", JsonValue.str(text_field(value, "request") ?? ""))
     put(o, "tool_call", JsonValue.str(text_field(value, "tool_call") ?? ""))
     put(o, "questions", get_of(value, "questions") ?? JsonValue.array([]JsonValue.new()))
+    if (get_of(value, "persistent") ?? JsonValue.null()).bool() ?? false {
+        put(o, "persistent", JsonValue.bool(true))
+    }
     page_input("question_request", JsonValue.object(o))
 }
 
@@ -769,7 +772,8 @@ export fn page_input_of(e Incoming, turn str) -> Option[PageInput] {
                 ro value = object_input(e)?
                 ro command = text_field(value, "command") ?? ""
                 ro text = text_field(value, "text") ?? ""
-                mut o = turn_object(if command == "" { turn } else { "" })
+                ro standalone = (get_of(value, "standalone") ?? JsonValue.null()).bool() ?? false
+                mut o = turn_object(if command == "" && !standalone { turn } else { "" })
                 put(o, "text", JsonValue.str(if command == "" { text } else { "Канопус · ${command}\n\n${text}" }))
                 return page_input("agent_chunk", JsonValue.object(o))
             }
@@ -794,6 +798,9 @@ export fn page_input_of(e Incoming, turn str) -> Option[PageInput] {
             // the answer of the owner to a question of the agent (task 192i): the page only needs to know that it is settled
             if e.name == "question_answer" {
                 ro value = object_input(e)?
+                if (get_of(value, "task_review") ?? JsonValue.null()).bool() ?? false {
+                    return page_input("question_answer", value)
+                }
                 return resolved_input(value)
             }
             // the first signal of a session of the server (task 099): its name, the agent, the folder - the input is the page's own

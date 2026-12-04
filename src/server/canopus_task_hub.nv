@@ -279,8 +279,8 @@ fn Hub mut @ct_marker(at int) Proc Detach Time -> () {
     @threads[at] = me
     match proposals_of_marker(answer) {
         Some(items) => {
-            ro added = @ct_list_offer(at, items)
-            @route_broadcast(at, true)
+            ro error = @ct_review(at, items)
+            if error.byte_len() > 0 { @ct_note(at, error) }
         }
         None => ()
     }
@@ -293,7 +293,10 @@ fn Hub mut @ct_marker(at int) Proc Detach Time -> () {
 // ----- the answers of the owner -----
 
 fn Hub mut @ct_note(at int, text str) Proc Detach Time -> () {
-    @rt_note(at, text)
+    mut note = JsonObject.new()
+    js(note, "text", text)
+    jput(note, "standalone", JsonValue.bool(true))
+    @rt_journal(at, "route_note", JsonValue.object(note).to_str())
 }
 
 fn Hub @ct_has_steps(s Dialog) -> bool => @route_doc(s.rt.route).steps.len() > 0
@@ -690,36 +693,100 @@ fn Hub mut @ct_pump(at int) Proc Detach Time -> () {
 
 // ----- the recognition by the button -----
 
-fn Hub mut @ct_list_offer(at int, items []Proposal) Proc Detach Time -> int {
-    mut me = @threads[at]
-    // the items the owner did not answer are replaced by the new list; the ones kept for the discussion stay
-    mut kept = []Proposal.new()
-    for q in me.rt.props {
-        if !q.listed || q.choice == "discuss" { kept.push(q) }
-    }
-    me.rt.props = kept
-    @threads[at] = me
-    mut added = 0
-    for p0 in items {
-        mut p = proposal_copy(p0)
-        if was_refused(@threads[at].rt.dismissed, p.title) { continue }
-        if has_proposal(@threads[at].rt.props, p.title) { continue }
-        p = @ct_fix_kind(at, p)
-        p.source = cut_text(joined(@threads[at].rt.recent, "\n\n---\n\n"), 3000)
-        // Confidence never authorizes a write or delivery before the owner answers.
-        mut cur = @threads[at]
-        cur.rt.prop_serial += 1
-        p.id = cur.rt.prop_serial
-        // the works of a list come from the talk: the last messages of the owner are the source
-        p.source = cut_text(joined(cur.rt.recent, "\n\n---\n\n"), 3000)
-        cur.rt.props.push(p)
-        @threads[at] = cur
-        added += 1
-    }
-    added
+fn task_review_create(p Proposal) -> str {
+    if p.kind == "epic" { return "Создать эпик" }
+    if p.kind == "child" { return "Создать дочернюю задачу для ${p.epic}" }
+    "Создать задачу"
 }
 
-/// A call of `task_list`: the card with the list is shown, the agent gets the answer at once.
+fn task_review_extend(p Proposal) -> str => "Добавить к задаче ${p.extends}"
+
+fn Hub mut @ct_review(at int, items []Proposal) Proc Detach Time -> str {
+    ro s = @threads[at]
+    if s.archived { return "Восстановите поток из архива, чтобы предложить задачи." }
+    if s.list_question != "" { return "В чате уже открыт вопрос. Дождитесь ответа перед новым предложением." }
+    mut questions = []JsonValue.new()
+    mut proposals = []Proposal.new()
+    mut titles = []str.new()
+    for p0 in items {
+        ro key = word_key(p0.title)
+        if titles.contains(key) || was_refused(s.rt.dismissed, p0.title) || has_proposal(s.rt.props, p0.title) { continue }
+        titles.push(key)
+        mut p = @ct_fix_kind(at, p0)
+        p.source = cut_text(joined(s.rt.recent, "\n\n---\n\n"), 3000)
+        mut options = [JsonValue.str(task_review_create(p))]
+        if p.kind == "extend" { options.push(JsonValue.str(task_review_extend(p))) }
+        options.push(JsonValue.str("Пропустить"))
+        mut question = JsonObject.new()
+        js(question, "question", "${p.title}\n\n${p.summary}")
+        jput(question, "options", JsonValue.array(options))
+        questions.push(JsonValue.object(question))
+        proposals.push(p)
+    }
+    if proposals.len() == 0 { return "" }
+    mut form = JsonObject.new()
+    jput(form, "questions", JsonValue.array(questions))
+    match questions_of(JsonValue.object(form)) {
+        Err(reason) => return reason
+        Ok(normalized) => @open_mcp_question(at, normalized, 0, Chan[str].new(1).tx, proposals)
+    }
+    ""
+}
+
+fn task_review_choice(input JsonObject, index int) -> str {
+    ro answers = (input.get("answers") ?? JsonValue.null()).array() ?? []JsonValue.new()
+    mut selected = ""
+    mut found = false
+    for value in answers {
+        ro answer = value.object() ?? JsonObject.new()
+        if ((answer.get("index") ?? JsonValue.null()).int() ?? -1) != index { continue }
+        if found { return "" }
+        found = true
+        ro labels = (answer.get("selected") ?? JsonValue.null()).array() ?? []JsonValue.new()
+        if labels.len() == 1 && jtext(answer, "other") == "" { selected = labels[0].str() ?? "" }
+    }
+    selected
+}
+
+fn Hub mut @ct_apply_review(at int, proposals []Proposal, input JsonObject) Proc Detach Time -> () {
+    if jflag(input, "skipped") || jflag(input, "cancelled") { return }
+    if @threads[at].archived {
+        @ct_note(at, "Действия по предложениям не выполнены: поток в архиве.")
+        return
+    }
+    mut index = 0
+    for item in proposals {
+        ro choice = task_review_choice(input, index)
+        index += 1
+        if choice == "Пропустить" {
+            @ct_note(at, "«${item.title}»: пропущено")
+            continue
+        }
+        if choice != task_review_create(item) && (item.kind != "extend" || choice != task_review_extend(item)) {
+            @ct_note(at, "«${item.title}»: действие не выбрано")
+            continue
+        }
+        mut p = @ct_fix_kind(at, item)
+        if p.kind != item.kind {
+            @ct_note(at, "«${item.title}»: связанная задача больше недоступна")
+            continue
+        }
+        ro extend = p.kind == "extend" && choice == task_review_extend(p)
+        if p.kind == "extend" && !extend { p.kind = "new"; p.extends = 0 }
+        mut s = @threads[at]
+        s.rt.prop_serial += 1
+        p.id = s.rt.prop_serial
+        s.rt.props.push(p)
+        @threads[at] = s
+        @ct_do(at, p, if extend { "extend" } else { "start" })
+        // Keep only proposals awaiting a further overlap or limit decision.
+        ro current = proposal_at(@threads[at].rt.props, p.id)
+        if current >= 0 && @threads[at].rt.props[current].state == "open" { @ct_drop(at, p.id, false) }
+    }
+    @route_broadcast(at, true)
+}
+
+/// The agent opens a review in the ordinary chat and can continue explaining the proposals.
 fn Hub mut @ct_list_call(msg McpMsg) Proc Detach Time -> () {
     ro at = @find(msg.thread)
     if at < 0 {
@@ -727,20 +794,10 @@ fn Hub mut @ct_list_call(msg McpMsg) Proc Detach Time -> () {
         return
     }
     match proposals_of_list_text(msg.text) {
-        Err(reason) => {
-            ro told = msg.reply.send("err:${reason}")
-        }
+        Err(reason) => { ro told = msg.reply.send("err:${reason}") }
         Ok(items) => {
-            @say_log("task_list of ${msg.thread}: ${items.len()} items")
-            ro added = @ct_list_offer(at, items)
-            if added == 0 { @ct_note(at, "▸ агент не нашёл новых задач") }
-            @route_broadcast(at, true)
-            ro reply = if added == 0 {
-                "ok:Новых задач нет. Статус уже показан владельцу. Заверши ход без текстового ответа."
-            } else {
-                "ok:Список показан владельцу (пунктов: ${added}). Файлы не меняй; закончи ход одной короткой строкой."
-            }
-            ro told = msg.reply.send(reply)
+            ro error = @ct_review(at, items)
+            ro told = msg.reply.send(if error == "" { "ok:Объясни предложения в чате. Решения по найденным задачам принимает владелец." } else { "err:${error}" })
         }
     }
 }
