@@ -27,7 +27,7 @@ import canopus.process.{ShellRaw}
 import canopus.config.{pick_prompt, resolve_install_program, ConfigLayout}
 import canopus.config.{PoolEntry, ModelPool, load_model_pools, parse_agent_source, resolve_pool_pinned}
 import canopus.projects.{EnvEntry, projects_get, parse_dotenv, normalize_folder_path, project_has_folder, project_default_daemon, project_default_agent, project_daemon_sources, valid_project_id}
-import canopus.storage.{read_thread_index, secret_redact, remove_thread_dir, open_data_dir, file_journal, file_replay_journal, replay_history, file_store, list_threads, valid_thread_name, thread_file_made, migrate_flat_threads, image_ext, decode_image, save_image, find_image, replace_file, replace_file_parts}
+import canopus.storage.{read_thread_index, secret_redact, remove_thread_dir, open_data_dir, file_journal, file_replay_journal, replay_history, file_store, list_threads, valid_thread_name, thread_file, thread_file_made, migrate_flat_threads, image_ext, decode_image, save_image, find_image, replace_file, replace_file_parts}
 import canopus.pgstore.{PgWorld, pg_journal, pg_store}
 import canopus.pgdb.{pg_list}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
@@ -282,6 +282,9 @@ type WorkspaceSetupDone { plan WorkspaceSetupPlan, result Result[PreparedWorkspa
 
 type RestoreCommand { conn int, trace str, text str }
 
+type HistoryPreviewDone { thread str, marker str, written bool, elapsed int }
+const HISTORY_PREVIEW_SCAN_LIMIT = 4
+
 export type Hub {
     plugin_commands []RegisteredPluginCommand,
     plugin_actions_rx ChanRx[PluginThreadAction],
@@ -335,6 +338,11 @@ export type Hub {
     catalog JsonObject,
     catalog_dirty bool,
     history_saved JsonObject,
+    history_pending bool,
+    history_at int,
+    history_rescan bool,
+    history_tx ChanTx[HistoryPreviewDone],
+    history_rx ChanRx[HistoryPreviewDone],
     catalog_saved_at int,
     choices []PendingChoice,
     reviews []Review,
@@ -1085,28 +1093,59 @@ export fn Hub mut @attach_lazy(conn int) Fs -> () {
     if known.len() > 0 { @send(conn, array_text(known)) }
 }
 
-/// Keep a read-only projection of the last settled transcript beside its journal.
-export fn Hub mut @save_history_previews() Fs -> () {
-    mut at = 0
-    while at < @threads.len() {
+fn write_history_preview(tx ChanTx[HistoryPreviewDone], root str, thread str, marker str, route str, entries []str) Fs Time -> () {
+    ro started = now_millis()
+    // The thread directory already exists. In particular, never recreate one after deletion.
+    ro written = match thread_file(root, thread, "history-preview.json") {
+        Some(path) => replace_file_parts(path, entries, ",", "{\"entries\":[", "],\"route\":${route}}")
+        None => false
+    }
+    ro sent = tx.try_send(HistoryPreviewDone { thread, marker, written, elapsed: now_millis() - started })
+}
+
+export fn Hub mut @collect_history_previews() -> () {
+    ro done = @history_rx.try_recv() ?? return
+    @history_pending = false
+    if done.written && @find(done.thread) >= 0 { js(@history_saved, done.thread, done.marker) }
+    if done.elapsed >= 1000 || !done.written {
+        @say_log("hub_history_preview_write elapsed_ms=${done.elapsed} written=${done.written}")
+    }
+}
+
+export fn Hub mut @request_history_preview_scan() -> () {
+    // Let the current scan finish so repeated updates cannot starve the later threads.
+    if @history_at > 0 { @history_rescan = true }
+}
+
+/// Advance the scan in small batches. At most one immutable transcript is copied into the writer.
+export fn Hub mut @schedule_history_preview() Detach -> bool {
+    if @history_pending { return false }
+    mut visited = 0
+    while @history_at < @threads.len() && visited < HISTORY_PREVIEW_SCAN_LIMIT {
+        ro at = @history_at
+        @history_at += 1
+        visited += 1
         ro s = @threads[at]
         ro count = s.lines.len()
-        if count > 0 && s.engine.open_ids().len() == 0 {
-            ro route = @route_state_text(at)
-            ro marker = "${count}:${route}"
-            if jtext(@history_saved, s.id) != marker {
-                match thread_file_made(@settings.data_dir, s.id, "history-preview.json") {
-                    Some(path) => {
-                        if replace_file_parts(path, s.lines, ",", "{\"entries\":[", "],\"route\":${route}}") {
-                            js(@history_saved, s.id, marker)
-                        }
-                    }
-                    None => ()
-                }
-            }
-        }
-        at += 1
+        if count == 0 || s.engine.open_ids().len() > 0 { continue }
+        ro route = @route_state_text(at)
+        ro marker = "${count}:${route}"
+        if jtext(@history_saved, s.id) == marker { continue }
+        mut entries = []str.new(cap: count)
+        for line in s.lines { entries.push(line) }
+        ro snapshot = entries
+        ro root = @settings.data_dir
+        ro thread = s.id
+        ro tx = @history_tx
+        @history_pending = true
+        detach { with Fs = real_fs() { write_history_preview(tx, root, thread, marker, route, snapshot) } }
+        return false
     }
+    if @history_at < @threads.len() { return false }
+    @history_at = 0
+    ro finished = !@history_rescan
+    @history_rescan = false
+    finished
 }
 
 fn Hub mut @send_history(conn int, trace str, known JsonObject) Time -> () {
@@ -1700,6 +1739,7 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool) Proc
     ro checks = Chan[TaskCheckResult].new(1)
     ro route_git = Chan[RouteGitResult].new(1)
     ro index_metadata = Chan[ThreadIndexMetadata].new(1)
+    ro history_previews = Chan[HistoryPreviewDone].new(1)
     ro cli_requests = read_cli_requests(settings.layout.state)?
     ro cli_pending = pending_cli_requests(settings.layout.state, cli_requests)?
     ro plugins = load_external_commands(settings.layout.config)
@@ -1708,7 +1748,7 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool) Proc
         plugin_commands: plugins.0, plugin_failures: plugins.1, plugin_actions_rx: plugin_actions.rx, plugin_actions_tx: plugin_actions.tx,
         cli_requests, cli_pending,
         preparation_fixtures: []PreparationFixture.new(),
-        handoffs: []ContextHandoff.new(), interrupts: []TurnInterrupt.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, threads: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, orphan_swept_at: 0, side_chat_swept_at: 0, orphan_running: false, orphan_tx: orphan_jobs.tx, orphan_rx: orphan_jobs.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, ctl_delivered: JsonObject.new(), ctl_retry: JsonObject.new(), catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, check_pending: false, check_tx: checks.tx, check_rx: checks.rx, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), workspace_lifecycle_rx: workspace_lifecycle.rx, workspace_lifecycle_tx: workspace_lifecycle.tx, setup_rx: setup_chan.rx, setup_tx: setup_chan.tx, setup_messages: []RestoreCommand.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
+        handoffs: []ContextHandoff.new(), interrupts: []TurnInterrupt.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, threads: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, orphan_swept_at: 0, side_chat_swept_at: 0, orphan_running: false, orphan_tx: orphan_jobs.tx, orphan_rx: orphan_jobs.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, ctl_delivered: JsonObject.new(), ctl_retry: JsonObject.new(), catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), history_pending: false, history_at: 0, history_rescan: false, history_tx: history_previews.tx, history_rx: history_previews.rx, catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_obs: 0, check_pending: false, check_tx: checks.tx, check_rx: checks.rx, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), workspace_lifecycle_rx: workspace_lifecycle.rx, workspace_lifecycle_tx: workspace_lifecycle.tx, setup_rx: setup_chan.rx, setup_tx: setup_chan.tx, setup_messages: []RestoreCommand.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
     }
     for failure in plugins.1 { hub.say_log("external plugin rejected: ${failure}") }
     if settings.agents.len() > 0 { ro started = hub.start_mcp() }

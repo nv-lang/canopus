@@ -193,7 +193,10 @@ export fn run_hub_loop(settings ServerSettings, commands ChanRx[HubCommand], eve
                 if running { running_hub.hub.pump_restores() }
                 trace_ready_stage(trace_ready, "restore", restore_started)
                 // A preview is a cache. Give the browser time to submit after receiving the history.
-                if outgoing.len() > 0 { preview_due = Time.now().unix_millis() + 250 }
+                if outgoing.len() > 0 {
+                    preview_due = Time.now().unix_millis() + 250
+                    running_hub.hub.request_history_preview_scan()
+                }
                 ro restore_end = Time.now().unix_millis()
                 ro metadata_changed = if running { running_hub.hub.pump_thread_index_metadata() } else { false }
                 if metadata_changed || saved_index.byte_len() == 0 || outgoing.len() > 0 {
@@ -209,11 +212,11 @@ export fn run_hub_loop(settings ServerSettings, commands ChanRx[HubCommand], eve
                     if made > 0 { busy = true }
                 }
                 ro pump_end = Time.now().unix_millis()
-                if !busy && preview_due > 0 && Time.now().unix_millis() >= preview_due && !running_hub.hub.prioritize_agent_start() {
+                running_hub.hub.collect_history_previews()
+                if running && !busy && preview_due > 0 && Time.now().unix_millis() >= preview_due && !running_hub.hub.prioritize_agent_start() {
                     ro preview_started = if trace_ready { Time.now().unix_millis() } else { 0 }
-                    running_hub.hub.save_history_previews()
+                    if running_hub.hub.schedule_history_preview() { preview_due = 0 }
                     trace_ready_stage(trace_ready, "preview", preview_started)
-                    preview_due = 0
                 }
                 ro pass_end = Time.now().unix_millis()
                 if pass_end - pass_started > 5000 {
