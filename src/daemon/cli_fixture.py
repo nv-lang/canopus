@@ -16,7 +16,7 @@ def serve_fixture_cli(binary, directory, mcp_url):
     class RunCli(StreamRequestHandler):
         def handle(self):
             arguments = json.loads(self.rfile.readline(65536))
-            call = subprocess.run([binary, *arguments], capture_output=True, text=True, timeout=30)
+            call = subprocess.run([binary, *arguments], capture_output=True, encoding="utf-8", timeout=30)
             self.wfile.write(json.dumps([call.returncode, call.stdout, call.stderr]).encode() + b"\n")
 
     listener = TCPServer(("127.0.0.1", 0), RunCli)

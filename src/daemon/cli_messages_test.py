@@ -42,7 +42,7 @@ def run(binary):
 
         def cli(*args, expected=0):
             proc = subprocess.run([binary, "--via", instance, "thread", *args, "--json"],
-                                  env=env, text=True, capture_output=True, timeout=20)
+                                  env=env, encoding="utf-8", capture_output=True, timeout=20)
             assert proc.returncode == expected, (args, proc.returncode, proc.stdout, proc.stderr)
             return json.loads(proc.stdout)
 
