@@ -249,7 +249,7 @@ fn Hub @cli_task_link(input JsonObject, reply ChanTx[str]) Proc -> () {
         cli_problem(reply, 400, "invalid_arguments", "provide a task number and a thread ID")
         return
     }
-    if caller != "" && caller != thread {
+    if caller != "" && caller != thread && !jflag(input, "_cli_local") {
         cli_problem(reply, 403, "refused", "the thread credential cannot change another thread's task link")
         return
     }

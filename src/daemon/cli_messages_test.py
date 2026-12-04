@@ -100,7 +100,8 @@ def run(binary):
         assert incoming["from_thread_id"] == sender and incoming["text"] == "A quiet letter"
         assert mail(sender, "delivery", str(incoming["message_id"]))["delivery_status"] == "delivered"
 
-        assert mail(sender, "spawn", "--agent", "fixture", "--parent-thread", target, expected=4)["error"]["code"] == "refused"
+        explicit = mail(sender, "spawn", "--agent", "fixture", "--parent-thread", target)
+        assert cli("list", "--parent-thread", target, "--thread", explicit["thread_id"])[0]["parent_thread_id"] == target
         child = mail(sender, "spawn", "--agent", "fixture", "--title", "Implicit parent")
         assert cli("list", "--parent-thread", sender, "--thread", child["thread_id"])[0]["parent_thread_id"] == sender
         notice = mail(sender, "tell", "children", "Mail to an ordinary child")

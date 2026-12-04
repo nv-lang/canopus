@@ -32,7 +32,8 @@ fn Hub mut @cli_interaction(input JsonObject, call_id int, reply ChanTx[str]) Pr
     ro requested = jtext(input, "thread")
     ro thread = if requested == "" { caller } else { requested }
     ro command = jtext(input, "command")
-    if command != "thread stop" && caller != "" && caller != thread {
+    ro restricted = caller != "" && !jflag(input, "_cli_local")
+    if command != "thread stop" && restricted && caller != thread {
         cli_problem(reply, 403, "refused", "the thread credential cannot act on another thread's interactions")
         return
     }
@@ -41,7 +42,7 @@ fn Hub mut @cli_interaction(input JsonObject, call_id int, reply ChanTx[str]) Pr
         cli_problem(reply, 404, "thread_not_found", "specify a known thread ID")
         return
     }
-    if ["thread interactions answer", "thread interactions skip", "thread interactions cancel"].contains(command) && caller != "" {
+    if ["thread interactions answer", "thread interactions skip", "thread interactions cancel"].contains(command) && restricted {
         cli_problem(reply, 403, "owner_required", "resolving an interaction requires the owner credential")
         return
     }

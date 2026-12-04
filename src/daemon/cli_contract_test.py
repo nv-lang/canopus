@@ -104,7 +104,7 @@ def agent(root, binary, control=False):
                 assert cli("thread", "inbox") == 0
                 assert cli("thread", "role") == 2
                 assert cli("thread", "inbox", "--from-thread", other) == 4
-                assert cli("thread", "output", other) == 4
+                assert cli("thread", "output", other) == 0
                 assert cli("daemon", "list") == 0
                 assert cli("config", "set", "port", "1") == 4
                 assert mcp_call("inbox")

@@ -568,7 +568,7 @@ fn Hub mut @cli_thread(mut input JsonObject, reply ChanTx[str]) Fs Proc Detach T
         return
     }
     ro thread = jtext(input, "id")
-    if caller != "" {
+    if caller != "" && !jflag(input, "_cli_local") {
         ro at = @find(caller)
         if at < 0 && @restoring.get(caller).is_some() {
             @start_restore(caller)
