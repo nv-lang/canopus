@@ -234,7 +234,7 @@ def run(binary):
         assert cli("spawn", "--prompt", "hold A", "--title", "probe", "--agent", "fixture", "--request-id", "spawn") == a
         assert cli("spawn", "--agent", "fixture", "--title", "probe", "--prompt", "changed", "--request-id", "spawn",
                    code=2)["error"]["code"] == "request_id_conflict"
-        lose_reply("tell", id=thread, text="B", request_id="tell")
+        lose_reply("tell", to_thread_id=thread, text="B", request_id="tell")
         b = cli("tell", thread, "--message-file", "-", "--request-id", "tell", stdin="B")
         c = cli("tell", thread, "C")
         assert cli("tell", thread, "B", "--request-id", "tell") == b

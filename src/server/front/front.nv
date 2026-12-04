@@ -539,17 +539,32 @@ fn daemon_cli_handler(hub ChanTx[HubCommand], admin ChanTx[DaemonAdminRequest], 
         if op == "thread" {
             ro command = cli_field(input, "command")
             ro keys = if command == "thread spawn" { ["op", "command", "caller", "agent", "pool", "title", "text", "request_id", "daemon", "project", "folder", "parent_thread", "new_environment", "base_branch", "environment"] }
-                else if command == "thread tell" { ["op", "command", "caller", "id", "text", "request_id"] }
-                else if command == "thread wait" { ["op", "command", "caller", "id", "turn", "status", "event"] }
+                else if command == "thread tell" { ["op", "command", "caller", "to_thread_id", "text", "request_id", "expect_reply", "steer"] }
+                else if command == "thread delivery" { ["op", "command", "caller", "message_id"] }
+                else if command == "thread reply" { ["op", "command", "caller", "qid", "text"] }
+                else if command == "thread wait" { ["op", "command", "caller", "id", "turn", "status", "event", "ready", "reply", "incoming"] }
+                else if ["task attach", "task detach"].contains(command) { ["op", "command", "caller", "thread", "task_number"] }
+                else if command == "thread question" { ["op", "command", "caller", "thread", "text", "options", "timeout_ms"] }
+                else if command == "thread stop" || command == "thread interactions list" { ["op", "command", "caller", "thread"] }
+                else if ["thread interactions show", "thread interactions cancel"].contains(command) { ["op", "command", "caller", "thread", "interaction_id"] }
                 else if command == "thread output" { ["op", "command", "caller", "id", "turn"] }
                 else { return cli_reply(400, api_error_json("invalid_arguments", "unknown thread command")) }
             for (key, value) in input {
-                if !keys.contains(key) || value.str().is_none() {
+                ro valid = if ["expect_reply", "steer", "incoming"].contains(key) { value.bool().is_some() }
+                    else if ["message_id", "timeout_ms", "task_number"].contains(key) { value.int().is_some() }
+                    else if key == "options" { value.array().is_some() }
+                    else { value.str().is_some() }
+                if !keys.contains(key) || !valid {
                     return cli_reply(400, api_error_json("invalid_arguments", "unexpected thread argument: ${key}"))
                 }
             }
             cli_bind_principal(input, daemon, principal)
-            return cli_dispatch(input, hub, 5000)
+            if command == "thread spawn" && caller != "" && !input.contains("parent_thread") {
+                ro parent = input.insert("parent_thread", JsonValue.str(caller))
+            }
+            ro wait_ms = if command == "thread question" { (input.get("timeout_ms") ?? JsonValue.null()).int() ?? 0 } else if ["task attach", "task detach"].contains(command) { 16000 } else { 5000 }
+            if wait_ms < 1 || wait_ms > 3600000 { return cli_reply(400, api_error_json("invalid_arguments", "invalid question timeout")) }
+            return cli_dispatch(input, hub, wait_ms)
         }
         if op == "plugin_catalog" { cli_bind_principal(input, daemon, principal); return cli_dispatch(input, hub, 5000) }
         if op != "tool" { return cli_reply(400, api_error_json("invalid_request", "unknown CLI operation")) }

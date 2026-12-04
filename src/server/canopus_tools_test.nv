@@ -43,7 +43,7 @@ fn has_name(names []str, name str) -> bool {
 test "canopus_tools: every set but the old one lists the control tools and canopus_task, canopus_config is not among them" {
     for set in ["all", "list", "asklist", "task"] {
         ro names = tnames(mcp_handle_for("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", set).text)
-        for want in ["list_sessions", "send_message", "next_message", "inbox", "wait_event", "spawn", "timer", "watch", "doctor", "step_note", "branch_note", "help", "task", "task_list", "progress_line", "log_line", "usage_line"] {
+        for want in ["list_sessions", "send_message", "next_message", "inbox", "wait_event", "spawn", "timer", "watch", "doctor", "step_note", "help", "task", "task_list", "progress_line", "log_line", "usage_line"] {
             assert(has_name(names, want))
         }
         assert(!has_name(names, "canopus_config"))
@@ -66,7 +66,7 @@ test "canopus_tools: a call goes to the hub as a message of kind ctl with the to
 }
 
 test "canopus_tools: the arguments that are not good are refused with the reason, at once" {
-    for bad in [["canopus_send", "{\"text\":\"x\"}"], ["canopus_send", "{\"to\":\"parent\"}"], ["canopus_spawn", "{}"], ["canopus_branch_note", "{\"what\":\"a\",\"why\":\"b\"}"], ["canopus_step_note", "{}"], ["canopus_timer", "{}"]] {
+    for bad in [["canopus_send", "{\"text\":\"x\"}"], ["canopus_send", "{\"to\":\"parent\"}"], ["canopus_spawn", "{}"], ["canopus_step_note", "{}"], ["canopus_timer", "{}"]] {
         ro out = tcall(bad[0], bad[1], "all")
         assert(out.kind == "reply")
         assert(tget(tget(tj(out.text), "result"), "isError").bool() == Some(true))

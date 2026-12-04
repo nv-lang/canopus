@@ -7,10 +7,10 @@ import std.encoding.json.{Json, JsonValue, JsonObject}
 export type Invocation { command CliCommand, arguments JsonObject, caller str }
 
 fn uses_daemon(command CliCommand) -> bool =>
-    command.tool != "" || command.path.starts_with("thread ") || command.path == "daemon list"
+    command.tool != "" || cli_turn_command(command.path) || command.path.starts_with("thread ") || command.path == "daemon list"
 
 export fn cli_turn_command(path str) -> bool =>
-    ["thread spawn", "thread ask", "thread tell", "thread wait", "thread output"].contains(path)
+    ["thread spawn", "thread ask", "thread tell", "thread delivery", "thread reply", "thread wait", "thread output", "thread question", "thread stop", "task attach", "task detach"].contains(path) || path.starts_with("thread interactions ")
 
 fn takes_caller(command CliCommand) -> bool => command.tool != "" || cli_turn_command(command.path)
 
@@ -165,10 +165,12 @@ fn check_turn_arguments(path str, values JsonObject) -> Result[(), str] {
     }
     if path == "thread wait" {
         mut targets = 0
-        for key in ["turn", "status", "event"] {
+        for key in ["turn", "status", "event", "ready", "reply", "incoming"] {
             if values.contains(key) { targets += 1 }
         }
-        if targets > 1 { return Err("choose one wait target: --turn, --status, or --event") }
+        if targets > 1 { return Err("choose one wait condition") }
+        ro mailbox = values.contains("ready") || values.contains("reply") || values.contains("incoming")
+        if mailbox == values.contains("id") { return Err("supply a thread ID for turn, idle or event waits; use --ready, --reply or --incoming without an ID") }
     }
     for key in values.keys() {
         if key != "title" && (values.get(key) ?? JsonValue.null()).str() == Some("") {

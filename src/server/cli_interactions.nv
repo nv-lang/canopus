@@ -1,0 +1,104 @@
+module canopus.server
+
+import std.concurrency.nvchan.{ChanTx}
+import std.encoding.json.{JsonValue, JsonObject}
+
+fn send_owner_question_result(pending McpPending, input JsonObject) -> () {
+    ro text = ask_result_text(pending.questions, JsonValue.object(input))
+    if pending.call >= 0 {
+        ro sent = pending.reply.send("ok:${text}")
+        return
+    }
+    mut data = JsonObject.new()
+    js(data, "thread_id", pending.thread)
+    js(data, "interaction_id", pending.key)
+    js(data, "interaction_status", if jflag(input, "cancelled") { "cancelled" } else if jflag(input, "skipped") { "skipped" } else { "answered" })
+    jput(data, "answers", input.get("answers") ?? JsonValue.null())
+    cli_answer(pending.reply, 200, text, JsonValue.object(data))
+}
+
+fn cli_interaction_row(thread str, key str, kind str, questions JsonValue = JsonValue.null()) -> JsonValue {
+    mut data = JsonObject.new()
+    js(data, "thread_id", thread)
+    js(data, "interaction_id", key)
+    js(data, "interaction_kind", kind)
+    js(data, "interaction_status", "pending")
+    jput(data, "questions", questions)
+    JsonValue.object(data)
+}
+
+fn Hub mut @cli_interaction(input JsonObject, call_id int, reply ChanTx[str]) Proc Detach Time -> () {
+    ro caller = jtext(input, "caller")
+    ro requested = jtext(input, "thread")
+    ro thread = if requested == "" { caller } else { requested }
+    if caller != "" && caller != thread {
+        cli_problem(reply, 403, "refused", "the thread credential cannot act on another thread's interactions")
+        return
+    }
+    ro at = @find(thread)
+    if thread == "" || at < 0 {
+        cli_problem(reply, 404, "thread_not_found", "specify a known thread ID")
+        return
+    }
+    ro command = jtext(input, "command")
+    if command == "thread interactions cancel" && caller != "" {
+        cli_problem(reply, 403, "owner_required", "cancelling an interaction requires the owner credential")
+        return
+    }
+    if command == "thread stop" {
+        if caller != "" {
+            cli_problem(reply, 403, "owner_required", "stopping a turn requires the owner credential")
+            return
+        }
+        @cancel(thread, source: "cli")
+        mut data = JsonObject.new()
+        js(data, "thread_id", thread)
+        cli_answer(reply, 200, "Stop requested", JsonValue.object(data))
+        return
+    }
+    if command == "thread question" {
+        mut args = JsonObject.new()
+        js(args, "question", jtext(input, "text"))
+        jput(args, "options", input.get("options") ?? JsonValue.null())
+        ro questions = match questions_of(JsonValue.object(args)) {
+            Ok(value) => value
+            Err(reason) => { cli_problem(reply, 400, "invalid_arguments", reason); return }
+        }
+        @mcp_message(McpMsg { kind: "ask", call: call_id, thread, text: questions.to_str(), reply })
+        return
+    }
+    mut rows = []JsonValue.new()
+    for pending in @mcp_pending {
+        if pending.thread == thread { rows.push(cli_interaction_row(thread, pending.key, "question", questions: pending.questions)) }
+    }
+    if @threads[at].clients.len() > 0 {
+        for key in @threads[at].clients[0].pending_questions() {
+            rows.push(cli_interaction_row(thread, key, "question"))
+        }
+    }
+    ro permission = @threads[at].list_permission
+    if permission != "" { rows.push(cli_interaction_row(thread, permission, "permission")) }
+    if command == "thread interactions list" {
+        cli_answer(reply, 200, JsonValue.array(rows).to_str(), JsonValue.array(rows))
+        return
+    }
+    ro key = jtext(input, "interaction_id")
+    for row in rows {
+        ro entry = row.object() ?? JsonObject.new()
+        if jtext(entry, "interaction_id") != key { continue }
+        if command == "thread interactions show" {
+            cli_answer(reply, 200, row.to_str(), row)
+        } else if jtext(entry, "interaction_kind") != "question" {
+            cli_problem(reply, 400, "wrong_interaction_kind", "this interaction is not a question")
+        } else {
+            @answer(thread, withdrawn_answer(key, "interaction"))
+            mut data = JsonObject.new()
+            js(data, "thread_id", thread)
+            js(data, "interaction_id", key)
+            js(data, "interaction_status", "cancelled")
+            cli_answer(reply, 200, "Question cancelled", JsonValue.object(data))
+        }
+        return
+    }
+    cli_problem(reply, 404, "interaction_not_found", "no pending interaction with that ID")
+}

@@ -186,7 +186,7 @@ type McpTool { schema JsonValue, route McpToolRoute, for_next bool, cli []CliBin
 fn mcp_tool(schema JsonValue, route McpToolRoute, for_next bool, cli []CliBinding) -> McpTool => { schema, route, for_next, cli }
 
 fn mcp_tools() -> []McpTool {
-    mut entries = [mcp_tool(tool_json(), McpAsk, false, [cli_binding("thread question ask", "Ask the owner a question with choices", [])])]
+    mut entries = [mcp_tool(tool_json(), McpAsk, false, [])]
     for tool in ctl_tools() { entries.push(tool) }
     for tool in journal_tools() { entries.push(tool) }
     entries.push(mcp_tool(canopus_task_unified_json(), McpTask, false, [
@@ -455,6 +455,7 @@ export fn ask_result_text(questions JsonValue, answer JsonValue) -> str {
         Some(items) => items
         None => []JsonValue.new()
     }
+    if (mget(answer, "cancelled") ?? JsonValue.null()).bool() ?? false { return "Вопрос отменён." }
     ro skipped_word = if list.len() > 1 { "Пользователь пропустил вопросы." } else { "Пользователь пропустил вопрос." }
     match mget(answer, "skipped") {
         Some(flag) => { if flag.bool() ?? false { return skipped_word } }

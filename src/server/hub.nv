@@ -27,7 +27,7 @@ import canopus.process.{ShellRaw}
 import canopus.config.{pick_prompt, resolve_install_program, ConfigLayout}
 import canopus.config.{PoolEntry, ModelPool, load_model_pools, parse_agent_source, resolve_pool_pinned}
 import canopus.projects.{EnvEntry, projects_get, parse_dotenv, normalize_folder_path, project_has_folder, project_default_daemon, project_default_agent, project_daemon_sources, valid_project_id}
-import canopus.storage.{read_thread_index, secret_redact, remove_thread_dir, open_data_dir, file_journal, file_replay_journal, replay_history, file_store, list_threads, valid_thread_name, thread_file, thread_file_made, migrate_flat_threads, image_ext, decode_image, save_image, find_image, replace_file, replace_file_parts}
+import canopus.storage.{read_thread_index, secret_redact, remove_thread_dir, open_data_dir, file_journal, file_replay_journal, replay_history, file_store, list_threads, valid_thread_name, thread_dir, thread_file, thread_file_made, migrate_flat_threads, image_ext, decode_image, save_image, find_image, replace_file, replace_file_parts}
 import canopus.pgstore.{PgWorld, pg_journal, pg_store}
 import canopus.pgdb.{pg_list}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
@@ -1007,7 +1007,7 @@ export fn Hub @thread_index() -> str {
             None => ()
         }
     }
-    for s in @threads { entries.push(thread_index_entry(s, task_indexes, @index_states)) }
+    for s in @threads { entries.push(thread_index_entry(s, task_indexes, @index_states, data_root: @settings.data_dir)) }
     array_text(entries)
 }
 
@@ -1020,8 +1020,14 @@ fn Dialog @creation_input() -> JsonObject {
 
 fn Dialog @thread_parent() -> str => @sidebar_parent ?? jtext(@creation_input(), "parent")
 
-fn thread_index_entry(s Dialog, task_indexes JsonObject, task_states JsonObject) -> str {
+fn thread_index_entry(s Dialog, task_indexes JsonObject, task_states JsonObject, data_root str = "") -> str {
     mut input = JsonObject.new()
+    if data_root != "" {
+        match thread_dir(data_root, s.id) {
+            Some(path) => js(input, "thread_data_path", path.display())
+            None => ()
+        }
+    }
     ro created = s.creation_input()
     for key in ["project", "parent", "parent_kind", "source_thread", "origin_kind", "lifecycle_owner", "source_seq_end", "side_chat", "origin_plugin", "origin_plugin_command"] {
         match created.get(key) {
@@ -1991,7 +1997,7 @@ export fn Hub mut @pump_restores() Fs Proc Detach Time -> () {
                 ro saved = jchild(metadata.object() ?? JsonObject.new(), "input") ?? JsonObject.new()
                 ro cached_parent = (saved.get("sidebar_parent") ?? JsonValue.str(jtext(saved, "parent"))).str() ?? ""
                 if (publish_index || cached_parent != @threads[at].thread_parent()) && @conns.len() > 0 {
-                    ro entry = thread_index_entry(@threads[at], @index_tasks, @index_states)
+                    ro entry = thread_index_entry(@threads[at], @index_tasks, @index_states, data_root: @settings.data_dir)
                     @send(0, "{\"kind\":\"sessions_index\",\"entries\":[${entry}]}")
                 }
                 @send_list_status(@threads[at])
@@ -3018,7 +3024,7 @@ fn Hub mut @answer(trace str, input JsonObject) Proc Detach Time -> () {
                 // Conservatively stale even if the visible context looks unchanged: no proof that the old gate is current.
                 @mcp_recovery_letter(pending.thread, pending.key, mcp_recovery_text(pending, input))
             } else {
-                ro told = pending.reply.send("ok:${ask_result_text(pending.questions, JsonValue.object(input))}")
+                send_owner_question_result(pending, input)
             }
             return
         }
@@ -3120,7 +3126,7 @@ fn Hub mut @mcp_withdraw(trace str) Proc Detach Time -> () {
     for key in keys {
         match @mcp_take(key) {
             Some(pending) => {
-                ro told = pending.reply.send("ok:${ask_result_text(pending.questions, JsonValue.object(withdrawn_answer(key, "turn")))}")
+                send_owner_question_result(pending, withdrawn_answer(key, "turn"))
                 @mcp_settled(at, withdrawn_answer(key, "turn"))
             }
             None => ()

@@ -223,10 +223,6 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
     c.expect(r_doc.contains("doctor") && r_doc.contains("ветка"), "canopus_doctor: ${cut_text(r_doc, 240)}")
     ro r_step = ctl_ask(rig, p1, "canopus_step_note", "{\"reason\":\"пишу тест\",\"minutes\":10}")
     c.expect(r_step.contains("Записано") && ctl_notes_with(rig, p1, "пишу тест"), "canopus_step_note is in the journal of the session")
-    ro r_bn = ctl_ask(rig, p1, "canopus_branch_note", "{\"what\":\"git switch main\",\"why\":\"проверка\",\"who\":\"владелец, 2026-10-28\"}")
-    c.expect(r_bn.contains("записана") && ctl_notes_with(rig, p1, "смена каталога/ветки"), "canopus_branch_note is in the journal of the session")
-    ro r_bn_bad = ctl_ask(rig, p1, "canopus_branch_note", "{\"what\":\"git switch main\"}")
-    c.expect(r_bn_bad.contains("ERR"), "canopus_branch_note without the reason and the one who allowed is refused")
     c.expect(ctl_notes_with(rig, p1, "▸ list_sessions") && ctl_notes_with(rig, p1, "▸ send_message") && !ctl_notes_with(rig, p1, "▸ canopus_send"), "legacy aliases are recorded with the canonical name")
 
     // 10. the journals of the task: the lines are built by the hub, checked against the earlier ones, written only in the folder of the task of the session

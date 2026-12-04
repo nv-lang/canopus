@@ -183,7 +183,17 @@ fn Hub mut @cli_call(input JsonObject, deadline int, ticket ChanTx[int], reply C
             return
         }
     }
-    if jtext(input, "op") == "thread" { @cli_thread(input, reply); return }
+    if jtext(input, "op") == "thread" {
+        ro command = jtext(input, "command")
+        if ["thread question", "thread stop"].contains(command) || command.starts_with("thread interactions ") {
+            @cli_interaction(input, call_id, reply)
+        } else if ["task attach", "task detach"].contains(command) {
+            @cli_task_link(input, reply)
+        } else {
+            @cli_thread(input, reply)
+        }
+        return
+    }
     if jtext(input, "op") == "plugin_catalog" { @plugin_cli_catalog(reply); return }
     if caller == "" {
         if tool == "task" && ["show", "list"].contains(jtext(args, "action")) {
@@ -231,4 +241,44 @@ fn Hub mut @cli_call(input JsonObject, deadline int, ticket ChanTx[int], reply C
 fn Hub mut @cli_cancel(call int) Proc Detach Time -> () {
     @ctl_gone(call)
     @mcp_mark_late(call)
+}
+
+fn Hub @cli_task_link(input JsonObject, reply ChanTx[str]) Proc -> () {
+    ro caller = jtext(input, "caller")
+    ro requested = jtext(input, "thread")
+    ro thread = if requested == "" { caller } else { requested }
+    ro at = @find(thread)
+    ro number = jint(input, "task_number")
+    if number <= 0 || thread == "" {
+        cli_problem(reply, 400, "invalid_arguments", "provide a task number and a thread ID")
+        return
+    }
+    if caller != "" && caller != thread {
+        cli_problem(reply, 403, "refused", "the thread credential cannot change another thread's task link")
+        return
+    }
+    if at < 0 {
+        cli_problem(reply, 404, "thread_not_found", "thread not found")
+        return
+    }
+    if @threads[at].rt.task_open && !ctl_same_number(@threads[at].rt.number, "${number}") {
+        cli_problem(reply, 409, "thread_task_conflict", "the thread already has a different task in its workflow")
+        return
+    }
+    ro root = @route_repo_dir(thread)
+    if root == "" || @threads[at].archived {
+        cli_problem(reply, 403, "refused", "the operation requires a live thread bound to a project")
+        return
+    }
+    mut data = JsonObject.new()
+    js(data, "thread_id", thread)
+    js(data, "task_number", task_number_text(number))
+    ro attach = jtext(input, "command") == "task attach"
+    ro saved = shared_task_call(if attach { "attach" } else { "detach" }, root, JsonValue.object(data).to_str(), @task_store_home())
+    if !saved.ok {
+        cli_problem(reply, 422, "task_link_refused", saved.text)
+        return
+    }
+    jput(data, "attached", JsonValue.bool(attach))
+    cli_answer(reply, 200, if attach { "Task attached" } else { "Task detached" }, JsonValue.object(data))
 }

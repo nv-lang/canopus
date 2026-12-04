@@ -135,8 +135,8 @@ def run(binary, baseline=False):
         redirect()
         events, send = open_page(stack, hub.port)
         mail_pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
-        mail = mail_pool.submit(fixture_cli, hub.root, sender["thread_id"], "thread", "message", "send", target,
-                                "cold letter probe", "--wake=true", "--json")
+        mail = mail_pool.submit(fixture_cli, hub.root, sender["thread_id"], "thread", "tell", target,
+                                "cold letter probe", "--json")
         if not started.wait(14):
             status, out, _ = mail.result()
             error = json.loads(out).get("error", {}).get("code") if out else ""

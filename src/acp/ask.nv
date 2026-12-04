@@ -270,6 +270,7 @@ export fn question_cancel_response() -> JsonValue => action_only("cancel")
 
 /// The answer to the agent for the answer of the page (`{request, skipped, answers:[{index, selected:[label], other}]}`) to the form `params`.
 export fn question_response(params JsonValue, answer JsonValue) -> JsonValue {
+    if (get_of(answer, "cancelled") ?? JsonValue.null()).bool() ?? false { return question_cancel_response() }
     match get_of(answer, "skipped") {
         Some(flag) => { if flag.bool() ?? false { return question_decline_response() } }
         None => ()

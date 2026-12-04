@@ -8,7 +8,8 @@ import std.fs.{Fs, read, real_fs}
 fn cli_message_json(letter CtlLetter, delivered bool) -> JsonObject {
     mut body = JsonObject.new()
     ji(body, "message_id", letter.id)
-    js(body, "recipient_thread_id", letter.to)
+    js(body, "to_thread_id", letter.to)
+    jput(body, "from_thread_id", if letter.from == "" { JsonValue.null() } else { JsonValue.str(letter.from) })
     js(body, "delivery_status", if delivered { "delivered" } else { "queued" })
     body
 }
@@ -61,7 +62,13 @@ fn Hub @cli_reply_destination(recipient str, qid str) -> str {
     ""
 }
 
-fn Hub @cli_message_wait(caller str, qid str, reply ChanTx[str]) -> () {
+fn Hub mut @cli_message_wait(caller str, qid str, reply ChanTx[str]) Time -> () {
+    for index in 0..@ctl_letters.len() {
+        ro letter = @ctl_letters[index]
+        if letter.reply_to == qid && letter.to == caller && @cli_reply_destination(letter.from, qid) == caller && !@letter_interrupting(letter.id) {
+            @ctl_take(index)
+        }
+    }
     ro history = @cli_message_history()
     for question in history {
         if question.qid != qid || question.from != caller { continue }
@@ -69,14 +76,108 @@ fn Hub @cli_message_wait(caller str, qid str, reply ChanTx[str]) -> () {
             if received.reply_to == qid && received.to == caller && received.from == question.to && @ctl_acknowledged(received) {
                 mut body = cli_message_json(received, true)
                 js(body, "qid", qid)
-                js(body, "sender_thread_id", received.from)
                 js(body, "text", received.text)
                 cli_answer(reply, 200, received.text, JsonValue.object(body))
                 return
             }
         }
-        cli_problem(reply, 425, "message_pending", "the reply has not been delivered")
-        return
+
+    }
+    for question in history {
+        if question.qid == qid && question.from == caller {
+            cli_problem(reply, 425, "message_pending", "the reply has not been delivered")
+            return
+        }
     }
     cli_problem(reply, 404, "question_not_found", "this thread did not ask the specified question")
+}
+
+fn Hub mut @cli_mail(caller str, command str, input JsonObject, reply ChanTx[str]) Proc Detach Time -> () {
+    ro at = @find(caller)
+    if caller == "" || at < 0 || @tool_profile_for(caller) == "" || !@work_allowed(at, "execute") {
+        cli_problem(reply, 403, "agent_required", "this operation requires an authorized thread credential")
+        return
+    }
+    if command == "thread wait" {
+        if input.contains("reply") {
+            @cli_message_wait(caller, jtext(input, "reply"), reply)
+        } else if input.contains("ready") {
+            @cli_work_ready(at, jtext(input, "ready"), reply)
+        } else {
+            @cli_incoming(at, reply)
+        }
+        return
+    }
+    mut args = JsonObject.new()
+    if command == "thread delivery" {
+        ro id = jint(input, "message_id")
+        if id <= 0 { cli_problem(reply, 400, "invalid_arguments", "message ID must be positive"); return }
+        ji(args, "status_id", id)
+    } else {
+        ro text = jtext(input, "text")
+        if text.trim_ascii() == "" || text.byte_len() > 8000 || input.contains("request_id") {
+            cli_problem(reply, 400, "invalid_arguments", "letters require 1 to 8000 bytes and do not accept request IDs")
+            return
+        }
+        js(args, "text", text)
+        if command == "thread reply" {
+            ro qid = jtext(input, "qid")
+            if qid == "" || @cli_reply_destination(caller, qid) == "" {
+                cli_problem(reply, 404, "question_not_found", "the question was not addressed to this thread")
+                return
+            }
+            js(args, "reply_to", qid)
+        } else {
+            js(args, "to", jtext(input, "to_thread_id"))
+            jput(args, "expect_reply", JsonValue.bool(jflag(input, "expect_reply")))
+            jput(args, "urgent", JsonValue.bool(jflag(input, "steer")))
+        }
+    }
+    ro result = @ctl_send(at, args)
+    send_cli_result(reply, result, data: result.data)
+}
+
+fn Hub mut @cli_incoming(at int, reply ChanTx[str]) Time -> () {
+    ro thread = @threads[at]
+    for index in 0..@ctl_letters.len() {
+        ro letter = @ctl_letters[index]
+        if letter.to != thread.id || letter.taken || ctl_letter_read(thread, letter) || @letter_interrupting(letter.id) { continue }
+        @ctl_take(index)
+        if !@ctl_letters[index].taken { break }
+        mut data = cli_message_json(letter, true)
+        js(data, "text", letter.text)
+        jput(data, "qid", if letter.qid == "" { JsonValue.null() } else { JsonValue.str(letter.qid) })
+        jput(data, "reply_to_qid", if letter.reply_to == "" { JsonValue.null() } else { JsonValue.str(letter.reply_to) })
+        cli_answer(reply, 200, letter.text, JsonValue.object(data))
+        return
+    }
+    cli_problem(reply, 425, "message_pending", "no incoming mail")
+}
+
+fn Hub @cli_work_ready(at int, target str, reply ChanTx[str]) -> () {
+    ro kids = @cs_kids(@threads[at].id)
+    ro child = if target == "children" { -1 } else { @ctl_find(at, target) }
+    if child >= 0 && !kids.contains(child) {
+        cli_problem(reply, 403, "refused", "only child work can be observed")
+        return
+    }
+    ro selected = if child >= 0 { [child] } else if target == "children" { kids } else { []int.new() }
+    if selected.len() == 0 && (target != "children" || @threads[at].rt.props.len() > 0) {
+        cli_problem(reply, 425, "work_pending", "child work is not available yet")
+        return
+    }
+    mut rows = []JsonValue.new()
+    for i in selected {
+        if !@ctl_done(i) {
+            cli_problem(reply, 425, "work_pending", "child work is not ready")
+            return
+        }
+        mut row = JsonObject.new()
+        js(row, "thread_id", @threads[i].id)
+        js(row, "work_status", @cs_state(i))
+        rows.push(JsonValue.object(row))
+    }
+    mut data = JsonObject.new()
+    jput(data, "children", JsonValue.array(rows))
+    cli_answer(reply, 200, "Child work is ready", JsonValue.object(data))
 }

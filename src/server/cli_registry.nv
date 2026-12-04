@@ -35,12 +35,6 @@ fn cli_task_fields(action str) -> []str {
 
 fn cli_only_fields(name str, path str, action str, key str) -> bool {
     if name == "task" { return cli_task_fields(action).contains(key) }
-    if name == "wait_event" { return key == "seconds" }
-    if name == "send_message" {
-        if path == "thread message status" { return key == "status_id" }
-        if key == "status_id" { return false }
-        return if path == "thread message reply" { key != "to" } else { key != "reply_to" }
-    }
     name != "role" || key != "force"
 }
 
@@ -116,19 +110,49 @@ export fn cli_commands() -> []CliCommand {
         local_cli("relay start", "Start the daemon relay in the foreground with --config <file>", []),
         local_cli("thread spawn", "Create a durable thread and optionally queue its first prompt", cli_start_parameters(false)),
         local_cli("thread ask", "Create a durable thread and return the output of its first prompt", cli_start_parameters(true)),
-        local_cli("thread tell", "Queue a prompt on an existing thread and return its turn ID", [
-            cli_param("id", "string", positional: true, required: true),
+        local_cli("thread tell", "Send a prompt as owner or a durable letter as an agent", [
+            cli_param("to_thread_id", "string", positional: true, required: true),
+            cli_param("expect_reply", "boolean"),
+            cli_parameter("steer", "boolean", false, false, [], "Ask to interrupt the recipient and deliver next; otherwise queue"),
             cli_param("message", "string", positional: true),
             cli_parameter("message_file", "string", false, false, [], "Read the message from a file, or - for stdin"),
             cli_parameter("request_id", "string", false, false, [], "Stable client key for retrying this request")
         ]),
-        local_cli("thread wait", "Wait for a specific turn, a thread status, or a journal event", [
-            cli_param("id", "string", positional: true, required: true),
+        local_cli("thread delivery", "Read the delivery state of a letter you sent", [
+            cli_param("message_id", "integer", positional: true, required: true)
+        ]),
+        local_cli("thread reply", "Answer a letter addressed to your thread", [
+            cli_param("qid", "string", positional: true, required: true),
+            cli_param("message", "string", positional: true, required: true)
+        ]),
+        local_cli("thread wait", "Wait for a turn, idle, work readiness, a reply, or incoming mail", [
+            cli_param("id", "string", positional: true),
+            cli_param("ready", "string"), cli_param("reply", "string"), cli_param("incoming", "boolean"),
             cli_param("turn", "string"), cli_param("status", "string"), cli_param("event", "string"),
             cli_parameter("timeout", "string", false, false, [], "Wait duration, for example 5m")
         ]),
+        local_cli("thread question", "Ask the owner and wait for an answer", [
+            cli_param("text", "string", positional: true, required: true),
+            cli_param("options", "array", required: true), cli_param("thread", "string"), cli_param("timeout", "string")
+        ]),
+        local_cli("thread interactions list", "List pending owner interactions", [cli_param("thread", "string")]),
+        local_cli("thread interactions show", "Show a pending owner interaction", [
+            cli_param("interaction_id", "string", positional: true, required: true), cli_param("thread", "string")
+        ]),
+        local_cli("thread interactions cancel", "Cancel one pending question", [
+            cli_param("interaction_id", "string", positional: true, required: true), cli_param("thread", "string")
+        ]),
+        local_cli("thread stop", "Request cancellation of the active turn", [
+            cli_param("thread", "string", positional: true)
+        ]),
         local_cli("thread output", "Read the final output of a specific or the latest terminal turn", [
             cli_param("id", "string", positional: true, required: true), cli_param("turn", "string")
+        ]),
+        local_cli("task attach", "Link an existing task to a thread", [
+            cli_param("task_number", "integer", positional: true, required: true), cli_param("thread", "string")
+        ]),
+        local_cli("task detach", "Remove an existing task link from a thread", [
+            cli_param("task_number", "integer", positional: true, required: true), cli_param("thread", "string")
         ]),
         local_cli("config list", "List effective settings", [cli_param("show_origin", "boolean")]),
         local_cli("config get", "Read an effective setting", [cli_param("key", "string", positional: true, required: true), cli_param("show_origin", "boolean")]),

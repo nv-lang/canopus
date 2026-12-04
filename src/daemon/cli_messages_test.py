@@ -1,5 +1,6 @@
 """Exercise the CLI projections of the durable inter-thread mailbox."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import json
 import os
@@ -11,6 +12,7 @@ import tempfile
 
 from cli_contract_test import agent
 from cli_fixture import fixture_cli
+from direct_test import open_page
 from hub_test import wait_for
 from managed_test import Hub, stop_daemon, stop_process
 
@@ -45,7 +47,7 @@ def run(binary):
             return json.loads(proc.stdout)
 
         def mail(caller, *args, expected=0):
-            status, out, err = fixture_cli(hub.root, caller, "thread", "message", *args, "--json")
+            status, out, err = fixture_cli(hub.root, caller, "thread", *args, "--json")
             assert status == expected, (status, out, err)
             return json.loads(out)
 
@@ -55,39 +57,71 @@ def run(binary):
         log = hub.root / "prompts.jsonl"
         wait_for(lambda: log.exists() and "hold mailbox" in log.read_text(), 15)
 
-        sent = mail(sender, "send", target, "A question", "--expect-reply")
+        sent = mail(sender, "tell", target, "A question", "--expect-reply")
         qid = sent["qid"]
         mid = sent["messages"][0]["message_id"]
-        assert sent["messages"] == [dict(message_id=mid, recipient_thread_id=target, delivery_status="queued")]
+        assert sent["messages"] == [dict(message_id=mid, to_thread_id=target, from_thread_id=sender, delivery_status="queued")]
         assert isinstance(mid, int) and isinstance(qid, str)
-        assert mail(sender, "status", str(mid)) == sent["messages"][0]
-        assert mail(sender, "wait", qid, "--seconds", "1", expected=3)["error"]["details"] == {"qid": qid}
-        assert mail(target, "status", str(mid), expected=4)["ok"] is False
-        assert mail(target, "wait", qid, "--seconds", "1", expected=4)["error"]["code"] == "question_not_found"
+        assert mail(sender, "delivery", str(mid)) == sent["messages"][0]
+        assert mail(sender, "wait", "--reply", qid, "--timeout", "1", expected=3)["error"]["details"] == {"qid": qid}
+        assert mail(target, "delivery", str(mid), expected=4)["ok"] is False
+        assert mail(target, "wait", "--reply", qid, "--timeout", "1", expected=4)["error"]["code"] == "question_not_found"
 
         stop_process(server)
         server = start("second")
         (hub.root / "hold mailbox").touch()
 
         def restored(caller, *args):
-            status, out, err = fixture_cli(hub.root, caller, "thread", "message", *args, "--json")
+            status, out, err = fixture_cli(hub.root, caller, "thread", *args, "--json")
             assert status in (0, 3), (args, out, err)
             return json.loads(out) if status == 0 else None
 
         def delivered():
-            result = restored(sender, "status", str(mid))
+            result = restored(sender, "delivery", str(mid))
             return result is not None and result["delivery_status"] == "delivered"
 
         wait_for(delivered, 15)
-        assert mail(sender, "status", str(mid)) == dict(message_id=mid, recipient_thread_id=target, delivery_status="delivered")
-        answer = mail(target, "reply", qid, "an answer", "--wake=false")
+        assert mail(sender, "delivery", str(mid)) == dict(message_id=mid, to_thread_id=target, from_thread_id=sender, delivery_status="delivered")
+        answer = mail(target, "reply", qid, "an answer")
         rid = answer["messages"][0]["message_id"]
-        got = mail(sender, "wait", qid, "--seconds", "10")
-        assert got == dict(message_id=rid, recipient_thread_id=sender, sender_thread_id=target,
+        got = mail(sender, "wait", "--reply", qid, "--timeout", "10")
+        assert got == dict(message_id=rid, to_thread_id=sender, from_thread_id=target,
                            delivery_status="delivered", qid=qid, text="an answer")
+        second = mail(sender, "tell", target, "A second question", "--expect-reply")
+        second_qid = second["qid"]
+        wait_for(lambda: mail(sender, "delivery", str(second["messages"][0]["message_id"]))["delivery_status"] == "delivered", 15)
+        assert mail(target, "reply", qid + "-foreign", "bad answer", expected=4)["error"]["code"] == "question_not_found"
+        mail(target, "reply", second_qid, "a second answer")
+        assert mail(sender, "wait", "--reply", second_qid, "--timeout", "10s")["text"] == "a second answer"
+
+        active = cli("tell", target, "cancel me")
+        wait_for(lambda: "cancel me" in log.read_text(), 15)
+        events, send = open_page(stack, hub.port)
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=1))
+        for disposition in ["answered", "skipped", "cancelled"]:
+            question = pool.submit(mail, target, "question", "Choose an option", "--options", '["One","Two"]', "--timeout", "15s")
+            wire, _ = events.until(lambda row: json.loads(row).get("kind") == "question_request" and
+                                  json.loads(row).get("trace") == target)
+            key = json.loads(wire)["input"]["request"]
+            opened = cli("interactions", "list", "--thread", target)
+            assert [row["interaction_id"] for row in opened] == [key]
+            assert cli("interactions", "show", key, "--thread", target)["questions"][0]["question"] == "Choose an option"
+            if disposition == "cancelled":
+                assert cli("interactions", "cancel", key, "--thread", target)["interaction_status"] == "cancelled"
+            else:
+                send("question_answer", trace=target, request=key, skipped=disposition == "skipped",
+                     answers=[dict(index=0, selected=["One"], other="")] if disposition == "answered" else [])
+            assert question.result()["interaction_status"] == disposition
+            assert cli("interactions", "list", "--thread", target) == []
+
+        assert cli("stop", target) == {"thread_id": target}
+        assert cli("wait", target, "--turn", active["turn_id"], "--timeout", "15s")["turn_status"] == "cancelled"
+        followup = cli("tell", target, "a new message after stop")
+        assert cli("wait", target, "--turn", followup["turn_id"], "--timeout", "15s")["turn_status"] == "completed"
+
         stop_process(server)
         start("third")
-        wait_for(lambda: restored(sender, "wait", qid, "--seconds", "2") == got, 15)
+        wait_for(lambda: restored(sender, "wait", "--reply", qid, "--timeout", "2") == got, 15)
         print("message queue, delivery, reply, caller scope and restart passed")
 
 

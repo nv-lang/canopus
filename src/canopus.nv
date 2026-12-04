@@ -203,6 +203,11 @@ fn execute_turn(call Invocation, gateway str) Fs Os Proc Net Time Detach Io -> C
             ro field = request.insert(if key == "prompt" || key == "message" { "text" } else { key }, value)
         }
     }
+    if path == "thread question" {
+        if timeout > 3600000 { return cli_output(2, "question timeout must be at most 1h") }
+        ro field = request.insert("timeout_ms", JsonValue.int(timeout))
+        return remote_command(gateway, request, timeout_ms: timeout + 10000)
+    }
     if ask {
         ro accepted = remote_command(gateway, request)
         if accepted.code != 0 { return accepted }
@@ -217,15 +222,18 @@ fn execute_turn(call Invocation, gateway str) Fs Os Proc Net Time Detach Io -> C
     ro deadline = Time.now().unix_millis() + timeout
     while true {
         ro observed = remote_command(gateway, request, timeout_ms: if wait { 5000 } else { 0 })
-        if !wait || !["turn_pending", "thread_pending", "thread_restoring"].contains(observed.error_code) { return observed }
+        if !wait || !["turn_pending", "thread_pending", "thread_restoring", "message_pending", "work_pending"].contains(observed.error_code) { return observed }
         ro remaining = deadline - Time.now().unix_millis()
         if remaining <= 0 {
             mut details = JsonObject.new()
-            ro thread = details.insert("thread_id", JsonValue.str(cli_text(request, "id")))
+            ro thread = cli_text(request, "id")
+            if thread != "" { ro field = details.insert("thread_id", JsonValue.str(thread)) }
+            ro qid = cli_text(request, "reply")
+            if qid != "" { ro field = details.insert("qid", JsonValue.str(qid)) }
             ro turn = cli_text(request, "turn")
             if turn != "" { ro turn_field = details.insert("turn_id", JsonValue.str(turn)) }
             return cli_output(3, "the requested result did not arrive before the timeout",
-                data: JsonValue.object(details), error_code: if turn == "" { "thread_wait_timeout" } else { "turn_wait_timeout" },
+                data: JsonValue.object(details), error_code: if qid != "" { "message_wait_timeout" } else if turn == "" { "thread_wait_timeout" } else { "turn_wait_timeout" },
                 hint: if turn == "" { "" } else { "Retry wait with the same turn_id" })
         }
         (if remaining < 250 { remaining } else { 250 }).to_millis().sleep()
@@ -298,23 +306,6 @@ fn execute(cli CliArgs, call Invocation, daemon str) Os Fs Proc Net Time Detach 
     if path == "task show" && call.caller == "" {
         ro root = git_run(work_dir_now(), ["rev-parse", "--show-toplevel"])
         project = if root.ok { root.text.trim_ascii() } else { work_dir_now() }
-    }
-    if path == "thread message wait" {
-        ro seconds = cli_int(call.arguments, "seconds", 120)
-        if seconds < 1 || seconds > 300 { return cli_output(2, "--seconds must be between 1 and 300") }
-        ro deadline = Time.now().unix_millis() + seconds * 1000
-        while true {
-            ro response = remote_tool(daemon, call, project)
-            if !["message_pending", "thread_restoring"].contains(response.error_code) { return response }
-            ro remaining = deadline - Time.now().unix_millis()
-            if remaining <= 0 {
-                mut details = JsonObject.new()
-                ro field = details.insert("qid", JsonValue.str(cli_text(call.arguments, "qid")))
-                return cli_output(3, "the reply did not arrive before the timeout",
-                    error_code: "message_wait_timeout", data: JsonValue.object(details))
-            }
-            (if remaining < 250 { remaining } else { 250 }).to_millis().sleep()
-        }
     }
     remote_tool(daemon, call, project)
 }

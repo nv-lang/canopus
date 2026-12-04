@@ -38,6 +38,32 @@ if(action==="reserve"||action==="record-event")bindSharedTaskContext(context)
 const input = option("--json") ? JSON.parse(option("--json")) : option("--input") ? JSON.parse(fs.readFileSync(option("--input"), "utf8")) : undefined
 if (action === "list") console.log(JSON.stringify(tasks.listTasks(project)))
 else if (action === "read") console.log(JSON.stringify((()=>{const n=Number(option("--n")??input?.n);const t=tasks.loadTask(project,n);return t?{...t,execution_block:executionHeld(taskHold(t.project,t.n))?"execution HOLD/STOP":pendingEvent(t)?"Shared task persistence is pending; execution blocked":"",shared_dir:statementDir(tasks.taskFile(project,n))}:null})()))
+else if (action === "attach" || action === "detach") {
+  const thread = input.thread_id
+  if (typeof thread !== "string" || !/^[a-zA-Z0-9_-]+$/.test(thread)) throw Error("Invalid thread ID")
+  withTaskLock(root, () => {
+    const file = recordFile(root, Number(input.task_number))
+    const task = readTaskFile(file)
+    if (!task || task.project !== project) throw Error("Task does not exist in this project")
+    if (action === "attach") {
+      if (executionHeld(taskHold(task.project, task.n)) || pendingEvent(task)) throw Error("Task is on HOLD or has pending journal events")
+      if (["paused", "backlog", "cancelled", "done", "accepted"].includes(task.status)) throw Error("Task status blocks attachment")
+      if (task.attached_thread_id === thread) return
+      if (task.attached_thread_id || (task.application?.session && task.application.session !== thread)) throw Error("Task belongs to another thread")
+      if (tasks.listTasks(project).some(other => other.n !== task.n &&
+        (other.attached_thread_id === thread || other.application?.session === thread))) throw Error("Thread already has another task")
+      task.attached_thread_id = thread
+    } else {
+      if (!task.attached_thread_id) return
+      if (task.attached_thread_id !== thread) throw Error("Task link belongs to another thread")
+      delete task.attached_thread_id
+    }
+    task.storage_revision = (task.storage_revision ?? 0) + 1
+    task.updated = Date.now()
+    writeTaskFile(file, task)
+  })
+  console.log(JSON.stringify({ok:true}))
+}
 else if(action === "snapshot"){
  const t=tasks.loadTask(project,Number(input.n))
  if(!t||t.application?.session!==input.session)throw Error("Application task ownership mismatch")
@@ -125,4 +151,4 @@ else if (action === "reserve") {
     t.updated=Date.now();writeTaskFile(file,t)
   })
   console.log(JSON.stringify({ok:true}))
-} else throw Error("Expected list, read, reserve or record-event")
+} else throw Error("Expected list, read, attach, detach, reserve or record-event")

@@ -548,9 +548,25 @@ fn Hub mut @cli_observe(input JsonObject, reply ChanTx[str], command str) Detach
         JsonValue.object(data), code: if status == "cancelled" { "turn_cancelled" } else { "turn_failed" })
 }
 
-fn Hub mut @cli_thread(input JsonObject, reply ChanTx[str]) Fs Proc Detach Time -> () {
+fn Hub mut @cli_thread(mut input JsonObject, reply ChanTx[str]) Fs Proc Detach Time -> () {
     ro command = jtext(input, "command")
     ro caller = jtext(input, "caller")
+    if command == "thread tell" {
+        if caller != "" && (caller != jtext(input, "to_thread_id") || jflag(input, "expect_reply") || jflag(input, "steer")) {
+            @cli_mail(caller, command, input, reply)
+            return
+        }
+        if jflag(input, "expect_reply") || jflag(input, "steer") {
+            cli_problem(reply, 400, "invalid_arguments", "--expect-reply and --steer require an agent credential")
+            return
+        }
+        js(input, "id", jtext(input, "to_thread_id"))
+    }
+    if ["thread delivery", "thread reply"].contains(command) ||
+        (command == "thread wait" && (input.contains("reply") || input.contains("ready") || input.contains("incoming"))) {
+        @cli_mail(caller, command, input, reply)
+        return
+    }
     ro thread = jtext(input, "id")
     if caller != "" {
         ro at = @find(caller)

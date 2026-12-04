@@ -441,7 +441,7 @@ fn Hub mut @ctl_send(at int, a JsonObject) Proc Detach Time -> CtlRes {
         }
         named.push("${letter.to} (ID ${letter.id})")
     }
-    ro qid_tail = if qid.byte_len() > 0 { " Вопрос ${qid}: ответ жди wait_event {target: \"${qid}\"} в этом же ходе." } else { "" }
+    ro qid_tail = if qid != "" { " Вопрос ${qid}: canopus thread wait --reply ${qid}." } else { "" }
     ctl_ok("Отправлено в очередь (queued): ${joined(named, "; ")}${if wake { "" } else { " (без пробуждения)" }}.${qid_tail}", data: cli_queued_messages(qid, letters))
 }
 
@@ -494,7 +494,7 @@ fn Hub mut @ctl_wait(at int, a JsonObject, msg McpMsg) Proc Detach Time -> CtlRe
     if target.byte_len() == 0 { target = jtext(a, "qid").trim_ascii() }
     ro kind = @ctl_kind_of(at, target)
     if msg.call < 0 {
-        if kind != "child" && kind != "children" { return ctl_err("Используйте thread message wait для ожидания ответа.") }
+        if kind != "child" && kind != "children" { return ctl_err("Используйте canopus thread wait --reply <qid> для ожидания ответа.") }
         if kind == "child" {
             ro child = @ctl_find(at, target)
             if child >= 0 && !@cs_kids(@threads[at].id).contains(child) {
@@ -702,7 +702,7 @@ fn Hub mut @ctl_doctor(at int) Proc -> CtlRes {
         if br.ok {
             ro now_branch = br.text.trim_ascii()
             notes.push("каталог ${dir}, ветка ${if now_branch.byte_len() > 0 { now_branch } else { "(отсоединённый коммит)" }}")
-            if s.rt.branch.byte_len() > 0 && now_branch != s.rt.branch && now_branch.byte_len() > 0 { problems.push("в каталоге ветка ${now_branch}, а у задачи записана ${s.rt.branch}: объясни смену branch_note") }
+            if s.rt.branch.byte_len() > 0 && now_branch != s.rt.branch && now_branch.byte_len() > 0 { problems.push("в каталоге ветка ${now_branch}, а у задачи записана ${s.rt.branch}: запиши причину смены в документах задачи") }
         }
     }
     if limit_reached(@cs_active_all(), @settings.route_max_active) { notes.push("лимит задач в работе достигнут: ${@cs_active_all()} из ${@settings.route_max_active}; новые работы встанут в очередь") }
@@ -732,17 +732,6 @@ fn Hub mut @ctl_step_note(at int, a JsonObject) Proc Detach Time -> CtlRes {
     @rt_note(at, text)
     @route_broadcast(at, true)
     ctl_ok("Записано в журнал потока.")
-}
-
-fn Hub mut @ctl_branch_note(at int, a JsonObject) Proc Detach Time -> CtlRes {
-    ro s = @threads[at]
-    ro dir = if jtext(a, "directory").trim_ascii().byte_len() > 0 { jtext(a, "directory").trim_ascii() } else if s.rt.worktree.byte_len() > 0 { s.rt.worktree } else { s.folder }
-    mut text = "▸ смена каталога/ветки: ${jtext(a, "what").trim_ascii()} — ${jtext(a, "why").trim_ascii()} (разрешил: ${jtext(a, "who").trim_ascii()}); каталог ${dir}"
-    if jtext(a, "branch").trim_ascii().byte_len() > 0 { text = "${text}, ожидаемая ветка ${jtext(a, "branch").trim_ascii()}" }
-    if s.rt.branch.byte_len() > 0 { text = "${text}; ветка задачи ${s.rt.branch}" }
-    @rt_note(at, text)
-    @route_broadcast(at, true)
-    ctl_ok("Причина записана в журнал потока. Хаб команды не блокирует: запись смотрит приёмка.")
 }
 
 // The text of an argument list for the record.
@@ -777,7 +766,6 @@ fn Hub mut @ctl_run(at int, tool str, a JsonObject, msg McpMsg) Proc Detach Time
     if tool == "watch" { return @ctl_watch(at, a) }
     if tool == "doctor" { return @ctl_doctor(at) }
     if tool == "step_note" { return @ctl_step_note(at, a) }
-    if tool == "branch_note" { return @ctl_branch_note(at, a) }
     if tool == "progress_line" { return @jr_progress(at, a) }
     if tool == "log_line" { return @jr_log(at, a) }
     if tool == "usage_line" { return @jr_usage(at, a) }
@@ -800,7 +788,7 @@ fn Hub mut @ctl_call(msg McpMsg) Proc Detach Time -> () {
     ro a = (mget(v, "arguments") ?? JsonValue.null()).object() ?? JsonObject.new()
     ro res = @ctl_run(at, tool, a, msg)
     // the record of the call: the journal of the session and the panel "Машины"
-    if tool != "step_note" && tool != "branch_note" && tool != "next_message" {
+    if tool != "step_note" && tool != "next_message" {
         @rt_note(at, "▸ ${tool} ${ctl_args_brief(a)}${if res.kind == "err" { " — отказ" } else { "" }}")
     }
     @hint_add(at, tool, "${ctl_args_brief(a)}\n→ ${cut_text(res.text, 600)}")
