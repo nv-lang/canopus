@@ -107,7 +107,7 @@ fn Hub @owner_action(at int, kind str, n int) Proc -> OwnerAction {
         return action
     }
     if kind == "stale_tree" {
-        if !@work_allowed(at, "tree") || !(rt.extra.stale || rt.wip_stale) || rt.running || rt.job != "" { return empty_owner_action() }
+        if !@work_allowed(at, "tree") || rt.running || rt.job != "" { return empty_owner_action() }
         ro tree = if rt.task_open { rt.worktree } else { rt.wip_tree }
         ro fingerprint = owner_tree_state(tree)
         if fingerprint == "" { return empty_owner_action() }
@@ -119,7 +119,7 @@ fn Hub @owner_action(at int, kind str, n int) Proc -> OwnerAction {
         action.title = if has_work {
             "Удалить неактивную ветку и рабочее дерево вместе с работой? Неслитых коммитов: ${commits}. ${if dirty { "Текущие изменения файлов будут удалены." } else { "" }}"
         } else { "Удалить неактивную ветку и её рабочее дерево? Неслитых изменений нет." }
-        action.state = "${action.state}\n${fingerprint}"
+        action.state = "${action.state}/${s.turn}\n${fingerprint}"
         action.options = [OWNER_KEEP, if has_work { OWNER_DROP_WORK } else { OWNER_DROP_TREE }]
         return action
     }
@@ -145,6 +145,12 @@ fn Hub mut @owner_action_page(at int, conn int, kind str, n int) Proc Detach Tim
     ro s = @threads[at]
     if s.list_question != "" || s.list_permission != "" {
         if conn != 0 { @tell_error(conn, s.id, s.engine.step_number(), "", "Сначала ответьте на открытый вопрос в чате.") }
+        return
+    }
+    // Looking at the decision counts as activity. Check age when offering,
+    // then validate the exact tree and turn when the answer comes back.
+    if kind == "stale_tree" && !(s.rt.extra.stale || s.rt.wip_stale) {
+        if conn != 0 { @tell_error(conn, s.id, s.engine.step_number(), "", "Ветка больше не считается неактивной.") }
         return
     }
     ro action = @owner_action(at, kind, n)

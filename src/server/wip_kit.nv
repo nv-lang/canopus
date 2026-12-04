@@ -352,7 +352,7 @@ export fn scenario_wip_folder_and_delete(settings ServerSettings) Proc Detach Ti
     ro stale = rig.owner_question(1, "s-f4", "stale_tree", 0)
     c.expect(stale != "" && dir_there(tree4), "the stale question does not remove a branch")
     old = rig.hub.threads[at]
-    old.rt.wip_stale = true
+    old.rt.wip_stale = false
     rig.hub.threads[at] = old
     rig.owner_reply(1, "s-f4", stale, OWNER_DROP_WORK)
     rig.owner_reply(1, "s-f4", stale, OWNER_DROP_WORK)
