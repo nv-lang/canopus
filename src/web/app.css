@@ -1408,10 +1408,6 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .dialog.picker .actions, .dialog.env .actions, .proj-form .actions { margin-top: 8px; }
 
 /* ---- режимы работы по методике (задача 192p) ---- */
-.route-chip { max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.route-chip[data-route="interactive"] { color: var(--ok); }
-.route-chip[data-route="planning"] { color: var(--accent); }
-.route-chip > span { overflow: hidden; text-overflow: ellipsis; }
 /* задача 192.12: выбор набора «роль → семья» */
 
 /* Полоса шагов лежит над полем ввода и не сдвигает макет: абсолютная, привязана к верху композера. */
@@ -2251,3 +2247,16 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
   .settings-diagnostics-matrix { display: none; }
   .settings-diagnostics-cards { display: block; }
 }
+
+.task-draft-card {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.task-draft-card[hidden] { display: none; }
+.task-draft-card textarea { width: 100%; resize: vertical; }
+.task-draft-card p { margin: 0; }
+.task-draft-actions { display: flex; flex-wrap: wrap; gap: 8px; }

@@ -266,6 +266,7 @@ export const wipStalePrompt = (rs) => Boolean(rs) && !rs.task && Boolean(rs.wher
 export function parseRouteState(input) {
   const src = isObject(input) ? input : {};
   const route = normalizeRoute(src.route);
+  const manualDraft = typeof src.manual_draft === 'string' ? src.manual_draft : null;
   const useTree = src.use_tree !== false;
   const sourceBranch = str(src.source_branch);
   const resultRepo = str(src.result_repo);
@@ -273,14 +274,14 @@ export function parseRouteState(input) {
   const criterion = isObject(src.criterion)
     ? { criterion: { reason: str(src.criterion.reason), stopped: src.criterion.stopped === true, passed: src.criterion.passed === true } }
     : {};
-  if (!routeInfo(route).hasSteps) return { ...criterion, route, stepless: true, steps: [], running: false, useTree, sourceBranch, resultRepo, resultLabel, task: parseTask(src.task), where: parseWhere(src.where), canopus: parseCanopusTask(src), kids: parseKids(src), hints: parseHints(src), context: parseContext(src) };
+  if (!routeInfo(route).hasSteps) return { ...criterion, route, manualDraft, stepless: true, steps: [], running: false, useTree, sourceBranch, resultRepo, resultLabel, task: parseTask(src.task), where: parseWhere(src.where), canopus: parseCanopusTask(src), kids: parseKids(src), hints: parseHints(src), context: parseContext(src) };
   const steps = (Array.isArray(src.steps) ? src.steps : []).filter(isObject).map((s, i) => ({
     n: Number.isInteger(s.n) ? s.n : i + 1,
     title: str(s.title),
     ...(typeof s.required === 'boolean' ? { required: s.required } : {}),
     state: STEP_STATES.includes(s.state) ? s.state : 'pending',
   }));
-  return { ...criterion, route, stepless: false, steps, running: src.running === true, useTree, sourceBranch, resultRepo, resultLabel, task: parseTask(src.task), where: parseWhere(src.where), canopus: parseCanopusTask(src), kids: parseKids(src), hints: parseHints(src), context: parseContext(src) };
+  return { ...criterion, route, manualDraft, stepless: false, steps, running: src.running === true, useTree, sourceBranch, resultRepo, resultLabel, task: parseTask(src.task), where: parseWhere(src.where), canopus: parseCanopusTask(src), kids: parseKids(src), hints: parseHints(src), context: parseContext(src) };
 }
 
 export const INTERACTIVE_STATE = Object.freeze(parseRouteState({ route: DEFAULT_ROUTE }));

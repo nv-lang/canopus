@@ -3,6 +3,20 @@ module canopus.server
 import canopus.acp.{AcpClient}
 import std.encoding.json.{JsonValue, JsonObject}
 
+fn Hub @draft_idle(at int) -> bool {
+    ro s = @threads[at]
+    !s.archived && s.auth.id == "" && !s.workspace_busy && s.rt.wip_prep == 0 &&
+        !s.setup_blocked && s.list_status != "running" && s.engine.open_ids().len() == 0 &&
+        !s.rt.running && !s.rt.awaiting && !s.rt.reviewing && !s.rt.testing && s.rt.job == ""
+}
+
+fn Hub mut @draft_state(at int, route str, text JsonValue) Proc Detach Time -> () {
+    mut entry = JsonObject.new()
+    js(entry, "route", route)
+    jput(entry, "manual_draft", text)
+    @rt_journal(at, "route_set", JsonValue.object(entry).to_str())
+}
+
 // Commit the first edit and the preparation policy in the same journal event.
 fn Hub mut @save_manual_task_draft(at int, conn int, input JsonObject) Proc Detach Time -> () {
     ro s = @threads[at]
@@ -11,19 +25,17 @@ fn Hub mut @save_manual_task_draft(at int, conn int, input JsonObject) Proc Deta
         None => None
     }
     if text.is_none() || (text ?? "").byte_len() > 65536 {
-        @tell_error(conn, s.id, s.engine.step_number(), "", "Для черновика нужен текст до 64 КиБ.")
+        @tell_coded_error(conn, s.id, s.engine.step_number(), "", "task_draft_refused", "Для черновика нужен текст до 64 КиБ.")
         return
     }
-    if s.archived || s.auth.id != "" || s.workspace_busy || s.rt.wip_prep > 0 ||
-        s.setup_blocked || s.list_status == "running" || s.engine.open_ids().len() > 0 ||
-        s.rt.running || s.rt.awaiting || s.rt.reviewing || s.rt.testing || s.rt.job != "" || s.rt.number != "" {
-        @tell_error(conn, s.id, s.engine.step_number(), "", "Черновик можно открыть после завершения текущей работы.")
+    if !@draft_idle(at) || s.rt.number != "" {
+        @tell_coded_error(conn, s.id, s.engine.step_number(), "", "task_draft_refused", "Черновик можно открыть после завершения текущей работы.")
         return
     }
     ro previous = s.rt.manual_draft ?? ""
     if s.rt.manual_draft.is_some() && previous == (text ?? "") { @route_broadcast(at, true); return }
     if previous != jtext(input, "base") {
-        @tell_error(conn, s.id, s.engine.step_number(), "", "Черновик изменился. Откройте свежую версию перед сохранением.")
+        @tell_coded_error(conn, s.id, s.engine.step_number(), "", "task_draft_refused", "Черновик изменился. Откройте свежую версию перед сохранением.")
         @route_broadcast(at, true)
         return
     }
@@ -34,10 +46,51 @@ fn Hub mut @save_manual_task_draft(at int, conn int, input JsonObject) Proc Deta
         next.clients = []AcpClient.new()
         @threads[at] = next
     }
-    mut entry = JsonObject.new()
-    js(entry, "route", "planning")
-    js(entry, "manual_draft", text ?? "")
-    @rt_journal(at, "route_set", JsonValue.object(entry).to_str())
+    @draft_state(at, "planning", JsonValue.str(text ?? ""))
+    @route_broadcast(at, true)
+}
+
+// Like the ordinary page send, this runs in the owner's session and uses its
+// configured agent and approval policy. The journal consumes the draft before
+// any command can launch a client or create a tree. Replays see it consumed.
+fn Hub mut @start_manual_task_draft(at int, conn int, client_id str, input JsonObject) Fs Proc Detach Time -> () {
+    ro s = @threads[at]
+    if s.rt.route != "planning" { @route_broadcast(at, true); return }
+    if !jflag(input, "confirmed") || !@draft_idle(at) || !@takes_message_at(at) || s.rt.kicks.len() > 0 {
+        @tell_coded_error(conn, s.id, s.engine.step_number(), "", "task_draft_refused", "Для начала выполнения подтвердите действие и дождитесь завершения текущего хода.")
+        return
+    }
+    if s.rt.manual_draft.is_none() {
+        if jflag(input, "legacy") { @route_set(s.id, "interactive") }
+        else { @tell_coded_error(conn, s.id, s.engine.step_number(), "", "task_draft_refused", "Откройте ручной черновик перед запуском.") }
+        return
+    }
+    ro text = s.rt.manual_draft ?? ""
+    if client_id == "" || text.trim_ascii() == "" || text != jtext(input, "base") {
+        @tell_coded_error(conn, s.id, s.engine.step_number(), "", "task_draft_refused", "Сохраните актуальную непустую постановку перед запуском.")
+        return
+    }
+    if jchild(s.dispatch.receipts, client_id).is_some() { @route_broadcast(at, true); return }
+    ro previous_turn = s.turn
+    @draft_state(at, "interactive", JsonValue.null())
+    mut message = JsonObject.new()
+    js(message, "text", text)
+    jput(message, "as_text", JsonValue.bool(true))
+    @page_message(conn, s.id, client_id, message, literal_draft: true)
+    ro after = @threads[at]
+    if after.turn == previous_turn && after.rt.wip_prep <= 0 {
+        @restore_refused_manual_draft(at, conn, text)
+    } else { @route_broadcast(at, true) }
+}
+
+fn Hub mut @restore_refused_manual_draft(at int, conn int, text str) Proc Detach Time -> () {
+    mut stopped = @threads[at]
+    mut i = 0
+    while i < stopped.clients.len() { stopped.clients[i].close(); i += 1 }
+    stopped.clients = []AcpClient.new()
+    @threads[at] = stopped
+    @draft_state(at, "planning", JsonValue.str(text))
+    @tell_coded_error(conn, stopped.id, stopped.engine.step_number(), "", "task_draft_refused", "Запуск не принят. Постановка сохранена.")
     @route_broadcast(at, true)
 }
 

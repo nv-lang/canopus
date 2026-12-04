@@ -615,7 +615,7 @@ function drain() {
   for (const trace of queue.traces()) {
     const session = model.sessions[trace];
     if (justSent.has(trace) || ui.restoreQueued.has(trace) || ui.historyPending.has(trace) || ui.interruptPending.has(trace) ||
-      session?.providerPaused || session?.pendingQuestion || session?.workspaceState || deliveryInFlight(trace)) continue;
+      session?.providerPaused || session?.pendingQuestion || session?.workspaceState || session?.routeState?.manualDraft != null || deliveryInFlight(trace)) continue;
     const phase = ui.handoffStatus.get(trace)?.phase;
     if (phase === 'preparing' || phase === 'deferred') continue;
     const item = queue.take(trace, session);
@@ -1107,11 +1107,53 @@ const handlers = {
   onAnswer(trace, answer) {
     return send('question_answer', trace, nextStep(model, trace), answer);
   },
-  // Режимы работы по методике (задача 192p): сигналы серверу; состояние вернётся событием route_state.
-  onRoute(trace, route) {
-    // черновик новой сессии: режим выбирается на странице и уходит с первым сообщением
-    if (model.sessions[trace] && model.sessions[trace].draft) { model = patchDraft(model, trace, { route: normalizeRoute(route) }); render(); return; }
-    send(...signal(trace, routeSignal.set(route)));
+  onPrepareTask(trace) {
+    const draft = model.sessions[trace];
+    if (!draft) return false;
+    if (!draft.draft) return send('task_draft_save', trace, nextStep(model, trace), { base: '', text: '' });
+    const project = ui.projects?.find(item => item.id === draft.projectId);
+    const daemonId = environmentDaemon(project, ui.daemonMachines, draft.daemonId);
+    const machine = ui.daemonMachines.find(entry => entry.id === daemonId);
+    if (['offline', 'revoked'].includes(machine?.status) || !daemonAgentAllowed(machine, draft.agent)) {
+      flash(machine?.reason || t('daemon.unavailable', { id: daemonId }));
+      return false;
+    }
+    if (project && daemonId && daemonId !== 'local' && draft.worktree) {
+      flash(t('taskDraft.remoteWorkspace'));
+      return false;
+    }
+    const input = {
+      name: t('taskDraft.title'), agent: draft.agent, route: 'planning', manual_draft: true,
+      worktree: Boolean(project && draft.folder && draft.worktree), workspace_explicit: true,
+    };
+    if (input.worktree && draft.sourceBranch) input.source_branch = draft.sourceBranch;
+    if (daemonId) input.daemon_id = daemonId;
+    if (draft.projectId) {
+      input.project_id = draft.projectId;
+      input.project = draft.project;
+      input.folder = draft.folder;
+      if (draft.environmentPath) {
+        input.environment_mode = 'reuse';
+        input.environment_path = draft.environmentPath;
+      } else if (daemonId && daemonId !== 'local') input.environment_mode = 'checkout';
+    }
+    if (draft.parent) input.parent = draft.parent;
+    if (draft.lifecycleOwner) input.lifecycle_owner = draft.lifecycleOwner;
+    if (draft.sourceThread && ['handoff', 'fork'].includes(draft.originKind)) {
+      input[draft.originKind === 'fork' ? 'fork_from' : 'continuation_from'] = draft.sourceThread;
+      if (draft.originKind === 'fork' && draft.forkSequence) input.source_seq_end = draft.forkSequence;
+    }
+    if (draft.source) input.source = draft.source;
+    if (draft.approvals) input.approvals = draft.approvals;
+    if (!send('session_created', trace, 0, input)) return false;
+    watchCreated(trace);
+    return true;
+  },
+  onSaveTaskDraft(trace, base, text) {
+    return send('task_draft_save', trace, nextStep(model, trace), { base, text });
+  },
+  onStartTaskDraft(trace, base) {
+    return send('task_draft_start', trace, nextStep(model, trace), { base, legacy: base === null, confirmed: true });
   },
   onDraftSource(trace, source) { model = patchDraft(model, trace, { source, ...(source.family ? { agent: source.family } : {}) }); render(); },
   onDraftWorktree(trace, on) { saveWorktreePref(on === true); model = patchDraft(model, trace, { worktree: on === true }); render(); },
@@ -1402,6 +1444,8 @@ async function start() {
             ui.sidePanel.error = safeError(event.input?.message);
           }
         }
+        if (event.kind === 'route_state' || (event.kind === 'error' && !event.input?.turn)) view.taskDraftReply?.(event.trace);
+        if (event.kind === 'error' && event.input?.code?.startsWith('task_draft_')) flash(safeError(event.input.message));
         if (event.kind === 'message_delivery') delivery.receipt(event.input);
         if (event.kind === 'error' && event.input) delivery.error(event);
         if (event.kind === 'approval_result') {

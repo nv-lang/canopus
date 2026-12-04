@@ -115,14 +115,13 @@ test('Подготовка задачи: прежний идентификато
   assert.deepEqual(routeSignal.set('planning'), { kind: 'session_route', input: { route: 'planning' } });
 });
 
-test('новая сессия: режим по умолчанию — Интерактивный, Worktree выключен по умолчанию; режим и Worktree выбираются до первого сообщения и уходят с ним', () => {
+test('новая сессия: обычный поток и настройка Worktree по умолчанию', () => {
   let m = addDraft(initialModel(), { id: 'd1', agent: 'codex', projectId: 'p1', project: 'crew', folder: 'C:/work/canopus', branch: 'main', now: 5 });
   assert.equal(m.sessions.d1.route, 'interactive');
   assert.equal(m.sessions.d1.worktree, false);
-  m = patchDraft(m, 'd1', { route: 'planning', worktree: true });
-  assert.deepEqual([m.sessions.d1.route, m.sessions.d1.worktree], ['planning', true]);
+  m = patchDraft(m, 'd1', { worktree: true });
+  assert.equal(m.sessions.d1.worktree, true);
   assert.match(app, /const input = \{ name: nameFromText\(text\)[^}]*route: normalizeRoute\(draft\.route\), worktree: draft\.worktree !== false && treeOk \}/);
-  assert.match(app, /if \(model\.sessions\[trace\] && model\.sessions\[trace\]\.draft\) \{ model = patchDraft\(model, trace, \{ route: normalizeRoute\(route\) \}\)/);
   assert.match(app, /onDraftWorktree\(trace, on\) \{ saveWorktreePref\(on === true\); model = patchDraft\(model, trace, \{ worktree: on === true \}\)/);
   assert.match(app, /onWorktree\(trace, on\) \{ send\(\.\.\.signal\(trace, routeSignal\.worktree\(on\)\)\); \}/);
   assert.deepEqual(routeSignal.worktree(true), { kind: 'session_worktree', input: { on: true } });
@@ -131,7 +130,7 @@ test('новая сессия: режим по умолчанию — Интер
   assert.equal(real.sessions.d1.draft, undefined);
 });
 
-test('новая сессия (361, по образцу BB): проект — чипом в ряду редактора, список с поиском и действиями «Новый проект» и «Без проекта»; в карточке Проект · среда · Worktree · режим · агент · модель · усилие', () => {
+test('новая сессия (361, по образцу BB): проект — чипом в ряду редактора, список с поиском и действиями «Новый проект» и «Без проекта»; в карточке Проект · среда · Worktree · подготовка задачи · агент · модель · усилие', () => {
   assert.match(view, /class: 'status-btn project-chip', hidden: true, 'aria-haspopup': 'menu'/);
   assert.match(view, /projectButton\.addEventListener\('click', \(\) => toggleMenu\('project'\)\)/);
   assert.match(view, /if \(menuKind === 'project'\) \{/);
@@ -147,8 +146,8 @@ test('новая сессия (361, по образцу BB): проект — ч
   assert.ok(!/draft-project|draftBar/.test(view), 'прежнего выпадающего списка проекта нет');
   assert.ok(!/Choose environment/.test(view + read('strings.js')), 'выбора окружения нет');
   const bar = view.match(/const boxBar = h\(doc, 'div', \{ class: 'box-bar', 'data-empty': 'true' \},\s*([^;]*)\);/)[1];
-  const order = ['projectButton', 'daemonButton', 'worktreeButton', 'daemonBranch', 'routeButton', 'statusGroup'].map((n) => bar.indexOf(n));
-  assert.ok(order.every((x) => x >= 0) && order.every((x, i) => i === 0 || order[i - 1] < x), 'порядок в карточке как в BB: Проект · среда · Worktree · ветка · режим слева, агент · модель · усилие справа');
+  const order = ['projectButton', 'daemonButton', 'worktreeButton', 'daemonBranch', 'prepareTaskButton', 'statusGroup'].map((n) => bar.indexOf(n));
+  assert.ok(order.every((x) => x >= 0) && order.every((x, i) => i === 0 || order[i - 1] < x), 'порядок в карточке как в BB: Проект · среда · Worktree · ветка · подготовка задачи слева, агент · модель · усилие справа');
   assert.match(view, /agent-picker-anchor' \}, modelProbe, familyButton, effortButton, menu\)/);
   const row = view.match(/const status = h\(doc, 'div', \{ class: 'composer-status', [^}]*\}, ([^;]*)\);/)[1];
   assert.ok(!row.includes('worktreeButton'), 'Worktree — чипом среды в ряду редактора, не в строке статуса');

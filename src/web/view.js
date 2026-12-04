@@ -49,7 +49,7 @@ import {
 } from './state.js';
 import { attention, SILENT_DEFAULT_MIN } from './attention.js';
 import {
-  CHAT_MODES, STEP_STATE_KEY, SUBTASK_STATE_KEY, routeName, taskRouteName, routeDescription, showStrip, stripActions,
+  STEP_STATE_KEY, SUBTASK_STATE_KEY, routeName, taskRouteName, showStrip, stripActions,
   subtaskPercent, subtaskProgressText, showSubtasks, INTERACTIVE_STATE, NOTE_KEY, taskHeading, subtaskActions, hasSubtaskActions, bannerCount, subtaskCountText, taskCloseAvailable,
   mergeLabel, diffTotals, finishPrompt, readyPrompt, overlapPrompt, commitsText, filesText, branchTestsText, mainTestsText, testsRunnable, stalePrompt, whereText, wipStalePrompt,
 } from './routes.js';
@@ -1312,9 +1312,14 @@ export function createView(doc, refs, deps) {
   const modeButton = h(doc, 'button', { type: 'button', class: 'status-btn', hidden: true, title: t('menu.agent_permissions'), 'aria-label': t('menu.agent_permissions'), 'aria-haspopup': 'menu', 'aria-expanded': 'false' });
   const modelButton = h(doc, 'button', { type: 'button', class: 'status-btn', hidden: true, title: t('status.model'), 'aria-label': t('status.model'), 'aria-haspopup': 'menu', 'aria-expanded': 'false' });
   const effortButton = h(doc, 'button', { type: 'button', class: 'status-btn effort-picker-button', hidden: true, title: t('menu.effort'), 'aria-label': t('menu.effort'), 'aria-haspopup': 'menu', 'aria-expanded': 'false' });
-  // Режим работы по методике (задача 192p): слева в строке статуса, плоский текст без шеврона.
   const taskRouteLabel = h(doc, 'span', { class: 'task-route-label muted', hidden: true });
-  const routeButton = h(doc, 'button', { type: 'button', class: 'status-btn route-chip', hidden: true, title: t('route.label'), 'aria-label': t('route.label'), 'aria-haspopup': 'menu', 'aria-expanded': 'false' });
+  const prepareTaskButton = h(doc, 'button', { type: 'button', class: 'status-btn', text: t('taskDraft.prepare') });
+  prepareTaskButton.addEventListener('click', () => {
+    if (currentTrace && !taskDraftPending.has(currentTrace) && handlers.onPrepareTask(currentTrace)) {
+      taskDraftPending.add(currentTrace);
+      prepareTaskButton.disabled = true;
+    }
+  });
   // Под полем новой сессии: Worktree · режим · агент · модель · усилие; проект выбирается только списком посреди пустого чата (задача 192.6).
   const worktreeButton = h(doc, 'button', { type: 'button', class: 'status-btn worktree-chip', hidden: true, 'aria-pressed': 'true', title: t('route.worktree_on') },
     icon(doc, 'i-branch'), h(doc, 'span', { text: t('route.worktree') }));
@@ -1390,7 +1395,7 @@ export function createView(doc, refs, deps) {
   // Композиция нижней панели по макету 268 (task/design/new-chat.png): режим, семья, модель и усилие —
   // пилюли одной строкой ВНУТРИ карточки композера, а не отдельной строкой под ней.
   const boxBar = h(doc, 'div', { class: 'box-bar', 'data-empty': 'true' },
-    plusButton, projectButton, daemonButton, worktreeButton, daemonBranch, draftFolder, routeButton, taskRouteLabel, h(doc, 'span', { class: 'grow' }), modeButton, modeError, statusGroup, modelButton,
+    plusButton, projectButton, daemonButton, worktreeButton, daemonBranch, draftFolder, prepareTaskButton, taskRouteLabel, h(doc, 'span', { class: 'grow' }), modeButton, modeError, statusGroup, modelButton,
     h(doc, 'div', { class: 'box-row' }, urgentLabel, micWrap, cancelButton, sendButton));
   box.append(boxBar, daemonWarning);
   const status = h(doc, 'div', { class: 'composer-status', 'data-empty': 'true' }, whereNote,
@@ -1577,7 +1582,6 @@ export function createView(doc, refs, deps) {
     effortButton.setAttribute('aria-expanded', 'false');
     familyButton.setAttribute('aria-expanded', 'false');
     projectButton.setAttribute('aria-expanded', 'false');
-    routeButton.setAttribute('aria-expanded', 'false');
     resultRepoButton.setAttribute('aria-expanded', 'false');
     daemonButton.setAttribute('aria-expanded', 'false');
   }
@@ -1818,16 +1822,6 @@ export function createView(doc, refs, deps) {
       positionMenu();
       return;
     }
-    if (menuKind === 'route') {
-      menuSearch.hidden = true;
-      menu.dataset.side = 'left';
-      menuList.append(h(doc, 'div', { class: 'menu-head', text: t('route.label') }), ...CHAT_MODES.map((r, i) => menuRow({
-        name: routeName(r.id), description: routeDescription(r.id), checked: r.id === currentRoute, number: i + 1,
-        onPick: () => { if (currentTrace && r.id !== currentRoute) handlers.onRoute(currentTrace, r.id); closeMenu(); },
-      })));
-      menu.hidden = false;
-      return;
-    }
     if (menuKind === 'result') {
       menuSearch.hidden = true;
       menu.dataset.side = 'left';
@@ -1976,15 +1970,14 @@ export function createView(doc, refs, deps) {
     if ((kind === 'model' || kind === 'more') && !hasOpts('models')) return;
     if (kind === 'effort' && !canChooseEffort) return;
     menuKind = kind;
-    menuTrigger = { project: projectButton, agent: familyButton, daemon: daemonButton, route: routeButton, result: resultRepoButton, mode: modeButton, model: modelButton, more: modelButton, effort: effortButton }[kind] || null;
+    menuTrigger = { project: projectButton, agent: familyButton, daemon: daemonButton, result: resultRepoButton, mode: modeButton, model: modelButton, more: modelButton, effort: effortButton }[kind] || null;
     if (kind === 'agent' || kind === 'effort') agentAnchor.append(menu); else if (kind === 'result') status.append(menu); else boxBar.append(menu);
     menuQuery = '';
     menuSearch.value = '';
-    menuSig = kind === 'project' ? projectMenuSignature() : kind === 'daemon' ? daemonMenuSignature() : kind === 'effort' ? effortMenuSignature() : kind === 'route' ? currentRoute : kind === 'result' ? JSON.stringify(resultRepoShown) : JSON.stringify(options);
+    menuSig = kind === 'project' ? projectMenuSignature() : kind === 'daemon' ? daemonMenuSignature() : kind === 'effort' ? effortMenuSignature() : kind === 'result' ? JSON.stringify(resultRepoShown) : JSON.stringify(options);
     familyButton.setAttribute('aria-expanded', kind === 'agent' ? 'true' : 'false');
     projectButton.setAttribute('aria-expanded', kind === 'project' ? 'true' : 'false');
     daemonButton.setAttribute('aria-expanded', kind === 'daemon' ? 'true' : 'false');
-    routeButton.setAttribute('aria-expanded', kind === 'route' ? 'true' : 'false');
     resultRepoButton.setAttribute('aria-expanded', kind === 'result' ? 'true' : 'false');
     modeButton.setAttribute('aria-expanded', kind === 'mode' ? 'true' : 'false');
     modelButton.setAttribute('aria-expanded', kind === 'model' || kind === 'more' ? 'true' : 'false');
@@ -2038,7 +2031,6 @@ export function createView(doc, refs, deps) {
     if (menuKind === kind) closeMenu(); else openMenu(kind);
   };
   familyButton.addEventListener('click', () => toggleMenu('agent'));
-  routeButton.addEventListener('click', () => toggleMenu('route'));
   modeButton.addEventListener('click', () => toggleMenu('mode'));
   modelButton.addEventListener('click', () => toggleMenu('model'));
   effortButton.addEventListener('click', () => toggleMenu('effort'));
@@ -2269,7 +2261,82 @@ export function createView(doc, refs, deps) {
   });
   const worktreeStatus = h(doc, 'div', { class: 'route-card', hidden: true }, worktreeLabel,
     h(doc, 'div', { class: 'route-actions' }, worktreeAction));
-  const composer = h(doc, 'div', { class: 'composer' }, routeOver, auth.node, worktreeStatus, box, voiceHint, queueButton);
+  const taskDraftEdits = new Map();
+  const taskDraftPending = new Set();
+  const taskDraftText = h(doc, 'textarea', { rows: 5, maxlength: 65536, 'aria-label': t('taskDraft.text') });
+  const taskDraftSave = h(doc, 'button', { type: 'button', class: 'route-btn', text: t('taskDraft.save') });
+  const taskDraftStart = h(doc, 'button', { type: 'button', class: 'route-btn primary', text: t('taskDraft.start') });
+  const taskDraftHint = h(doc, 'p', { class: 'muted', role: 'status' });
+  const taskDraftCard = h(doc, 'section', { class: 'task-draft-card', hidden: true, 'aria-label': t('taskDraft.title') },
+    h(doc, 'strong', { text: t('taskDraft.title') }), taskDraftText, taskDraftHint,
+    h(doc, 'div', { class: 'task-draft-actions' }, taskDraftSave, taskDraftStart));
+
+  function renderTaskDraft(session, busy) {
+    const saved = session.routeState?.manualDraft ?? null;
+    const manual = saved !== null;
+    const legacy = !manual && session.route === 'planning';
+    const pending = taskDraftPending.has(session.id);
+    let edit = taskDraftEdits.get(session.id);
+    if (edit?.text === saved || !manual) {
+      taskDraftEdits.delete(session.id);
+      edit = undefined;
+    }
+    const conflict = edit && edit.base !== saved;
+    prepareTaskButton.hidden = manual || legacy || session.archived || Boolean(session.routeState?.task);
+    prepareTaskButton.disabled = pending || busy || Boolean(session.workspaceState);
+    taskDraftCard.hidden = !manual && !legacy;
+    taskDraftText.hidden = !manual;
+    taskDraftText.disabled = pending || session.archived;
+    const value = edit?.text ?? saved ?? '';
+    if (taskDraftText.value !== value) taskDraftText.value = value;
+    taskDraftSave.hidden = !manual;
+    taskDraftSave.disabled = pending || session.archived || !edit;
+    taskDraftHint.textContent = legacy ? t('taskDraft.legacy')
+      : conflict ? t('taskDraft.conflict') : edit ? t('taskDraft.unsaved') : t('taskDraft.saved');
+    taskDraftStart.disabled = pending || busy || session.archived || Boolean(edit) || (manual && !saved.trim());
+    taskDraftStart.textContent = t(legacy ? 'taskDraft.leave' : 'taskDraft.start');
+    box.hidden = manual || Boolean(session.workspaceState);
+  }
+  taskDraftText.addEventListener('input', () => {
+    const session = current.session;
+    if (!session) return;
+    const saved = session.routeState?.manualDraft;
+    const base = taskDraftEdits.get(session.id)?.base ?? saved;
+    taskDraftEdits.set(session.id, { base, text: taskDraftText.value });
+    renderTaskDraft(session, isBusy(session.state));
+  });
+  taskDraftSave.addEventListener('click', async () => {
+    const trace = currentTrace;
+    const edit = taskDraftEdits.get(trace);
+    if (!edit) return;
+    const saved = current.session.routeState.manualDraft;
+    if (edit.base !== saved) {
+      const confirmed = await projectsUi.confirm({
+        title: t('taskDraft.save'), text: t('taskDraft.conflict'), ok: t('taskDraft.save'), cancel: t('session.delete_cancel'),
+      });
+      if (!confirmed || currentTrace !== trace || current.session.routeState.manualDraft !== saved ||
+          taskDraftEdits.get(trace) !== edit || taskDraftSave.disabled) return;
+    }
+    if (handlers.onSaveTaskDraft(trace, saved, edit.text)) {
+      taskDraftPending.add(trace);
+      renderTaskDraft(current.session, isBusy(current.session.state));
+    }
+  });
+  taskDraftStart.addEventListener('click', async () => {
+    const trace = currentTrace;
+    const saved = current.session?.routeState?.manualDraft ?? null;
+    const label = taskDraftStart.textContent;
+    const yes = await projectsUi.confirm({
+      title: label, ok: label, cancel: t('session.delete_cancel'),
+      text: t(saved === null ? 'taskDraft.confirmLegacy' : 'taskDraft.confirm'),
+    });
+    if (!yes || currentTrace !== trace || (current.session?.routeState?.manualDraft ?? null) !== saved ||
+        taskDraftStart.disabled || !handlers.onStartTaskDraft(trace, saved)) return;
+    taskDraftPending.add(trace);
+    renderTaskDraft(current.session, isBusy(current.session.state));
+  });
+
+  const composer = h(doc, 'div', { class: 'composer' }, routeOver, auth.node, worktreeStatus, box, taskDraftCard, voiceHint, queueButton);
 
   // Кнопка «вниз»: круглая, по центру над полем; есть, только когда лента не в самом низу; точка — пришло новое, пока читали выше.
   const jumpButton = h(doc, 'button', { type: 'button', class: 'jump-btn', hidden: true, title: t('chat.to_bottom'), 'aria-label': t('chat.to_bottom') },
@@ -2486,7 +2553,7 @@ export function createView(doc, refs, deps) {
     const suggestion = nextSuggestionFor(current.session);
     const text = suggestion?.prompt === originalText || originalText.trim().startsWith('/') ? originalText : originalText.trim();
     const images = attach.items();
-    if (!currentTrace || current.session?.workspaceState || uploading || (text.length === 0 && images.length === 0)) return;
+    if (!currentTrace || current.session?.routeState?.manualDraft != null || current.session?.workspaceState || uploading || (text.length === 0 && images.length === 0)) return;
     if (!asText && isHubCommand(text)) {
       if (!(current.ui?.commands || []).some(command => command.name === commandName(text))) {
         commandDismissed = '';
@@ -3565,9 +3632,7 @@ export function createView(doc, refs, deps) {
     currentRoute = executionRoute === 'planning' ? 'planning' : 'interactive';
     taskRouteLabel.hidden = !session.routeState?.task || executionRoute === 'planning' || showStrip(session.routeState);
     taskRouteLabel.textContent = t('route.task_path', { name: taskRouteName(executionRoute) });
-    routeButton.hidden = false;
-    routeButton.dataset.route = currentRoute;
-    routeButton.replaceChildren(h(doc, 'span', { text: routeName(currentRoute) }));
+    renderTaskDraft(session, busy);
     // проект и Worktree: у черновика — выбор; у открытой сессии без дерева — переключатель на следующую задачу
     const task = session.routeState && session.routeState.task;
     const hasTree = Boolean((task && task.worktree) || (session.routeState && session.routeState.where && session.routeState.where.kind === 'wip'));
@@ -3600,7 +3665,6 @@ export function createView(doc, refs, deps) {
     if (resultRepo) resultRepoButton.title = `Учёт: ${session.folder || session.project} → результат: ${resultLabel || resultRepo}`;
     worktreeButton.setAttribute('aria-label', workspaceText);
     worktreeButton.setAttribute('aria-haspopup', 'dialog');
-    routeButton.title = `${t('route.label')}: ${routeDescription(currentRoute)}`;
     const machines = daemonMachines();
     const project = ui.projects?.find((p) => p.id === session.projectId);
     daemonProject = project;
@@ -3720,10 +3784,7 @@ export function createView(doc, refs, deps) {
       else syncEffortMenu?.();
       menuSig = sig;
     }
-    else if (menuKind === 'route') {
-      if (menuSig !== currentRoute) renderMenu();
-      menuSig = currentRoute;
-    } else if (menuKind === 'daemon') {
+    else if (menuKind === 'daemon') {
       if (daemonButton.hidden || machines.length === 0) closeMenu();
       else {
         const sig = daemonMenuSignature();
@@ -4802,6 +4863,7 @@ export function createView(doc, refs, deps) {
       menuSig = ''; folderSig = '';
     },
     /** Вернуть текст в поле ввода сессии (черновик не создался: сообщение не теряется). */
+    taskDraftReply(trace) { taskDraftPending.delete(trace); },
     putText(trace, text) {
       drafts.set(trace, text);
       if (currentTrace === trace) { input.value = text; fitInput(); }

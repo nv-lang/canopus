@@ -873,6 +873,18 @@ export fn scenario_manual_task_draft(settings ServerSettings) Proc Detach Time N
     restored.attach(1)
     c.expect(jtext(rk_state(restored), "manual_draft") == "Ручная постановка", "the same draft is restored")
     c.expect(jtext(rk_state(restored), "route") == "planning", "the protection is restored with the draft")
+    restored.page(1, "task_draft_start", "s-manual", "{\"base\":\"Ручная постановка\"}")
+    c.expect(restored.until("task_draft_refused", 5000), "the server refuses to start without explicit confirmation")
+    restored.page(1, "task_draft_start", "s-manual", "{\"confirmed\":true,\"base\":\"Устаревший текст\"}")
+    c.expect(jtext(rk_state(restored), "manual_draft") == "Ручная постановка", "a stale confirmation leaves the current draft")
+    ro request = "{\"confirmed\":true,\"base\":\"Ручная постановка\"}"
+    restored.forget()
+    restored.page_id(1, "task_draft_start", "s-manual", request, "draft-start")
+    restored.page_id(1, "task_draft_start", "s-manual", request, "draft-start-repeat")
+    c.expect(restored.until("\"kind\":\"agent_done\"", 20000), "confirmation sends the saved text to the normal agent")
+    c.expect(kit_with(restored.lines_for(1), "\"kind\":\"user_message\"") == 1, "confirmation and repeat open only one turn")
+    c.expect(jtext(rk_state(restored), "route") == "interactive", "ordinary conversation resumes")
+    c.expect(!rk_state(restored).contains("manual_draft"), "the active draft card is gone")
     restored.shut()
     c.report()
 }

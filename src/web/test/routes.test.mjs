@@ -520,20 +520,15 @@ test('заглушка: пропуск шага отмечает его проп
 
 // ---- проводка страницы
 
-test('проводка: чип режима первым в нижней панели композера, aria-label «Режим работы», без шеврона; меню вверх слева; страница шлёт сигналы', () => {
-  assert.equal(S['route.label'], 'Режим работы');
-  assert.match(view, /const routeButton = h\(doc, 'button', \{[^}]*'aria-label': t\('route\.label'\)/);
-  assert.match(view, /class: 'box-bar', 'data-empty': 'true' \},\s*plusButton, projectButton, daemonButton, worktreeButton, daemonBranch, draftFolder, routeButton, taskRouteLabel, h\(doc, 'span', \{ class: 'grow' \}\), modeButton, modeError, statusGroup, modelButton,/);
-  assert.match(view, /class: 'composer-status', 'data-empty': 'true' \}, whereNote,\s*h.*resultRepoButton\)\)/);
-  assert.doesNotMatch(view, /routeButton\.replaceChildren\([^;]*icon\(/, 'шеврона в разметке чипа нет (он — псевдоэлементом в CSS)');
-  assert.doesNotMatch(css, /\.box-bar \.status-btn::after \{[^}]*clip-path: polygon/);
-  assert.match(view, /boxBar\.dataset\.empty = /);
-  assert.match(view, /menu\.dataset\.side = 'left'/);
-  assert.match(css, /\.menu\[data-side="left"\] \{ left: 0; \}/);
-  for (const name of ['onRoute', 'onRouteRun', 'onRouteSkip', 'onRouteStop']) {
-    assert.match(app, new RegExp(`${name}\\(`), name);
-    assert.match(view, new RegExp(`handlers\\.${name}\\(`), name);
+test('проводка: ручная постановка заменила переключатель режима', () => {
+  assert.doesNotMatch(view, /const routeButton|CHAT_MODES/);
+  assert.match(view, /prepareTaskButton, taskRouteLabel/);
+  for (const name of ['onPrepareTask', 'onSaveTaskDraft', 'onStartTaskDraft', 'onRouteRun', 'onRouteSkip', 'onRouteStop']) {
+    assert.ok(app.includes(name + '('), name);
+    assert.ok(view.includes('handlers.' + name + '('), name);
   }
+  assert.equal(parseRouteState({ route: 'planning', manual_draft: '' }).manualDraft, '');
+  assert.equal(parseRouteState({ route: 'planning' }).manualDraft, null);
 });
 
 test('проводка: баннер и меню подзадач шлют сигналы; строка ленты «routenote» рисуется', () => {

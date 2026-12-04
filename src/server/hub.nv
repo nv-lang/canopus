@@ -363,7 +363,7 @@ export type Hub {
 export type TreeDone { trace str, generation int, code int, err []u8, note str, path str, base str }
 
 /// HeldMsg: a message of the owner that waits for the tree of its session (task 192.8); it is sent to the agent when the tree is ready or has failed.
-export type HeldMsg { trace str, text str, items []JsonValue }
+export type HeldMsg { trace str, text str, items []JsonValue, literal_draft bool }
 
 // ----- small helpers -----
 
@@ -2299,7 +2299,7 @@ fn Hub mut @create(conn int, trace str, input JsonObject, side_chat Option[JsonO
     ro stage = if environment == "worktree" { "worktree" } else { "directory" }
     if environment != "" && daemon_id != "" && project_id != "" && (daemon_id != "local" || environment == "reuse") {
         mut plan = JsonObject.new()
-        for field in ["environment_mode", "environment_path", "source_branch", "route", "worktree", "workspace_explicit", "approvals", "source"] {
+        for field in ["environment_mode", "environment_path", "source_branch", "route", "worktree", "workspace_explicit", "approvals", "source", "manual_draft"] {
             match input.get(field) {
                 Some(value) => jput(plan, field, value)
                 None => ()
@@ -2466,11 +2466,13 @@ fn Hub mut @finish_create(at int, conn int, input JsonObject, tree bool) Proc De
     // the mode and the place of work chosen on the page before the first message (the default: interactive, with a tree)
     mut place = JsonObject.new()
     js(place, "route", route)
+    if route == "planning" && jflag(input, "manual_draft") { js(place, "manual_draft", "") }
     jput(place, "worktree", JsonValue.bool(workspace_cwd == "" && tree))
     js(place, "source_branch", if workspace_cwd == "" { source } else { "" })
     jput(place, "workspace_explicit", JsonValue.bool(jflag(input, "workspace_explicit") || source.byte_len() > 0))
     @rt_journal(at, "route_set", JsonValue.object(place).to_str())
     @route_broadcast(at, true)
+    if @threads[at].rt.manual_draft.is_some() { @setup_finish(at); return }
     if jchild(s.creation_input(), "side_chat").is_some() && s.turn == "" && !s.setup_request {
         @setup_finish(at)
         return
@@ -2647,10 +2649,14 @@ fn Hub mut @say(trace str, text str, items []JsonValue) Proc Detach Time -> () {
     @say_with_source(trace, text, items, source)
 }
 
-fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Option[JsonObject], context str = "", cli_turn str = "") Proc Detach Time -> () {
+fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Option[JsonObject], context str = "", cli_turn str = "", literal_draft bool = false) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 {
         @say_log("a message to an unknown session: ${trace}")
+        return
+    }
+    if @threads[at].rt.manual_draft.is_some() {
+        @tell_error(0, trace, @threads[at].engine.step_number(), "", "Сначала завершите подготовку ручного черновика задачи.")
         return
     }
     if text.byte_len() == 0 && items.len() == 0 { return }
@@ -2675,8 +2681,8 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
         }
     }
     // task 192.2: the code word answers the last card of a proposal of a task and is not sent to the agent
-    ro native_command = text.starts_with("//")
-    if !text.starts_with("/") && items.len() == 0 && @ct_word(at, text) { return }
+    ro native_command = !literal_draft && text.starts_with("//")
+    if !literal_draft && !text.starts_with("/") && items.len() == 0 && @ct_word(at, text) { return }
     if !@takes_message_at(at) {
         @say_log("a message to ${trace} while a turn is open: ignored")
         return
@@ -2704,7 +2710,7 @@ fn Hub mut @say_with_source(trace str, text str, items []JsonValue, source Optio
     if @threads[at].rt.wip_prep > 0 {
         if source.is_some() {
             @tell_error(0, trace, pending.engine.step_number(), "", "Дождитесь готовности рабочей папки перед сменой агента.")
-        } else if cli_turn == "" { @wip_hold(trace, text, items) }
+        } else if cli_turn == "" { @wip_hold(trace, text, items, literal_draft: literal_draft) }
         return
     }
     if @work_allowed(at, "execute") && !@workspace_agent_ready(at) {
@@ -3885,7 +3891,7 @@ fn Hub mut @apply_choices(mut s Dialog) -> () {
     @choices = rest
 }
 
-fn Hub mut @page_message(conn int, trace str, client_id str, input JsonObject, queued bool = false, context str = "") Fs Proc Detach Time -> () {
+fn Hub mut @page_message(conn int, trace str, client_id str, input JsonObject, queued bool = false, context str = "", literal_draft bool = false) Fs Proc Detach Time -> () {
     // Task 260: a page id is a delivery identity, not an engine turn id. Never replay an acknowledged send.
     ro before_at = @find(trace)
     mut previous_turn = ""
@@ -3935,7 +3941,7 @@ fn Hub mut @page_message(conn int, trace str, client_id str, input JsonObject, q
             }
         }
     } else {
-        @say_with_source(trace, text, images, jchild(input, "handoff"), context: context)
+        @say_with_source(trace, text, images, jchild(input, "handoff"), context: context, literal_draft: literal_draft)
     }
     // Synchronous pre-turn refusals belong to this send, not to the previous engine turn.
     mut error_at = error_start
@@ -4109,7 +4115,7 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         @tell_error(conn, trace, 1, "", "Рабочая папка не готова. Повторите подготовку потока.")
         return
     }
-    if kind == "user_message" || kind == "session_source" || kind == "session_agent" || kind == "session_setting" || kind == "session_route" || kind == "task_draft_save" {
+    if kind == "user_message" || kind == "session_source" || kind == "session_agent" || kind == "session_setting" || kind == "session_route" || kind == "task_draft_save" || kind == "task_draft_start" {
         for pending in @handoffs {
             if pending.trace == trace && active_at >= 0 {
                 @tell_error(conn, trace, @threads[active_at].engine.step_number(), "", "Дождитесь завершения переноса контекста.")
@@ -4118,7 +4124,7 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         }
     }
     if active_at >= 0 && @migration_pending(trace) &&
-        ["session_workspace", "session_worktree", "session_result_repo", "session_move", "route_run", "task_draft_save"].contains(kind) {
+        ["session_workspace", "session_worktree", "session_result_repo", "session_move", "route_run", "task_draft_save", "task_draft_start"].contains(kind) {
         @tell_error(conn, trace, @threads[active_at].engine.step_number(), "", "Дождитесь завершения переноса на другой демон.")
         return
     }
@@ -4179,6 +4185,8 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         @req_get(trace, jint(input, "turn"))
     } else if kind == "task_draft_save" {
         if active_at >= 0 { @save_manual_task_draft(active_at, conn, input) }
+    } else if kind == "task_draft_start" {
+        if active_at >= 0 { @start_manual_task_draft(active_at, conn, jtext(o, "id"), input) }
     } else if kind == "session_route" {
         @route_set(trace, jtext(input, "route"))
     } else if kind == "route_run" {

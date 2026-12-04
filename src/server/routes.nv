@@ -748,7 +748,7 @@ export fn RouteThread mut @apply(name str, text str) -> () {
             None => ()
         }
         match o.get("manual_draft") {
-            Some(v) => { if v.str().is_some() { @manual_draft = v.str() } }
+            Some(v) => { @manual_draft = v.str() }
             None => ()
         }
         ro route = if @manual_draft.is_some() { "planning" } else { jtext(o, "route") }

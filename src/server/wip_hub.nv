@@ -75,9 +75,14 @@ fn Hub mut @wip_fail(at int, reason str) Proc Detach Time -> () {
     jput(o, "workspace_failed", JsonValue.bool(true))
     @rt_journal(at, "route_set", JsonValue.object(o).to_str())
     mut keep = []HeldMsg.new()
-    for h in @held { if h.trace != trace { keep.push(h) } }
+    mut draft = ""
+    for h in @held {
+        if h.trace != trace { keep.push(h) }
+        else if h.literal_draft { draft = h.text }
+    }
     @held = keep
     @setup_finish(at, reason: reason)
+    if draft != "" { @restore_refused_manual_draft(at, 0, draft) }
     @tell_error(0, trace, @threads[at].engine.step_number(), "", "${reason}. Сообщение не отправлено агенту и остаётся в исходящих. Снова сохраните выбор рабочей папки и явно повторите сообщение; существующие копии сохранены.")
     @route_broadcast(at, true)
 }
@@ -135,10 +140,10 @@ fn wip_job(tx ChanTx[TreeDone], trace str, generation int, plan WipPlan) Proc Ti
 }
 
 /// A message waits for the tree of its session; a second message of the same session is added to the first one.
-fn Hub mut @wip_hold(trace str, text str, items []JsonValue) -> () {
+fn Hub mut @wip_hold(trace str, text str, items []JsonValue, literal_draft bool = false) -> () {
     mut k = 0
     while k < @held.len() {
-        if @held[k].trace == trace {
+        if @held[k].trace == trace && !literal_draft && !@held[k].literal_draft {
             mut h = @held[k]
             h.text = "${h.text}\n\n${text}"
             for x in items { h.items.push(x) }
@@ -147,7 +152,7 @@ fn Hub mut @wip_hold(trace str, text str, items []JsonValue) -> () {
         }
         k += 1
     }
-    @held.push(HeldMsg { trace, text, items })
+    @held.push(HeldMsg { trace, text, items, literal_draft })
 }
 
 // The held message of the session goes on its way (the tree is ready, failed, or the term has passed).
@@ -158,7 +163,16 @@ fn Hub mut @wip_release(trace str) Proc Detach Time -> () {
         if h.trace == trace { mine.push(h) } else { keep.push(h) }
     }
     @held = keep
-    for h in mine { @say(trace, h.text, h.items) }
+    ro at = @find(trace)
+    if at < 0 { return }
+    ro source Option[JsonObject] = None
+    for h in mine {
+        ro turn = @threads[at].turn
+        @say_with_source(trace, h.text, h.items, source, literal_draft: h.literal_draft)
+        if h.literal_draft && @threads[at].turn == turn {
+            @restore_refused_manual_draft(at, 0, h.text)
+        }
+    }
 }
 
 /// At every pump: the answers of the background jobs of the trees, and the term of the ones that take too long.
