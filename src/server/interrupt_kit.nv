@@ -1,4 +1,4 @@
-// Acceptance scenarios for an urgent page message and a canopus_send letter on the real dialog table.
+// Acceptance scenarios for an urgent page message and a CLI letter on the real dialog table.
 module canopus.server
 
 import alula.engine.{Journal}
@@ -17,8 +17,8 @@ export fn scenario_interrupt(settings ServerSettings, original str, letter bool)
     c.expect(opened, "the original turn is active: ${line_input(opening_error, "message")}")
     ro old_turn = rig.hub.threads[0].turn
     if letter {
-        ro sent = ctl_ask(rig, "s-sender", "canopus_send", "{\"to\":\"${trace}\",\"text\":\"urgent correction\",\"urgent\":true}")
-        c.expect(sent.contains("Отправлено"), "the MCP tool accepts the urgent letter: ${sent}")
+        ro sent = ctl_test_call(rig, "s-sender", "thread tell", "{\"to_thread_id\":\"${trace}\",\"text\":\"urgent correction\",\"steer\":true}")
+        c.expect(sent.contains("Отправлено"), "the CLI accepts the urgent letter: ${sent}")
     } else {
         ro input = "{\"text\":\"urgent correction\",\"urgent\":true}"
         rig.page_id(1, "user_message", trace, input, "urgent-324")

@@ -112,7 +112,7 @@ export fn cli_commands() -> []CliCommand {
         local_cli("thread ask", "Create a durable thread and return the output of its first prompt", cli_start_parameters(true)),
         local_cli("thread tell", "Send a prompt as owner or a durable letter as an agent", [
             cli_param("to_thread_id", "string", positional: true, required: true),
-            cli_param("expect_reply", "boolean"),
+            cli_param("expect_reply", "boolean"), cli_parameter("wake", "boolean", false, false, [], "Start a service turn when idle (default true)"),
             cli_parameter("steer", "boolean", false, false, [], "Ask to interrupt the recipient and deliver next; otherwise queue"),
             cli_param("message", "string", positional: true),
             cli_parameter("message_file", "string", false, false, [], "Read the message from a file, or - for stdin"),

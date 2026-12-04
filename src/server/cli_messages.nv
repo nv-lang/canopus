@@ -130,6 +130,7 @@ fn Hub mut @cli_mail(caller str, command str, input JsonObject, reply ChanTx[str
         } else {
             js(args, "to", jtext(input, "to_thread_id"))
             jput(args, "expect_reply", JsonValue.bool(jflag(input, "expect_reply")))
+            if input.contains("wake") { jput(args, "wake", input.get("wake") ?? JsonValue.bool(true)) }
             jput(args, "urgent", JsonValue.bool(jflag(input, "steer")))
         }
     }

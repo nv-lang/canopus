@@ -264,9 +264,7 @@ Tool call records use the canonical name in the feed and in the «Машины»
 | Tool | What it does in the hub | Differs from the plugin |
 |---|---|---|
 | `list_sessions {all?}` | the threads of the project (busy or free, task, epic, parent), the open tasks, «в работе N из route_max_active» | threads, not tabs |
-| `send_message {to, text, wake?, urgent?, expect_reply?, reply_to?}` | a service letter; `to`: thread id, number of a task, `parent`, `children`; wake=true is a service turn of the recipient when its agent is free (the feed shows «[canopus] Письмо от …»), wake=false waits in `inbox`; urgent=true with wake=true requests cancellation of an open dialog turn | no `tier`, no `project.role`, no `all` |
 | `inbox {limit?}` | the letters of the thread: new ones are handed over (and read), then the read ones | the same |
-| `wait_event {target?, seconds?}` | up to 300 s in the same turn: the answer to a qid; a child by number, id or title until it is «готово» or «слита» (a child that waits for the owner's yes is waited for too); `children`; any letter | the same, wider targets |
 | `spawn {goal, criteria?, title?, touches?, kind?, agent?}` | a work for a NEW worker: a card for the owner; the child (or a task of its own) is made only after his «да», under `route_max_active` | a proposal, not an order of the integrator |
 | `task {action?, …}` | without `action` the old proposal of a task (as before); `list`, `show {n}`, `submit {text}` (a child reports to its parent), `push {n, text}`; the other actions of the plugin are buttons of the owner and are refused with the reason | one tool for both meanings |
 | `timer {minutes\|seconds, note?}` | a letter wakes the thread later; up to 719 min, 20 per thread | lives while the hub runs |
@@ -286,7 +284,7 @@ MCP advertises canonical names only. Calls and description files using the forme
 
 ### Delivery of letters
 
-`send_message` returns `queued` and one stable ID per recipient after the hub has synced the batch to `letter-queue.jsonl` in its data directory. The sender can check an ID with `send_message {status_id: …}` or `canopus thread delivery <ID> --from-thread <sender>`. The status becomes `delivered` after the recipient's history commits the receipt and the hub records the acknowledgement in the queue. The queue holds pending letters across hub restarts and resumes delivery when the recipient can accept them. A thread whose history is still loading can be addressed by ID.
+`canopus thread tell` returns `queued` and one stable ID per recipient after the hub has synced the batch to `letter-queue.jsonl` in its data directory. The sender can check an ID with `canopus thread delivery <ID> --from-thread <sender>`. The status becomes `delivered` after the recipient's history commits the receipt and the hub records the acknowledgement in the queue. The queue holds pending letters across hub restarts and resumes delivery when the recipient can accept them. A thread whose history is still loading can be addressed by ID.
 
 An automatic service turn commits its letter IDs with the opening message in the recipient's journal. The inbox and wait tools commit an equivalent receipt when they take a queued letter. A quiet letter can enter the inbox without starting a turn. Replaying a pending ID first checks the recipient's recorded receipt. If the recipient already accepted it, the hub writes the missing acknowledgement and skips a second history entry and service turn. Delivery confirms the history entry. The agent's work follows the ordinary turn lifecycle.
 

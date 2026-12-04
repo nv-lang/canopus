@@ -43,7 +43,7 @@ fn has_name(names []str, name str) -> bool {
 test "canopus_tools: every set but the old one lists the control tools and canopus_task, canopus_config is not among them" {
     for set in ["all", "list", "asklist", "task"] {
         ro names = tnames(mcp_handle_for("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", set).text)
-        for want in ["list_sessions", "send_message", "next_message", "inbox", "wait_event", "spawn", "timer", "watch", "doctor", "step_note", "help", "task", "task_list", "progress_line", "log_line", "usage_line"] {
+        for want in ["list_sessions", "next_message", "inbox", "spawn", "timer", "watch", "doctor", "step_note", "help", "task", "task_list", "progress_line", "log_line", "usage_line"] {
             assert(has_name(names, want))
         }
         assert(!has_name(names, "canopus_config"))
@@ -54,11 +54,9 @@ test "canopus_tools: every set but the old one lists the control tools and canop
 }
 
 test "canopus_tools: a call goes to the hub as a message of kind ctl with the tool and its arguments" {
-    ro out = tcall("canopus_send", "{\"to\":\"parent\",\"text\":\"готово\",\"expect_reply\":true}", "all")
-    assert(out.kind == "ctl")
-    ro body = tj(out.questions)
-    assert(tget(body, "tool").str() == Some("send_message"))
-    assert(tget(tget(body, "arguments"), "to").str() == Some("parent"))
+    for name in ["send_message", "canopus_send", "wait_event", "canopus_wait"] {
+        assert(tcall(name, "{}", "all").kind == "reply")
+    }
     ro none = tcall("canopus_list", "{}", "list")
     assert(none.kind == "ctl")
     ro help = tcall("canopus_help", "{}", "task")
@@ -66,15 +64,13 @@ test "canopus_tools: a call goes to the hub as a message of kind ctl with the to
 }
 
 test "canopus_tools: the arguments that are not good are refused with the reason, at once" {
-    for bad in [["canopus_send", "{\"text\":\"x\"}"], ["canopus_send", "{\"to\":\"parent\"}"], ["canopus_spawn", "{}"], ["canopus_step_note", "{}"], ["canopus_timer", "{}"]] {
+    for bad in [["canopus_spawn", "{}"], ["canopus_step_note", "{}"], ["canopus_timer", "{}"]] {
         ro out = tcall(bad[0], bad[1], "all")
         assert(out.kind == "reply")
         assert(tget(tget(tj(out.text), "result"), "isError").bool() == Some(true))
     }
     ro fine = tcall("canopus_step_note", "{\"done\":true}", "all")
     assert(fine.kind == "ctl")
-    ro answer = tcall("canopus_send", "{\"reply_to\":\"q3\",\"text\":\"ответ\"}", "all")
-    assert(answer.kind == "ctl")
 }
 
 test "canopus_tools: canopus_config is not available: the call is answered with the reason, nothing goes to the hub" {
@@ -121,7 +117,7 @@ test "canopus_tools: the letters read well and a question tells how to answer" {
     ro line = ctl_letter_line(q)
     assert(line.contains("Оркестратор") && line.contains("[вопрос q4]"))
     ro turn = ctl_turn_text(q)
-    assert(turn.starts_with("[canopus] Письмо") && turn.contains("reply_to: \"q4\"") && turn.contains("\"s-a\""))
+    assert(turn.starts_with("[canopus] Письмо") && turn.contains("canopus thread reply q4"))
     ro a = CtlLetter { id: 2, qid: "", reply_to: "q4", from: "", from_name: "", to: "s-a", text: "двадцать", wake: true, at: 0, taken: false }
     assert(ctl_letter_line(a).contains("от хаб") && ctl_letter_line(a).contains("[ответ на q4]"))
     assert(!ctl_turn_text(a).contains("Это вопрос"))
@@ -154,11 +150,11 @@ test "336 canopus_next requires a prompt string before routing a call to the hub
 test "337: MCP advertises canonical names and normalizes aliases before dispatch" {
     ro listed = mcp_handle_for("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", "all")
     ro names = tnames(listed.text)
-    for name in ["send_message", "task", "wait_event", "watch", "next_message", "doctor"] {
+    for name in ["task", "watch", "next_message", "doctor"] {
         assert(has_name(names, name))
     }
     for name in names { assert(!name.starts_with("canopus_")) }
-    for pair in [["canopus_send", "send_message"], ["canopus_task", "task"], ["canopus_wait", "wait_event"], ["canopus_watch", "watch"], ["canopus_next", "next_message"], ["canopus_doctor", "doctor"]] {
+    for pair in [["canopus_task", "task"], ["canopus_watch", "watch"], ["canopus_next", "next_message"], ["canopus_doctor", "doctor"]] {
         ro args = "{\"to\":\"parent\",\"text\":\"test\",\"action\":\"list\",\"prompt\":\"test\"}"
         ro aliased = tcall(pair[0], args, "all")
         ro canonical = tcall(pair[1], args, "all")

@@ -539,7 +539,7 @@ fn daemon_cli_handler(hub ChanTx[HubCommand], admin ChanTx[DaemonAdminRequest], 
         if op == "thread" {
             ro command = cli_field(input, "command")
             ro keys = if command == "thread spawn" { ["op", "command", "caller", "agent", "pool", "title", "text", "request_id", "daemon", "project", "folder", "parent_thread", "new_environment", "base_branch", "environment"] }
-                else if command == "thread tell" { ["op", "command", "caller", "to_thread_id", "text", "request_id", "expect_reply", "steer"] }
+                else if command == "thread tell" { ["op", "command", "caller", "to_thread_id", "text", "request_id", "expect_reply", "wake", "steer"] }
                 else if command == "thread delivery" { ["op", "command", "caller", "message_id"] }
                 else if command == "thread reply" { ["op", "command", "caller", "qid", "text"] }
                 else if command == "thread wait" { ["op", "command", "caller", "id", "turn", "status", "event", "ready", "reply", "incoming"] }
@@ -550,7 +550,7 @@ fn daemon_cli_handler(hub ChanTx[HubCommand], admin ChanTx[DaemonAdminRequest], 
                 else if command == "thread output" { ["op", "command", "caller", "id", "turn"] }
                 else { return cli_reply(400, api_error_json("invalid_arguments", "unknown thread command")) }
             for (key, value) in input {
-                ro valid = if ["expect_reply", "steer", "incoming"].contains(key) { value.bool().is_some() }
+                ro valid = if ["expect_reply", "wake", "steer", "incoming"].contains(key) { value.bool().is_some() }
                     else if ["message_id", "timeout_ms", "task_number"].contains(key) { value.int().is_some() }
                     else if key == "options" { value.array().is_some() }
                     else { value.str().is_some() }

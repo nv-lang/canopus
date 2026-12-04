@@ -552,12 +552,12 @@ fn Hub mut @cli_thread(mut input JsonObject, reply ChanTx[str]) Fs Proc Detach T
     ro command = jtext(input, "command")
     ro caller = jtext(input, "caller")
     if command == "thread tell" {
-        if caller != "" && (caller != jtext(input, "to_thread_id") || jflag(input, "expect_reply") || jflag(input, "steer")) {
+        if caller != "" && (caller != jtext(input, "to_thread_id") || jflag(input, "expect_reply") || input.contains("wake") || jflag(input, "steer")) {
             @cli_mail(caller, command, input, reply)
             return
         }
-        if jflag(input, "expect_reply") || jflag(input, "steer") {
-            cli_problem(reply, 400, "invalid_arguments", "--expect-reply and --steer require an agent credential")
+        if jflag(input, "expect_reply") || input.contains("wake") || jflag(input, "steer") {
+            cli_problem(reply, 400, "invalid_arguments", "--expect-reply, --wake and --steer require an agent credential")
             return
         }
         js(input, "id", jtext(input, "to_thread_id"))

@@ -3,7 +3,7 @@ module canopus.cli
 import canopus.server.{cli_commands, tool_names}
 import std.encoding.json.{Json, JsonValue}
 
-test "CLI help and completion include every MCP tool and use each registered path" {
+test "CLI help and completion cover registered commands and omit removed paths" {
     ro commands = cli_commands()
     ro completion = cli_completion(commands).to_str()
     mut paths = []str.new()
@@ -19,8 +19,10 @@ test "CLI help and completion include every MCP tool and use each registered pat
         if command.tool != "" && !tools.contains(command.tool) { tools.push(command.tool) }
     }
     ro registered = tool_names()
-    assert(tools.len() == registered.len())
-    for name in registered { assert(tools.contains(name)) }
+    for name in registered { if name != "ask_user_question" { assert(tools.contains(name)) } }
+    for path in ["thread message", "thread work", "thread branch note", "thread question ask"] {
+        assert(!paths.contains(path) && !completion.contains(JsonValue.str(path).to_str()))
+    }
     assert(!completion.contains("--session"))
 }
 

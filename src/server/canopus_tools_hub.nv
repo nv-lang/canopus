@@ -10,8 +10,6 @@ import std.concurrency.nvchan.{Chan, ChanTx}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import alula.engine.{Incoming}
 
-const CTL_WAIT_DEFAULT_S = 120
-const CTL_WAIT_MAX_S = 300
 const CTL_WATCH_MAX = 20
 
 // ----- who is who -----
@@ -102,7 +100,7 @@ fn Hub @ctl_thread_text(i int) -> str {
 
 // ----- the letters -----
 
-// The live closing event uses the same mailbox as send_message.
+// The live closing event uses the same mailbox as thread tell.
 fn Hub mut @ctl_report_turn(child Dialog, closing_line str) Time -> () {
     ro mode = @settings.parent_notifications
     if mode == "off" { return }
@@ -480,41 +478,6 @@ fn Hub mut @ctl_add_wait(at int, kind str, tgt str, note str, until int, wake bo
     w
 }
 
-fn Hub @ctl_kind_of(at int, target str) -> str {
-    if target.byte_len() == 0 || target == "letter" { return "letter" }
-    if target == "children" { return "children" }
-    for l in @ctl_letters {
-        if l.qid == target && l.from == @threads[at].id { return "reply" }
-    }
-    "child"
-}
-
-fn Hub mut @ctl_wait(at int, a JsonObject, msg McpMsg) Proc Detach Time -> CtlRes {
-    mut target = jtext(a, "target").trim_ascii()
-    if target.byte_len() == 0 { target = jtext(a, "qid").trim_ascii() }
-    ro kind = @ctl_kind_of(at, target)
-    if msg.call < 0 {
-        if kind != "child" && kind != "children" { return ctl_err("Используйте canopus thread wait --reply <qid> для ожидания ответа.") }
-        if kind == "child" {
-            ro child = @ctl_find(at, target)
-            if child >= 0 && !@cs_kids(@threads[at].id).contains(child) {
-                return ctl_err("Ожидать можно дочерний поток.")
-            }
-        }
-    }
-    if kind == "children" && @cs_kids(@threads[at].id).len() == 0 && @threads[at].rt.props.len() == 0 {
-        return ctl_ok("Дочерних потоков нет, ждать нечего.")
-    }
-    ro ms = ctl_wait_ms(jint(a, "seconds"), CTL_WAIT_DEFAULT_S, CTL_WAIT_MAX_S)
-    ro w = @ctl_add_wait(at, kind, target, "", now_millis() + ms, false, msg.call, msg.reply)
-    match @ctl_wait_got(at, w) {
-        Some(text) => { return ctl_ok(text) }
-        None => ()
-    }
-    @ctl_waits.push(w)
-    ctl_later()
-}
-
 fn Hub mut @ctl_spawn(at int, a JsonObject) Proc Detach Time -> CtlRes {
     ro me = @threads[at]
     ro goal = jtext(a, "goal").trim_ascii()
@@ -566,7 +529,7 @@ fn Hub mut @ctl_spawn(at int, a JsonObject) Proc Detach Time -> CtlRes {
             ro shown = @ct_offer(at, p)
             ro limit = if limit_reached(@cs_active_all(), @settings.route_max_active) { " Сейчас в работе ${@cs_active_all()} из ${@settings.route_max_active}: после «да» работа встанет в очередь или владелец скажет «сверх»." } else { "" }
             ro own = if has_task { "" } else { "\nУ этого потока ещё нет задачи: принятая работа станет задачей ЭТОГО ЖЕ потока (в его дереве), а новый исполнитель появляется, когда у потока уже есть задача." }
-            return ctl_ok("${shown}${limit}\nПредложен ${if kind == "child" { "дочерний" } else { "самостоятельный" }} исполнитель «${title}». Когда владелец ответит «да», ждать его: wait_event {target: \"${title}\"}; писать ему: send_message.${own}")
+            return ctl_ok("${shown}${limit}\nПредложен ${if kind == "child" { "дочерний" } else { "самостоятельный" }} исполнитель «${title}». Когда владелец ответит «да», ждать его: canopus thread wait --ready \"${title}\"; писать ему: canopus thread tell.${own}")
         }
     }
     ctl_err("spawn: not reached")
@@ -754,12 +717,10 @@ fn Hub mut @ctl_next(at int, arguments JsonObject) Proc Detach Time -> CtlRes {
     ctl_ok("Предложение записано.")
 }
 
-fn Hub mut @ctl_run(at int, tool str, a JsonObject, msg McpMsg) Proc Detach Time -> CtlRes {
+fn Hub mut @ctl_run(at int, tool str, a JsonObject) Proc Detach Time -> CtlRes {
     if tool == "list_sessions" { return @ctl_list(at, a) }
-    if tool == "send_message" { return @ctl_send(at, a) }
     if tool == "next_message" { return @ctl_next(at, a) }
     if tool == "inbox" { return @ctl_inbox(at, a) }
-    if tool == "wait_event" { return @ctl_wait(at, a, msg) }
     if tool == "spawn" { return @ctl_spawn(at, a) }
     if tool == "task" { return @ctl_task(at, a) }
     if tool == "timer" { return @ctl_timer(at, a) }
@@ -786,7 +747,7 @@ fn Hub mut @ctl_call(msg McpMsg) Proc Detach Time -> () {
     }
     ro tool = mtext_of(v, "tool")
     ro a = (mget(v, "arguments") ?? JsonValue.null()).object() ?? JsonObject.new()
-    ro res = @ctl_run(at, tool, a, msg)
+    ro res = @ctl_run(at, tool, a)
     // the record of the call: the journal of the session and the panel "Машины"
     if tool != "step_note" && tool != "next_message" {
         @rt_note(at, "▸ ${tool} ${ctl_args_brief(a)}${if res.kind == "err" { " — отказ" } else { "" }}")

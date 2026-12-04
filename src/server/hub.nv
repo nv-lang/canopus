@@ -1256,6 +1256,7 @@ fn Hub @ask_for(agent str, id str) -> AskSetup {
     mut notes = []str.new()
     if mode == "mcp" { notes.push(@prompt("ask_hint", ASK_HINT)) }
     if @settings.route_tool && @settings.route_auto_propose { notes.push(@prompt("task_hint", TASK_HINT)) }
+    notes.push(CLI_THREAD_HINT)
     notes.push(NEXT_HINT)
     AskSetup {
         form,
@@ -1281,6 +1282,8 @@ fn Hub @tool_profile_for(trace str) -> str {
     if at >= 0 { return @tool_profile(@threads[at].agent) }
     ""
 }
+
+const CLI_THREAD_HINT = "[canopus] Если задан CANOPUS_THREAD_TOKEN, используй CLI: canopus thread tell <адресат> <текст>, --expect-reply для вопроса потоку, thread reply <qid> <текст> для явного ответа, thread wait --reply <qid> --timeout 5m для ожидания. Для поручения в текущей задаче используй thread spawn. Если решение требуется от владельца, используй thread question <текст> --options <json>. Справка: canopus thread --help."
 
 const NEXT_HINT = "[canopus] Если уместно предложить следующее сообщение, вызови next_message(prompt). Напиши prompt от лица пользователя с учётом принятых решений. Пользователь может подставить текст в поле ввода. Для вопросов, подтверждений и разрешений используй штатные формы."
 

@@ -72,8 +72,9 @@ fn Hub mut @cli_interaction(input JsonObject, call_id int, reply ChanTx[str]) Pr
         if pending.thread == thread { rows.push(cli_interaction_row(thread, pending.key, "question", questions: pending.questions)) }
     }
     if @threads[at].clients.len() > 0 {
-        for key in @threads[at].clients[0].pending_questions() {
-            rows.push(cli_interaction_row(thread, key, "question"))
+        for data in @threads[at].clients[0].pending_question_forms() {
+            ro form = jobject(data) ?? JsonObject.new()
+            rows.push(cli_interaction_row(thread, jtext(form, "request"), "question", questions: form.get("questions") ?? JsonValue.null()))
         }
     }
     ro permission = @threads[at].list_permission

@@ -231,10 +231,6 @@ fn Hub mut @cli_call(input JsonObject, deadline int, ticket ChanTx[int], reply C
         ro sent = reply.send("${call.kind}:${call.text}")
         return
     }
-    if tool == "wait_event" && args.contains("qid") {
-        @cli_message_wait(caller, jtext(args, "qid"), reply)
-        return
-    }
     @mcp_message(McpMsg { kind: call.kind, call: call_id, thread: caller, text: call.questions, reply })
 }
 

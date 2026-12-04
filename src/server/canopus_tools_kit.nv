@@ -114,17 +114,17 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
 
     // 1. help and the list
     ro r_help = ctl_ask(rig, p1, "canopus_help", "{}")
-    c.expect(r_help.contains("wait_event") && r_help.contains("spawn") && !r_help.contains("canopus_config {"), "canopus_help lists the tools and not canopus_config: ${cut_text(r_help, 200)}")
+    c.expect(r_help.contains("thread wait") && r_help.contains("spawn") && !r_help.contains("canopus_config {"), "canopus_help lists the tools and not canopus_config: ${cut_text(r_help, 200)}")
     ro list1 = ctl_ask(rig, p1, "canopus_list", "{}")
     c.expect(list1.contains(p1) && list1.contains("Главная работа") && list1.contains("route_max_active"), "canopus_list shows the session, its task and the limit: ${cut_text(list1, 240)}")
 
     // 2. canopus_spawn: a card for the owner, a child only after his yes
     ro r_spawn = ctl_ask(rig, p1, "canopus_spawn", "{\"goal\":\"Сделать часть работы\",\"criteria\":[\"тест зелёный\"],\"title\":\"Часть главной\",\"model\":\"fake-model-b\",\"effort\":\"high\",\"touches\":[\"c.txt\"]}")
-    c.expect(r_spawn.contains("карточкой") && r_spawn.contains("wait_event"), "canopus_spawn shows the owner a card and says how to wait: ${cut_text(r_spawn, 200)}")
+    c.expect(r_spawn.contains("карточкой") && r_spawn.contains("thread wait --ready"), "canopus_spawn shows the owner a card and says how to wait: ${cut_text(r_spawn, 200)}")
     c.expect(ck_find(rig, 1, "Часть главной") == "", "no child before the owner says yes")
     c.expect(rk_card_id(ck_state(rig, 1, p1), "Часть главной") > 0, "the card is in the state of the session")
-    ro r_early = ctl_ask(rig, p1, "canopus_wait", "{\"target\":\"Часть главной\",\"seconds\":1}")
-    c.expect(r_early.contains("не появилась") && r_early.contains("владелец"), "a wait for a child that waits for the owner says so: ${cut_text(r_early, 200)}")
+    ro r_early = ctl_test_call(rig, p1, "thread wait", "{\"ready\":\"Часть главной\"}")
+    c.expect(r_early.contains("work_pending"), "a wait for a child that waits for the owner says so: ${cut_text(r_early, 200)}")
     ck_press(rig, p1, "Часть главной", "start")
     rig.run(4000)
     ro kid = ck_find(rig, 1, "Часть главной")
@@ -137,35 +137,35 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
     ro listed = ctl_ask(rig, kid, "list_sessions", "{}")
     c.expect(listed.contains("родитель ${p1}"), "the child can discover its parent")
     // 3. letters: wake, no wake, the inbox
-    ro r_sent = ctl_ask(rig, p1, "canopus_send", "{\"to\":\"${nk}\",\"text\":\"начни с теста\"}")
+    ro r_sent = ctl_test_call(rig, p1, "thread tell", "{\"to_thread_id\":\"${nk}\",\"text\":\"начни с теста\"}")
     c.expect(r_sent.contains("Отправлено") && r_sent.contains(kid), "canopus_send by the number of the task: ${cut_text(r_sent, 160)}")
     rig.run(2500)
     c.expect(ck_idle(rig, kid, 90000), "the child finishes the turn of the letter")
     c.expect(ctl_turns_with(rig, kid, "[canopus] Письмо от") >= 1 && ctl_turns_with(rig, kid, "начни с теста") >= 1, "the letter that wakes arrives as a service turn of the child")
-    ro r_quiet = ctl_ask(rig, p1, "canopus_send", "{\"to\":\"children\",\"text\":\"к сведению: файл c.txt общий\",\"wake\":false}")
+    ro r_quiet = ctl_test_call(rig, p1, "thread tell", "{\"to_thread_id\":\"children\",\"text\":\"к сведению: файл c.txt общий\",\"wake\":false}")
     c.expect(r_quiet.contains("без пробуждения"), "wake=false is said: ${cut_text(r_quiet, 160)}")
     ro r_box = ctl_ask(rig, kid, "canopus_inbox", "{}")
     c.expect(r_box.contains("НОВЫЕ ПИСЬМА") && r_box.contains("файл c.txt общий"), "canopus_inbox hands over the quiet letter: ${cut_text(r_box, 200)}")
     ro r_box2 = ctl_ask(rig, kid, "canopus_inbox", "{}")
     c.expect(!r_box2.contains("НОВЫЕ ПИСЬМА") && r_box2.contains("файл c.txt общий"), "and it is a read one the second time")
-    ro nowhere = ctl_ask(rig, p1, "canopus_send", "{\"to\":\"нет-такой\",\"text\":\"x\"}")
-    c.expect(nowhere.contains("ERR") && nowhere.contains("не найден"), "an unknown address is refused: ${cut_text(nowhere, 120)}")
-    ro noself = ctl_ask(rig, p1, "canopus_send", "{\"to\":\"${p1}\",\"text\":\"себе\"}")
-    c.expect(noself.contains("ERR"), "a letter to oneself is refused")
+    ro nowhere = ctl_test_call(rig, p1, "thread tell", "{\"to_thread_id\":\"нет-такой\",\"text\":\"x\"}")
+    c.expect(nowhere.starts_with("err:") && nowhere.contains("не найден"), "an unknown address is refused: ${cut_text(nowhere, 120)}")
+    ro noself = ctl_test_call(rig, p1, "thread tell", "{\"to_thread_id\":\"${p1}\",\"text\":\"себе\",\"expect_reply\":true}")
+    c.expect(noself.starts_with("err:"), "a letter to oneself is refused")
 
     // 4. a question and its answer
-    ro r_ask = ctl_ask(rig, kid, "canopus_send", "{\"to\":\"parent\",\"text\":\"сколько тестов нужно?\",\"expect_reply\":true}")
+    ro r_ask = ctl_test_call(rig, kid, "thread tell", "{\"to_thread_id\":\"parent\",\"text\":\"сколько тестов нужно?\",\"expect_reply\":true}")
     c.expect(r_ask.contains("Вопрос q"), "a question gets a qid: ${cut_text(r_ask, 200)}")
     ro qid = ctl_between(r_ask, "Вопрос ", ":")
     rig.run(2500)
     c.expect(ck_idle(rig, p1, 90000), "the parent finishes the turn of the question")
     c.expect(ctl_turns_with(rig, p1, "[вопрос q") >= 1, "the question reached the parent and tells how to answer")
-    ro r_answered = ctl_ask(rig, p1, "canopus_send", "{\"reply_to\":\"${qid}\",\"text\":\"три теста\"}")
+    ro r_answered = ctl_test_call(rig, p1, "thread reply", "{\"qid\":\"${qid}\",\"text\":\"три теста\"}")
     c.expect(r_answered.contains("Отправлено") && r_answered.contains(kid), "the answer goes to the one who asked, `to` is not needed: ${cut_text(r_answered, 160)}")
     rig.run(2500)
     c.expect(ck_idle(rig, kid, 90000), "the child is free again")
-    ro r_none = ctl_ask(rig, kid, "canopus_wait", "{\"target\":\"q-none\",\"seconds\":1}")
-    c.expect(r_none.contains("нет"), "a wait that has no answer ends by the time: ${cut_text(r_none, 120)}")
+    ro r_none = ctl_test_call(rig, kid, "thread wait", "{\"reply\":\"q-none\"}")
+    c.expect(r_none.contains("question_not_found"), "a wait that has no answer ends by the time: ${cut_text(r_none, 120)}")
 
     // 5. the tasks
     ro tl = ctl_ask(rig, p1, "canopus_task", "{\"action\":\"list\"}")
@@ -181,16 +181,11 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
 
     // 6. the wait for the child: it ends when the child is ready
     c.expect(ck_idle(rig, p1, 90000) && ck_idle(rig, kid, 90000), "both are free")
-    rig.forget()
-    ro wfrom = rig.lines_for(1).len()
-    rig.page(1, "user_message", p1, ctl_page("w${wfrom}", "canopus_wait", "{\"target\":\"${nk}\",\"seconds\":60}"))
-    ctl_hold_continuation(rig, p1)
-    rig.run(1200)
-    c.expect(!rig.hub.takes_message(p1), "the turn of the parent waits")
+    c.expect(ctl_test_call(rig, p1, "thread wait", "{\"ready\":\"${nk}\"}").contains("work_pending"), "child is still working")
     rig.page(1, "route_subtask_done", kid, "{\"n\":1}")
-    c.expect(rig.until(KIT_DONE, 30000), "the wait ends when the child is ready")
-    ro r_waited = answer_of(rig.all_lines_for(1), ctl_turn_of(rig, p1))
-    c.expect(r_waited.contains("Готово") && r_waited.contains("Часть главной"), "the answer is the state of the child: ${cut_text(r_waited, 200)}")
+    rig.run(1500)
+    ro r_waited = ctl_test_call(rig, p1, "thread wait", "{\"ready\":\"${nk}\"}")
+    c.expect(r_waited.contains("work_status") && r_waited.contains(kid), "wait reports ready child work: ${cut_text(r_waited, 200)}")
     ro r_submit = ctl_ask(rig, kid, "canopus_task", "{\"action\":\"submit\",\"text\":\"сделано, тесты зелёные\"}")
     c.expect(r_submit.contains("Отчёт отправлен"), "the child reports to the parent: ${cut_text(r_submit, 120)}")
     rig.run(2500)
@@ -223,7 +218,7 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
     c.expect(r_doc.contains("doctor") && r_doc.contains("ветка"), "canopus_doctor: ${cut_text(r_doc, 240)}")
     ro r_step = ctl_ask(rig, p1, "canopus_step_note", "{\"reason\":\"пишу тест\",\"minutes\":10}")
     c.expect(r_step.contains("Записано") && ctl_notes_with(rig, p1, "пишу тест"), "canopus_step_note is in the journal of the session")
-    c.expect(ctl_notes_with(rig, p1, "▸ list_sessions") && ctl_notes_with(rig, p1, "▸ send_message") && !ctl_notes_with(rig, p1, "▸ canopus_send"), "legacy aliases are recorded with the canonical name")
+    c.expect(ctl_notes_with(rig, p1, "▸ list_sessions"), "the list call is recorded with its canonical name")
 
     // 10. the journals of the task: the lines are built by the hub, checked against the earlier ones, written only in the folder of the task of the session
     ro tdir = task_artifact_dir(ck_dir(rig, p1))
@@ -265,11 +260,11 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
 }
 
 // Drive the same control dispatch that serves the CLI. No mailbox writes are part of sending.
-fn ctl_test_call(mut rig Rig, caller str, tool str, args str) Fs Proc Detach Time -> str {
-    mut input = JsonObject.new()
+fn ctl_test_call(mut rig Rig, caller str, command str, args str) Fs Proc Detach Time -> str {
+    mut input = jobject(args) ?? JsonObject.new()
     js(input, "caller", caller)
-    js(input, "tool", tool)
-    jput(input, "arguments", JsonValue.object(jobject(args) ?? JsonObject.new()))
+    js(input, "op", "thread")
+    js(input, "command", command)
     ro ticket = Chan[int].new(1)
     ro reply = Chan[str].new(1)
     rig.hub.cli_call(input, now_millis() + 5000, ticket.tx, reply.tx)
@@ -277,13 +272,13 @@ fn ctl_test_call(mut rig Rig, caller str, tool str, args str) Fs Proc Detach Tim
 }
 
 fn ctl_test_send(mut rig Rig, message str) Fs Proc Detach Time -> int {
-    ro response = ctl_test_call(rig, "s-sender", "send_message", "{\"to\":\"s-recipient\",\"text\":\"${message}\"}")
-    if !response.starts_with("ok:") || !response.contains("(queued)") { panic("enqueue failed: ${response}") }
+    ro response = ctl_test_call(rig, "s-sender", "thread tell", "{\"to_thread_id\":\"s-recipient\",\"text\":\"${message}\"}")
+    if !response.starts_with("data:") || !response.contains("(queued)") { panic("enqueue failed: ${response}") }
     ctl_between(response, "(ID ", ")").to_int() ?? 0
 }
 
 fn ctl_test_status(mut rig Rig, id int) Fs Proc Detach Time -> str =>
-    ctl_test_call(rig, "s-sender", "send_message", "{\"status_id\":${id}}")
+    ctl_test_call(rig, "s-sender", "thread delivery", "{\"message_id\":${id}}")
 
 fn ctl_test_delivery(rig Rig, id int, message str) -> bool {
     mut turns = []str.new()
@@ -347,7 +342,7 @@ export fn scenario_reliable_letters(settings ServerSettings) Fs Proc Detach Time
     // recipient to commit and execute its turn.
     assert(rename(queue, saved).is_ok())
     assert(create_dir_all(queue).is_ok())
-    ro refused = ctl_test_call(restarted, "s-sender", "send_message", "{\"to\":\"s-recipient\",\"text\":\"failed enqueue\"}")
+    ro refused = ctl_test_call(restarted, "s-sender", "thread tell", "{\"to_thread_id\":\"s-recipient\",\"text\":\"failed enqueue\"}")
     c.expect(refused.starts_with("err:") && !refused.contains("(queued)"), "failed persistence is not acknowledged")
     restarted.run(2500)
     c.expect(third > second && ctl_test_delivery(restarted, third, "acknowledgement interrupted"), "recipient commits and processes the letter while acknowledgement is interrupted")

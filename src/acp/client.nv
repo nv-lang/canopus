@@ -1489,6 +1489,18 @@ export fn AcpClient @pending_questions() -> []str {
     keys
 }
 
+/// Forms use the same projection as the pending question shown in the panel.
+export fn AcpClient @pending_question_forms() -> []str {
+    mut forms = []str.new()
+    for ask in @asks {
+        match project_question(ask.id, ask.params) {
+            Some(projection) => forms.push(projection.input)
+            None => ()
+        }
+    }
+    forms
+}
+
 /// Does the agent take an HTTP MCP server (from its answer to `initialize`)?
 export fn AcpClient @takes_mcp_http() -> bool => @mcp_http
 
