@@ -155,6 +155,13 @@ function linkedThread() {
   if (!match) return null;
   try { return decodeURIComponent(match[1]); } catch { return null; }
 }
+function replaceThreadHash(trace) {
+  const location = globalThis.location;
+  if (!location || !globalThis.history?.replaceState) return;
+  const hash = trace ? '#s=' + encodeURIComponent(trace) : '';
+  if (location.hash === hash) return;
+  globalThis.history.replaceState(globalThis.history.state, '', location.pathname + location.search + hash);
+}
 const ui = {
   interruptPending: new Set(),
   terminalAuth: new Map(),
@@ -317,6 +324,7 @@ function draw() {
     ui.selected = ui.awaiting;
     ui.pane = 'chat';
     ui.awaiting = null;
+    replaceThreadHash(ui.selected);
   }
   // открытая и видимая сессия, которая ждёт, считается замеченной: подсветка в списке гаснет
   const viewing = typeof document.hasFocus === 'function' ? document.hasFocus() && !document.hidden : !document.hidden;
@@ -726,6 +734,7 @@ const handlers = {
     ui.awaiting = null;
     ui.selected = trace;
     ui.pane = 'chat';
+    replaceThreadHash(trace);
     ui.unviewedMail = { ...ui.unviewedMail, [trace]: [] };
     saveUnviewedMail();
     if (ui.unread[trace]) { ui.unread = { ...ui.unread, [trace]: false }; saveUnread(ui.unread); }
@@ -756,7 +765,7 @@ const handlers = {
     if (!r.ok) flash(t('projects.order_failed', { reason: r.error }));
     loadProjects();
   },
-  onBack() { ui.pane = 'list'; render(); },
+  onBack() { ui.pane = 'list'; replaceThreadHash(null); render(); },
   // «+» у проекта: пустой чат новой сессии; на сервер она уходит с первым сообщением (задача 192)
   onNewChild(trace) {
     const parent = model.sessions[trace];

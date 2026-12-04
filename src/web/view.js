@@ -3403,11 +3403,11 @@ export function createView(doc, refs, deps) {
         break;
       }
       case 'answer': {
-        const lines = item.skipped
-          ? [t('ask.skipped', { question: item.lines.length > 0 ? item.lines[0].question : '' })]
+        const lines = item.skipped || item.cancelled
+          ? [t(item.cancelled ? 'ask.cancelled' : 'ask.skipped', { question: item.lines.length > 0 ? item.lines[0].question : '' })]
           : item.lines.map((l) => item.questions?.length ? t('ask.reply_in_feed', { answer: l.choice }) : t('ask.answer', { question: l.question, choice: l.choice }));
         node.replaceChildren(h(doc, 'div', { class: 'bubble' }, ...lines.map((text) => h(doc, 'div', { text })),
-          !item.skipped && item.questions?.length ? answeredQuestions(item.questions, item.lines.map(l => l.choice)) : false));
+          !item.skipped && !item.cancelled && item.questions?.length ? answeredQuestions(item.questions, item.lines.map(l => l.choice)) : false));
         break;
       }
       case 'autoext': {

@@ -94,6 +94,16 @@ def run(binary):
         mail(target, "reply", second_qid, "a second answer")
         assert mail(sender, "wait", "--reply", second_qid, "--timeout", "10s")["text"] == "a second answer"
 
+        quiet = mail(sender, "tell", target, "A quiet letter", "--wake=false")
+        incoming = mail(target, "wait", "--incoming", "--timeout", "10s")
+        assert incoming["message_id"] == quiet["messages"][0]["message_id"]
+        assert incoming["from_thread_id"] == sender and incoming["text"] == "A quiet letter"
+        assert mail(sender, "delivery", str(incoming["message_id"]))["delivery_status"] == "delivered"
+
+        assert mail(sender, "spawn", "--agent", "fixture", "--parent-thread", target, expected=4)["error"]["code"] == "refused"
+        child = mail(sender, "spawn", "--agent", "fixture", "--title", "Implicit parent")
+        assert cli("list", "--parent-thread", sender, "--thread", child["thread_id"])[0]["parent_thread_id"] == sender
+
         active = cli("tell", target, "cancel me")
         wait_for(lambda: "cancel me" in log.read_text(), 15)
         events, send = open_page(stack, hub.port)
@@ -122,7 +132,7 @@ def run(binary):
         stop_process(server)
         start("third")
         wait_for(lambda: restored(sender, "wait", "--reply", qid, "--timeout", "2") == got, 15)
-        print("message queue, delivery, reply, caller scope and restart passed")
+        print("mail, explicit replies, authorization, restart, spawn, questions and stop passed")
 
 
 if __name__ == "__main__":

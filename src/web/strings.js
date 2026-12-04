@@ -643,6 +643,7 @@ export const S = Object.freeze({
   'ask.blocked': 'Сначала ответьте на вопрос или пропустите',
   'ask.answer': 'Ответ: {question} → {choice}',
   'ask.skipped': 'Вопрос пропущен: {question}',
+  'ask.cancelled': 'Вопрос отменён: {question}',
   // ---- режимы работы по методике (задача 192p)
   'route.task_path': 'Маршрут: {name}',
   'taskDraft.remoteWorkspace': 'Для черновика на удалённом демоне выберите «Папка проекта» или существующую среду.',

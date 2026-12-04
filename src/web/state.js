@@ -458,14 +458,15 @@ function apply(session, event) {
     case 'question_answer': {
       const open = session.pendingQuestion;
       if (!open || open.request !== str(input.request)) return session;
-      const skipped = input.skipped === true;
+      const cancelled = input.cancelled === true;
+      const skipped = !cancelled && input.skipped === true;
       const key = `qa:${open.request}`;
-      const lines = skipped ? [{ question: open.questions[0].question, choice: '' }] : summarize(open.questions, input);
+      const lines = skipped || cancelled ? [{ question: open.questions[0].question, choice: '' }] : summarize(open.questions, input);
       return {
         ...session,
         pendingQuestion: null,
         questionClosed: [...session.questionClosed, open.request],
-        messages: [...session.messages, { role: 'answer', key, turn: open.turn, request: open.request, skipped, lines, questions: open.questions }],
+        messages: [...session.messages, { role: 'answer', key, turn: open.turn, request: open.request, skipped, cancelled, lines, questions: open.questions }],
       };
     }
 
