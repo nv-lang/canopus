@@ -640,7 +640,8 @@ pre code { font: inherit; }
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 0 10px;
+  padding: 0;
+  padding-inline-end: 10px;
   border: 0;
   background: transparent;
   color: var(--fg-muted);
@@ -653,12 +654,10 @@ pre code { font: inherit; }
 .disclosure[data-state="failed"] .icon:first-child { color: var(--danger-icon); }
 
 .work-body {
-  margin: 0 0 5px 18px;
-  padding: 2px 0 2px 12px;
-  border-left: 1px solid var(--border);
+  margin: 0 0 5px;
+  padding: 2px 0;
   color: var(--fg-muted);
 }
-.work-body.work-single { margin-inline-start: 0; padding-inline-start: 0; border-inline-start: 0; }
 .work-row { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; column-gap: 8px; padding: 3px 0; align-items: start; }
 .work-row .row-leading { width: 13px; height: 13px; margin-top: 4px; }
 .work-row:is([data-state="completed"], [data-state="allow"]) .row-leading { color: var(--ok); }
