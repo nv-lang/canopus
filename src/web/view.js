@@ -2938,7 +2938,7 @@ export function createView(doc, refs, deps) {
       fillWork(entry, item);
       if (focused) entry.node.querySelectorAll('.work-row')[index]?.querySelector('.row-toggle')?.focus({ preventScroll: true });
     };
-    const body = h(doc, 'div', { class: 'work-body', hidden: !isOpen },
+    const body = h(doc, 'div', { class: single ? 'work-body work-single' : 'work-body', hidden: !isOpen },
       ...rows.map((row, index) => workRow(row, row === automatic, () => refresh(index))), entry.workPreview);
     toggle?.addEventListener('click', () => {
       const next = toggle.getAttribute('aria-expanded') !== 'true';
