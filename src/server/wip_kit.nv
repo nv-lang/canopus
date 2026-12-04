@@ -4,7 +4,7 @@ module canopus.server
 
 import canopus.projects.{projects_create}
 import std.encoding.json.{Json, JsonValue, JsonObject}
-import std.fs.{Fs, Path, create_dir_all}
+import std.fs.{Fs, Path, Permissions, create_dir_all, set_permissions}
 
 /// The settings of the scenarios of the wip branch: a repository with a bare origin, the sessions make a wip tree at the first message, "В работу" makes the children.
 export fn kit_routes_wip(name str) Proc -> ServerSettings {
@@ -357,7 +357,11 @@ export fn scenario_wip_folder_and_delete(settings ServerSettings) Proc Detach Ti
 export fn scenario_wip_slow_tree(settings ServerSettings) Proc Detach Time Net Fs Os -> str {
     mut c = kit_check()
     ro repo = settings.workdir
-    ro hook = write_file("${repo}/.git/hooks/post-checkout", "#!/bin/sh\nsleep 6\nexit 0\n")
+    ro hooks = "${repo}/.git/hooks"
+    ro hook = "${hooks}/post-checkout"
+    ro written = write_file(hook, "#!/bin/sh\nhooks=$(dirname \"$0\")\nprintf started > \"$hooks/slow-checkout-started\" || exit 1\nsleep 6 || exit 1\nprintf finished > \"$hooks/slow-checkout-finished\"\n")
+    ro executable = written && set_permissions(Path.from_bytes(hook.bytes()), Permissions.from_mode(0o755)).is_ok()
+    c.expect(executable, "the slow post-checkout hook is installed and executable")
     mut rig = rig_open(settings)
     rig.attach(1)
     rk_project_page(rig, 1, "s-sl", "{\"name\":\"Медленная\",\"agent\":\"opencode\",\"worktree\":true}")
@@ -372,8 +376,10 @@ export fn scenario_wip_slow_tree(settings ServerSettings) Proc Detach Time Net F
     rig.page(1, "user_message", "s-sl2", "{\"turn\":\"u0\",\"text\":\"привет\"}")
     c.expect(rig.until(KIT_DONE, 4000), "another session is answered while the tree is made")
     c.expect(jtext(wk_where(rig, 1, "s-sl"), "kind") == "preparing", "the first one is still preparing")
+    c.expect(path_there("${hooks}/slow-checkout-started") && !path_there("${hooks}/slow-checkout-finished"), "the second session answered while the checkout hook was sleeping")
     // the message is not lost: when the tree is ready the agent answers in it
     c.expect(rig.until(KIT_DONE, 40000), "the held message is answered after the tree is ready")
+    c.expect(path_there("${hooks}/slow-checkout-finished"), "the checkout hook completed its delay before the held message was answered")
     rig.run(300)
     ro w = wk_where(rig, 1, "s-sl")
     c.expect(jtext(w, "kind") == "wip" && jtext(w, "worktree").contains("/repo-s-sl"), "the session works in the tree: ${jtext(w, "kind")} ${jtext(w, "worktree")}")
