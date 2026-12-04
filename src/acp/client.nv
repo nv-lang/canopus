@@ -48,7 +48,7 @@ type AcpAsk { key str, id JsonValue, params JsonValue }
 
 /// AskSetup: what the client offers the agent for its questions (task 192i). `form`: say at `initialize` that the client shows a form
 /// (`clientCapabilities.elicitation.form`), so the agents use their own tool of questions and `elicitation/create` comes; `mcp_url` and
-/// `mcp_token`: the MCP server of the hub with the tool `ask_user_question`, handed to the agent in `session/new` when it can use an HTTP
+/// `mcp_token`: the MCP control server of the hub, handed to the agent in `session/new` when it can use an HTTP
 /// server (`agentCapabilities.mcpCapabilities.http`); "" - none. `hint`: a short note put before the first prompt when the server was handed over, so that
 /// the agent knows to use the tool ("" - none); the note is not in the journal and not in the feed.
 export type AskSetup { form bool, mcp_url str, mcp_token str, hint str }
@@ -545,7 +545,7 @@ fn AcpClient mut @on_result(id JsonValue, result JsonValue) -> () {
                 servers = mcp_servers_params(@ask.mcp_url, @ask.mcp_token)
                 @hint_due = @ask.hint.byte_len() > 0
             } else {
-                @note("the tool ask_user_question is not offered: the agent ${@agent} does not take an HTTP MCP server (mcpCapabilities.http)")
+                @note("the MCP control server is not offered: the agent ${@agent} does not take an HTTP MCP server (mcpCapabilities.http)")
             }
         }
         @phase = "opening"

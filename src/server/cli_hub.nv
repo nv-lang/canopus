@@ -226,7 +226,7 @@ fn Hub mut @cli_call(input JsonObject, deadline int, ticket ChanTx[int], reply C
         @mcp_message(McpMsg { kind: "plugin", call: call_id, thread: caller, text: ctl_message_text(tool, JsonValue.object(args)), reply })
         return
     }
-    ro call = prepare_tool_call(tool, JsonValue.object(args), profile)
+    ro call = prepare_tool_call(tool, JsonValue.object(args), profile, cli: true)
     if call.kind == "denied" || call.kind == "invalid" {
         ro sent = reply.send("${call.kind}:${call.text}")
         return

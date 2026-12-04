@@ -191,36 +191,11 @@ The page protocol (the contract with the page of the control panel):
 A skip is `decline` (the agent goes on, told that the user skipped); a cancel of the turn answers `cancel` to the agent and tells the page `question_resolved` before the `cancel`; the request is in the journal (`question_request`
 as a progress of the turn, `question_answer` as the owner's event), so a reloaded page sees the form again if the question is still open and a settled one as settled. An answer nobody asked for changes nothing.
 
-### The universal way: the MCP tool `ask_user_question`
+### Questions from agents via CLI
 
-For an agent with no tool of its own (`ask: mcp` in its settings). The hub starts a small MCP server (`ask_mcp.nv`, `ask_mcp_server.nv`) when some agent needs it:
-
-- `127.0.0.1` and a port the system chooses (one for the hub; the log says which); `POST /mcp/<thread>` with the header `Authorization: Bearer <token>` (a random token for the hub); a request with an `Origin` header is refused, a `GET` is `405`.
-  Streamable HTTP of MCP as far as needed: `initialize`, `ping`, `tools/list`, `tools/call`, a notification is `202`. One JSON-RPC message per `POST`, one JSON answer, the connection closed.
-- The tool `ask_user_question`: `questions:[{ question, header, multiSelect, options:[{ label, description }] }]` (options may also be plain strings); the result is a text, `Вопрос: ... Ответ: ...` for each question, or
-  "Пользователь пропустил вопрос."; a call that is not answered in `ask_timeout_seconds` (30 minutes) gives "таймаут ожидания ответа", but the form stays (task 263):
-  the question keeps waiting for the owner (the pending is marked `late`); his answer settles it and is saved as a non-waking stale recovery letter. A restart restores open questions from the journal.
-  The contract of the late answer: the HTTP request of the original call is answered already (the term text) or the connection died with the hub — **the original call_id cannot be given a tool result any more**, so the answer goes
-  as a canopus letter marked `stale`, with session/question/opening/task identity and answer text. It never wakes the thread and never authorizes an action: the owner must confirm the current gate anew. All late answers are conservatively stale, including after restart; missing legacy correlation is not evidence of freshness. The pending
-  is taken at the first answer: a repeated answer for the same key and an answer for an unknown key are refused (a line in the log, nothing shown, the form is settled at most once).
-- It is handed to the agent in `session/new` (`mcpServers`: an `http` server `canopus` with the address of the thread and the token in `headers`) **only when the agent said `mcpCapabilities.http`**; otherwise nothing is given
-  and the log of the thread gets a note (`acp_note`). The first prompt of the thread (and of an agent after a change of the family) gets a short note before the text of the owner: "Если нужно что-то уточнить у пользователя или
-  выбрать между вариантами - вызывай инструмент ask_user_question (сервер canopus), не пиши вопрос текстом"; the note is not in the journal and not in the feed.
-- The call blocks until the page answers (`question_answer` with the key `mcp-<n>`), a cancel of the turn answers it "skipped".
-
-The trace `<data_dir>/<thread>/acp.jsonl` holds the line of `session/new` with this token and the address; the token lives as long as the hub run and works on the loopback only.
-
-Checked live (2026-10-26, a hub of its own on port 8105, the real agents): Claude Code asked by `AskUserQuestion` and got the choice, Kimi Code the same; Claude Code with `ask: mcp` was handed the server, called
-`mcp__canopus__ask_user_question` after the note and got the choice; Codex did not ask in 140 s (its tool `request_user_input` is for the plan mode of Codex, so it may never ask in a plain chat); OpenCode could not be
-checked: its model answered "Free usage limit reached" (the quota of the account, not the hub).
-
-Tests: `src/acp/ask_test.nv` (the forms and the answers, pure), `src/acp_live/client_test.nv` (the fake agent asks, is answered, is skipped, is cancelled; the server goes to `session/new` only to an agent that takes HTTP),
-`src/server/ask_mcp_test.nv` (the messages), `src/server_live/mcp_test.nv` (the sockets: the token, the origin, a call that waits, a term), `src/server_live/hub_test.nv` (the scenarios `scenario_question`,
-`scenario_question_off`, `scenario_question_mcp`, `scenario_question_mcp_timeout`, `scenario_question_mcp_restart`; the fake agent `src/acp/testdata/fake_agent.mjs` asks with `ask`, `ask2`, calls the tool with `askmcp`).
-
-Task 263 has a separate executable test entry: `nova test src/server_hidden_wait --jobs 1 --timeout 180 -v`.
-It exercises the live MCP reply, foreign-session isolation, timeout recovery, restart, stale keys and duplicate answers.
-It does not replace the full `nova test src/server_live --jobs 1 --timeout 600` regression run.
+Agents with a thread token can run `canopus thread question <text> --options <json>` or pass a batch with `--questions`.
+The hub exposes the pending question in the panel and in `thread interactions list`.
+Native ACP elicitation remains available for providers that support it. An unanswered question that times out or survives a hub restart retains its ID. A late answer settles it and is saved as a non-waking stale recovery letter.
 
 ### Suggestions for the next message (task 336)
 
@@ -231,7 +206,7 @@ The hub introduces the tool before the first prompt. If question and task tools 
 
 ### The tools of the hub in the four families (task 192.9)
 
-The tools `canopus_task_list` (the button "Распознать задачи"), `canopus_task` (with `route_auto_propose`) and, for `ask: mcp`, `ask_user_question` are the MCP server `canopus` of the hub; it is handed to every agent in `session/new`
+The tools `canopus_task_list` (the button "Распознать задачи"), `canopus_task` (with `route_auto_propose`) are the MCP server `canopus` of the hub; it is handed to every agent in `session/new`
 (`mcpServers`, type `http`, the token in `Authorization`) when the agent says `mcpCapabilities.http` (all four do). Checked live with the four adapters of this machine (a probe client with its own MCP server):
 
 | Family | How the agent sees the tool | Leave to call | Note |
@@ -602,7 +577,7 @@ The events a live thread shows come from the engine itself (`Engine.take_events(
 | `routes.nv`, `routes_io.nv`, `routes_hub.nv` | the modes of work (task 192q): the pure logic of the modes and their files, the reading of the files from the disk, the part of the hub (tasks, subtasks, the run of the steps, the review by another family) |
 | `taskwt.nv`, `taskwt_adapter.nv` | task and subtask trees (git worktrees), the merge of a subtask with a conflict left in progress, the state of a tree; the adapter that gives the hub these operations (publishing only by `route_publish`) |
 | `catalog.nv`, `front/agent_catalog.nv` | the catalog of the families (task 192o): the last lists and values of every agent kept in `agents.json`, told to the page; the route `/api/agents` of the front |
-| `ask_mcp.nv`, `ask_mcp_server.nv` | the MCP tool `ask_user_question` for agents with no tool of their own (task 192i) |
+| `ask_mcp.nv`, `ask_mcp_server.nv` | HTTP MCP transport and CLI question formatting (task 192i) |
 | `canopus_tools.nv`, `canopus_tools_hub.nv` | the tools `canopus_*` of the plugin in the product (task 250): the definitions and checks (pure), the part of the hub (letters, waits, timers, watches, spawn, doctor, notes) |
 | `canopus_journal.nv`, `canopus_journal_hub.nv` | the journals of a task as tools (task 250): the lines of `progress.log`, `log.md`, `usage.log` built and checked (pure), the files of the task of the thread (hub) |
 | `canopus_journal_test.nv`, `canopus_tools_kit.nv`, `canopus_tools_test.nv`, `../server_canopus_live/canopus_tools_live_test.nv` | tests of the above |

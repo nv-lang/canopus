@@ -29,15 +29,15 @@ test "files: a waiting session names its reason in the list status (task 322)" {
     clean(scenario_waiting_reason(kit_files("waitreason", 30000)))
 }
 
-test "files: the tool ask_user_question of the hub: asked, answered, skipped, withdrawn" {
+test "files: the owner question through the CLI: asked, answered, skipped, withdrawn" {
     clean(scenario_question_mcp(kit_files_mcp("askmcp", 30000, 1800000)))
 }
 
-test "files: the tool ask_user_question of the hub: nobody answers in time, the late answer still arrives" {
+test "files: the owner question through the CLI: nobody answers in time, the late answer still arrives" {
     clean(scenario_question_mcp_timeout(kit_files_mcp("askmcpt", 30000, 700)))
 }
 
-test "files: the tool ask_user_question of the hub: the term passed and the hub restarted before the answer" {
+test "files: the owner question through the CLI: the term passed and the hub restarted before the answer" {
     clean(scenario_question_mcp_restart(kit_files_mcp("askmcpr", 30000, 700)))
 }
 

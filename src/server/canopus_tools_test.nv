@@ -43,18 +43,18 @@ fn has_name(names []str, name str) -> bool {
 test "canopus_tools: every set but the old one lists the control tools and canopus_task, canopus_config is not among them" {
     for set in ["all", "list", "asklist", "task"] {
         ro names = tnames(mcp_handle_for("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}", set).text)
-        for want in ["list_sessions", "next_message", "inbox", "spawn", "timer", "watch", "doctor", "step_note", "help", "task", "task_list", "progress_line", "log_line", "usage_line"] {
+        for want in ["list_sessions", "next_message", "inbox" , "timer", "watch", "doctor", "step_note", "help", "task", "task_list", "progress_line", "log_line", "usage_line"] {
             assert(has_name(names, want))
         }
         assert(!has_name(names, "canopus_config"))
         assert(!has_name(names, "role"))
     }
     ro old = tnames(mcp_handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}").text)
-    assert(old.len() == 1)
+    assert(old.len() == 0)
 }
 
 test "canopus_tools: a call goes to the hub as a message of kind ctl with the tool and its arguments" {
-    for name in ["send_message", "canopus_send", "wait_event", "canopus_wait"] {
+    for name in ["send_message", "canopus_send", "wait_event", "canopus_wait", "spawn", "canopus_spawn", "ask_user_question"] {
         assert(tcall(name, "{}", "all").kind == "reply")
     }
     ro none = tcall("canopus_list", "{}", "list")
@@ -125,7 +125,7 @@ test "canopus_tools: the letters read well and a question tells how to answer" {
 
 test "canopus_tools: the help names every tool and says canopus_config is not here" {
     ro help = ctl_help_text()
-    for name in ctl_names() { assert(help.contains(name)) }
+    for name in ctl_names() { assert(help.contains(if name == "spawn" { "task delegate" } else { name })) }
     for name in journal_tool_names() { assert(help.contains(name)) }
     assert(help.contains("task"))
     assert(!help.contains("canopus_config {"))

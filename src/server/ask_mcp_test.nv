@@ -60,59 +60,14 @@ test "mcp: an initialize with a protocol we do not know is answered with ours" {
     assert(mtext(mkey(reply, "result"), "protocolVersion") == "2025-03-26")
 }
 
-test "mcp: tools/list names the tool and describes its arguments" {
-    ro out = mcp_handle("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")
-    assert(out.kind == "reply")
-    ro tools = mkey(mkey(mj(out.text), "result"), "tools")
-    ro tool = mfirst(tools)
-    assert(mtext(tool, "name") == "ask_user_question")
-    assert(mtext(tool, "description").contains("ask"))
-    ro schema = mkey(tool, "inputSchema")
-    assert(mtext(schema, "type") == "object")
-    assert(mkey(mkey(schema, "properties"), "questions").is_object())
-    assert(mkey(mkey(schema, "properties"), "title").is_object())
-    assert(mkey(schema, "required").is_null())
-}
-
-test "mcp: a call with good arguments waits for the owner" {
+test "MCP rejects the retired question tool and CLI normalizes a batch" {
     ro out = mcp_handle(call_text(question_args()))
-    assert(out.kind == "ask")
-    assert(mj(out.id).int() == Some(7))
-    ro questions = mj(out.questions)
+    assert(out.kind == "reply")
+    assert(mkey(mkey(mj(out.text), "result"), "isError").bool() == Some(true))
+    ro questions = questions_of(mj(question_args())).unwrap()
     assert(mtext(mfirst(questions), "question") == "Какой формат?")
     assert(mtext(mfirst(questions), "header") == "Формат")
-}
-
-test "mcp: a call with no questions or an option with no label is an error the agent can read" {
-    ro none = mcp_handle(call_text("{}"))
-    assert(none.kind == "reply")
-    ro result = mkey(mj(none.text), "result")
-    assert(mkey(result, "isError").bool() == Some(true))
-    assert(mtext(mfirst(mkey(result, "content")), "text").contains("questions"))
-    ro bad = mcp_handle(call_text("{\"questions\":[{\"options\":[\"a\"]}]}"))
-    assert(bad.kind == "reply")
-    assert(mkey(mkey(mj(bad.text), "result"), "isError").bool() == Some(true))
-}
-
-test "mcp: one question in the arguments themselves, with a title instead of question, options of both forms, and extra fields, is accepted" {
-    ro out = mcp_handle(call_text("{\"title\":\"Какой цвет?\",\"options\":[\"синий\",{\"label\":\"красный\",\"description\":\"тёплый\"},{\"title\":\"зелёный\"},{\"x\":1}],\"extra\":true}"))
-    assert(out.kind == "ask")
-    ro q = mfirst(mj(out.questions))
-    assert(mtext(q, "question") == "Какой цвет?")
-    assert(mtext(q, "header") == "")
-    ro options = mkey(q, "options")
-    assert((options.array() ?? []JsonValue.new()).len() == 3)
-    assert(mtext(mfirst(options), "label") == "синий")
-    ro both = mcp_handle(call_text("{\"question\":\"Что?\",\"header\":\"Кратко\",\"options\":[\"a\"]}"))
-    assert(both.kind == "ask")
-    assert(mtext(mfirst(mj(both.questions)), "header") == "Кратко")
-}
-
-test "mcp: a question may be asked with the options given as plain strings" {
-    ro out = mcp_handle(call_text("{\"questions\":[{\"question\":\"q?\",\"options\":[\"a\",\"b\"]}]}"))
-    assert(out.kind == "ask")
-    ro options = mkey(mfirst(mj(out.questions)), "options")
-    assert(mtext(mfirst(options), "label") == "a")
+    assert(questions_of(mj("{}")).is_err())
 }
 
 test "mcp: an unknown tool and an unknown method are errors of the protocol" {

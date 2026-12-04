@@ -543,7 +543,7 @@ fn daemon_cli_handler(hub ChanTx[HubCommand], admin ChanTx[DaemonAdminRequest], 
                 else if command == "thread reply" { ["op", "command", "caller", "qid", "text"] }
                 else if command == "thread wait" { ["op", "command", "caller", "id", "turn", "status", "event", "ready", "reply", "incoming"] }
                 else if ["task attach", "task detach"].contains(command) { ["op", "command", "caller", "thread", "task_number"] }
-                else if command == "thread question" { ["op", "command", "caller", "thread", "text", "options", "timeout_ms"] }
+                else if command == "thread question" { ["op", "command", "caller", "thread", "text", "options", "questions", "timeout_ms"] }
                 else if command == "thread stop" || command == "thread interactions list" { ["op", "command", "caller", "thread"] }
                 else if ["thread interactions show", "thread interactions skip", "thread interactions cancel"].contains(command) { ["op", "command", "caller", "thread", "interaction_id"] }
                 else if command == "thread interactions answer" { ["op", "command", "caller", "thread", "interaction_id", "answers"] }
@@ -552,7 +552,7 @@ fn daemon_cli_handler(hub ChanTx[HubCommand], admin ChanTx[DaemonAdminRequest], 
             for (key, value) in input {
                 ro valid = if ["expect_reply", "wake", "steer", "incoming"].contains(key) { value.bool().is_some() }
                     else if ["message_id", "timeout_ms", "task_number"].contains(key) { value.int().is_some() }
-                    else if ["options", "answers"].contains(key) { value.array().is_some() }
+                    else if ["options", "questions", "answers"].contains(key) { value.array().is_some() }
                     else { value.str().is_some() }
                 if !keys.contains(key) || !valid {
                     return cli_reply(400, api_error_json("invalid_arguments", "unexpected thread argument: ${key}"))

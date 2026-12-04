@@ -11,7 +11,7 @@ import std.os.{Os, env}
 import canopus.config.{ConfigLayout, Layer, ConfigSelection, parse_database_url, install_paths, layout_for_config, legacy_layout, layout_in, layout_with_data_dir, existing_threads_layout, canopus_home, work_dir_now, find_project_dir, file_layers, policy_layer, typed_value, retired_env_problem, env_layer, arg_layer, agent_config_rows, merge_layers, normalize_layer, file_text}
 
 /// AgentSpec: an agent the page can choose: the id the page names it by, the label, the command, and how it asks the owner (task 192i): `native` (its own
-/// tool of questions, over `elicitation/create`; the default), `mcp` (the hub gives it the MCP tool `ask_user_question` and a hint), `off` (nothing).
+/// tool of questions, over `elicitation/create`; the default), `mcp` (use CLI questions and the MCP control profile), `off` (nothing).
 export type AgentSpec { id str, label str, program str, args []str, ask str, preparation []str, environment JsonObject }
 
 /// ServerSettings: everything the server is told. `store` is "files" or "pg"; `data_dir` holds the files of the file store

@@ -17,7 +17,6 @@ import std.encoding.json.{Json, JsonValue, JsonObject}
 export type McpOut { kind str, text str, id str, questions str }
 
 /// The name of the tool.
-export const ASK_TOOL = "ask_user_question"
 
 const MCP_PROTOCOL = "2025-03-26"
 
@@ -77,10 +76,6 @@ export fn mcp_text_reply(id JsonValue, text str, is_error bool) -> str {
     rpc_ok(id, JsonValue.object(result))
 }
 
-fn tool_json() -> JsonValue {
-    mparse("{\"name\":\"ask_user_question\",\"description\":\"Ask the user a question with a choice of options and wait for the answer. Use it whenever you need to ask the user to clarify something or to choose between variants - do not write the question as plain text: a question that needs a decision of the user is ALWAYS asked with this tool, never as the last lines of your answer (the form is the signal that blinks in the list of the sessions); plain text is only for explanations. Give one question in the arguments themselves (question or title, options) or several in questions. The result is the text of each question with the answer of the user, or a note that the user skipped it.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\",\"description\":\"The text of the question (when one question is asked).\"},\"title\":{\"type\":\"string\",\"description\":\"A short title; also taken as the text of the question when question is not given.\"},\"header\":{\"type\":\"string\",\"description\":\"A short title of the question (a few words), optional.\"},\"multiSelect\":{\"type\":\"boolean\",\"description\":\"True if the user may choose several options.\"},\"options\":{\"type\":\"array\",\"description\":\"The options to choose from: strings, or objects with label and description.\",\"items\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"}}}]}},\"questions\":{\"type\":\"array\",\"description\":\"Several questions at once; each has the same fields as above.\",\"items\":{\"type\":\"object\",\"properties\":{\"question\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"header\":{\"type\":\"string\"},\"multiSelect\":{\"type\":\"boolean\"},\"options\":{\"type\":\"array\",\"items\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"object\",\"properties\":{\"label\":{\"type\":\"string\"},\"description\":{\"type\":\"string\"}}}]}}}}}}}}")
-}
-
 fn initialize_reply(id JsonValue, params JsonValue) -> str {
     ro asked = mtext_of(params, "protocolVersion")
     ro known = asked == "2025-03-26" || asked == "2025-06-18" || asked == "2024-11-05"
@@ -134,15 +129,15 @@ fn questions_of(arguments JsonValue) -> Result[JsonValue, str] {
     if list.len() == 0 && (mtext_of(arguments, "question").byte_len() > 0 || mtext_of(arguments, "title").byte_len() > 0 || mtext_of(arguments, "header").byte_len() > 0) {
         list.push(arguments)
     }
-    if list.len() == 0 { return Err("ask_user_question: give a question (question or title, options) or a list questions") }
-    if list.len() > 8 { return Err("ask_user_question: at most 8 questions at once") }
+    if list.len() == 0 { return Err("thread question: give a question (question or title, options) or a list questions") }
+    if list.len() > 8 { return Err("thread question: at most 8 questions at once") }
     mut out = []JsonValue.new()
     for item in list {
         mut text = mtext_of(item, "question")
         mut header = mtext_of(item, "header")
         if text.byte_len() == 0 { text = mtext_of(item, "title") }
         if text.byte_len() == 0 { text = header }
-        if text.byte_len() == 0 { return Err("ask_user_question: every question needs the text in question (or title)") }
+        if text.byte_len() == 0 { return Err("thread question: every question needs the text in question (or title)") }
         if header == text { header = "" }
         mut options = []JsonValue.new()
         match mget(item, "options") {
@@ -176,7 +171,7 @@ fn questions_of(arguments JsonValue) -> Result[JsonValue, str] {
 export fn mcp_handle(body str) -> McpOut => mcp_handle_for(body, "ask")
 
 type McpToolRoute enum
-    | McpAsk
+    | CliControl
     | McpControl
     | McpTask
     | McpTaskList
@@ -186,7 +181,7 @@ type McpTool { schema JsonValue, route McpToolRoute, for_next bool, cli []CliBin
 fn mcp_tool(schema JsonValue, route McpToolRoute, for_next bool, cli []CliBinding) -> McpTool => { schema, route, for_next, cli }
 
 fn mcp_tools() -> []McpTool {
-    mut entries = [mcp_tool(tool_json(), McpAsk, false, [])]
+    mut entries = []McpTool.new()
     for tool in ctl_tools() { entries.push(tool) }
     for tool in journal_tools() { entries.push(tool) }
     entries.push(mcp_tool(canopus_task_unified_json(), McpTask, false, [
@@ -200,12 +195,10 @@ fn mcp_tools() -> []McpTool {
     entries
 }
 
-fn offered(tool McpTool, mode str) -> bool {
+fn offered(tool McpTool, mode str, cli bool = false) -> bool {
+    if tool.route == CliControl { return cli && mode != "ask" && mode != "next" }
     if mode == "next" { return tool.for_next }
-    match tool.route {
-        McpAsk => mode == "ask" || mode == "all" || mode == "asklist"
-        _ => mode != "ask"
-    }
+    mode != "ask"
 }
 
 fn tools_of(tools str, descs []str) -> []JsonValue {
@@ -360,11 +353,11 @@ fn schema_problem(field JsonValue, value JsonValue, path str) -> str {
 }
 
 // Resolve the tool once for both transports, before sending anything to the hub.
-fn prepare_tool_call(called str, arguments JsonValue, tools str) -> McpOut {
+fn prepare_tool_call(called str, arguments JsonValue, tools str, cli bool = false) -> McpOut {
     for tool in mcp_tools() {
-        if tool_name_of(tool.schema) != called || !offered(tool, tools) { continue }
+        if tool_name_of(tool.schema) != called || !offered(tool, tools, cli: cli) { continue }
         if tool.route == McpTask && ctl_task_action(arguments) == "" && tools != "task" && tools != "all" { break }
-        if tool.route == McpControl {
+        if tool.route == McpControl || tool.route == CliControl {
             ro reason = ctl_validate(called, arguments)
             if reason != "" { return mout("invalid", reason) }
         }
@@ -373,13 +366,8 @@ fn prepare_tool_call(called str, arguments JsonValue, tools str) -> McpOut {
         ro problem = schema_problem(schema, input, called)
         if problem != "" { return mout("invalid", problem) }
         match tool.route {
-            McpAsk => {
-                match questions_of(arguments) {
-                    Err(reason) => return mout("invalid", reason)
-                    Ok(questions) => return { kind: "ask", text: "", id: "", questions: questions.to_str() }
-                }
-            }
             McpControl => return { kind: "ctl", text: "", id: "", questions: ctl_message_text(called, arguments) }
+            CliControl => return { kind: "ctl", text: "", id: "", questions: ctl_message_text(called, arguments) }
             McpTask => {
                 if ctl_task_action(arguments).byte_len() > 0 {
                     return { kind: "ctl", text: "", id: "", questions: ctl_message_text(called, arguments) }

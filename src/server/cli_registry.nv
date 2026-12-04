@@ -132,8 +132,8 @@ export fn cli_commands() -> []CliCommand {
             cli_parameter("timeout", "string", false, false, [], "Wait duration, for example 5m")
         ]),
         local_cli("thread question", "Ask the owner and wait for an answer", [
-            cli_param("text", "string", positional: true, required: true),
-            cli_param("options", "array", required: true), cli_param("thread", "string"), cli_param("timeout", "string")
+            cli_param("text", "string", positional: true),
+            cli_param("options", "array"), cli_param("questions", "array"), cli_param("thread", "string"), cli_param("timeout", "string")
         ]),
         local_cli("thread interactions list", "List pending owner interactions", [cli_param("thread", "string")]),
         local_cli("thread interactions show", "Show a pending owner interaction", [

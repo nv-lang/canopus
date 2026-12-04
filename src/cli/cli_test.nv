@@ -19,7 +19,7 @@ test "CLI help and completion cover registered commands and omit removed paths" 
         if command.tool != "" && !tools.contains(command.tool) { tools.push(command.tool) }
     }
     ro registered = tool_names()
-    for name in registered { if name != "ask_user_question" { assert(tools.contains(name)) } }
+    for name in registered { assert(tools.contains(name)) }
     for path in ["thread message", "thread work", "thread branch note", "thread question ask"] {
         assert(!paths.contains(path) && !completion.contains(JsonValue.str(path).to_str()))
     }

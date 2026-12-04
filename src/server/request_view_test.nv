@@ -41,7 +41,7 @@ test "request view: a turn with the instruction of the mode, the message and a p
     ro tools = (input.get("tools") ?? JsonValue.null()).object() ?? JsonObject.new()
     ro hub = jlist(tools, "hub")
     assert(hub.len() >= 2)
-    assert(line.contains("ask_user_question") && line.contains("task_list"))
+    assert(!line.contains("ask_user_question") && line.contains("task_list"))
     assert(jlist(tools, "commands").len() == 1)
 }
 
@@ -73,7 +73,7 @@ test "request view: the tools of the hub by the address of its MCP server" {
     assert(req_tools_of_url("http://x/mcp/s-1") == "all")
     assert(req_tools_of_url("http://x/mcp/s-1/list") == "list")
     assert(req_tools_of_url("http://x/mcp/s-1/asklist") == "asklist")
-    assert((req_hub_tools("ask").array() ?? []JsonValue.new()).len() == 1)
+    assert((req_hub_tools("ask").array() ?? []JsonValue.new()).len() == 0)
     assert((req_hub_tools("all").array() ?? []JsonValue.new()).len() >= 3)
 }
 

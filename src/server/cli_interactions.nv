@@ -54,9 +54,18 @@ fn Hub mut @cli_interaction(input JsonObject, call_id int, reply ChanTx[str]) Pr
         return
     }
     if command == "thread question" {
+        ro batch = input.contains("questions")
+        if (batch && (input.contains("text") || input.contains("options"))) ||
+            (!batch && (!input.contains("text") || !input.contains("options"))) {
+            cli_problem(reply, 400, "invalid_arguments", "provide text with --options, or --questions")
+            return
+        }
         mut args = JsonObject.new()
-        js(args, "question", jtext(input, "text"))
-        jput(args, "options", input.get("options") ?? JsonValue.null())
+        if batch { jput(args, "questions", input.get("questions") ?? JsonValue.null()) }
+        else {
+            js(args, "question", jtext(input, "text"))
+            jput(args, "options", input.get("options") ?? JsonValue.null())
+        }
         ro questions = match questions_of(JsonValue.object(args)) {
             Ok(value) => value
             Err(reason) => { cli_problem(reply, 400, "invalid_arguments", reason); return }

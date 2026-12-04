@@ -50,7 +50,7 @@ fn started(token str, timeout_ms int) Net Detach Time -> McpServer {
 
 const INIT = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}"
 
-const CALL = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"ask_user_question\",\"arguments\":{\"questions\":[{\"question\":\"Какой формат?\",\"header\":\"Формат\",\"multiSelect\":false,\"options\":[{\"label\":\"JSON\"},{\"label\":\"YAML\"}]}]}}}"
+const CALL = "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"next_message\",\"arguments\":{\"prompt\":\"Continue the work\"}}}"
 
 test "mcp server: no token, a wrong token, a page's origin are refused" {
     with Net = real_net() {
@@ -69,8 +69,8 @@ test "mcp server: initialize and tools/list over HTTP, a GET is not allowed, a n
         assert(init.starts_with("HTTP/1.1 200"))
         assert(init.contains("Content-Type: application/json"))
         assert(init.contains("\"serverInfo\""))
-        ro listed = http_post(server.port, "/mcp/s1", bearer("secret-token"), "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")
-        assert(listed.contains("ask_user_question"))
+        ro listed = http_post(server.port, "/mcp/s1/next", bearer("secret-token"), "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")
+        assert(listed.contains("next_message") && !listed.contains("ask_user_question"))
         assert(http_get(server.port, "/mcp/s1", bearer("secret-token")).starts_with("HTTP/1.1 405"))
         ro note = http_post(server.port, "/mcp/s1", bearer("secret-token"), "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")
         assert(note.starts_with("HTTP/1.1 202"))
@@ -84,15 +84,15 @@ test "mcp server: a call waits for the hub and gets its answer" {
         ro answers = Chan[str].new(1)
         supervised {
             spawn {
-                answers.tx.send(http_post(server.port, "/mcp/s1", bearer("secret-token"), CALL))
+                answers.tx.send(http_post(server.port, "/mcp/s1/next", bearer("secret-token"), CALL))
             }
             // the hub: the call arrives with the session of the path and the questions, and waits
             match server.inbox.recv() {
                 Some(msg) => {
-                    assert(msg.kind == "ask")
+                    assert(msg.kind == "ctl")
                     assert(msg.thread == "s1")
-                    assert(msg.text.contains("Какой формат?"))
-                    assert(msg.reply.send("ok:Вопрос: Какой формат?\nОтвет: YAML"))
+                    assert(msg.text.contains("Continue the work"))
+                    assert(msg.reply.send("ok:Recorded suggestion"))
                 }
                 None => assert(false)
             }
@@ -102,7 +102,7 @@ test "mcp server: a call waits for the hub and gets its answer" {
             None => ""
         }
         assert(text.starts_with("HTTP/1.1 200"))
-        assert(text.contains("Ответ: YAML"))
+        assert(text.contains("Recorded suggestion"))
         assert(text.contains("\"id\":7"))
         assert(text.contains("\"isError\":false"))
         server.stop()
@@ -115,7 +115,7 @@ test "mcp server: an answer of the hub that is an error is an error of the tool"
         ro answers = Chan[str].new(1)
         supervised {
             spawn {
-                answers.tx.send(http_post(server.port, "/mcp/s1", bearer("secret-token"), CALL))
+                answers.tx.send(http_post(server.port, "/mcp/s1/next", bearer("secret-token"), CALL))
             }
             match server.inbox.recv() {
                 Some(msg) => assert(msg.reply.send("err:no turn is open"))
@@ -138,10 +138,10 @@ test "mcp server: a call that is not answered in time ends with the timeout and 
         ro answers = Chan[str].new(1)
         supervised {
             spawn {
-                answers.tx.send(http_post(server.port, "/mcp/s1", bearer("secret-token"), CALL))
+                answers.tx.send(http_post(server.port, "/mcp/s1/next", bearer("secret-token"), CALL))
             }
             match server.inbox.recv() {
-                Some(msg) => assert(msg.kind == "ask")
+                Some(msg) => assert(msg.kind == "ctl")
                 None => assert(false)
             }
             match server.inbox.recv() {

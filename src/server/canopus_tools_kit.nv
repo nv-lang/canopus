@@ -114,13 +114,13 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
 
     // 1. help and the list
     ro r_help = ctl_ask(rig, p1, "canopus_help", "{}")
-    c.expect(r_help.contains("thread wait") && r_help.contains("spawn") && !r_help.contains("canopus_config {"), "canopus_help lists the tools and not canopus_config: ${cut_text(r_help, 200)}")
+    c.expect(r_help.contains("thread wait") && r_help.contains("task delegate") && !r_help.contains("canopus_config {"), "canopus_help lists the tools and not canopus_config: ${cut_text(r_help, 200)}")
     ro list1 = ctl_ask(rig, p1, "canopus_list", "{}")
     c.expect(list1.contains(p1) && list1.contains("Главная работа") && list1.contains("route_max_active"), "canopus_list shows the session, its task and the limit: ${cut_text(list1, 240)}")
 
-    // 2. canopus_spawn: a card for the owner, a child only after his yes
-    ro r_spawn = ctl_ask(rig, p1, "canopus_spawn", "{\"goal\":\"Сделать часть работы\",\"criteria\":[\"тест зелёный\"],\"title\":\"Часть главной\",\"model\":\"fake-model-b\",\"effort\":\"high\",\"touches\":[\"c.txt\"]}")
-    c.expect(r_spawn.contains("карточкой") && r_spawn.contains("thread wait --ready"), "canopus_spawn shows the owner a card and says how to wait: ${cut_text(r_spawn, 200)}")
+    // 2. task delegate: a card for the owner, a child only after his yes
+    ro r_spawn = ctl_test_call(rig, p1, "task delegate", "{\"goal\":\"Сделать часть работы\",\"criteria\":[\"тест зелёный\"],\"title\":\"Часть главной\",\"model\":\"fake-model-b\",\"effort\":\"high\",\"touches\":[\"c.txt\"]}")
+    c.expect(r_spawn.contains("карточкой") && r_spawn.contains("thread wait --ready"), "task delegate shows the owner a card and says how to wait: ${cut_text(r_spawn, 200)}")
     c.expect(ck_find(rig, 1, "Часть главной") == "", "no child before the owner says yes")
     c.expect(rk_card_id(ck_state(rig, 1, p1), "Часть главной") > 0, "the card is in the state of the session")
     ro r_early = ctl_test_call(rig, p1, "thread wait", "{\"ready\":\"Часть главной\"}")
@@ -263,8 +263,16 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
 fn ctl_test_call(mut rig Rig, caller str, command str, args str) Fs Proc Detach Time -> str {
     mut input = jobject(args) ?? JsonObject.new()
     js(input, "caller", caller)
-    js(input, "op", "thread")
-    js(input, "command", command)
+    if command == "task delegate" {
+        ro proposal = jobject(args) ?? JsonObject.new()
+        input = JsonObject.new()
+        js(input, "caller", caller)
+        js(input, "tool", "spawn")
+        jput(input, "arguments", JsonValue.object(proposal))
+    } else {
+        js(input, "op", "thread")
+        js(input, "command", command)
+    }
     ro ticket = Chan[int].new(1)
     ro reply = Chan[str].new(1)
     rig.hub.cli_call(input, now_millis() + 5000, ticket.tx, reply.tx)

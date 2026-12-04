@@ -1254,7 +1254,6 @@ fn Hub @ask_for(agent str, id str) -> AskSetup {
     ro form = mode == "native"
     if @mcps.len() == 0 { return AskSetup { form, mcp_url: "", mcp_token: "", hint: "" } }
     mut notes = []str.new()
-    if mode == "mcp" { notes.push(@prompt("ask_hint", ASK_HINT)) }
     if @settings.route_tool && @settings.route_auto_propose { notes.push(@prompt("task_hint", TASK_HINT)) }
     notes.push(CLI_THREAD_HINT)
     notes.push(NEXT_HINT)
@@ -1292,7 +1291,6 @@ fn Hub @mcp_url_tools(id str, tools str) -> str => if tools == "all" { @mcp_url_
 const TASK_HINT = "[canopus] Когда замечаешь реальную работу над файлами проекта (не вопрос и не беседу), вызови инструмент task (сервер canopus) до первой правки файла."
 
 // The note put before the first prompt of an agent that was given the MCP tool: it is not in the journal and not in the feed (the client puts it before the prompt).
-const ASK_HINT = "[canopus] Если нужно что-то уточнить у пользователя или выбрать между вариантами — вызывай инструмент ask_user_question (сервер crew), не пиши вопрос текстом."
 
 fn Hub @mcp_url_for(id str) -> str {
     if @mcps.len() == 0 { return "" }

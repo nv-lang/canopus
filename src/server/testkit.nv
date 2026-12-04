@@ -10,6 +10,7 @@ module canopus.server
 import canopus.product_machines.{dialog_machine_text, tree_machines_dir}
 import canopus.pgdb.{PgConfig}
 import canopus.config.{legacy_layout, layout_with_data_dir, install_paths}
+import std.concurrency.nvchan.{Chan, ChanRx}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import canopus.projects.{projects_create}
 import canopus.storage.{thread_dir, thread_file, thread_images_dir, save_image, replace_file}
@@ -744,6 +745,24 @@ export fn scenario_waiting_reason(settings ServerSettings) Proc Detach Time Net 
     c.report()
 }
 
+// Open a CLI question while the fixture's ACP turn is held by a permission request.
+fn kit_cli_question(mut rig Rig, thread str) Fs Proc Detach Time -> (int, ChanRx[str]) {
+    mut input = jobject("{\"op\":\"thread\",\"command\":\"thread question\",\"text\":\"Какой формат?\",\"options\":[\"JSON\",\"YAML\"]}") ?? JsonObject.new()
+    js(input, "thread", thread)
+    ro ticket = Chan[int].new(1)
+    ro reply = Chan[str].new(1)
+    rig.hub.cli_call(input, now_millis() + 5000, ticket.tx, reply.tx)
+    (ticket.rx.try_recv() ?? 0, reply.rx)
+}
+
+fn kit_release_cli_turn(mut rig Rig, thread str) Proc Detach Time -> () {
+    mut key = ""
+    for line in rig.all_lines_for(1) {
+        if line_field(line, "trace") == thread && line_field(line, "kind") == "permission_request" { key = line_input(line, "request") }
+    }
+    rig.page(1, "permission_decision", thread, "{\"request\":\"${key}\",\"decision\":\"deny\"}")
+}
+
 /// The agent asks through the MCP tool of the hub (task 192i): the tool is handed over in `session/new`, the call waits for the owner, the answer is the text of the
 /// tool; a skip and a cancelled turn are told to the agent, the page takes the form away each time.
 export fn scenario_question_mcp(settings ServerSettings) Proc Detach Time Net Fs Os -> str {
@@ -753,7 +772,9 @@ export fn scenario_question_mcp(settings ServerSettings) Proc Detach Time Net Fs
     c.expect(rig.hub.mcp_token().byte_len() >= 32, "the token is long")
     rig.attach(1)
     rig.page(1, "session_created", "s-mcp", "{\"name\":\"MCP\",\"agent\":\"opencode\"}")
-    rig.page(1, "user_message", "s-mcp", "{\"turn\":\"t1\",\"text\":\"askmcp go\"}")
+    rig.page(1, "user_message", "s-mcp", "{\"turn\":\"t1\",\"text\":\"permission go\"}")
+    c.expect(rig.until("\"kind\":\"permission_request\"", 20000), "ACP turn is open")
+    ro question1 = kit_cli_question(rig, "s-mcp")
     c.expect(rig.until("\"kind\":\"question_request\"", 20000), "the question of the tool is shown")
     ro asked = first_of(rig.lines_for(1), "question_request", 0)
     ro request = line_input(asked, "request")
@@ -776,12 +797,14 @@ export fn scenario_question_mcp(settings ServerSettings) Proc Detach Time Net Fs
     c.expect(rig.hub.mcp_waiting("s-mcp").contains("Какой формат?"), "a foreign session cannot consume the pending question")
     c.expect(kit_with(rig.lines_for(1), "\"kind\":\"question_resolved\"") == 0, "a foreign answer has no settlement side effect")
     rig.page(1, "question_answer", "s-mcp", "{\"request\":\"${request}\",\"skipped\":false,\"answers\":[{\"index\":0,\"selected\":[\"YAML\"],\"other\":\"\"}]}")
+    kit_release_cli_turn(rig, "s-mcp")
     c.expect(rig.until(KIT_DONE, 20000), "the turn ends after the answer")
-    ro lines = rig.lines_for(1)
-    c.expect(kit_with(lines, "ask_user_question") >= 1 && kit_with(lines, "YAML") >= 2, "the agent saw the tool and got the choice")
-    c.expect(kit_with(lines, "\"kind\":\"question_resolved\"") == 1, "the page is told the question is settled")
+    c.expect((question1.1.try_recv() ?? "").contains("YAML"), "the agent saw the tool and got the choice")
+    c.expect(kit_with(rig.lines_for(1), "\"kind\":\"question_resolved\"") == 1, "the page is told the question is settled")
     // skipped
-    rig.page(1, "user_message", "s-mcp", "{\"turn\":\"t2\",\"text\":\"askmcp again\"}")
+    rig.page(1, "user_message", "s-mcp", "{\"turn\":\"t2\",\"text\":\"permission go\"}")
+    c.expect(rig.until("\"kind\":\"permission_request\"", 20000), "ACP turn is open")
+    ro question2 = kit_cli_question(rig, "s-mcp")
     c.expect(rig.until("\"kind\":\"question_request\"", 20000), "the second question is shown")
     mut second = ""
     mut seen = 0
@@ -793,15 +816,18 @@ export fn scenario_question_mcp(settings ServerSettings) Proc Detach Time Net Fs
     }
     c.expect(second.starts_with("mcp-") && second != request, "the second question has a key of its own")
     rig.page(1, "question_answer", "s-mcp", "{\"request\":\"${second}\",\"skipped\":true}")
+    kit_release_cli_turn(rig, "s-mcp")
     c.expect(rig.until(KIT_DONE, 20000), "the second turn ends")
-    c.expect(kit_with(rig.lines_for(1), "пропустил") == 1, "the agent was told: skipped")
+    c.expect((question2.1.try_recv() ?? "").contains("skipped"), "the agent was told: skipped")
     // an answer nobody asked for changes nothing
     ro before = rig.lines_for(1).len()
     rig.page(1, "question_answer", "s-mcp", "{\"request\":\"mcp-999\",\"skipped\":true}")
     rig.run(150)
     c.expect(rig.lines_for(1).len() == before, "an answer nobody asked for is not shown")
     // a cancel takes the form away
-    rig.page(1, "user_message", "s-mcp", "{\"turn\":\"t3\",\"text\":\"askmcp cancel-ack\"}")
+    rig.page(1, "user_message", "s-mcp", "{\"turn\":\"t3\",\"text\":\"permission go\"}")
+    c.expect(rig.until("\"kind\":\"permission_request\"", 20000), "ACP turn is open")
+    ro question3 = kit_cli_question(rig, "s-mcp")
     c.expect(rig.until("\"kind\":\"question_request\"", 20000), "the third question is shown")
     ro cancels = kit_with(rig.lines_for(1), "\"kind\":\"cancel\"")
     rig.page(1, "cancel", "s-mcp", "{}")
@@ -820,12 +846,15 @@ export fn scenario_question_mcp_timeout(settings ServerSettings) Proc Detach Tim
     mut rig = rig_open(settings)
     rig.attach(1)
     rig.page(1, "session_created", "s-mcpt", "{\"name\":\"MCP term\",\"agent\":\"opencode\"}")
-    rig.page(1, "user_message", "s-mcpt", "{\"turn\":\"t1\",\"text\":\"askmcp go\"}")
+    rig.page(1, "user_message", "s-mcpt", "{\"turn\":\"t1\",\"text\":\"permission go\"}")
+    c.expect(rig.until("\"kind\":\"permission_request\"", 20000), "ACP turn is open")
+    ro question4 = kit_cli_question(rig, "s-mcpt")
     c.expect(rig.until("\"kind\":\"question_request\"", 20000), "the question is shown")
     ro request = line_input(first_of(rig.lines_for(1), "question_request", 0), "request")
     c.expect(request.starts_with("mcp-"), "the key of the question")
-    c.expect(rig.until(KIT_DONE, 20000), "the turn goes on and ends")
-    c.expect(kit_with(rig.lines_for(1), "таймаут ожидания ответа") == 1, "the agent was told: the term passed")
+    rig.hub.cli_cancel(question4.0)
+    kit_release_cli_turn(rig, "s-mcpt")
+    c.expect(rig.until(KIT_DONE, 20000), "the turn goes on and ends after the timeout")
     rig.run(500)
     c.expect(kit_with(rig.lines_for(1), "\"kind\":\"question_resolved\"") == 0, "the term does not take the form away: the owner can still answer")
     c.expect(rig.hub.mcp_waiting("s-mcpt").contains("Какой формат?"), "the hub knows what the session waits for")
@@ -863,10 +892,14 @@ export fn scenario_question_mcp_restart(settings ServerSettings) Proc Detach Tim
     mut rig = rig_open(settings)
     rig.attach(1)
     rig.page(1, "session_created", "s-mcpr", "{\"name\":\"MCP restart\",\"agent\":\"opencode\"}")
-    rig.page(1, "user_message", "s-mcpr", "{\"turn\":\"t1\",\"text\":\"askmcp go\"}")
+    rig.page(1, "user_message", "s-mcpr", "{\"turn\":\"t1\",\"text\":\"permission go\"}")
+    c.expect(rig.until("\"kind\":\"permission_request\"", 20000), "ACP turn is open")
+    ro question5 = kit_cli_question(rig, "s-mcpr")
     c.expect(rig.until("\"kind\":\"question_request\"", 20000), "the question is shown")
     ro request = line_input(first_of(rig.lines_for(1), "question_request", 0), "request")
     c.expect(request.starts_with("mcp-"), "the key of the question")
+    rig.hub.cli_cancel(question5.0)
+    kit_release_cli_turn(rig, "s-mcpr")
     c.expect(rig.until(KIT_DONE, 20000), "the term passed and the turn ended")
     rig.run(300)
     c.expect(kit_with(rig.lines_for(1), "\"kind\":\"question_resolved\"") == 0, "nobody answered: the form is still open")
@@ -925,7 +958,9 @@ export fn scenario_question_mcp_restart(settings ServerSettings) Proc Detach Tim
     last.forget()
     c.expect(last.hub.mcp_waiting("s-mcpr").byte_len() == 0, "a settled question is not restored")
     c.expect(last.hub.ctl_letters.len() == 0, "an acknowledged recovery is not delivered again after restart")
-    last.page(1, "user_message", "s-mcpr", "{\"turn\":\"t2\",\"text\":\"askmcp go\"}")
+    last.page(1, "user_message", "s-mcpr", "{\"turn\":\"t2\",\"text\":\"permission go\"}")
+    c.expect(last.until("\"kind\":\"permission_request\"", 20000), "ACP turn is open")
+    ro question6 = kit_cli_question(last, "s-mcpr")
     c.expect(last.until("\"kind\":\"question_request\"", 20000), "a new question is shown after restart")
     mut new_request = ""
     for p in last.hub.mcp_pending { if p.thread == "s-mcpr" { new_request = p.key } }

@@ -109,7 +109,7 @@ test "marker: the line the hub reads has no line breaks" {
 
 test "marker: the calls of the tools of the hub are known by their titles, others are not" {
     assert(is_canopus_tool_title("mcp__canopus__canopus_task_list"))
-    assert(is_canopus_tool_title(" mcp__canopus__ask_user_question "))
+    assert(!is_canopus_tool_title(" mcp__canopus__ask_user_question "))
     assert(!is_canopus_tool_title("mcp__other__crew_task_list"))
     assert(is_canopus_tool_title("Allow MCP tool canopus/canopus_task_list?"))
     assert(!is_canopus_tool_title("Allow MCP tool other/canopus_task_list?"))
