@@ -342,38 +342,93 @@ fn Hub mut @wip_take(at int, p Proposal, how str, queued bool) Proc Detach Time 
 
 // ----- the observer -----
 
-/// Once in a while for a session with no task: the branch of the folder of the agent, and for a wip tree the commits not in origin/main, the changed files, the days of silence.
-/// true - something changed (the page is told).
-fn Hub mut @wip_observe(at int) Proc Detach Time -> bool {
+type WipObserveRequest { trace str, tree str, dir str, previous int }
+type WipObserveResult { request WipObserveRequest, branch []u8, unmerged []u8, dirty bool, committed []u8, elapsed int }
+
+fn wip_observe_job(tx ChanTx[WipObserveResult], request WipObserveRequest) Proc Time -> () {
+    ro started = now_millis()
+    ro tree = request.tree
+    if tree == "" {
+        ro sent = tx.send(WipObserveResult { request, branch: wip_head_branch(request.dir).bytes(), unmerged: []u8.new(), dirty: false, committed: []u8.new(), elapsed: now_millis() - started })
+        return
+    }
+    ro base = observe_base(tree)
+    ro unmerged = observe_git(tree, ["rev-list", "--count", "${base}..HEAD"]).bytes
+    ro dirty = observe_git(tree, ["status", "--porcelain"]).bytes.len() > 0
+    ro committed = if unmerged.len() > 0 && unmerged[0] != 48 { observe_git(tree, ["log", "-1", "--format=%ct"]).bytes } else { []u8.new() }
+    ro sent = tx.send(WipObserveResult { request, branch: []u8.new(), unmerged, dirty, committed, elapsed: now_millis() - started })
+}
+
+fn Hub mut @wip_observe_start() Detach Time -> () {
+    if @wip_observe_pending { return }
+    ro now = now_millis()
+    mut at = -1
+    mut oldest = now
+    for i in 0..@threads.len() {
+        ro s = @threads[i]
+        if s.rt.task_open || (s.rt.wip_tree == "" && s.project_id == "") { continue }
+        ro interval = if s.rt.wip_tree == "" { OBSERVE_MS } else { UNMERGED_MS }
+        if s.rt.wip_at < oldest && now - s.rt.wip_at >= interval {
+            at = i
+            oldest = s.rt.wip_at
+        }
+    }
+    if at < 0 { return }
+    ro s = @threads[at]
+    ro request = WipObserveRequest { trace: s.id, tree: s.rt.wip_tree, dir: @route_repo_dir(s.id), previous: oldest }
+    ro tx = @wip_observe_tx
+    @wip_observe_pending = true
+    detach { wip_observe_job(tx, request) }
+}
+
+fn Hub mut @wip_observe_collect() Detach Time -> () {
+    ro result = match @wip_observe_rx.try_recv() { Some(value) => value, None => return }
+    @wip_observe_pending = false
+    @wip_observe_apply(result)
+    if @restoring.keys().len() == 0 && !@prioritize_agent_start() { @wip_observe_start() }
+}
+
+fn Hub mut @wip_observe_apply(result WipObserveResult) Time -> () {
+    ro request = result.request
+    if result.elapsed >= 1000 {
+        ro source = if request.tree == "" { "head_file" } else { "git" }
+        @say_log("hub_slow_wip source=${source} elapsed_ms=${result.elapsed}")
+    }
+    ro at = @find(request.trace)
+    if at < 0 { return }
+    ro now = now_millis()
     mut s = @threads[at]
-    if s.rt.wip_tree.byte_len() == 0 {
-        ro b = wip_head_branch(@route_repo_dir(s.id))
-        if b == s.rt.where_branch { return false }
-        s.rt.where_branch = b
-        @threads[at] = s
-        return true
+    if s.rt.task_open || s.rt.wip_tree != request.tree || s.rt.wip_at != request.previous || @route_repo_dir(s.id) != request.dir { return }
+    if request.tree == "" {
+        ro branch = result.branch.to_str_lossy()
+        // Threads sharing a project checkout share the same HEAD sample.
+        for i in 0..@threads.len() {
+            mut peer = @threads[i]
+            if peer.rt.task_open || peer.rt.wip_tree != "" || peer.project_id == "" || @cwd_of(peer.folder) != request.dir { continue }
+            ro changed = peer.rt.where_branch != branch
+            peer.rt.where_branch = branch
+            peer.rt.wip_at = now
+            @threads[i] = peer
+            if changed { @route_broadcast(i, false) }
+        }
+        return
     }
-    if now_millis() - s.rt.wip_at <= UNMERGED_MS { return false }
-    ro count = tk_unmerged(s.rt.wip_tree)
-    ro dirty = tk_tree_changes(s.rt.wip_tree).len() > 0
-    mut last = s.rt.active_at
-    if count > 0 {
-        ro committed = tk_head_time(s.rt.wip_tree)
-        if committed > last { last = committed }
-    }
+    ro count = result.unmerged.to_str_lossy().trim_ascii().to_int() ?? 0
+    ro committed = (result.committed.to_str_lossy().trim_ascii().to_int() ?? 0) * 1000
+    mut last = if committed > s.rt.active_at { committed } else { s.rt.active_at }
     if last == 0 && s.lines.len() > 0 { last = (line_field(s.lines[s.lines.len() - 1], "time").to_int() ?? 0) }
-    ro days = if last > 0 { (now_millis() - last) / 86400000 } else { 0 }
+    ro days = if last > 0 && now > last { (now - last) / 86400000 } else { 0 }
     ro keep = @settings.route_keep_days
     ro stale = keep > 0 && days >= keep
-    ro changed = count != s.rt.wip_unmerged || dirty != s.rt.wip_dirty || (if days < 0 { 0 } else { days }) != s.rt.wip_idle || stale != s.rt.wip_stale
+    ro changed = count != s.rt.wip_unmerged || result.dirty != s.rt.wip_dirty || days != s.rt.wip_idle || stale != s.rt.wip_stale || s.rt.where_branch != ""
     s.rt.wip_unmerged = count
-    s.rt.wip_dirty = dirty
-    s.rt.wip_idle = if days < 0 { 0 } else { days }
+    s.rt.wip_dirty = result.dirty
+    s.rt.wip_idle = days
     s.rt.wip_stale = stale
     s.rt.where_branch = ""
-    s.rt.wip_at = now_millis()
+    s.rt.wip_at = now
     @threads[at] = s
-    changed
+    if changed { @route_broadcast(at, false) }
 }
 
 // ----- the end -----

@@ -1432,8 +1432,11 @@ fn Hub mut @route_git_collect() Time -> () {
 fn Hub mut @route_observe(at int) Proc Detach Time -> () {
     mut s = @threads[at]
     if !s.rt.task_open {
-        // task 192.4: no task - the branch of the folder, or the state of the wip tree
-        if @wip_observe(at) { @route_broadcast(at, false) }
+        if s.project_id == "" && s.rt.wip_tree == "" && s.rt.where_branch != "" {
+            s.rt.where_branch = ""
+            @threads[at] = s
+            @route_broadcast(at, false)
+        }
         return
     }
     // subtasks that are marked parallel and touch the same files as another one that goes on: the owner is asked (the page counts the seconds down), then the subtask gets a tree of its own
@@ -1992,6 +1995,7 @@ fn task_slug_of(id str) -> str {
 fn Hub mut @route_pump() Proc Detach Time -> () {
     ro started = now_millis()
     @route_git_collect()
+    @wip_observe_collect()
     @task_check_collect()
     ro collected = now_millis()
     mut at = 0
@@ -2010,18 +2014,26 @@ fn Hub mut @route_pump() Proc Detach Time -> () {
     ro tools_done = now_millis()
     if @reviews.len() > 0 { @route_pump_reviews() }
     ro reviews_done = now_millis()
+    mut route_observe_ms = 0
+    mut cs_observe_ms = 0
     if @restoring.keys().len() == 0 && now_millis() - @route_obs >= OBSERVE_MS && !@prioritize_agent_start() {
-        @route_obs = now_millis()
         mut k = 0
         while k < @threads.len() {
+            ro before = now_millis()
             @route_observe(k)
+            ro between = now_millis()
             @cs_observe(k)
+            route_observe_ms += between - before
+            cs_observe_ms += now_millis() - between
             k += 1
         }
         @route_git_start()
+        @wip_observe_start()
+        // Leave time for front commands when a pass itself took longer than the interval.
+        @route_obs = now_millis()
     }
     ro finished = now_millis()
     if finished - started >= 1000 {
-        @say_log("hub_slow_routes at_ms=${finished} elapsed_ms=${finished - started} collect_ms=${collected - started} threads_ms=${threads_done - collected} children_ms=${children_done - threads_done} tools_ms=${tools_done - children_done} reviews_ms=${reviews_done - tools_done} observe_ms=${finished - reviews_done} threads=${at} reviews=${@reviews.len()}")
+        @say_log("hub_slow_routes at_ms=${finished} elapsed_ms=${finished - started} collect_ms=${collected - started} threads_ms=${threads_done - collected} children_ms=${children_done - threads_done} tools_ms=${tools_done - children_done} reviews_ms=${reviews_done - tools_done} observe_ms=${finished - reviews_done} route_observe_ms=${route_observe_ms} cs_observe_ms=${cs_observe_ms} threads=${at} reviews=${@reviews.len()}")
     }
 }
