@@ -19,6 +19,7 @@ import std.encoding.json.{Json, JsonValue, JsonObject}
 
 const REVIEW_LIMIT_MS = 1200000
 const OBSERVE_MS = 2000
+const OBSERVE_BUDGET_MS = 25
 const UNMERGED_MS = 10000
 
 // An independent review in flight: a hidden agent of another family, its answer is collected here.
@@ -2017,20 +2018,32 @@ fn Hub mut @route_pump() Proc Detach Time -> () {
     mut route_observe_ms = 0
     mut cs_observe_ms = 0
     if @restoring.keys().len() == 0 && now_millis() - @route_obs >= OBSERVE_MS && !@prioritize_agent_start() {
-        mut k = 0
-        while k < @threads.len() {
+        // Progress files are read synchronously per thread. Yield to front commands
+        // between batches, even when a large catalog has many open tasks.
+        mut k = @route_observe_cursor
+        mut elapsed = 0
+        while k < @threads.len() && elapsed < OBSERVE_BUDGET_MS {
             ro before = now_millis()
             @route_observe(k)
             ro between = now_millis()
             @cs_observe(k)
+            ro after = now_millis()
+            if after - before >= 1000 {
+                @say_log("hub_slow_observe_thread at_ms=${after} thread=${@threads[k].id} route_ms=${between - before} child_ms=${after - between}")
+            }
             route_observe_ms += between - before
-            cs_observe_ms += now_millis() - between
+            cs_observe_ms += after - between
+            elapsed = after - reviews_done
             k += 1
         }
-        @route_git_start()
-        @wip_observe_start()
-        // Leave time for front commands when a pass itself took longer than the interval.
-        @route_obs = now_millis()
+        if k >= @threads.len() {
+            @route_git_start()
+            @wip_observe_start()
+            @route_observe_cursor = 0
+            @route_obs = now_millis()
+        } else {
+            @route_observe_cursor = k
+        }
     }
     ro finished = now_millis()
     if finished - started >= 1000 {
