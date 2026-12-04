@@ -202,7 +202,13 @@ def run(binary):
             log = hub.root / "prompts.jsonl"
             return log.exists() and prompt in [json.loads(line) for line in log.read_text().splitlines()]
 
-        assert isinstance(cli("list"), list)
+        identity = Path(env["HOME"]) / ".canopus" / "managed-daemons" / instance / "identity.json"
+        saved_identity = identity.with_suffix(".offline")
+        identity.rename(saved_identity)
+        try:
+            assert isinstance(cli("list"), list), "local CLI must work without the daemon identity file"
+        finally:
+            saved_identity.rename(identity)
         forged = dict(env, CANOPUS_THREAD_TOKEN=".".join((instance, record(env, instance)["generation"], secrets.token_hex(32))))
         assert cli("list", code=4, environment=forged)["error"]["code"] == "invalid_credential"
         assert cli("list", "--from-thread", "unknown", code=4)["error"]["code"] == "wrong_caller"
@@ -306,7 +312,7 @@ def run(binary):
             assert wait(identity)["turn_status"] == "completed"
             pid = int(output(identity)["output"])
             token = fixture_process_token(pid)
-            old = dict(anonymous, CANOPUS_THREAD_TOKEN=token.decode())
+            old = dict(env, CANOPUS_THREAD_TOKEN=token.decode())
             assert cli("inbox", environment=old)
             exiting = cli("tell", probe_thread, "exit fixture process")
             assert wait(exiting)["turn_status"] == "failed"
@@ -317,7 +323,7 @@ def run(binary):
             assert fresh_pid != pid
             fresh_token = fixture_process_token(fresh_pid)
             assert fresh_token != token
-            current = dict(anonymous, CANOPUS_THREAD_TOKEN=fresh_token.decode())
+            current = dict(env, CANOPUS_THREAD_TOKEN=fresh_token.decode())
             assert cli("inbox", environment=current)
             assert cli("inbox", code=4, environment=old)["error"]["code"] == "invalid_credential"
             for item in (home, hub.root):

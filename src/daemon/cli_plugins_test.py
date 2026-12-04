@@ -190,6 +190,11 @@ def run(binary, event_adapter=None):
         wait_for(lambda: any(row["id"] == remote_id and row["status"] == "online"
                              for row in json.loads(hub.api("daemons"))["machines"]), 20)
 
+        anonymous = subprocess.run([binary, "--via", remote_id, "thread", "list", "--json"],
+                                   env=env, capture_output=True, text=True, timeout=20)
+        assert anonymous.returncode == 4, (anonymous.stdout, anonymous.stderr)
+        assert json.loads(anonymous.stdout)["error"]["code"] == "credential_required"
+
         source = root / "source"
         subprocess.run(["git", "init", "-b", "fixture", str(source)], check=True, capture_output=True)
         (source / "tracked.txt").write_text("base file")
