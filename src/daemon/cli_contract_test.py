@@ -29,8 +29,9 @@ def agent(root, binary, control=False):
     waiting = None
     mcp = None
 
-    def cli(*args):
-        return subprocess.run([binary, *args, "--json"], capture_output=True, timeout=20).returncode
+    def expect_cli(code, *args):
+        actual = subprocess.run([binary, *args, "--json"], capture_output=True, timeout=20).returncode
+        assert actual == code, (args, actual, code)
 
     def mcp_call(tool):
         body = dict(jsonrpc="2.0", id=1, method="tools/call",
@@ -101,16 +102,16 @@ def agent(root, binary, control=False):
                 other = prompt.split()[-1]
                 token = os.environ.get("CANOPUS_THREAD_TOKEN", "")
                 assert token
-                assert cli("thread", "inbox") == 0
-                assert cli("thread", "role") == 2
-                assert cli("thread", "inbox", "--from-thread", other) == 4
-                assert cli("thread", "output", other) == 0
-                assert cli("daemon", "list") == 0
-                assert cli("config", "set", "port", "1") == 4
+                expect_cli(0, "thread", "inbox")
+                expect_cli(2, "thread", "role")
+                expect_cli(4, "thread", "inbox", "--from-thread", other)
+                expect_cli(0, "thread", "output", other)
+                expect_cli(0, "daemon", "list")
+                expect_cli(4, "config", "set", "port", "1")
                 assert mcp_call("inbox")
                 guidance = subprocess.run([binary, "thread", "tools", "help"], capture_output=True,
-                                          text=True, timeout=20, check=True)
-                assert guidance.stdout.strip() == mcp_call("help").strip()
+                                          encoding="utf-8", timeout=20, check=True)
+                assert guidance.stdout.strip() == mcp_call("help").strip(), "CLI and MCP help differ"
                 # Exercise the production redaction path using the ephemeral fixture token.
                 print(token, file=sys.stderr, flush=True)
                 answer = "credential probe " + token
@@ -184,7 +185,7 @@ def run(binary):
 
         def cli_process(*args, stdin=None, environment=None):
             return subprocess.run([binary, "--via", instance, "thread", *args, "--json"],
-                                  input=stdin, env=env if environment is None else environment, text=True,
+                                  input=stdin, env=env if environment is None else environment, encoding="utf-8",
                                   capture_output=True, timeout=30)
 
         def cli(*args, code=0, stdin=None, environment=None):
@@ -261,7 +262,8 @@ def run(binary):
 
         probe_thread = cli("spawn", "--agent", "fixture", "--title", "credential probe")["thread_id"]
         probe = cli("tell", probe_thread, f"check CLI credential {thread}")
-        assert wait(probe)["turn_status"] == "completed"
+        completed_probe = wait(probe)
+        assert completed_probe["turn_status"] == "completed", completed_probe
         answer = output(probe)["output"]
         sanitized = re.sub(r"[a-z0-9_-]+\.[a-f0-9]{48}\.[a-f0-9]{64}", "<unredacted>", answer)
         assert answer.endswith("credential probe [redacted]") and answer == sanitized, sanitized

@@ -8,7 +8,6 @@ import argparse
 import base64
 from collections import deque
 from contextlib import ExitStack
-import fcntl
 import hashlib
 import json
 import os
@@ -277,6 +276,8 @@ def probe_project_workspaces(root, port, instance_ids, worktree_roots, daemon_da
                 delete("checkout-0-0")
 
                 def released():
+                    import fcntl
+
                     lock_file = folder / ".git/canopus-agent-checkout.lock"
                     with lock_file.open() as lock:
                         try:
