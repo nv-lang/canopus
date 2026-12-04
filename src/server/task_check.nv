@@ -188,7 +188,7 @@ fn Hub mut @task_check_collect() Proc Detach Time -> () {
 fn Hub mut @task_check_stop(at int, reason str) Proc Detach Time -> () {
     ro s = @threads[at]
     @task_continue_record(at, s.turn, s.rt.continue_count, reason)
-    @rt_note(at, reason)
+    @ct_note(at, reason)
     @route_stop(at)
     @route_broadcast(at, false)
 }

@@ -211,7 +211,7 @@ fn dropped_text(agent str, setting str, value str, used str) -> str {
 // A call of the tool `ask_user_question` (task 192i) that waits for the owner: the key the page answers by, the call of the MCP server, the session, the
 // questions as the page got them, and where the text for the agent goes. `late` (task 263): the call itself is gone (its term passed or the hub
 // restarted) — the answer is a stale non-waking recovery record, never a new command or a result through `reply`.
-type McpPending { key str, call int, thread str, questions JsonValue, reply ChanTx[str], late bool, opening str, task str, task_review bool, proposals []Proposal }
+type McpPending { key str, call int, thread str, questions JsonValue, reply ChanTx[str], late bool, opening str, task str, task_review bool, proposals []Proposal, owner_action OwnerAction }
 type McpRecovery { key str, text str }
 
 fn mcp_recovery_text(p McpPending, answer JsonObject) -> str => "stale: поздний ответ владельца — только запись, НЕ разрешение действовать. Исходный вызов завершён; требуется новое подтверждение владельца для текущих ворот. Не применять ответ к другой задаче или вопросу.\nsession=${p.thread}; question=${p.key}; opening=${p.opening}; task=${p.task}\n\n${ask_result_text(p.questions, JsonValue.object(answer))}"
@@ -2143,7 +2143,7 @@ fn Hub mut @install_restore(id str, prepared Option[PreparedRestore]) Proc Detac
                                     Some(questions) => {
                                         mut seen = false
                                         for p in open_mcp { if p.key == key { seen = true } }
-                                        if !seen { open_mcp.push(McpPending { key, call: 0, thread: id, questions, reply: Chan[str].new(1).tx, late: true, opening: jtext(q, "opening"), task: jtext(q, "task"), task_review: jflag(q, "task_review"), proposals: []Proposal.new() }) }
+                                        if !seen { open_mcp.push(McpPending { key, call: 0, thread: id, questions, reply: Chan[str].new(1).tx, late: true, opening: jtext(q, "opening"), task: jtext(q, "task"), task_review: jflag(q, "task_review"), proposals: []Proposal.new(), owner_action: empty_owner_action() }) }
                                     }
                                     None => ()
                                 }
@@ -3001,6 +3001,23 @@ fn Hub mut @decide(trace str, request str, decision str) Proc Detach Time -> () 
 fn Hub mut @answer(trace str, input JsonObject) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
+    ro request = jtext(input, "request")
+    if @threads[at].workspace_state != "" {
+        mut permitted = false
+        for pending in @mcp_pending {
+            if pending.thread == trace && pending.key == request && (pending.owner_action.kind == "delete_thread" || (pending.late && pending.task_review)) {
+                permitted = true
+            }
+        }
+        if !permitted { return }
+    }
+    if request.starts_with("permission:") {
+        ro turn = jtext(input, "permission_turn")
+        if turn == "" || turn != @threads[at].turn { return }
+        ro allow = !jflag(input, "skipped") && !jflag(input, "cancelled") && task_review_choice(input, 0) == "Разрешить"
+        @decide(trace, request[11..], if allow { "allow" } else { "deny" })
+        return
+    }
     // Reject a foreign session before taking the pending call: a wrong trace must not consume its key.
     for p in @mcp_pending {
         if p.key == jtext(input, "request") && p.thread != trace {
@@ -3024,7 +3041,9 @@ fn Hub mut @answer(trace str, input JsonObject) Proc Detach Time -> () {
             @mcp_settled(at, settled)
             if pending.task_review {
                 if pending.late {
-                    @ct_note(at, "Решение по предложениям устарело после перезапуска. Попросите агента показать их снова.")
+                    @ct_note(at, "Решение устарело после перезапуска. Откройте вопрос заново.")
+                } else if pending.owner_action.kind != "" {
+                    @apply_owner_action(at, pending.owner_action, input)
                 } else {
                     @ct_apply_review(at, pending.proposals, input)
                 }
@@ -3135,8 +3154,10 @@ fn Hub mut @mcp_withdraw(trace str) Proc Detach Time -> () {
     for key in keys {
         match @mcp_take(key) {
             Some(pending) => {
-                send_owner_question_result(pending, withdrawn_answer(key, "turn"))
-                @mcp_settled(at, withdrawn_answer(key, "turn"))
+                mut answer = withdrawn_answer(key, "turn")
+                if pending.task_review { jput(answer, "task_review", JsonValue.bool(true)) }
+                else { send_owner_question_result(pending, answer) }
+                @mcp_settled(at, answer)
             }
             None => ()
         }
@@ -3188,15 +3209,15 @@ fn Hub mut @mcp_message(msg McpMsg) Proc Detach Time -> () {
         Ok(v) => v
         Err(e) => JsonValue.array([]JsonValue.new())
     }
-    @open_mcp_question(at, questions, msg.call, msg.reply, []Proposal.new())
+    @open_mcp_question(at, questions, msg.call, msg.reply, []Proposal.new(), empty_owner_action())
 }
 
-fn Hub mut @open_mcp_question(at int, questions JsonValue, call int, reply ChanTx[str], proposals []Proposal) Proc Detach Time -> () {
+fn Hub mut @open_mcp_question(at int, questions JsonValue, call int, reply ChanTx[str], proposals []Proposal, owner_action OwnerAction) Proc Detach Time -> () {
     @mcp_serial += 1
     ro key = "mcp-${@mcp_serial}"
     ro trace = @threads[at].id
-    ro task_review = proposals.len() > 0
-    @mcp_pending.push(McpPending { key, call, thread: trace, questions, reply, late: false, opening: @threads[at].turn, task: @threads[at].rt.number, task_review, proposals })
+    ro task_review = proposals.len() > 0 || owner_action.kind != ""
+    @mcp_pending.push(McpPending { key, call, thread: trace, questions, reply, late: false, opening: @threads[at].turn, task: @threads[at].rt.number, task_review, proposals, owner_action })
     mut o = JsonObject.new()
     jput(o, "request", JsonValue.str(key))
     jput(o, "opening", JsonValue.str(@threads[at].turn))
@@ -3206,7 +3227,7 @@ fn Hub mut @open_mcp_question(at int, questions JsonValue, call int, reply ChanT
     if task_review {
         jput(o, "task_review", JsonValue.bool(true))
         jput(o, "persistent", JsonValue.bool(true))
-        js(o, "proposed_by", @threads[at].agent)
+        js(o, "proposed_by", if owner_action.kind == "" { @threads[at].agent } else { "hub" })
     }
     mut s = @threads[at]
     accept_in(@settings.store == "pg", @settings.data_dir, s, Incoming.signal("question_request", JsonValue.object(o).to_str()))
@@ -4207,7 +4228,7 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         return
     }
     // These commands compute ordering across the entire project.
-    if (kind == "session_reorder" || kind == "session_reparent" || kind == "session_move" || kind == "session_worktree_lifecycle" || kind == "session_archive" || kind == "session_delete") && @restoring.keys().len() > 0 {
+    if (kind == "session_reorder" || kind == "session_reparent" || kind == "session_move" || kind == "session_worktree_lifecycle" || kind == "session_archive" || kind == "session_delete" || kind == "owner_action" || kind == "question_answer") && @restoring.keys().len() > 0 {
         @restore_commands.push(RestoreCommand { conn, trace: "", text })
         return
     }
@@ -4285,7 +4306,7 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         return
     }
     if active_at >= 0 && @threads[active_at].workspace_state != "" &&
-        !["machine_state_get", "request_get", "session_rename", "session_archive", "session_delete"].contains(kind) {
+        !["machine_state_get", "request_get", "session_rename", "session_archive", "session_delete", "owner_action", "question_answer"].contains(kind) {
         @tell_error(conn, trace, @threads[active_at].engine.step_number(), "", "Сначала переоткройте рабочее дерево потока.")
         return
     }
@@ -4359,6 +4380,8 @@ export fn Hub mut @handle(conn int, text str) Fs Proc Detach Time -> () {
         @decide(trace, jtext(input, "request"), jtext(input, "decision"))
     } else if kind == "question_answer" {
         @answer(trace, input)
+    } else if kind == "owner_action" {
+        if active_at >= 0 { @owner_action_page(active_at, conn, jtext(input, "action"), jint(input, "proposal")) }
     } else if kind == "session_agent" {
         @switch_agent(trace, jtext(input, "agent"))
     } else if kind == "session_context_handoff" {

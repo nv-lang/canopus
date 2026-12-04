@@ -256,7 +256,7 @@ export fn scenario_canopus_tools(settings ServerSettings) Proc Detach Time Net F
     // 9. canopus_config is not there; the old canopus_task_list still works as an alias
     ro r_cfg = ctl_ask(rig, p1, "canopus_config", "{\"action\":\"show\"}")
     c.expect(r_cfg.contains("ERR") && r_cfg.contains("not available"), "canopus_config is refused: ${cut_text(r_cfg, 120)}")
-    c.expect(ck_list(rig, "s-t1", "t9", [ck_item("new", "Старый путь", 0, 0, ["z.txt"])], "Старый путь"), "the canopus_task_list alias shows the card")
+    c.expect(ck_list(rig, "s-t1", "t9", [ck_item("new", "Старый путь", 0, 0, ["z.txt"])], "Старый путь"), "the canopus_task_list alias opens the common question")
     rig.shut()
     c.report()
 }

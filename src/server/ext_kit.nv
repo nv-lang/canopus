@@ -101,8 +101,9 @@ export fn scenario_route_auto_extend(settings ServerSettings) Proc Detach Time N
     // The list of the agent: both additions and new tasks wait for approval.
     c.expect(ck_list(rig, "s-e1", "t8", [ek_item("extend", "Из списка дополнение", 1, "high"), ek_item("new", "Из списка новая", 0, "high")], "Из списка новая"), "the list is shown")
     c.expect(!rk_text(file).contains("Из списка дополнение"), "a listed high extension waits for approval")
-    c.expect(rk_card_state(ck_state(rig, 1, "s-e1"), "Из списка дополнение") == "open", "the extension has an approval row")
-    c.expect(rk_card_state(ck_state(rig, 1, "s-e1"), "Из списка новая") == "open", "the new work of the list is a row")
+    ro review = ck_open_review(rig, "s-e1")
+    c.expect(rk_review_has(review, "Из списка дополнение"), "the extension has its own approval question")
+    c.expect(rk_review_has(review, "Из списка новая"), "the new work has a separate question")
     c.expect(ek_say(rig, p1, "own-high", ek_item("extend", "Дополнение своей сессии", 1, "high")), "the worker proposes an addition to its own assignment")
     c.expect(!rk_text(file).contains("Дополнение своей сессии"), "own-session proposal does not change the assignment")
     c.expect(rk_card_state(ck_state(rig, 1, p1), "Дополнение своей сессии") == "open", "own-session addition waits on a card too")

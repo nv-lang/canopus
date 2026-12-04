@@ -10,7 +10,6 @@
 import { t } from './strings.js';
 import { h, icon } from './dom.js';
 import { moveInOrder } from './lists.js';
-import { commitsText } from './routes.js';
 
 /**
  * @param doc  document
@@ -63,29 +62,9 @@ export function createSideKit(doc, deps) {
   }
 
   function askDelete(session) {
-    menu = null;
-    render();
-    const descendants = deps.descendants?.(session.id) || [];
-    const ids = descendants.map(thread => thread.id);
-    const text = ids.length > 0
-      ? t('session.delete_with_kids', { name: session.name, n: ids.length })
-      : t('session.delete_confirm', { name: session.name });
-    const words = ids.length > 0 ? { ok: t('session.delete_kids_ok') } : undefined;
-    (words ? confirm(text, words) : confirm(text)).then((yes) => {
-      if (!yes) return;
-      // ветка и дерево задачи живут, пока есть сессия; не влитую работу не теряем молча: владелец выбирает
-      const task = session.routeState && session.routeState.task;
-      const work = task && task.worktree ? task.unmergedCommits : 0;
-      // задача 192.4: у работы без задачи свои ветка и дерево wip/<имя>: не влитая работа или изменённые файлы — тот же вопрос
-      const where = session.routeState && !task ? session.routeState.where : null;
-      const wip = where && where.kind === 'wip' && where.work ? where : null;
-      if (!work && !wip) { handlers.onDeleteThread(session.id, '', ids); return; }
-      const ask = wip
-        ? t('session.delete_wip', { branch: wip.branch, what: wip.unmergedCommits > 0 ? commitsText(wip.unmergedCommits) : t('session.delete_wip_dirty') })
-        : t('session.delete_work', { commits: commitsText(work) });
-      confirm(ask, { ok: t('session.delete_all'), cancel: t('session.delete_keep') })
-        .then((all) => handlers.onDeleteThread(session.id, all ? 'drop' : 'keep', ids));
-    });
+    closeMenu();
+    handlers.onSelect(session.id);
+    handlers.onOwnerAction?.(session.id, 'delete_thread');
   }
 
   async function askArchive(session) {

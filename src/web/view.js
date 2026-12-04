@@ -51,7 +51,7 @@ import { attention, SILENT_DEFAULT_MIN } from './attention.js';
 import {
   STEP_STATE_KEY, SUBTASK_STATE_KEY, routeName, taskRouteName, showStrip, stripActions,
   subtaskPercent, subtaskProgressText, showSubtasks, INTERACTIVE_STATE, NOTE_KEY, taskHeading, subtaskActions, hasSubtaskActions, bannerCount, subtaskCountText, taskCloseAvailable,
-  mergeLabel, diffTotals, finishPrompt, readyPrompt, overlapPrompt, commitsText, filesText, branchTestsText, mainTestsText, testsRunnable, stalePrompt, whereText, wipStalePrompt,
+  mergeLabel, finishPrompt, readyPrompt, overlapPrompt, commitsText, branchTestsText, mainTestsText, testsRunnable, stalePrompt, whereText, wipStalePrompt,
 } from './routes.js';
 
 // Shared by the timeline renderer and DOM fixture tests.
@@ -1090,11 +1090,11 @@ export function createView(doc, refs, deps) {
   const pick = h(doc, 'p', { class: 'pick', text: t('chat.pick') });
   const thread = h(doc, 'div', { class: 'thread' });
   const historyLoading = h(doc, 'p', { class: 'history-loading', role: 'status', hidden: true, text: t('loading.history') });
-  const permissionWrap = h(doc, 'div', { class: 'permission-wrap', hidden: true });
+  const taskReport = h(doc, 'div', { class: 'service-note task-report', hidden: true });
   const askCard = h(doc, 'div', { class: 'ask', role: 'dialog', hidden: true });
   const askWrap = h(doc, 'div', { class: 'ask-wrap', hidden: true }, askCard);
   const canopusUi = createCanopusTaskUi(doc, handlers, { agents: () => Object.keys((current.model && current.model.catalog) || {}).sort(), daemonMachines });
-  const log = h(doc, 'div', { class: 'log', role: 'log', 'aria-live': 'off' }, thread, historyLoading, permissionWrap, canopusUi.el, askWrap);
+  const log = h(doc, 'div', { class: 'log', role: 'log', 'aria-live': 'off' }, thread, historyLoading, taskReport, canopusUi.el, askWrap);
   const emptyChat = h(doc, 'p', { class: 'empty', text: t('chat.empty') });
 
   // поле ввода
@@ -2151,133 +2151,43 @@ export function createView(doc, refs, deps) {
     routeBanner.hidden = false;
   }
 
-  // Карточки задачи над полем (задача 192p): «Закончить задачу», «Задача готова», пересечение подзадач.
-  const routeCards = h(doc, 'div', { class: 'route-cards', hidden: true });
-  const staleKept = new Set(); // «сессия:задача», у которых владелец нажал «Оставить» на устаревшей сессии
-  const overlapSeen = new Map(); // «сессия:задача:N:M» -> когда выберется «Отдельное дерево» (мс страницы)
-  let cardsSig = '';
   const numberOf = (task) => task.number || task.id;
-  function renderTaskCards(session) {
-    const task = session.routeState && session.routeState.task;
-    const criterion = session.routeState?.criterion;
-    const finish = finishPrompt(task);
-    const ready = readyPrompt(task);
+  let taskReportSignature = '';
+
+  function renderTaskReport(session) {
+    const route = session.routeState;
+    const task = route?.task;
+    const criterion = route?.criterion;
+    const finish = finishPrompt(task) || readyPrompt(task);
+    const stale = stalePrompt(task) || wipStalePrompt(route);
     const overlap = overlapPrompt(task);
-    const diffKey = `route-diff:${session.id}`;
-    const showDiff = open.has(diffKey);
-    let deadline = 0;
-    if (overlap) {
-      const key = `${session.id}:${task.id}:${overlap.n}:${overlap.with}`;
-      if (!overlapSeen.has(key)) overlapSeen.set(key, now() + overlap.seconds * 1000);
-      deadline = overlapSeen.get(key);
-    }
-    const stale = stalePrompt(task) && !staleKept.has(`${session.id}:${task.id}`);
-    const kids = (session.routeState && session.routeState.kids) || { unmerged: [], child: null };
-    const held = kids.unmerged;
-    const toParent = Boolean(kids.child) && kids.child.target === 'parent';
-    // у дочерней задачи эпика с веткой кнопка закрытия — «Влить в ветку эпика K», подпись называет ветку; иначе «Слить в main» (push в origin/main)
-    const epicNo = kids.child ? kids.child.parentNo : '';
-    const epicBranch = kids.child ? kids.child.parentBranch : '';
-    const sig = JSON.stringify([session.id, criterion, session.state, task && [task.id, task.number, task.branch, task.state, task.unmergedCommits, task.diff, task.tests, task.testsRunning, task.stale, task.idleDays], finish, ready, overlap, showDiff, deadline, stale, held, toParent, epicNo, epicBranch, wipStalePrompt(session.routeState) && !staleKept.has(`${session.id}:wip`) && session.routeState.where]);
-    if (sig === cardsSig) return;
-    cardsSig = sig;
-    const cards = [];
-    const button = (text, cls, run) => {
-      const b = h(doc, 'button', { type: 'button', class: `route-btn ${cls}`.trim(), text });
-      b.addEventListener('click', run);
-      return b;
+    const signature = JSON.stringify([session.id, task, criterion, stale, overlap, session.state]);
+    if (signature === taskReportSignature) return;
+    taskReportSignature = signature;
+    const ask = (label, action, n) => {
+      const button = h(doc, 'button', { type: 'button', class: 'link-btn', text: label });
+      button.addEventListener('click', () => handlers.onOwnerAction?.(session.id, action, n));
+      return button;
     };
-    if (criterion) {
-      cards.push(h(doc, 'section', { class: 'route-card', 'data-card': 'criterion' },
-        h(doc, 'strong', { class: 'route-card-title', text: t('route.criterion_title') }),
-        criterion.reason ? h(doc, 'span', { class: 'route-card-text', text: criterion.reason }) : false,
-        criterion.passed && !criterion.stopped ? false : h(doc, 'div', { class: 'route-actions' },
-          criterion.stopped
-            ? (isBusy(session.state) ? false : button(t('route.criterion_resume'), '', () => handlers.onRouteRun(session.id)))
-            : button(t('route.criterion_pause'), '', () => handlers.onRouteStop(session.id)))));
-    }
-    // тесты не блокируют слияние, но видны: у ветки задачи и у main, с кнопкой «Прогнать тесты»
-    const testsBlock = () => {
-      const when = now();
-      return h(doc, 'div', { class: 'route-tests' },
-        h(doc, 'p', { class: 'route-tests-line', 'data-state': task.tests.branch.state, text: branchTestsText(task.tests.branch, when) }),
-        h(doc, 'p', { class: 'route-tests-line', 'data-state': task.tests.main.state, text: mainTestsText(task.tests.main, when) }),
-        task.testsRunning ? h(doc, 'p', { class: 'route-tests-line muted', text: t('route.tests_running') }) : false,
-        testsRunnable(task) ? button(t('route.tests_run'), '', () => handlers.onRouteTestsRun(session.id)) : false);
-    };
-    if (finish) {
-      cards.push(h(doc, 'section', { class: 'route-card', 'data-card': 'finish' },
-        h(doc, 'strong', { class: 'route-card-title', text: t('route.finish_title', { number: numberOf(task) }) }),
-        testsBlock(),
-        held.length > 0 && !toParent ? h(doc, 'span', { class: 'route-card-text', text: t('route.children_unmerged', { list: held.join(', ') }) }) : false,
-        h(doc, 'div', { class: 'route-actions' },
-          h(doc, 'span', { class: 'route-merge' },
-            button(toParent ? t('route.finish_merge_parent', { n: epicNo }) : t('route.finish_merge'), 'primary', () => handlers.onRouteMerge(session.id)),
-            h(doc, 'small', { class: 'route-merge-note', text: toParent ? t('route.finish_merge_parent_note', { branch: epicBranch }) : t('route.finish_merge_note') })),
-          button(t('route.finish_fast'), '', () => handlers.onRouteFinish(session.id, 'fast')),
-          button(t('route.finish_full'), '', () => handlers.onRouteFinish(session.id, 'full')))));
-    }
-    if (stale) {
-      const work = task.unmergedCommits > 0;
-      cards.push(h(doc, 'section', { class: 'route-card', 'data-card': 'stale' },
-        h(doc, 'strong', { class: 'route-card-title', text: t('route.stale_title', { days: task.idleDays }) }),
-        h(doc, 'span', { class: 'route-card-text', text: t('route.stale_ask', { number: numberOf(task) }) }),
-        work ? h(doc, 'span', { class: 'route-card-text', text: t('route.stale_work', { commits: commitsText(task.unmergedCommits) }) }) : false,
-        h(doc, 'div', { class: 'route-actions' },
-          work ? button(t('route.stale_drop_work'), 'danger', () => handlers.onRouteTreeDrop(session.id, true)) : button(t('route.stale_drop'), 'danger', () => handlers.onRouteTreeDrop(session.id, false)),
-          button(t('route.stale_keep'), '', () => { staleKept.add(`${session.id}:${task.id}`); cardsSig = ''; renderTaskCards(current.session); }))));
-    }
-    const wipRs = session.routeState;
-    if (wipStalePrompt(wipRs) && !staleKept.has(`${session.id}:wip`)) {
-      const w = wipRs.where;
-      cards.push(h(doc, 'section', { class: 'route-card', 'data-card': 'stale' },
-        h(doc, 'strong', { class: 'route-card-title', text: t('where.stale_title', { branch: w.branch, days: w.idleDays }) }),
-        h(doc, 'span', { class: 'route-card-text', text: t('where.stale_ask') }),
-        w.work ? h(doc, 'span', { class: 'route-card-text', text: t('route.stale_work', { commits: w.unmergedCommits > 0 ? commitsText(w.unmergedCommits) : t('session.delete_wip_dirty') }) }) : false,
-        h(doc, 'div', { class: 'route-actions' },
-          w.work ? button(t('route.stale_drop_work'), 'danger', () => handlers.onRouteTreeDrop(session.id, true)) : button(t('route.stale_drop'), 'danger', () => handlers.onRouteTreeDrop(session.id, false)),
-          button(t('route.stale_keep'), '', () => { staleKept.add(`${session.id}:wip`); cardsSig = ''; renderTaskCards(current.session); }))));
-    }
-    if (ready) {
-      const totals = diffTotals(task.diff);
-      const summary = t('route.ready_summary', {
-        branch: task.branch || '—', commits: commitsText(task.unmergedCommits), files: filesText(totals.files), added: totals.added, removed: totals.removed,
-      });
-      const files = task.diff.files.length === 0
-        ? [h(doc, 'li', { class: 'muted', text: t('route.diff_none') })]
-        : task.diff.files.map((f) => h(doc, 'li', { class: 'route-diff-row', title: f.path },
-          h(doc, 'span', { class: 'route-diff-path', text: f.path }),
-          h(doc, 'span', { class: 'counts' }, h(doc, 'span', { class: 'plus', text: `+${f.added}` }), h(doc, 'span', { class: 'minus', text: `−${f.removed}` }))));
-      cards.push(h(doc, 'section', { class: 'route-card', 'data-card': 'ready' },
-        h(doc, 'strong', { class: 'route-card-title', text: t('route.ready_title', { number: numberOf(task) }) }),
-        h(doc, 'span', { class: 'route-card-text', text: summary }),
-        testsBlock(),
-        showDiff ? h(doc, 'ul', { class: 'route-diff' }, ...files) : false,
-        held.length > 0 && !toParent ? h(doc, 'span', { class: 'route-card-text', text: t('route.children_unmerged', { list: held.join(', ') }) }) : false,
-        h(doc, 'div', { class: 'route-actions' },
-          h(doc, 'span', { class: 'route-merge' },
-            button(toParent ? t('route.ready_publish_parent', { n: epicNo }) : t('route.ready_publish'), 'dark', () => handlers.onRouteMerge(session.id)),
-            h(doc, 'small', { class: 'route-merge-note', text: toParent ? t('route.finish_merge_parent_note', { branch: epicBranch }) : t('route.finish_merge_note') })),
-          button(showDiff ? t('route.ready_hide') : t('route.ready_show'), '', () => {
-            if (open.has(diffKey)) open.delete(diffKey); else open.add(diffKey);
-            cardsSig = '';
-            renderTaskCards(current.session);
-          }))));
-    }
-    if (overlap) {
-      const timer = h(doc, 'span', { class: 'route-card-timer', 'data-until': deadline, text: t('route.overlap_timer', { seconds: Math.max(0, Math.ceil((deadline - now()) / 1000)) }) });
-      cards.push(h(doc, 'section', { class: 'route-card', 'data-card': 'overlap' },
-        h(doc, 'span', { class: 'route-card-text', text: t('route.overlap', { n: overlap.n, with: overlap.with, files: overlap.files.join(', ') }) }),
-        timer,
-        h(doc, 'div', { class: 'route-actions' },
-          button(t('route.overlap_own'), 'primary', () => handlers.onRouteSubtaskChoose(session.id, overlap.n, 'own')),
-          button(t('route.overlap_shared'), '', () => handlers.onRouteSubtaskChoose(session.id, overlap.n, 'shared')))));
-    }
-    routeCards.replaceChildren(...cards);
-    routeCards.hidden = cards.length === 0;
+    const result = finish ? [
+      h(doc, 'p', { text: readyPrompt(task) ? t('route.ready_title', { number: numberOf(task) }) : t('route.task_branch', { branch: task.branch }) }),
+      h(doc, 'p', { text: branchTestsText(task.tests.branch, now()) }),
+      h(doc, 'p', { text: mainTestsText(task.tests.main, now()) }),
+      task.number ? taskDetailsButton(session) : false,
+      ask(t('route.finish_title', { number: numberOf(task) }), 'finish_task'),
+    ] : [];
+    taskReport.replaceChildren(...[
+      ...result,
+      criterion?.reason ? h(doc, 'p', { text: criterion.reason }) : false,
+      criterion?.stopped && !isBusy(session.state) ? ask(t('route.criterion_resume'), 'resume_check') : false,
+      criterion && !criterion.stopped && !criterion.passed ? ask(t('route.criterion_pause'), 'pause_check') : false,
+      stale ? ask(t('route.stale_title', { days: task?.idleDays ?? route.where.idleDays }), 'stale_tree') : false,
+      overlap ? ask(t('route.overlap', { n: overlap.n, with: overlap.with, files: overlap.files.join(', ') }), 'subtask_tree', overlap.n) : false,
+    ].filter(Boolean));
+    taskReport.hidden = taskReport.children.length === 0;
   }
 
-  const routeOver = h(doc, 'div', { class: 'route-over' }, routeCards, routeBanner);
+  const routeOver = h(doc, 'div', { class: 'route-over' }, routeBanner);
 
   const auth = terminalAuthView(doc, (kind, trace, input) => handlers.onTerminalAuth?.(kind, trace, input));
   const worktreeLabel = h(doc, 'span', { class: 'route-card-text', role: 'status' });
@@ -3866,7 +3776,7 @@ export function createView(doc, refs, deps) {
     }
 
     renderRouteBanner(session);
-    renderTaskCards(session);
+    renderTaskReport(session);
     canopusUi.render(session);
 
     const checking = ui.loading?.sessions.phase === 'loading';
@@ -3903,14 +3813,6 @@ export function createView(doc, refs, deps) {
     handlers.queuedItems(session.id).forEach((q, index) => {
       items.push({ type: 'queued', key: `queued:${index}:${q.text.length}:${q.text.slice(0, 24)}`, text: q.text, images: q.images ?? [], index });
     });
-    const pending = session.pending;
-    if (pending) {
-      const anchor = items.findLastIndex(item => item.type === 'work' && item.rows.some(row =>
-        row.type === 'tool' && row.turn === pending.turn && (pending.toolCall
-          ? row.id === pending.toolCall
-          : row.step <= pending.step && ['pending', 'in_progress'].includes(row.status))));
-      if (anchor >= 0) items.splice(anchor + 1, 0, { type: 'permission', key: 'permission-slot' });
-    }
     // Новый поток без сообщений: лента пуста, редактор прижат к низу, выбор проекта — чипом в его ряду (задача 361).
     const choosingProject = Boolean(session.draft && items.length === 0);
     jumpWrap.hidden = choosingProject;
@@ -4361,46 +4263,6 @@ export function createView(doc, refs, deps) {
     refs.rail.replaceChildren(railTabs, ...cards);
   }
 
-  // ---------------------------------------------------------------- диалог разрешения
-
-  let shownRequest = null;
-  function renderDialog(model, ui) {
-    const session = ui.selected ? model.sessions[ui.selected] : undefined;
-    const pending = session ? session.pending : null;
-    const host = pending ? nodes.get('permission-slot')?.node ?? log : log;
-    if (permissionWrap.parentNode !== host) host.insertBefore(permissionWrap, host === log ? canopusUi.el : null);
-    if (!pending) {
-      if (shownRequest !== null) {
-        shownRequest = null;
-        const hadFocus = permissionWrap.contains(doc.activeElement);
-        permissionWrap.hidden = true;
-        permissionWrap.replaceChildren();
-        if (hadFocus && !chat.hidden) input.focus();
-      }
-      return;
-    }
-    const requestKey = JSON.stringify([session.id, pending.turn, pending.request]);
-    if (shownRequest === requestKey) return;
-    shownRequest = requestKey;
-
-    const allow = h(doc, 'button', { type: 'button', class: 'primary', text: t('perm.allow') });
-    const deny = h(doc, 'button', { type: 'button', class: 'danger', text: t('perm.deny') });
-    allow.addEventListener('click', () => handlers.onDecide(session.id, pending.request, 'allow'));
-    deny.addEventListener('click', () => handlers.onDecide(session.id, pending.request, 'deny'));
-    const dialog = h(doc, 'div', { class: 'dialog', role: 'group', 'aria-labelledby': 'perm-title' },
-      h(doc, 'h3', { id: 'perm-title', text: t('perm.title') }),
-      h(doc, 'dl', {},
-        h(doc, 'dt', { text: t('perm.action') }),
-        h(doc, 'dd', { text: pending.action }),
-        pending.detail ? h(doc, 'dt', { text: t('perm.detail') }) : false,
-        pending.detail ? h(doc, 'dd', { class: 'detail', text: pending.detail }) : false),
-      h(doc, 'div', { class: 'actions' }, deny, allow));
-    permissionWrap.replaceChildren(dialog);
-    permissionWrap.hidden = false;
-    if (!followTail) unseen = true;
-    followLatest();
-  }
-
   // ---------------------------------------------------------------- форма вопросов агента (задача 192)
 
   const askForms = new Map(); // `${сессия}:${запрос}` -> форма (question.js); переживает переключение сессий
@@ -4666,7 +4528,8 @@ export function createView(doc, refs, deps) {
     };
     const deliver = (answer) => {
       put(markSent(get()));
-      if (!handlers.onAnswer(trace, answer)) put(markSent(get(), false));
+      const payload = pq.permission ? { ...answer, permission_turn: pq.turn } : answer;
+      if (!handlers.onAnswer(trace, payload)) put(markSent(get(), false));
     };
     const doSkip = () => {
       stopVoice();
@@ -4741,9 +4604,17 @@ export function createView(doc, refs, deps) {
 
   function renderAsk(model, ui) {
     const session = ui.selected ? model.sessions[ui.selected] : undefined;
-    const pq = session ? session.pendingQuestion : null;
+    const permission = session?.pending;
+    const pq = permission ? {
+      ...permission, request: `permission:${permission.request}`, permission: true, persistent: true,
+      questions: [{ question: [t('perm.title'), permission.action, permission.detail].filter(Boolean).join('\n\n'),
+        header: '', multiSelect: false, options: [{ label: t('perm.allow'), description: '' }, { label: t('perm.deny'), description: '' }] }],
+    } : session?.pendingQuestion;
     const key = pq ? `${session.id}:${pq.request}` : null;
-    const open = new Set(Object.values(model.sessions).filter((s) => s.pendingQuestion).map((s) => `${s.id}:${s.pendingQuestion.request}`));
+    const open = new Set(Object.values(model.sessions).flatMap(s => [
+      s.pendingQuestion && `${s.id}:${s.pendingQuestion.request}`,
+      s.pending && `${s.id}:permission:${s.pending.request}`,
+    ].filter(Boolean)));
     for (const k of [...askForms.keys()]) if (!open.has(k)) askForms.delete(k);
     if (key === askShown) return; // состояние формы ведёт сама карточка; перерисовка не нужна
     askUi?.dispose();
@@ -4835,10 +4706,7 @@ export function createView(doc, refs, deps) {
         : durationText(now() - Number(node.dataset.since));
       if (node.textContent !== text) node.textContent = text;
     }
-    for (const node of doc.querySelectorAll('[data-until]')) {
-      const text = t('route.overlap_timer', { seconds: Math.max(0, Math.ceil((Number(node.dataset.until) - now()) / 1000)) });
-      if (node.textContent !== text) node.textContent = text;
-    }
+
     for (const node of doc.querySelectorAll('.msg-time[data-at]')) {
       const text = timeText(Number(node.dataset.at));
       if (node.textContent !== text) node.textContent = text;
@@ -4932,7 +4800,6 @@ export function createView(doc, refs, deps) {
       renderSideChat(model, ui, session);
       auth.update(session?.id, ui.terminalAuth?.get(session?.id), session?.authResult);
       renderRail(session);
-      renderDialog(model, ui);
       renderAsk(model, ui);
       renderStatus(status, ui.flash, ui.flashTone, ui.loading);
       tick();

@@ -752,8 +752,8 @@ const handlers = {
   onMoveThread(trace, projectId) { send('session_move', trace, nextStep(model, trace), { project_id: projectId }); },
   onWorktreeLifecycle(trace, action) { send('session_worktree_lifecycle', trace, nextStep(model, trace), { action }); },
   onArchiveThread: archiveThread,
-  onDeleteThread(trace, branch, confirmedDescendants) {
-    send('session_delete', trace, nextStep(model, trace), { branch, confirmed_descendants: confirmedDescendants });
+  onOwnerAction(trace, action, proposal = 0) {
+    return send('owner_action', trace, nextStep(model, trace), { action, proposal });
   },
   onReorderThreads(ids) { if (ids.length > 0) send('session_reorder', ids[0], nextStep(model, ids[0]), { ids }); },
   // порядок проектов: страница показывает его сразу, сервер запоминает для всех страниц
@@ -1218,7 +1218,6 @@ const handlers = {
   // «Закрыть задачу» (задача 295): слово владельца о том, что работа завершена; хаб ставит состояние done.
   onTaskClose(trace, n) { send(...signal(trace, routeSignal.taskClose())); },
   // «Слить в main» — слово владельца на push в origin/main (хаб сам коммитит оставленное агентом одним коммитом, тесты не гоняет)
-  onRouteMerge(trace) { send(...signal(trace, routeSignal.merge())); },
   // Отладочное состояние машины (задача 192.1): явный запрос; ответ вернётся событием machine_state, в журнал оно не пишется.
   onMachineGet(trace) { if (model.sessions[trace] && !model.sessions[trace].draft) send('machine_state_get', trace, nextStep(model, trace), {}); },
   // Состав запроса к агенту (задача 192.11): явный запрос хода; ответ вернётся событием turn_request, в журнал оно не пишется.
@@ -1229,21 +1228,11 @@ const handlers = {
   onTaskDetailsGet(trace) { return transport.send(makeEvent('task_details_get', trace, nextStep(model, trace), {}, ctx)); },
   onRequestGet(trace, turn) { if (model.sessions[trace] && !model.sessions[trace].draft) send('request_get', trace, nextStep(model, trace), { turn }); },
   onRouteTestsRun(trace) { send(...signal(trace, routeSignal.testsRun())); },
-  onRouteTreeDrop(trace, force) { send(...signal(trace, routeSignal.treeDrop(force))); },
   onRouteSubtaskParallel(trace, n, on) { send(...signal(trace, routeSignal.subtaskParallel(n, on))); },
   onExtUndo(trace, id) { send(...signal(trace, canopusSignal.extUndo(id))); },
   onCanopusProp(trace, id, action, opts) { return send(...signal(trace, canopusSignal.prop(id, action, opts))); },
   onChildrenMerge(trace) { send(...signal(trace, canopusSignal.childrenMerge())); },
-  onRouteSubtaskChoose(trace, n, tree) { send(...signal(trace, routeSignal.subtaskChoose(n, tree))); },
-  // «Закончить задачу»: переключить режим и сразу прогнать шаги окончания — два сигнала подряд, шаг события у каждого свой
-  onRouteFinish(trace, route) {
-    if (!send(...signal(trace, routeSignal.set(route)))) return;
-    send('route_run', trace, nextStep(model, trace) + 1, {});
-  },
   onNotice(text) { flash(text, 'info'); },
-  onDecide(trace, request, decision) {
-    send('permission_decision', trace, nextStep(model, trace), { request, decision });
-  },
 };
 
 // Любая ошибка запуска или обработки события — на экран блоком стража (boot-guard.js), а не молча в консоль.

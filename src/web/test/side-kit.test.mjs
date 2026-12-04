@@ -12,7 +12,7 @@ function setup({ answer = true } = {}) {
   const rec = (name) => (...args) => calls.push([name, ...args]);
   const handlers = {
     onPin: rec('pin'), onUnread: rec('unread'), onRename: rec('rename'), onCopy: rec('copy'), onMoveThread: rec('move'),
-    onDeleteThread: rec('delete'), onReorderThreads: rec('reorder'), onReorderProjects: rec('projects'),
+    onOwnerAction: rec('action'), onSelect: rec('select'), onReorderThreads: rec('reorder'), onReorderProjects: rec('projects'),
   };
   const asked = [];
   const box = h(doc, 'div', {});
@@ -52,7 +52,7 @@ function setupBoth() {
   const rec = (name) => (...args) => calls.push([name, ...args]);
   const handlers = {
     onPin: rec('pin'), onUnread: rec('unread'), onRename: rec('rename'), onCopy: rec('copy'), onMoveThread: rec('move'),
-    onDeleteThread: rec('delete'), onReorderThreads: rec('reorder'), onReorderProjects: rec('projects'),
+    onOwnerAction: rec('action'), onSelect: rec('select'), onReorderThreads: rec('reorder'), onReorderProjects: rec('projects'),
   };
   const box = h(doc, 'div', {});
   const head = h(doc, 'span', { class: 'head-menu' });
@@ -214,18 +214,12 @@ test('перерисовка списка во время переименова
   assert.deepEqual(s.calls, []);
 });
 
-test('удаление: подтверждение с текстом владельца, «Нет» ничего не удаляет', async () => {
-  const yes = setup({ answer: true });
-  yes.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu'));
-  yes.row('a').querySelectorAll('.menu-item').at(-1).click();
-  await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(yes.asked, ['Удалить поток «Привет»? Это удалит его историю.']);
-  assert.deepEqual(yes.calls, [['delete', 'a', '', []]]);
-  const no = setup({ answer: false });
-  no.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu'));
-  no.row('a').querySelectorAll('.menu-item').at(-1).click();
-  await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(no.calls, []);
+test('удаление выбирает поток и запрашивает подтверждение в чате', () => {
+  const s = setup();
+  s.row('a').querySelector('.session-item').dispatchEvent(event('contextmenu'));
+  s.row('a').querySelectorAll('.menu-item').at(-1).click();
+  assert.deepEqual(s.asked, []);
+  assert.deepEqual(s.calls, [['select', 'a'], ['action', 'a', 'delete_thread']]);
 });
 
 test('перетаскивание сессии: линия под строкой, бросок отдаёт новый порядок, dragend снимает метку', () => {

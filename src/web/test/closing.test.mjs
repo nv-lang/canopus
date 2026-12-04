@@ -19,34 +19,11 @@ const task = (extra = {}) => ({
 });
 const state = (extra = {}) => parseRouteState({ route: 'fast', steps: [], task: task(extra) });
 
-test('карточка «Закончить задачу»: три пути, «Слить в main» первая и главная, с подписью про push; «Оставить в дереве» нет нигде', () => {
-  const card = view.slice(view.indexOf("'data-card': 'finish'") - 120, view.indexOf("'data-card': 'stale'"));
-  const merge = card.indexOf("t('route.finish_merge')");
-  const fast = card.indexOf("t('route.finish_fast')");
-  const full = card.indexOf("t('route.finish_full')");
-  assert.ok(merge > 0 && merge < fast && fast < full, 'порядок: слить, быстрая, полный путь');
-  assert.match(card, /button\(toParent \? t\('route\.finish_merge_parent', \{ n: epicNo \}\) : t\('route\.finish_merge'\), 'primary', \(\) => handlers\.onRouteMerge\(session\.id\)\)/);
-  assert.match(card, /button\(t\('route\.finish_fast'\), '', \(\) => handlers\.onRouteFinish\(session\.id, 'fast'\)\)/);
-  assert.match(card, /button\(t\('route\.finish_full'\), '', \(\) => handlers\.onRouteFinish\(session\.id, 'full'\)\)/);
-  assert.match(card, /class: 'route-merge-note', text: toParent \? t\('route\.finish_merge_parent_note', \{ branch: epicBranch \}\) : t\('route\.finish_merge_note'\)/);
-  assert.equal(t('route.finish_merge'), 'Слить в main');
-  assert.equal(t('route.finish_merge_note'), 'push в origin/main');
-  assert.equal(t('route.finish_fast'), 'Шаги окончания как быстрая задача');
-  assert.equal(t('route.finish_full'), 'Шаги окончания как полный путь');
-  assert.ok(!/finish_keep|route_keep|route_task_resume|parked/i.test(view + app + read('routes.js') + read('state.js') + read('mock.js') + read('transport.js')), 'парковки в странице нет');
-  assert.equal((card.match(/route-btn|button\(/g) || []).length > 0, true);
-});
-
-test('слово «Слить в main» — это и есть слово на push: сигнал route_merge уходит одним нажатием, подтверждения второго нет', () => {
-  assert.match(app, /onRouteMerge\(trace\) \{ send\(\.\.\.signal\(trace, routeSignal\.merge\(\)\)\); \}/);
-  assert.deepEqual(routeSignal.merge(), { kind: 'route_merge', input: {} });
-});
-
-test('карточка готовности: «Слить в main» с подписью, без «Оставить»; прежняя «Влить в main и запушить» заменена', () => {
-  const ready = view.slice(view.indexOf("'data-card': 'ready'"), view.indexOf("'data-card': 'overlap'"));
-  assert.match(ready, /t\('route\.ready_publish'\), 'dark', \(\) => handlers\.onRouteMerge\(session\.id\)/);
-  assert.match(ready, /route-merge-note/);
-  assert.equal(t('route.ready_publish'), 'Слить в main');
+test('завершение и готовность отображаются в чате, решение открывает серверный вопрос', () => {
+  assert.match(view, /renderTaskReport\(session\)/);
+  assert.match(view, /ask\(t\('route\.finish_title', \{ number: numberOf\(task\) \}\), 'finish_task'\)/);
+  assert.match(view, /task\.number \? taskDetailsButton\(session\)/);
+  assert.match(app, /send\('owner_action', trace, nextStep\(model, trace\), \{ action, proposal \}\)/);
   assert.equal(finishPrompt(state().task), true);
   assert.equal(readyPrompt(state({ state: 'ready' }).task), true);
 });
@@ -83,23 +60,16 @@ test('кнопка «Прогнать тесты»: есть у задачи с 
   assert.equal(testsRunnable(state({ tests_running: true }).task), false);
   assert.equal(testsRunnable(state({ worktree: '' }).task), false, 'без дерева гонять негде');
   assert.deepEqual(routeSignal.testsRun(), { kind: 'route_tests_run', input: {} });
-  assert.match(view, /testsRunnable\(task\) \? button\(t\('route\.tests_run'\), '', \(\) => handlers\.onRouteTestsRun\(session\.id\)\)/);
-  assert.match(view, /class: 'route-tests-line'/, 'строки о тестах есть в карточке');
-  assert.match(view, /class: 'rsub-tests'/, 'и в панели задачи');
+  assert.match(view, /branchTestsText\(task.tests.branch, now\(\)\)/);
+  assert.match(view, /class: 'rsub-tests'/);
   assert.match(app, /onRouteTestsRun\(trace\) \{ send\(\.\.\.signal\(trace, routeSignal\.testsRun\(\)\)\); \}/);
 });
 
-test('устаревшая сессия: карточка спрашивает, «Оставить» убирает её, работа в ветке требует «Удалить вместе с работой»', () => {
+test('устаревшая сессия предлагает общий вопрос', () => {
   assert.equal(stalePrompt(state({ stale: true, idle_days: 31 }).task), true);
   assert.equal(stalePrompt(state({ stale: false }).task), false);
   assert.equal(stalePrompt(state({ stale: true, worktree: '' }).task), false);
-  assert.equal(state({ stale: true, idle_days: 31 }).task.idleDays, 31);
-  const card = view.slice(view.indexOf("'data-card': 'stale'") - 200, view.indexOf("'data-card': 'stale'") + 1200);
-  assert.match(card, /handlers\.onRouteTreeDrop\(session\.id, true\)/);
-  assert.match(card, /handlers\.onRouteTreeDrop\(session\.id, false\)/);
-  assert.match(card, /staleKept\.add/);
-  assert.equal(t('route.stale_ask', { number: '007' }), 'Удалить дерево и ветку задачи 007?');
-  assert.deepEqual(routeSignal.treeDrop(true), { kind: 'route_tree_drop', input: { force: true } });
+  assert.match(view, /stale \? ask\(.*'stale_tree'\)/);
   assert.equal(mergeLabel(state({ stale: true }).task).kind, 'unmerged');
 });
 
@@ -160,11 +130,9 @@ test('новая сессия (361, по образцу BB): проект — ч
   assert.match(css, /\.worktree-chip\[aria-pressed="true"\]/);
 });
 
-test('удаление сессии с не влитой работой: владелец выбирает, ветку оставить или удалить; без работы — как было', () => {
+test('удаление открывает вопрос в потоке', () => {
   const row = read('thread-row.js');
-  assert.match(row, /handlers\.onDeleteThread\(session\.id, all \? 'drop' : 'keep', ids\)/);
-  assert.match(row, /const work = task && task\.worktree \? task\.unmergedCommits : 0;/);
-  assert.match(app, /send\('session_delete', trace, nextStep\(model, trace\), \{ branch, confirmed_descendants: confirmedDescendants \}\)/);
+  assert.match(row, /handlers\.onOwnerAction\?\.\(session\.id, 'delete_thread'\)/);
 });
 
 test('задача 192.6 (меню проекта вернулось чипом по слову владельца 2026-12-01, задача 361): подпись «где работа» вне строки чипов, чипы не сжимаются', () => {

@@ -621,7 +621,9 @@ export fn scenario_permission(settings ServerSettings) Proc Detach Time Net Fs O
     c.expect(request.byte_len() > 0, "the request has a key")
     c.expect(line_input(asked, "action") == "edit", "the action of the request")
     c.expect(!rig.hub.takes_message("s-perm"), "the turn waits for the owner")
-    rig.page(1, "permission_decision", "s-perm", "{\"request\":\"${request}\",\"decision\":\"allow\"}")
+    ro turn = line_input(asked, "turn")
+    ro allow = "{\"request\":\"permission:${request}\",\"permission_turn\":\"${turn}\",\"answers\":[{\"index\":0,\"selected\":[\"Разрешить\"]}]}"
+    rig.page(1, "question_answer", "s-perm", allow)
     c.expect(rig.until(KIT_DONE, 15000), "the turn ends after the decision")
     ro lines = rig.lines_for(1)
     c.expect(kit_with(lines, "permission: selected:allow-once") == 1, "the agent was told: allow")
@@ -641,7 +643,11 @@ export fn scenario_permission(settings ServerSettings) Proc Detach Time Net Fs O
         }
     }
     c.expect(second_request.byte_len() > 0 && second_request != request, "the second request has a key of its own")
-    rig.page(1, "permission_decision", "s-perm", "{\"request\":\"${second_request}\",\"decision\":\"deny\"}")
+    rig.page(1, "question_answer", "s-perm", allow)
+    rig.run(150)
+    c.expect(!rig.hub.takes_message("s-perm"), "a permission response for an old turn cannot settle the current request")
+    ro second_turn = line_input(kit_last_of(all, "permission_request"), "turn")
+    rig.page(1, "question_answer", "s-perm", "{\"request\":\"permission:${second_request}\",\"permission_turn\":\"${second_turn}\",\"skipped\":true}")
     c.expect(rig.until(KIT_DONE, 15000), "the second turn ends")
     c.expect(kit_with(rig.lines_for(1), "permission: selected:reject-once") == 1, "the agent was told: deny")
     // a decision nobody asked for changes nothing

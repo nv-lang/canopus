@@ -1071,6 +1071,8 @@ fn Hub mut @route_run_finished(at int) Proc Detach Time -> () {
         me.rt.unmerged = tk_unmerged(me.rt.worktree)
         @threads[at] = me
         @rt_state(at, "ready", if requires_check { s.rt.check.reason } else { "" })
+        @ct_note(at, "Задача ${s.rt.number} «${s.rt.title}» готова к сдаче. Ветка: ${s.rt.branch}.")
+        if requires_check { @ct_note(at, s.rt.check.reason) }
     } else if requires_check {
         @rt_note(at, "Закрытие ожидает рабочее дерево.")
     } else {
@@ -1439,14 +1441,10 @@ fn Hub mut @route_observe(at int) Proc Detach Time -> () {
         }
         return
     }
-    // subtasks that are marked parallel and touch the same files as another one that goes on: the owner is asked (the page counts the seconds down), then the subtask gets a tree of its own
+    // Parallel subtasks with shared files need a choice when the project asks for one.
+    // Otherwise the project rule creates an isolated tree immediately.
     if s.rt.worktree.byte_len() > 0 && s.rt.job.byte_len() == 0 {
-        if s.rt.ov_n > 0 {
-            if now_millis() >= s.rt.ov_until {
-                @route_choose(at, s.rt.ov_n, "own")
-                return
-            }
-        } else {
+        if s.rt.ov_n == 0 {
             for sub in s.rt.subs {
                 if sub.side && sub.worktree.byte_len() == 0 && !sub.done && !sub.merged && !s.rt.asked.contains(sub.n) {
                     ro mine = @route_touches(s, sub.n)
@@ -1460,8 +1458,10 @@ fn Hub mut @route_observe(at int) Proc Detach Time -> () {
                                     me.rt.ov_n = sub.n
                                     me.rt.ov_with = other.n
                                     me.rt.ov_files = shared
-                                    me.rt.ov_until = now_millis() + @settings.route_overlap_seconds * 1000
                                     @threads[at] = me
+                                    @owner_action_page(at, 0, "subtask_tree", sub.n)
+                                    @route_broadcast(at, false)
+                                    return
                                 } else {
                                     @route_choose(at, sub.n, "own")
                                     return
@@ -1494,7 +1494,7 @@ fn Hub mut @route_choose(at int, n int, tree str) Proc Detach Time -> () {
 fn Hub mut @route_choose_signal(trace str, n int, tree str) Proc Detach Time -> () {
     ro at = @find(trace)
     if at < 0 { return }
-    if @threads[at].rt.ov_n == n { @route_choose(at, n, tree) }
+    if n > 0 && @threads[at].rt.ov_n == n && (tree == "own" || tree == "shared") { @route_choose(at, n, tree) }
 }
 
 fn Hub mut @route_subtree(at int, n int) Proc Detach Time -> () {
@@ -1882,7 +1882,7 @@ fn Hub mut @route_publish_step(at int, mode str) Proc Detach Time -> () {
         @rt_state(at, "done", "")
         @cs_detach_kids(at)
         ro tail = if r.cleanup.byte_len() > 0 { "; дерево: ${r.cleanup}" } else { "" }
-        @rt_note(at, "▸ задача ${s.rt.number} влита в main и запушена (${r.reason}). Основная копия: ${r.main_note}${tail}")
+        @ct_note(at, "▸ задача ${s.rt.number} влита в main и запушена (${r.reason}). Основная копия: ${r.main_note}${tail}")
         @route_broadcast(at, false)
         return
     }

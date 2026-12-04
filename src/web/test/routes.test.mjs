@@ -492,22 +492,13 @@ test('заглушка: «параллельно» и выбор дерева п
   assert.equal(get().routeState.task.subtasks[1].worktree, 'C:/work/wt/192-2');
 });
 
-test('проводка: карточки над полем, метка в списке, напоминание при открытии, обратный отсчёт 30 с', () => {
-  for (const name of ['onRouteFinish', 'onRouteMerge', 'onRouteTestsRun', 'onRouteTreeDrop', 'onRouteSubtaskParallel', 'onRouteSubtaskChoose', 'onNotice']) {
-    assert.match(app, new RegExp(`${name}\\(`), name);
-  }
-  for (const name of ['onRouteFinish', 'onRouteMerge', 'onRouteTestsRun', 'onRouteTreeDrop', 'onRouteSubtaskChoose']) assert.match(view, new RegExp(`handlers\\.${name}\\(`), name);
-  assert.match(view, /'data-card': 'finish'/);
-  assert.match(view, /'data-card': 'ready'/);
-  assert.match(view, /'data-card': 'overlap'/);
-  assert.match(view, /'data-card': 'stale'/);
-  assert.doesNotMatch(view, /onRouteKeep|onRoutePublish/);
-  assert.doesNotMatch(app, /onRouteKeep|onRoutePublish|routeSignal\.(keep|publish)/);
+test('решения о завершении, пересечении и устаревшем дереве открывают общий вопрос', () => {
+  assert.match(app, /onOwnerAction\(/);
+  assert.match(view, /'finish_task'/);
+  assert.match(view, /'subtask_tree'/);
+  assert.match(view, /'stale_tree'/);
+  assert.match(view, /'resume_check'/);
   assert.match(view, /const status = glyph !== 'done' \? glyph : merge\?\.kind/);
-  assert.match(view, /\[data-until\]/);
-  assert.match(view, /handlers\.onNotice/);
-  assert.match(app, /send\('route_run'/);
-  assert.match(css, /\.route-btn\.dark \{[^}]*var\(--fg\)/);
 });
 
 test('заглушка: пропуск шага отмечает его пропущенным', () => {

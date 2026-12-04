@@ -544,6 +544,12 @@ export function createMockServer({ journal, now = Date.now, machines: withMachin
   }
 
   function handle(event) {
+    if (event.kind === 'question_answer' && event.input.request?.startsWith('permission:')) {
+      const open = pending[event.trace];
+      if (!open || event.input.permission_turn !== open.turn || event.input.request !== `permission:${open.request}`) return [];
+      const allow = !event.input.skipped && event.input.answers?.[0]?.selected?.[0] === 'Разрешить';
+      event = { ...event, kind: 'permission_decision', input: { turn: open.turn, request: open.request, decision: allow ? 'allow' : 'deny' } };
+    }
     note(event);
     const entries = [];
     const { trace, input } = event;
@@ -603,13 +609,48 @@ export function createMockServer({ journal, now = Date.now, machines: withMachin
           });
         }
       }
+    } else if (event.kind === 'owner_action' && !asks[trace]) {
+      const n = input.proposal;
+      const task = routeNow[trace]?.task;
+      const themes = {
+        delete_thread: ['Удалить поток и его историю?', { 'Удалить потоки и сохранить работу': ['session_delete', {}] }],
+        finish_task: ['Как завершить задачу?', { 'Слить изменения': ['route_merge', {}],
+          'Быстрая задача': ['session_route', { route: 'fast' }], 'Полный путь': ['session_route', { route: 'full' }] }],
+        stale_tree: ['Удалить неактивную ветку и её дерево?', { 'Удалить ветку и дерево': ['route_tree_drop', {}] }],
+        subtask_tree: ['Как продолжить при пересечении файлов?', {
+          'Создать отдельное дерево': ['route_subtask_choose', { n, tree: 'own' }],
+          'Оставить общее дерево': ['route_subtask_choose', { n, tree: 'shared' }],
+        }],
+        pause_check: ['Приостановить проверку критерия?', { 'Приостановить проверку': ['route_stop', {}] }],
+        resume_check: ['Продолжить проверку критерия?', { 'Продолжить проверку': ['route_run', {}] }],
+        proposal_collision: ['Как поступить с предложением?', {
+          'Дождаться другой задачи': ['route_prop', { id: n, action: 'wait' }],
+          'Продолжить параллельно': ['route_prop', { id: n, action: 'parallel' }],
+        }],
+      };
+      const theme = Object.hasOwn(themes, input.action) ? themes[input.action] : null;
+      if (theme && (task || ['delete_thread', 'proposal_collision'].includes(input.action))) {
+        const [question, actions] = theme;
+        const request = `mock-owner-${serial + 1}`;
+        asks[trace] = { request, actions };
+        mint(entries, trace, 0, 'question_request', {
+          request, persistent: true,
+          questions: [{ question, options: ['Оставить как есть', ...Object.keys(actions)].map(label => ({ label })) }],
+        });
+      }
     } else if (event.kind === 'question_answer') {
       // ответ владельца: эхо уже в entries (оно закрывает форму и пишет строку в ленту); ход, ждавший ответа, продолжается
       const open = asks[trace];
       if (open && open.request === input.request) {
         delete asks[trace];
-        const end = speak(entries, trace, open.turn, QUESTION_ANSWERED, CHUNK_FIRST_MS);
-        mint(entries, trace, end, 'agent_done', { turn: open.turn });
+        if (open.actions) {
+          const label = input.answers?.[0]?.selected?.[0];
+          const action = !input.skipped && Object.hasOwn(open.actions, label) ? open.actions[label] : null;
+          if (action) entries.push(...handle({ ...event, id: `mock-action-${serial + 1}`, kind: action[0], input: action[1] }));
+        } else {
+          const end = speak(entries, trace, open.turn, QUESTION_ANSWERED, CHUNK_FIRST_MS);
+          mint(entries, trace, end, 'agent_done', { turn: open.turn });
+        }
       }
     } else if (event.kind === 'session_reorder') {
       (Array.isArray(input.ids) ? input.ids : []).forEach((id, rank) => mint(entries, String(id), CHUNK_FIRST_MS, 'session_placed', { rank }));

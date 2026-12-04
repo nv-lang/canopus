@@ -144,7 +144,7 @@ async function prompt(id, params) {
   // A multiline mode instruction can leave unprefixed paragraphs before the fixture command.
   if (text.startsWith("[canopus]") && plain.includes("\n\n")) {
     const last = plain.slice(plain.lastIndexOf("\n\n") + 2);
-    if (last === "pwd" || /^(?:tasklist|tasktool) \{[^\n]*\}$/.test(last)) plain = last;
+    if (last === "pwd" || /^permission(?: |$)/.test(last) || /^(?:tasklist|tasktool) \{[^\n]*\}$/.test(last)) plain = last;
   }
   const providerCommand = /(?:^|\n)(provider-[a-z]+)$/.exec(plain)?.[1];
   const word = providerCommand || plain.split(" ")[0];

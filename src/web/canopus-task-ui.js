@@ -98,8 +98,8 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
     const problemList = h(doc, 'ul', { class: 'canopus-rows' }, ...problems.map((p) => h(doc, 'li', { class: 'canopus-row', 'data-state': p.state },
       h(doc, 'span', { class: 'canopus-row-text', text: rowText(p, p.number) }),
       h(doc, 'span', { class: 'canopus-row-problem', text: problemText(p, canopus) }),
-      h(doc, 'span', { class: 'route-actions' }, ...rowActions(p, '').map((a) => button(actionLabel(a, session), a.primary ? 'primary' : '', () => press(session, canopus, p, a.action)))))));
-    return h(doc, 'section', { class: 'route-card canopus-list', 'data-card': 'canopus-list' }, problemList);
+      button(t('route.choose_in_chat'), '', () => handlers.onOwnerAction?.(session.id, 'proposal_collision', p.id)))));
+    return h(doc, 'div', { class: 'service-note' }, problemList);
   }
 
   // Поле с подписью и пояснением мелким серым под ним (пояснение меняется вместе с выбранным пунктом)
@@ -110,6 +110,10 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
   // Одиночная карточка: что предложил агент, три выбора с подписями (как оформить, кто делает, режим выполнения), части эпика, кнопки «В работу» и «Только обсуждение»
   function singleCardEl(session, canopus, p) {
     const problem = problemText(p, canopus);
+    if (p.state !== 'open') {
+      return h(doc, 'div', { class: 'service-note' }, h(doc, 'p', { text: problem }),
+        button(t('route.choose_in_chat'), '', () => handlers.onOwnerAction?.(session.id, 'proposal_collision', p.id)));
+    }
     const { key, way, agent } = chosen(session, canopus, p);
     const open = p.state === 'open';
     let controls = false;

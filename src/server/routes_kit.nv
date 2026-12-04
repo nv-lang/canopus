@@ -277,6 +277,17 @@ fn Rig mut @press(thread str, title str, action str) Proc Detach Time -> () {
     @run(300)
 }
 
+fn Rig mut @owner_question(conn int, trace str, action str, n int) Proc Detach Time -> str {
+    @page(conn, "owner_action", trace, "{\"action\":\"${action}\",\"proposal\":${n}}")
+    @run(100)
+    jtext(rk_last(@all_lines_for(conn), "question_request"), "request")
+}
+
+fn Rig mut @owner_reply(conn int, trace str, request str, choice str) Proc Detach Time -> () {
+    @page(conn, "question_answer", trace, "{\"request\":\"${request}\",\"answers\":[{\"index\":0,\"selected\":[${JsonValue.str(choice).to_str()}]}]}")
+    @run(300)
+}
+
 /// A task as the owner makes it: the agent lists one work, the owner presses "В работу", the service turn of the decision ends. true when the task is there.
 fn Rig mut @seed_task(thread str, turn str, title str, touches []str) Proc Detach Time -> bool {
     if !@list_tasks(thread, turn, [rk_item("new", title, 0, touches)], title) { return false }
@@ -551,8 +562,12 @@ export fn scenario_route_tree(settings ServerSettings) Proc Detach Time Net Fs O
     rig.run(12500)
     ro st4b = rk_last(rig.all_lines_for(1), "route_state")
     c.expect(rk_tests_state(st4b, "branch") == "green", "the record of the run on the head: green: ${rk_tests_state(st4b, "branch")}")
+    ro finish_question = rig.owner_question(1, "s-r3", "finish_task", 0)
+    c.expect(finish_question != "" && kit_with(rig.all_lines_for(1), OWNER_FAST) > 0, "the completion question offers the fast and full route")
     ro wrote2 = write_file("${tree2}/more.txt", "more\n")
     c.expect(rk_git(tree2, ["add", "more.txt"]) && rk_git(tree2, ["commit", "-m", "${jtext(rk_task(st3), "number")} more"]), "a second commit")
+    rig.owner_reply(1, "s-r3", finish_question, OWNER_MERGE)
+    c.expect(kit_with(rig.all_lines_for(1), "Условия изменились.") >= 1, "an edited task revision cannot be merged by the stale answer")
     rig.run(12500)
     ro st4c = rk_last(rig.all_lines_for(1), "route_state")
     c.expect(rk_tests_state(st4c, "branch") == "outdated", "a newer head: the run was not on this commit: ${rk_tests_state(st4c, "branch")}")
@@ -579,9 +594,12 @@ export fn scenario_route_tree(settings ServerSettings) Proc Detach Time Net Fs O
     again.page(1, "route_diff", "s-r3", "{}")
     c.expect(again.until("work.txt", 8000), "the changes of the task are shown")
     // deleting the session: the work is not lost, the tree and the branch stay
-    again.page(1, "session_delete", "s-r3", "{}")
-    again.run(1500)
-    c.expect(dir_there(tree2), "a deleted session with work leaves the tree")
+    ro deletion = again.owner_question(1, "s-r3", "delete_thread", 0)
+    c.expect(deletion != "" && again.hub.find("s-r3") >= 0, "opening a deletion question does not delete the thread")
+    again.owner_reply(1, "s-r3", deletion, OWNER_DELETE_KEEP)
+    c.expect(again.hub.find("s-r3") < 0 && dir_there(tree2), "the confirmed deletion leaves the tree")
+    again.owner_reply(1, "s-r3", deletion, OWNER_DELETE_KEEP)
+    c.expect(dir_there(tree2), "replaying a deletion answer does not remove the preserved tree")
     again.shut()
     c.report()
 }
@@ -644,7 +662,18 @@ export fn scenario_route_publish(settings ServerSettings) Proc Detach Time Net F
     c.expect(rig.seed_task("s-r4", "t1", "Общая работа", ["a.txt"]), "the first work is started")
     // the second work touches other files: no overlap, so it goes on in a tree of its own at once (task 192.2)
     c.expect(rig.seed_task("s-r4", "t2", "Вторая часть", ["b.txt"]), "the second work is started")
-    rig.page(1, "route_subtask_worktree", "s-r4", "{\"n\":2}")
+    // The overlap concerns subtask 1, which is still in the task tree.
+    ro at = rig.hub.find("s-r4")
+    mut overlapping = rig.hub.threads[at]
+    overlapping.rt.ov_n = 1
+    overlapping.rt.ov_with = 2
+    overlapping.rt.ov_files = ["a.txt"]
+    rig.hub.threads[at] = overlapping
+    ro tree_question = rig.owner_question(1, "s-r4", "subtask_tree", 1)
+    c.expect(tree_question != "" && jtext(rk_sub(rk_state(rig), 0), "worktree") == "", "the choice does not create a tree before the answer")
+    rig.owner_reply(1, "s-r4", tree_question, OWNER_SHARED_TREE)
+    rig.owner_reply(1, "s-r4", tree_question, OWNER_OWN_TREE)
+    c.expect(jtext(rk_sub(rk_state(rig), 0), "worktree") == "", "a repeated reply cannot create another tree")
     rig.run(1500)
     ro st = rk_last(rig.all_lines_for(1), "route_state")
     ro task = rk_task(st)
@@ -674,7 +703,9 @@ export fn scenario_route_publish(settings ServerSettings) Proc Detach Time Net F
 
     // the word of the owner
     ro left = write_file("${tree}/left.txt", "left by the agent\n")
-    rig.page(1, "route_merge", "s-r4", "{}")
+    ro publish_question = rig.owner_question(1, "s-r4", "finish_task", 0)
+    c.expect(publish_question != "" && rk_head(origin, "main") == initial, "opening the completion question does not publish")
+    rig.owner_reply(1, "s-r4", publish_question, OWNER_MERGE)
     ro deadline = Time.now().unix_millis() + 90000
     mut state = ""
     while Time.now().unix_millis() < deadline && state != "done" && state != "ready" {

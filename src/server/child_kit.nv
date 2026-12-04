@@ -57,7 +57,22 @@ fn ck_parent(rig Rig, conn int, trace str) -> str {
     ""
 }
 
-// The helpers of the recognition for a hub with many sessions: the card is looked for in the state of THIS session (the last state of any session is not it).
+// A review is scoped to the offering thread and can be superseded by its answer.
+fn ck_open_review(rig Rig, thread str) -> JsonObject {
+    mut review = JsonObject.new()
+    for line in rig.all_lines_for(1) {
+        if line_field(line, "trace") != thread { continue }
+        ro kind = line_field(line, "kind")
+        if kind == "question_request" {
+            ro event = kit_object(line) ?? JsonObject.new()
+            review = jchild(event, "input") ?? JsonObject.new()
+        } else if (kind == "question_answer" || kind == "question_resolved") && line_input(line, "request") == jtext(review, "request") {
+            review = JsonObject.new()
+        }
+    }
+    review
+}
+
 fn ck_list(mut rig Rig, thread str, turn str, items []JsonValue, first_title str) Proc Detach Time -> bool {
     mut attempt = 0
     while attempt < 3 {
@@ -65,7 +80,7 @@ fn ck_list(mut rig Rig, thread str, turn str, items []JsonValue, first_title str
         rig.page(1, "user_message", thread, rk_tasklist_page("${turn}-${attempt}", items))
         if rig.until(KIT_DONE, 20000) {
             rig.run(300)
-            if rk_card_id(ck_state(rig, 1, thread), first_title) > 0 { return true }
+            if rk_review_has(ck_open_review(rig, thread), first_title) { return true }
         }
         attempt += 1
     }
@@ -73,6 +88,10 @@ fn ck_list(mut rig Rig, thread str, turn str, items []JsonValue, first_title str
 }
 
 fn ck_press(mut rig Rig, thread str, title str, action str) Proc Detach Time -> () {
+    if action == "start" && rk_review_has(ck_open_review(rig, thread), title) {
+        ck_apply(rig, thread, [[title, "work", "", ""]])
+        return
+    }
     ro id = rk_card_id(ck_state(rig, 1, thread), title)
     rig.page(1, "route_prop", thread, "{\"id\":${id},\"action\":\"${action}\"}")
     rig.run(300)
@@ -84,8 +103,31 @@ fn ck_item(kind str, title str, epic int, extends int, touches []str) -> JsonVal
     JsonValue.object(o)
 }
 
-// The button "Применить" of the table of the candidates: `rows` are `[title, action, mode, target]` (action work / discuss / forget; mode new / child / epic / extend).
+// Recognized work uses the common question. Single proposal fixtures still exercise their legacy signal.
 fn ck_apply(mut rig Rig, thread str, rows [][]str) Proc Detach Time -> () {
+    ro review = ck_open_review(rig, thread)
+    if rows.len() > 0 && rk_review_has(review, rows[0][0]) {
+        mut answers = []JsonValue.new()
+        mut index = 0
+        for question in rk_array(review, "questions") {
+            for row in rows {
+                if !mtext_of(question, "question").starts_with("${row[0]}\n") { continue }
+                ro options = rk_array(question.object() ?? JsonObject.new(), "options")
+                ro position = if row[1] != "work" { options.len() - 1 } else if row[2] == "extend" { 1 } else { 0 }
+                mut answer = JsonObject.new()
+                ji(answer, "index", index)
+                jput(answer, "selected", JsonValue.array([JsonValue.str(mtext_of(options[position], "label"))]))
+                answers.push(JsonValue.object(answer))
+            }
+            index += 1
+        }
+        mut input = JsonObject.new()
+        js(input, "request", jtext(review, "request"))
+        jput(input, "answers", JsonValue.array(answers))
+        rig.page(1, "question_answer", thread, JsonValue.object(input).to_str())
+        rig.run(300)
+        return
+    }
     mut items = []str.new()
     for r in rows {
         ro id = rk_card_id(ck_state(rig, 1, thread), r[0])

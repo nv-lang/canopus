@@ -728,7 +728,7 @@ fn Hub mut @ct_review(at int, items []Proposal) Proc Detach Time -> str {
     jput(form, "questions", JsonValue.array(questions))
     match questions_of(JsonValue.object(form)) {
         Err(reason) => return reason
-        Ok(normalized) => @open_mcp_question(at, normalized, 0, Chan[str].new(1).tx, proposals)
+        Ok(normalized) => @open_mcp_question(at, normalized, 0, Chan[str].new(1).tx, proposals, empty_owner_action())
     }
     ""
 }

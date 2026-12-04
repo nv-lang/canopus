@@ -1,0 +1,216 @@
+// The visible labels are matched only against choices stored by the hub.
+module canopus.server
+
+import std.concurrency.nvchan.{Chan}
+import std.encoding.json.{JsonValue, JsonObject}
+import std.crypto.sha256.{Sha256}
+
+const OWNER_KEEP = "Оставить как есть"
+const OWNER_DELETE_KEEP = "Удалить потоки и сохранить работу"
+const OWNER_DELETE_DROP = "Удалить потоки и работу выбранного потока"
+const OWNER_DROP_TREE = "Удалить ветку и дерево"
+const OWNER_DROP_WORK = "Удалить ветку вместе с несохранённой работой"
+const OWNER_MERGE = "Слить изменения"
+const OWNER_CLOSE = "Принять результат и закрыть задачу"
+const OWNER_FAST = "Быстрая задача"
+const OWNER_FULL = "Полный путь"
+const OWNER_OWN_TREE = "Создать отдельное дерево"
+const OWNER_SHARED_TREE = "Оставить общее дерево"
+const OWNER_WAIT = "Дождаться другой задачи"
+const OWNER_PARALLEL = "Продолжить параллельно"
+const OWNER_QUEUE = "Поставить в очередь"
+const OWNER_OVER_LIMIT = "Запустить сверх лимита"
+const OWNER_RESUME = "Продолжить проверку"
+const OWNER_PAUSE = "Приостановить проверку"
+
+type OwnerAction { kind str, state str, title str, options []str, n int, descendants []JsonValue }
+
+fn empty_owner_action() -> OwnerAction => { kind: "", state: "", title: "", options: []str.new(), n: 0, descendants: []JsonValue.new() }
+
+fn owner_tree_state(tree str) Proc -> str {
+    if tree == "" { return "" }
+    ro status = git_run(tree, ["status", "--porcelain"])
+    ro diff = git_run(tree, ["diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD"])
+    ro staged = git_run(tree, ["diff", "--cached", "--binary", "--no-ext-diff", "--no-textconv", "HEAD"])
+    ro untracked = git_run(tree, ["ls-files", "--others", "--exclude-standard", "-z"])
+    ro head = tk_head(tree)
+    if !status.ok || !diff.ok || !staged.ok || !untracked.ok || head == "" { return "" }
+    mut files = []str.new()
+    for path in untracked.text.split("\0") {
+        if path == "" { continue }
+        ro hashed = git_run(tree, ["hash-object", "--no-filters", "--", path])
+        if !hashed.ok { return "" }
+        files.push("${path}:${hashed.text}")
+    }
+    Sha256.hash_str("${tree}\n${head}\n${status.text}\n${diff.text}\n${staged.text}\n${joined(files, "\n")}".bytes())
+}
+
+fn Hub @owner_action(at int, kind str, n int) Proc -> OwnerAction {
+    ro s = @threads[at]
+    ro rt = s.rt
+    mut action = empty_owner_action()
+    action.kind = kind
+    action.n = n
+    action.state = "${s.id}/${s.project_id}/${s.daemon_id}/${rt.task_id}/${rt.route}/${rt.tstate}/${rt.branch}/${rt.result_repo}/${rt.parent}"
+    if kind == "delete_thread" {
+        if @settings.store == "pg" { return empty_owner_action() }
+        mut names = []str.new()
+        for id in @thread_cascade(s.id) {
+            if id == s.id { continue }
+            ro child = @threads[@find(id)]
+            action.descendants.push(JsonValue.str(id))
+            names.push("${child.name} (${id})")
+        }
+        ro details = if names.len() > 0 { "\n\nВложенные потоки: ${joined(names, ", ")}." } else { "" }
+        action.title = "Удалить поток «${s.name}» и его историю?${details}"
+        action.options = [OWNER_KEEP, OWNER_DELETE_KEEP]
+        ro tree = if rt.worktree != "" { rt.worktree } else { rt.wip_tree }
+        if tree != "" && s.project_id != "" {
+            ro observed = owner_tree_state(tree)
+            if observed != "" {
+                action.state = "${action.state}\n${observed}"
+                action.options.push(OWNER_DELETE_DROP)
+            }
+        }
+        return action
+    }
+    if s.archived || s.auth.id != "" || s.workspace_state != "" || s.workspace_busy || @migration_pending(s.id) || s.setup_waiting { return empty_owner_action() }
+    if kind == "resume_check" || kind == "pause_check" {
+        if !rt.task_open || rt.task_closed || !@work_allowed(at, "execute") || !task_check_declared(rt, task_check_card(rt)) { return empty_owner_action() }
+        ro stopped = rt.check.paused || rt.continue_reason != ""
+        if stopped != (kind == "resume_check") { return empty_owner_action() }
+        ro verb = if stopped { OWNER_RESUME } else { OWNER_PAUSE }
+        action.title = "${verb} критерия задачи ${rt.number}?\n\n${rt.check.reason}"
+        action.options = [OWNER_KEEP, verb]
+        action.state = "${action.state}/${rt.check.generation}/${s.turn}"
+        return action
+    }
+    if kind == "proposal_collision" {
+        ro index = proposal_at(rt.props, n)
+        if index < 0 || !@work_allowed(at, "execute") { return empty_owner_action() }
+        ro p = rt.props[index]
+        action.state = "${action.state}/${p.id}/${p.state}/${p.with_n}"
+        if p.state == "overlap" {
+            action.title = "«${p.title}» пересекается с задачей ${p.with_n}. Затронутые пути: ${joined(p.with_files, ", ")}. Параллельная работа может потребовать разрешения конфликтов."
+            action.options = [OWNER_KEEP, OWNER_WAIT, OWNER_PARALLEL]
+        } else if p.state == "limit" {
+            action.title = "Для «${p.title}» достигнут лимит активных задач. Очередь запустит задачу после освобождения места."
+            action.options = [OWNER_KEEP, OWNER_QUEUE, OWNER_OVER_LIMIT]
+        } else { return empty_owner_action() }
+        return action
+    }
+    if kind == "subtask_tree" {
+        if n <= 0 || rt.ov_n != n || !@work_allowed(at, "tree") || rt.worktree == "" { return empty_owner_action() }
+        action.title = "Подзадачи ${n} и ${rt.ov_with} меняют одни файлы: ${joined(rt.ov_files, ", ")}. Отдельное дерево изолирует изменения. Общее дерево оставит изменения обеих подзадач рядом."
+        action.options = [OWNER_OWN_TREE, OWNER_SHARED_TREE]
+        action.state = "${action.state}/${rt.worktree}/${n}/${rt.ov_with}/${joined(rt.ov_files, "|")}"
+        return action
+    }
+    if kind == "stale_tree" {
+        if !@work_allowed(at, "tree") || !(rt.extra.stale || rt.wip_stale) || rt.running || rt.job != "" { return empty_owner_action() }
+        ro tree = if rt.task_open { rt.worktree } else { rt.wip_tree }
+        ro fingerprint = owner_tree_state(tree)
+        if fingerprint == "" { return empty_owner_action() }
+        ro status = git_run(tree, ["status", "--porcelain"])
+        if !status.ok { return empty_owner_action() }
+        ro commits = tk_unmerged(tree)
+        ro dirty = status.text.trim_ascii() != ""
+        ro has_work = commits > 0 || dirty
+        action.title = if has_work {
+            "Удалить неактивную ветку и рабочее дерево вместе с работой? Неслитых коммитов: ${commits}. ${if dirty { "Текущие изменения файлов будут удалены." } else { "" }}"
+        } else { "Удалить неактивную ветку и её рабочее дерево? Неслитых изменений нет." }
+        action.state = "${action.state}\n${fingerprint}"
+        action.options = [OWNER_KEEP, if has_work { OWNER_DROP_WORK } else { OWNER_DROP_TREE }]
+        return action
+    }
+    if kind == "finish_task" {
+        if !@work_allowed(at, "execute") || !rt.task_open || rt.task_closed || rt.worktree == "" || rt.running || rt.job != "" { return empty_owner_action() }
+        if s.clients.len() > 0 && !@takes_message_at(at) { return empty_owner_action() }
+        ro fingerprint = owner_tree_state(rt.worktree)
+        if fingerprint == "" { return empty_owner_action() }
+        action.title = "Как завершить задачу ${rt.number} «${rt.title}»? Слияние отправит изменения в origin/main. Маршрут запустит оставшиеся шаги проверки."
+        if rt.kind == "child" && rt.pbranch != "" {
+            action.title = "Как завершить задачу ${rt.number} «${rt.title}»? Цель слияния: ветка эпика ${rt.pbranch}."
+        }
+        action.state = "${action.state}/${rt.pbranch}\n${fingerprint}"
+        action.options = [OWNER_KEEP, OWNER_MERGE]
+        if rt.tstate == "ready" { action.options.push(OWNER_CLOSE) }
+        else { action.options.push(OWNER_FAST); action.options.push(OWNER_FULL) }
+        return action
+    }
+    empty_owner_action()
+}
+
+fn Hub mut @owner_action_page(at int, conn int, kind str, n int) Proc Detach Time -> () {
+    ro s = @threads[at]
+    if s.list_question != "" || s.list_permission != "" {
+        if conn != 0 { @tell_error(conn, s.id, s.engine.step_number(), "", "Сначала ответьте на открытый вопрос в чате.") }
+        return
+    }
+    ro action = @owner_action(at, kind, n)
+    if action.kind == "" {
+        if conn != 0 { @tell_error(conn, s.id, s.engine.step_number(), "", "Действие сейчас недоступно.") }
+        return
+    }
+    mut values = []JsonValue.new()
+    for label in action.options { values.push(JsonValue.str(label)) }
+    mut question = JsonObject.new()
+    js(question, "question", action.title)
+    jput(question, "options", JsonValue.array(values))
+    match questions_of(JsonValue.object(question)) {
+        Ok(normalized) => @open_mcp_question(at, normalized, 0, Chan[str].new(1).tx, []Proposal.new(), action)
+        Err(reason) => @tell_error(conn, s.id, s.engine.step_number(), "", reason)
+    }
+}
+
+fn Hub mut @apply_owner_action(at int, asked OwnerAction, answer JsonObject) Proc Detach Time -> () {
+    if jflag(answer, "skipped") || jflag(answer, "cancelled") { return }
+    ro choice = task_review_choice(answer, 0)
+    if choice == OWNER_KEEP || !asked.options.contains(choice) { return }
+    ro trace = @threads[at].id
+    ro fresh = @owner_action(at, asked.kind, asked.n)
+    if fresh.kind != asked.kind || fresh.state != asked.state || fresh.title != asked.title || !fresh.options.contains(choice) {
+        @ct_note(at, "Условия изменились. Откройте вопрос заново.")
+        return
+    }
+    ro source Option[JsonObject] = None
+    match asked.kind {
+        "delete_thread" => {
+            mut receipt = JsonObject.new()
+            js(receipt, "thread", trace)
+            js(receipt, "request", jtext(answer, "request"))
+            js(receipt, "answered_by", "owner")
+            js(receipt, "question", asked.title)
+            js(receipt, "answer", choice)
+            jput(receipt, "descendants", JsonValue.array(asked.descendants))
+            ji(receipt, "at", now_millis())
+            ro key = Sha256.hash_str("${trace}/${jtext(answer, "request")}".bytes())
+            ro path = "${@settings.layout.state}/owner-actions/${key}.json"
+            if path_there(path) || !write_file(path, JsonValue.object(receipt).to_str()) {
+                @ct_note(at, "Поток сохранён: не удалось записать подтверждение удаления.")
+                return
+            }
+            @delete_thread_cascade(0, trace, if choice == OWNER_DELETE_DROP { "drop" } else { "keep" }, asked.descendants)
+            jput(receipt, "deleted", JsonValue.bool(@find(trace) < 0))
+            ro saved = write_file(path, JsonValue.object(receipt).to_str())
+        }
+        "stale_tree" => @route_tree_drop(trace, choice == OWNER_DROP_WORK)
+        "subtask_tree" => @route_choose_signal(trace, asked.n, if choice == OWNER_OWN_TREE { "own" } else { "shared" })
+        "proposal_collision" => {
+            ro action = if choice == OWNER_WAIT { "wait" } else if choice == OWNER_PARALLEL { "parallel" } else if choice == OWNER_QUEUE { "queue" } else { "over" }
+            @ct_answer(trace, asked.n, action, "", "", 0, "", "")
+        }
+        "resume_check" => @route_run(trace, source)
+        "pause_check" => @route_stop_signal(trace)
+        "finish_task" => {
+            if choice == OWNER_MERGE { @route_merge(trace) }
+            else if choice == OWNER_CLOSE { @route_task_close(trace) }
+            else {
+                ro route = if choice == OWNER_FAST { "fast" } else { "full" }
+                @route_set(trace, route)
+                if @threads[at].rt.route == route { @route_run(trace, source) }
+            }
+        }
+        _ => ()
+    }
+}

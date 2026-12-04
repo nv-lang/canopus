@@ -21,6 +21,7 @@ export fn signals_given_by_code() -> []CodeSignal => [
     cs("user_message", "input", "src/server/hub.nv: Hub.say", "content (text)", true),
     cs("cancel_request", "input", "src/server/hub.nv: Hub.cancel", "optional source (JSON text)", true),
     cs("permission_decision", "input", "src/server/hub.nv: Hub.decide", "request, decision (JSON text)", false),
+    cs("owner_action", "input", "src/server/owner_actions.nv: Hub.owner_action_page", "action, proposal", false),
     cs("question_answer", "input", "src/server/hub.nv: Hub.answer", "request, skipped, answers (JSON text)", false),
     cs("mcp_recovery_read", "input", "src/server/canopus_tools_hub.nv: Hub.ctl_take", "stable recovery qid", false),
     cs("session_created", "input", "src/server/hub.nv: Hub.create", "name, agent, folder, project, project_id (JSON text)", false),

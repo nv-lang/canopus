@@ -367,7 +367,7 @@ export type ExtRec { id int, task int, title str, brief str, ms int, file str, a
 export fn route_reminder(route str, step_title str, task_shown str, branch str) -> str => route_reminder_t(REMINDER_TEXT, route, step_title, task_shown, branch)
 
 /// The text of the reminder (`route_reminder`: route, step, place).
-export const REMINDER_TEXT = "[canopus] Напоминание: режим «{route_label}», шаг: {step}; {place}.\n[canopus] task — раз в начале реальной работы над файлами, до первой правки; task_list — только по просьбе хаба; вопрос или беседа — не работа; файлы задачи сам не заводи."
+export const REMINDER_TEXT = "[canopus] Напоминание: режим «{route_label}», шаг: {step}; {place}.\n[canopus] Объясняй найденные задачи в чате. Перед началом работы открой один запрос решений через task_list. Вопросы и беседа не требуют создания задачи."
 
 /// The same over a text of a layer.
 export fn route_reminder_t(template str, route str, step_title str, task_shown str, branch str) -> str {
