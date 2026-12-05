@@ -134,6 +134,23 @@ The front turns a recording into text with a local recognizer (task 192f); nothi
 - `POST /api/stt?lang=<ru|en|auto|...>`: the body is a WAV (`Content-Type: audio/wav`, 16 kHz, mono, 16 bit; up to 25 MiB). The front passes it to `stt.url` as `multipart/form-data` (`file`, `language`, `response_format=json`) and answers `200 {"text":"..."}`. Without `lang` the `language` of the settings is used. Errors are `{"error":"<reason>","code":"<machine code>"}`: 400 (not a WAV, empty, a bad language), 403 (a foreign `Origin`), 502 (the recognizer answered something else), 503 (it cannot be reached); the codes are listed in "The HTTP API: errors and query parameters". A body over 25 MiB is refused by the server itself with 413 and a plain-text body.
 - `GET /api/stt/status`: `{"available":true|false,"provider":"local","model":"small"}`; when `available` is false the answer also has `reason`: `starting` (the model is loading, up to 30 s), `not_installed` (also `"hint":"scripts/install-stt.ps1"`), `failed` (it did not start or ended), `not_running` (a foreign or an unmanaged recognizer does not answer).
 
+### The search of the threads: `/api/thread-search` (task 376)
+
+`GET /api/thread-search?q=&scope=active|archived&sort=relevance|updated|created&dir=asc|desc&limit=1..50&offset=0..100000` answers with one page of one scope:
+`{"items":[...], "total", "offset", "limit", "totals":{"active","archived"}, "pending", "threads"}`. An item is
+`{"id","name","project","archived","created","updated","title_match","project_match","excerpt"}`; `excerpt` is `null` or `{"role","seq","turn","text"}` with a window of one message
+around the first match, through `secret_redact`.
+
+What is searched: the name of the thread, the name of its project and the texts of the messages (the words of the owner, the answers and the notes of the agent). Every word of the
+query must be the beginning of a word of the thread; the words may sit in different places (one in the name, another in a message). The name also matches when the letters of the query
+follow in it in order; the project matches when the whole query is the beginning of its name or of a word of it. An empty query returns the recent threads. One character looks at the
+names and the projects only: the messages are searched from two characters.
+
+The search runs in a fiber of its own ([`search/thread_search.nv`](search/thread_search.nv)), never in the loop of the hub. The fiber keeps an index in memory: one record per thread
+of `threads-index.json` and the texts of its `history-preview.json`. A record is rebuilt when the file changes, one thread per step, between the requests; `pending` says how many
+threads are not read yet, and the page asks again while it is not zero. The PostgreSQL store keeps no transcripts on the disk: there the search covers the names and the projects only.
+A bad value of a parameter is 400 `invalid_parameter`; a foreign `Origin` is 403; a fiber that does not answer in 1.5 s is 503 `busy`.
+
 ### The pictures of a message: `/api/session-image` (task 192)
 
 The owner pastes a screenshot from the clipboard (or drops an image file) into the card of the control panel and sends it with the message.

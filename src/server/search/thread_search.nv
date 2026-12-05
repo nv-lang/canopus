@@ -422,7 +422,7 @@ fn ts_thread(rec JsonObject, old SearchThread) -> SearchThread {
     ro project = ts_text(input, "project")
     ro project_fold = search_fold(project)
     mut t = SearchThread {
-        id: ts_text(rec, "id"), name, fold: search_fold(name), project, project_fold, project_starts: s_word_starts(project_fold),
+        id: ts_text(rec, "trace"), name, fold: search_fold(name), project, project_fold, project_starts: s_word_starts(project_fold),
         archived: ts_flag(input, "archived"), created: old.created, updated: ts_number(rec, "time"),
         marker: old.marker, ready: old.ready, bytes: old.bytes, segs: old.segs, name_words: s_sorted_unique(search_words(search_fold(name))), segs_words: old.segs_words
     }
@@ -454,7 +454,8 @@ export fn search_sync(index SearchIndex, index_text str) Fs -> []SearchThread {
         if input.is_some() && ts_flag(input ?? JsonObject.new(), "side_chat") {
             continue
         }
-        ro id = ts_text(rec, "id")
+        // the line of the index is an event line: `id` is `summary-<thread>`, the thread is `trace`
+        ro id = ts_text(rec, "trace")
         if id.byte_len() == 0 {
             continue
         }
