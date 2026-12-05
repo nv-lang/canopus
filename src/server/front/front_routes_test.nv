@@ -6,8 +6,9 @@ import canopus.server.{HubCommand}
 import canopus.daemon.{DaemonAdminRequest}
 import canopus.config.{ConfigLayout, legacy_layout}
 import polaris.{Router, serve_once}
-import std.concurrency.nvchan.{Chan}
+import std.concurrency.nvchan.{Chan, ChanTx}
 import std.os.{Os, real_os, temp_dir, pid}
+import canopus.server.search.{SearchAsk}
 import std.text
 
 // The router of the panel over an empty root: no agent, no recognizer, the flat layout of the root.
@@ -25,7 +26,8 @@ fn test_router_layout(root str, layout ConfigLayout) -> Router {
     ro model_asks = Chan[SttModelAsk].new(1)
     ro diff_source = ReviewSource { data: root, state: layout.state, store: "files",
         pg: { host: "", port: 0, database: "", user: "", password: "" } }
-    match build_router(root, 59999, admin.tx, hub.tx, reg.tx, []AgentChoice.new(), "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, model_asks.tx, root, 1024, layout, None, root, diff_source) {
+    ro search_asks = Chan[SearchAsk].new(1)
+    match build_router(root, 59999, admin.tx, hub.tx, reg.tx, []AgentChoice.new(), "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, model_asks.tx, root, 1024, layout, None, root, diff_source, search_asks.tx) {
         Ok(router) => router
         Err(e) => panic("the router of the test did not build: ${e}")
     }
@@ -97,3 +99,43 @@ test "routes: the sessions index before the first cache write is an empty list, 
     assert(resp.starts_with("HTTP/1.1 200"))
     assert(resp.contains("{\"entries\":[]}"))
 }
+
+// The route of the search (task 376) over a channel nobody reads: the parameters are checked before the fiber is asked.
+fn search_router(asks ChanTx[SearchAsk]) -> Router {
+    ro hub = Chan[HubCommand].new(4)
+    ro admin = Chan[DaemonAdminRequest].new(1)
+    ro reg = Chan[Reg].new(4)
+    ro layout = fs_defaults().layout
+    ro diff_source = ReviewSource { data: "no_such_root_376", state: layout.state, store: "files",
+        pg: { host: "", port: 0, database: "", user: "", password: "" } }
+    match build_router("no_such_root_376", 59999, admin.tx, hub.tx, reg.tx, []AgentChoice.new(), "http://127.0.0.1:9", "ru", "small", Chan[SttAsk].new(1).tx, Chan[SttMgrAsk].new(1).tx, Chan[SttModelAsk].new(1).tx, "no_such_root_376", 1024, layout, None, "no_such_root_376", diff_source, search_asks: asks) {
+        Ok(router) => router
+        Err(e) => panic("the router of the test did not build: ${e}")
+    }
+}
+
+// A bad value of a parameter of the search: 400 with the machine code.
+fn search_refuses(router Router, target str) -> bool {
+    ro bad = http_get(router, target, "")
+    bad.starts_with("HTTP/1.1 400") && bad.contains("\"code\":\"invalid_parameter\"")
+}
+
+test "routes: the search of the threads refuses an unknown parameter, a bad value and a foreign Origin" {
+    ro asks = Chan[SearchAsk].new(8)
+    ro router = search_router(asks.tx)
+    ro unknown = http_get(router, "/api/thread-search?q=a&bogus=1", "")
+    assert(unknown.starts_with("HTTP/1.1 400") && unknown.contains("\"code\":\"invalid_parameter\"") && unknown.contains("bogus"))
+    assert(search_refuses(router, "/api/thread-search?q=a&scope=all"))
+    assert(search_refuses(router, "/api/thread-search?q=a&sort=title"))
+    assert(search_refuses(router, "/api/thread-search?q=a&dir=up"))
+    assert(search_refuses(router, "/api/thread-search?q=a&limit=51"))
+    assert(search_refuses(router, "/api/thread-search?q=a&limit=0"))
+    assert(search_refuses(router, "/api/thread-search?q=a&limit=x"))
+    assert(search_refuses(router, "/api/thread-search?q=a&offset=-1"))
+    ro foreign = http_get(router, "/api/thread-search?q=a", "http://evil.example")
+    assert(foreign.starts_with("HTTP/1.1 403") && foreign.contains("\"code\":\"forbidden_origin\""))
+    // a fiber that does not answer is "busy"
+    ro busy = http_get(router, "/api/thread-search?q=a", "")
+    assert(busy.starts_with("HTTP/1.1 503") && busy.contains("\"code\":\"busy\""))
+}
+

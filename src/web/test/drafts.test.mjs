@@ -42,7 +42,7 @@ test('поздний ответ выбора папки не применяет 
   const view = viewSrc;
   assert.match(view, /const trace = currentTrace;[\s\S]*const ticket = \+\+browseTicket;[\s\S]*await projectsUi\.createProject\([\s\S]*!created \|\| ticket !== browseTicket \|\| currentTrace !== trace \|\| current\.session\?\.draft !== true/);
   assert.match(appSrc, /if \(!draft \|\| !draft\.draft \|\| ui\.selected !== trace\) return;[\s\S]*loadProjects\(\)\.then\(\(\) => \{[\s\S]*ui\.selected !== trace \|\| model\.sessions\[trace\] !== draft \|\| !draft\.draft[\s\S]*daemonId: created\.daemonId, worktree: false/);
-  assert.match(view, /if \(!session\) \{ browseTicket \+= 1; currentTrace = null; closeMenu\(\); return; \}/);
+  assert.match(view, /if \(!session\) \{ browseTicket \+= 1; currentTrace = null; split\.hidden = true; closeMenu\(\); return; \}/);
   assert.match(view, /draftFolder\.addEventListener\('change', \(\) => \{\s*invalidateBrowse\(\);/);
   assert.match(view, /const pick = \(id\) => \{ invalidateBrowse\(\); closeMenu\(\); input\.focus\(\{ preventScroll: true \}\); handlers\.onDraftProject\(currentTrace, id\); \};/);
 });

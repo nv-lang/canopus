@@ -1,0 +1,788 @@
+// thread_search.nv - the global search of the threads (task 376): `GET /api/thread-search?q=&scope=&sort=&dir=&limit=&offset=`.
+//
+// What is searched: the name of the thread, the name of its project and the texts of its messages (the words of the owner, the texts and the notes of the agent) - the
+// same set as the search of threads of BB. Every word of the query must be the beginning of a word of the thread (the words may sit in different places: one in the
+// name, another in a message); the name also matches when the letters of the query follow in it in order; the project matches when the whole query is the beginning
+// of its name or of a word of it.
+//
+// Where it runs: in a fiber of its own, never in the loop of the hub. The fiber owns an index in memory: one record per thread of `threads-index.json` and the texts
+// of its `history-preview.json` (the transcript the hub keeps for the page). A record is rebuilt when the file of the thread changes (its size or time), one thread
+// per step, between the requests; a request is answered by what is already indexed and says how many threads are still waiting, and the page asks again. The hub
+// is not asked anything.
+//
+// The answer: `{"items":[...], "total", "offset", "limit", "totals":{"active","archived"}, "pending", "threads"}`. `items` is one page of one scope (`active` or
+// `archived`), at most 50; an item is `{"id","name","project","archived","created","updated","title_match","project_match","excerpt"}`; `excerpt` is `null` or
+// `{"role","seq","turn","text"}` - one message of the thread with a window of its text around the first match, through `secret_redact` (the route of the front applies it).
+module canopus.server.search
+
+import std.encoding.json.{Json, JsonValue, JsonObject}
+import std.concurrency.nvchan.{ChanTx, ChanRx}
+import std.fs.{Fs, read_text, metadata}
+import canopus.storage.{thread_file, read_thread_index}
+
+const SEARCH_MAX_LIMIT = 50
+const SEARCH_DEFAULT_LIMIT = 20
+const SEARCH_MAX_QUERY = 2048
+const SEARCH_MAX_TOKENS = 16
+const SEARCH_MAX_WORD = 64
+const SEARCH_SEG_BYTES = 65536
+const SEARCH_THREAD_BYTES = 524288
+const SEARCH_PREVIEW_BYTES = 33554432
+const SEARCH_WINDOW_BEFORE = 240
+const SEARCH_WINDOW_AFTER = 840
+const SEARCH_RESTAT_MS = 500
+
+// A message of a thread: `text` as written, `fold` the same text in small letters (byte for byte, so an offset in one is an offset in the other).
+type SearchSeg { role str, seq int, turn str, text str, fold str }
+
+// A thread of the index. `ready` is false until its transcript is read; `marker` is the size and the time of the file it was read from.
+// `name_words`, `project_starts` and `segs_words` serve the match: the beginnings of the words of the name, of the name of the project and of the messages.
+type SearchThread {
+    id str, name str, fold str, project str, project_fold str, project_starts []int, archived bool, created int, updated int,
+    marker str, ready bool, bytes int, segs []SearchSeg, name_words []str, segs_words []str
+}
+
+type SearchIndex { data_dir str, cache_dir str, threads []SearchThread }
+
+type SearchAsk { query str, scope str, sort str, dir str, limit int, offset int, reply ChanTx[str] }
+
+// One thread that matches the query, with what matched.
+type SearchHit { t SearchThread, tier int, project bool, excerpt Option[SearchSeg], excerpt_at int }
+
+fn s_put(mut o JsonObject, key str, value JsonValue) -> () {
+    ro replaced = o.insert(key, value)
+}
+
+/// The text in small letters, byte for byte (an offset in the result is an offset in the original): the Latin letters of ASCII and the Cyrillic letters of
+/// the block U+0400..U+044F, which keep their length; every other letter stays as it is. It is written here by bytes: the search runs in a fiber of its own,
+/// and the fiber may call only what is proven safe for it.
+export fn search_fold(text str) -> str {
+    mut out = []u8.new()
+    for b in text.bytes() {
+        out.push(b)
+    }
+    mut i = 0
+    while i + 1 < out.len() {
+        ro x = out[i] as int
+        ro y = out[i + 1] as int
+        if x == 208 && y >= 144 && y <= 175 {
+            // D0 90..9F (А..П) -> D0 B0..BF; D0 A0..AF (Р..Я) -> D1 80..8F
+            if y <= 159 {
+                out[i + 1] = (y + 32) as u8
+            } else {
+                out[i] = 209 as u8
+                out[i + 1] = (y - 32) as u8
+            }
+        }
+        if x == 208 && y >= 128 && y <= 143 {
+            // D0 80..8F (Ѐ..Џ) -> D1 90..9F
+            out[i] = 209 as u8
+            out[i + 1] = (y + 16) as u8
+        }
+        if x == 209 && y >= 144 && y <= 159 {
+            // D1 90..9F (Ѡ..џ) -> D1 B0..BF
+            out[i + 1] = (y + 32) as u8
+        }
+        i += 1
+    }
+    mut i2 = 0
+    while i2 < out.len() {
+        ro x = out[i2] as int
+        if x >= 65 && x <= 90 {
+            out[i2] = (x + 32) as u8
+        }
+        i2 += 1
+    }
+    match out.to_str() {
+        Ok(folded) => folded
+        Err(e) => text
+    }
+}
+
+/// Is `k` the first byte of a letter of `text` (never a continuation byte)?
+fn s_boundary(text str, k int) -> bool {
+    if k <= 0 || k >= text.byte_len() {
+        return true
+    }
+    ((text.bytes()[k] as int) & 192) != 128
+}
+
+fn s_word_char(c char) -> bool => c.is_alphabetic() || c.is_numeric()
+
+// The beginnings of the words of a folded text: the offsets of the letters and digits that follow something else.
+fn s_word_starts(text str) -> []int {
+    mut out = []int.new()
+    mut inside = false
+    for (i, c) in text.chars().indices() {
+        if s_word_char(c) {
+            if !inside {
+                out.push(i)
+            }
+            inside = true
+        } else { inside = false }
+    }
+    out
+}
+
+fn s_cut_chars(text str, max int) -> str {
+    if text.byte_len() <= max {
+        return text
+    }
+    mut k = max
+    while k > 0 && !s_boundary(text, k) { k -= 1 }
+    text[..k]
+}
+
+/// The words of a folded text, each at most `SEARCH_MAX_WORD` bytes, in order (with repeats).
+export fn search_words(text str) -> []str {
+    mut out = []str.new()
+    ro starts = s_word_starts(text)
+    for n in 0..starts.len() {
+        ro from = starts[n]
+        ro to = if n + 1 < starts.len() { starts[n + 1] } else { text.byte_len() }
+         // the word ends where the letters and digits end
+        mut end = from
+        for (i, c) in text[from..to].chars().indices() {
+            if s_word_char(c) { end = from + i + c.to_str().byte_len() } else {
+                break
+            }
+        }
+        if end > from {
+            out.push(s_cut_chars(text[from..end], SEARCH_MAX_WORD))
+        }
+    }
+    out
+}
+
+/// Is `word` already in the list?
+fn s_in(words []str, word str) -> bool {
+    for known in words {
+        if known == word {
+            return true
+        }
+    }
+    false
+}
+
+/// The query as the words the search matches: folded, without repeats, at most `SEARCH_MAX_TOKENS`.
+export fn search_tokens(query str) -> []str {
+    mut out = []str.new()
+    for word in search_words(search_fold(query)) {
+        if out.len() >= SEARCH_MAX_TOKENS {
+            break
+        }
+        if !s_in(out, word) {
+            out.push(word)
+        }
+    }
+    out
+}
+
+// The letters and digits of the query, folded, as one text (for the match "the letters follow in order").
+fn s_query_letters(query str) -> str {
+    ro folded = search_fold(query)
+    mut out = ""
+    for (i, c) in folded.chars().indices() {
+        if s_word_char(c) {
+            out = "${out}${folded[i..i + c.to_str().byte_len()]}"
+        }
+    }
+    out
+}
+
+// Do the letters of `needle` follow in `text` in order (not necessarily side by side)?
+fn s_subsequence(text str, needle str) -> bool {
+    if needle.byte_len() == 0 {
+        return false
+    }
+    ro letters = needle.to_code_points()
+    mut at = 0
+    for c in text.chars() {
+        if at < letters.len() && (c as int) == letters[at] {
+            at += 1
+        }
+    }
+    at == letters.len()
+}
+
+fn s_sorted_unique(words []str) -> []str {
+    // an insertion sort by bytes, then the repeats are dropped once
+    mut out = []str.new()
+    for w in words {
+        out.push(w)
+    }
+    for i in 1..out.len() {
+        ro key = out[i]
+        mut j = i - 1
+        mut cur = out[j]
+        while j >= 0 && cur.compare(key) > 0 {
+            out[j + 1] = cur
+            j -= 1
+            if j >= 0 {
+                cur = out[j]
+            }
+        }
+        out[j + 1] = key
+    }
+    mut unique = []str.new()
+    for w in out {
+        if unique.len() == 0 || unique[unique.len() - 1] != w {
+            unique.push(w)
+        }
+    }
+    unique
+}
+
+// Is `token` the beginning of a word of the sorted list `words`?
+fn s_prefix_in(words []str, token str) -> bool {
+    mut lo = 0
+    mut hi = words.len()
+    while lo < hi {
+        ro mid = (lo + hi) / 2
+        if words[mid].compare(token) < 0 {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    lo < words.len() && words[lo].starts_with(token)
+}
+
+/// Is any of the tokens the beginning of a word of the sorted list `words`?
+fn s_some_prefix_in(words []str, tokens []str) -> bool {
+    for token in tokens {
+        if s_prefix_in(words, token) {
+            return true
+        }
+    }
+    false
+}
+
+fn s_all_prefix_in(words []str, tokens []str) -> bool {
+    if tokens.len() == 0 {
+        return false
+    }
+    for token in tokens {
+        if !s_prefix_in(words, token) {
+            return false
+        }
+    }
+    true
+}
+
+// Is `token` the beginning of a word of the folded text (a scan; for the few texts that are read for an answer)?
+fn s_prefix_in_text(fold str, token str) -> bool {
+    for start in s_word_starts(fold) {
+        if fold[start..].starts_with(token) {
+            return true
+        }
+    }
+    false
+}
+
+fn s_some_prefix_in_text(fold str, tokens []str) -> bool {
+    for token in tokens {
+        if s_prefix_in_text(fold, token) {
+            return true
+        }
+    }
+    false
+}
+
+fn s_all_prefix_in_text(fold str, tokens []str) -> bool {
+    if tokens.len() == 0 {
+        return false
+    }
+    for token in tokens {
+        if !s_prefix_in_text(fold, token) {
+            return false
+        }
+    }
+    true
+}
+
+// The offset of the first word of `fold` that begins with one of the tokens; -1 when there is none.
+fn s_first_match(fold str, tokens []str) -> int {
+    for start in s_word_starts(fold) {
+        for token in tokens {
+            if fold[start..].starts_with(token) {
+                return start
+            }
+        }
+    }
+    -1
+}
+
+fn ts_text(o JsonObject, key str) -> str {
+    match o.get(key) {
+        Some(v) => v.str() ?? ""
+        None => ""
+    }
+}
+
+fn ts_number(o JsonObject, key str) -> int {
+    match o.get(key) {
+        Some(v) => v.int() ?? 0
+        None => 0
+    }
+}
+
+fn ts_child(o JsonObject, key str) -> Option[JsonObject] {
+    match o.get(key) {
+        Some(v) => v.object()
+        None => None
+    }
+}
+
+fn ts_flag(o JsonObject, key str) -> bool {
+    match o.get(key) {
+        Some(v) => match v.bool() {
+            Some(b) => b
+            None => ts_number(o, key) == 1 || ts_text(o, key) == "true"
+        }
+        None => false
+    }
+}
+
+// One text as a segment of a thread, cut to `SEARCH_SEG_BYTES`; `None` when there is no text.
+fn ts_seg(role str, turn str, seq int, parts []str) -> Option[SearchSeg] {
+    mut joined = ""
+    for part in parts {
+        joined = "${joined}${part}"
+    }
+    ro text = s_cut_chars(joined, SEARCH_SEG_BYTES)
+    if text.trim().byte_len() == 0 || role == "" {
+        return None
+    }
+    Some(SearchSeg { role, turn, seq, text, fold: search_fold(text) })
+}
+
+/// The texts of one transcript (`history-preview.json` of a thread): the words of the owner, the answers of the agent (the chunks of one turn are one text) and its notes.
+/// The second value is the time the thread was created. After `SEARCH_THREAD_BYTES` the thread keeps what it has.
+export fn search_segments(preview str) -> ([]SearchSeg, int) {
+    mut segs = []SearchSeg.new()
+    mut created = 0
+    ro root = match Json.parse(preview) {
+        Ok(v) => v.object()
+        Err(e) => return (segs, created)
+    }
+    ro entries = match root {
+        Some(o) => match o.get("entries") {
+            Some(v) => v.array() ?? []JsonValue.new()
+            None => []JsonValue.new()
+        }
+        None => []JsonValue.new()
+    }
+    mut role = ""
+    mut turn = ""
+    mut seq = 0
+    mut parts = []str.new()
+    mut bytes = 0
+    for item in entries {
+        ro rec = item.object() ?? JsonObject.new()
+        ro kind = ts_text(rec, "kind")
+        if kind == "session_created" {
+            created = ts_number(rec, "time"); continue
+        }
+        if kind != "user_message" && kind != "agent_chunk" {
+            continue
+        }
+        ro input = ts_child(rec, "input") ?? JsonObject.new()
+        ro this_turn = ts_text(input, "turn")
+        ro this_role = if kind == "user_message" { "user" } else if this_turn == "" { "note" } else { "agent" }
+        if this_role != role || this_turn != turn {
+            match ts_seg(role, turn, seq, parts) {
+                Some(seg) => {
+                    bytes += seg.text.byte_len() + seg.fold.byte_len()
+                    segs.push(seg)
+                }
+                None => ()
+            }
+            role = this_role
+            turn = this_turn
+            seq = ts_number(rec, "step")
+            parts = []str.new()
+        }
+        parts.push(ts_text(input, "text"))
+        if bytes > SEARCH_THREAD_BYTES {
+            break
+        }
+    }
+    match ts_seg(role, turn, seq, parts) {
+        Some(seg) => segs.push(seg)
+        None => ()
+    }
+    (segs, created)
+}
+
+// A thread of the index from its line in `threads-index.json`; what was read before is kept.
+fn ts_thread(rec JsonObject, old SearchThread) -> SearchThread {
+    ro input = ts_child(rec, "input") ?? JsonObject.new()
+    ro name = ts_text(input, "name")
+    ro project = ts_text(input, "project")
+    ro project_fold = search_fold(project)
+    mut t = SearchThread {
+        id: ts_text(rec, "id"), name, fold: search_fold(name), project, project_fold, project_starts: s_word_starts(project_fold),
+        archived: ts_flag(input, "archived"), created: old.created, updated: ts_number(rec, "time"),
+        marker: old.marker, ready: old.ready, bytes: old.bytes, segs: old.segs, name_words: s_sorted_unique(search_words(search_fold(name))), segs_words: old.segs_words
+    }
+    t
+}
+
+// The size and the time of the file of the transcript of a thread ("" when there is no file).
+fn ts_marker(data_dir str, id str) Fs -> str {
+    match thread_file(data_dir, id, "history-preview.json") {
+        Some(path) => match metadata(path) {
+            Ok(m) => "${m.len()}:${match m.modified() { Some(at) => at.unix_nanos(), None => 0 }}"
+            Err(e) => ""
+        }
+        None => ""
+    }
+}
+
+/// The threads of the index file, in the order of the file; a side chat is not a thread of the list. What was read before is kept. A thread whose file of the transcript
+/// changed (or that is new) is not ready: it waits for a reading. No transcript is read here: one `stat` per thread.
+export fn search_sync(index SearchIndex, index_text str) Fs -> []SearchThread {
+    ro entries = match Json.parse(index_text) {
+        Ok(v) => v.array() ?? []JsonValue.new()
+        Err(e) => []JsonValue.new()
+    }
+    mut fresh = []SearchThread.new()
+    for item in entries {
+        ro rec = item.object() ?? JsonObject.new()
+        ro input = ts_child(rec, "input")
+        if input.is_some() && ts_flag(input ?? JsonObject.new(), "side_chat") {
+            continue
+        }
+        ro id = ts_text(rec, "id")
+        if id.byte_len() == 0 {
+            continue
+        }
+        mut old = s_new_thread()
+        for known in index.threads {
+            if known.id == id {
+                old = known
+            }
+        }
+        mut t = ts_thread(rec, old)
+        ro marker = ts_marker(index.data_dir, id)
+        if marker != t.marker {
+            t.ready = false
+        }
+        fresh.push(t)
+    }
+    fresh
+}
+
+/// The thread with its transcript read (`history-preview.json`): the messages and the time of creation. The texts are folded and cut once, here.
+export fn search_read(data_dir str, mut t SearchThread) Fs -> SearchThread {
+    t.marker = ts_marker(data_dir, t.id)
+    t.segs = []SearchSeg.new()
+    t.segs_words = []str.new()
+    t.bytes = 0
+    t.ready = true
+    if t.marker == "" {
+        return t
+    }
+    ro path = thread_file(data_dir, t.id, "history-preview.json")
+    ro (segs, created) = match path {
+        Some(p) => match read_text(p) {
+            Ok(text) => search_segments(text)
+            Err(e) => ([]SearchSeg.new(), 0)
+        }
+        None => ([]SearchSeg.new(), 0)
+    }
+    mut words = []str.new()
+    for seg in segs {
+        t.bytes += seg.text.byte_len() + seg.fold.byte_len()
+        for w in search_words(seg.fold) {
+            words.push(w)
+        }
+    }
+    t.segs = segs
+    t.segs_words = s_sorted_unique(words)
+    if created > 0 {
+        t.created = created
+    }
+    t
+}
+
+export fn SearchIndex @pending() -> int {
+    mut n = 0
+    for t in @threads {
+        if !t.ready {
+            n += 1
+        }
+    }
+    n
+}
+
+fn s_new_thread() -> SearchThread => {
+    id: "", name: "", fold: "", project: "", project_fold: "", project_starts: []int.new(), archived: false, created: 0, updated: 0,
+    marker: "", ready: true, bytes: 0, segs: []SearchSeg.new(), name_words: []str.new(), segs_words: []str.new()
+}
+
+// Does the query of the project match the name of the project: the whole query is the beginning of the name or of one of its words.
+fn s_project_match(t SearchThread, query_fold str) -> bool {
+    if query_fold.byte_len() == 0 || t.project_fold.byte_len() == 0 {
+        return false
+    }
+    if t.project_fold.starts_with(query_fold) {
+        return true
+    }
+    for start in t.project_starts {
+        if start > 0 && t.project_fold[start..].starts_with(query_fold) {
+            return true
+        }
+    }
+    false
+}
+
+// The message of the thread for the answer: the first with every word of the query, otherwise the first with any of them; `None` when no message has them.
+fn s_excerpt(t SearchThread, tokens []str) -> Option[SearchSeg] {
+    if tokens.len() == 0 {
+        return None
+    }
+    mut any Option[SearchSeg] = None
+    for seg in t.segs {
+        if s_all_prefix_in_text(seg.fold, tokens) {
+            return Some(seg)
+        }
+        if any.is_none() && s_some_prefix_in_text(seg.fold, tokens) {
+            any = Some(seg)
+        }
+    }
+    any
+}
+
+/// The threads that match the query, with what matched (an empty query takes every thread).
+export fn search_hits(index SearchIndex, query str) -> []SearchHit {
+    ro tokens = search_tokens(query)
+    ro letters = s_query_letters(query)
+    ro query_fold = search_fold(query.trim())
+        // the messages are searched from two characters of the query, as in BB; one character looks at the names and the projects
+    ro in_messages = tokens.len() > 0 && letters.chars().count() >= 2
+    mut hits = []SearchHit.new()
+    for t in index.threads {
+        ro tier = if tokens.len() > 0 && s_all_prefix_in(t.name_words, tokens) { 2 } else if letters.byte_len() > 0 && s_subsequence(t.fold, letters) { 1 } else { 0 }
+        ro project = s_project_match(t, query_fold)
+        ro in_name = tokens.len() > 0 && s_all_prefix_in(t.name_words, tokens)
+        ro in_segs = in_messages && s_all_prefix_in(t.segs_words, tokens)
+        // every word somewhere in the thread; when the words sit in different places (one in the name, another in a message), each is looked for alone
+        ro everywhere = in_name || in_segs || (tokens.len() > 1 && s_tokens_spread(t, tokens))
+        if query_fold.byte_len() == 0 && letters.byte_len() == 0 {
+            hits.push(SearchHit { t, tier: 0, project: false, excerpt: None, excerpt_at: 0 })
+            continue
+        }
+        if tier == 0 && !project && !everywhere {
+            continue
+        }
+        // the message comes with the hit when a message has every word of the query, or - the words are spread - any of them
+        ro excerpt = if in_segs || (in_messages && tokens.len() > 1 && s_some_prefix_in(t.segs_words, tokens)) { s_excerpt(t, tokens) } else { None }
+        ro at = match excerpt {
+            Some(seg) => s_first_match(seg.fold, tokens)
+            None => -1
+        }
+        hits.push(SearchHit { t, tier, project, excerpt, excerpt_at: at })
+    }
+    hits
+}
+
+// Every word of the query is the beginning of a word somewhere in the thread: one in the name, another in a message.
+fn s_tokens_spread(t SearchThread, tokens []str) -> bool {
+    for token in tokens {
+        ro here = s_prefix_in(t.name_words, token) || s_prefix_in(t.segs_words, token) || s_prefix_in_text(t.project_fold, token)
+        if !here {
+            return false
+        }
+    }
+    true
+}
+
+fn s_dir(a int, b int, dir str) -> int {
+    ro by_time = if a < b { -1 } else if a > b { 1 } else { 0 }
+    if dir == "asc" { by_time } else {
+        -by_time
+    }
+}
+
+fn s_id_desc(a str, b str) -> int => -a.compare(b)
+
+/// The order of two answers under a sort: by relevance (the name first, then the project, then a message, then the newer), by the time of the last change or by the
+/// time of creation, in the given direction. The comparator is a plain function with the sort as its arguments, not a closure made for the sort: the code generation
+/// of the tests wants every type fixed.
+fn s_hit_before(a SearchHit, b SearchHit, sort str, dir str) -> int {
+    if sort == "updated" || sort == "created" {
+        ro by_time = if sort == "created" { s_dir(a.t.created, b.t.created, dir) } else { s_dir(a.t.updated, b.t.updated, dir) }
+        if by_time != 0 {
+            return by_time
+        }
+        return s_id_desc(a.t.id, b.t.id)
+    }
+    if a.tier != b.tier {
+        return b.tier - a.tier
+    }
+    if a.project != b.project {
+        return if a.project { -1 } else { 1 }
+    }
+    ro a_text = if a.excerpt.is_some() { 1 } else { 0 }
+    ro b_text = if b.excerpt.is_some() { 1 } else { 0 }
+    if a_text != b_text {
+        return b_text - a_text
+    }
+    if a.t.updated != b.t.updated {
+        return if a.t.updated > b.t.updated { -1 } else { 1 }
+    }
+    s_id_desc(a.t.id, b.t.id)
+}
+
+/// Sort the answers (an insertion sort: the pages are small, the order of equals stays).
+fn s_sort_hits(mut hits []SearchHit, sort str, dir str) {
+    for i in 1..hits.len() {
+        ro key = hits[i]
+        mut j = i - 1
+        mut cur = hits[j]
+        while j >= 0 && s_hit_before(cur, key, sort, dir) > 0 {
+            hits[j + 1] = cur
+            j -= 1
+            if j >= 0 {
+                cur = hits[j]
+            }
+        }
+        hits[j + 1] = key
+    }
+}
+// A window of the text around the first match (at most `SEARCH_WINDOW_BEFORE` bytes before it and `SEARCH_WINDOW_AFTER` after it), never inside a letter.
+fn s_window(seg SearchSeg, at int) -> str {
+    ro len = seg.text.byte_len()
+    if len <= SEARCH_WINDOW_BEFORE + SEARCH_WINDOW_AFTER {
+        return seg.text
+    }
+    mut start = if at < 0 { 0 } else { if at > SEARCH_WINDOW_BEFORE { at - SEARCH_WINDOW_BEFORE } else { 0 } }
+    while start > 0 && !s_boundary(seg.text, start) { start -= 1 }
+    mut end = if start + SEARCH_WINDOW_AFTER < len { start + SEARCH_WINDOW_AFTER } else { len }
+    while end < len && !s_boundary(seg.text, end) { end += 1 }
+    seg.text[start..end]
+}
+
+fn s_hit_json(h SearchHit) -> JsonObject {
+    mut o = JsonObject.new()
+    s_put(o, "id", JsonValue.str(h.t.id))
+    s_put(o, "name", JsonValue.str(h.t.name))
+    s_put(o, "project", JsonValue.str(h.t.project))
+    s_put(o, "archived", JsonValue.bool(h.t.archived))
+    s_put(o, "created", JsonValue.int(h.t.created))
+    s_put(o, "updated", JsonValue.int(h.t.updated))
+    s_put(o, "title_match", JsonValue.int(h.tier))
+    s_put(o, "project_match", JsonValue.bool(h.project))
+    match h.excerpt {
+        Some(seg) => {
+            mut e = JsonObject.new()
+            s_put(e, "role", JsonValue.str(seg.role))
+            s_put(e, "seq", JsonValue.int(seg.seq))
+            s_put(e, "turn", JsonValue.str(seg.turn))
+            s_put(e, "text", JsonValue.str(s_window(seg, h.excerpt_at)))
+            s_put(o, "excerpt", JsonValue.object(e))
+        }
+        None => s_put(o, "excerpt", JsonValue.null())
+    }
+    o
+}
+
+/// The answer of the search: one page of one scope and the totals of both. `pending` is how many threads are not read yet (the page asks again while it is not zero).
+export fn search_reply(index SearchIndex, query str, scope str, sort str, dir str, limit int, offset int) -> str {
+    ro hits = search_hits(index, query)
+    mut active = 0
+    mut archived = 0
+    mut page_hits = []SearchHit.new()
+    for h in hits {
+        if h.t.archived { archived += 1 } else {
+            active += 1
+        }
+        if (scope == "archived") == h.t.archived {
+            page_hits.push(h)
+        }
+    }
+    s_sort_hits(page_hits, sort, dir)
+    mut rows = []JsonValue.new()
+    for i in 0..page_hits.len() {
+        if i < offset {
+            continue
+        }
+        if rows.len() >= limit {
+            break
+        }
+        rows.push(JsonValue.object(s_hit_json(page_hits[i])))
+    }
+    mut o = JsonObject.new()
+    s_put(o, "items", JsonValue.array(rows))
+    s_put(o, "total", JsonValue.int(page_hits.len()))
+    s_put(o, "offset", JsonValue.int(offset))
+    s_put(o, "limit", JsonValue.int(limit))
+    mut totals = JsonObject.new()
+    s_put(totals, "active", JsonValue.int(active))
+    s_put(totals, "archived", JsonValue.int(archived))
+    s_put(o, "totals", JsonValue.object(totals))
+    s_put(o, "pending", JsonValue.int(index.pending()))
+    s_put(o, "threads", JsonValue.int(index.threads.len()))
+    JsonValue.object(o).to_str()
+}
+
+/// A new index over the folders of one instance; nothing is read until the first request.
+export fn new_search_index(data_dir str, cache_dir str) -> SearchIndex => { data_dir, cache_dir, threads: []SearchThread.new() }
+
+/// Are the parameters of a request those the route knows? The first bad one is named by its machine code.
+export fn search_param_fault(query str, scope str, sort str, dir str, limit int, offset int) -> Option[str] {
+    if query.byte_len() > SEARCH_MAX_QUERY {
+        return Some("query")
+    }
+    if scope != "active" && scope != "archived" {
+        return Some("scope")
+    }
+    if sort != "relevance" && sort != "updated" && sort != "created" {
+        return Some("sort")
+    }
+    if dir != "asc" && dir != "desc" {
+        return Some("dir")
+    }
+    if limit < 1 || limit > SEARCH_MAX_LIMIT {
+        return Some("limit")
+    }
+    if offset < 0 || offset > 100000 {
+        return Some("offset")
+    }
+    None
+}
+
+/// The fiber of the search: reads the transcripts that wait, one per step, and answers the requests by what is indexed. It ends when the channel closes.
+// `#fiber_safe` on the index: the fiber is the only owner of it (it is made in the body of the `detach` that starts the fiber) and it is reached through no other way.
+export fn run_thread_search(asks ChanRx[SearchAsk], #fiber_safe mut index SearchIndex) Fs Time -> () {
+    mut running = true
+    mut synced = 0
+    while running {
+         // one waiting transcript is read, then the requests are looked at again: a request never waits for more than one transcript
+        mut read_one = false
+        for i in 0..index.threads.len() {
+            if index.threads[i].ready {
+                continue
+            }
+            index.threads[i] = search_read(index.data_dir, index.threads[i])
+            read_one = true
+            break
+        }
+        ro ask = if read_one { asks.try_recv() } else { asks.recv() }
+        match ask {
+            Some(ask) => {
+                 // the list of the threads and the files of their transcripts are looked at again not more often than once in `SEARCH_RESTAT_MS`
+                ro now = Time.now().unix_millis()
+                if now - synced >= SEARCH_RESTAT_MS {
+                    index.threads = search_sync(index, read_thread_index(index.cache_dir) ?? "")
+                    synced = now
+                }
+                ro text = search_reply(index, ask.query, ask.scope, ask.sort, ask.dir, ask.limit, ask.offset)
+                ro sent = ask.reply.send(text)
+            }
+            None => { if !read_one { running = false } }
+        }
+    }
+}

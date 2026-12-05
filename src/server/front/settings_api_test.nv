@@ -71,7 +71,8 @@ fn settings_router(root str) -> Router {
     mut agents = []AgentChoice.new()
     agents.push(AgentChoice { id: "opencode", label: "OpenCode", program: "opencode", args: []str.new() })
     agents.push(AgentChoice { id: "codex", label: "Codex", program: "codex-acp", args: []str.new() })
-    match build_router(root, 59999, admin.tx, hub.tx, reg.tx, agents, "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, model_asks.tx, root, 1024, layout, None, root, diff_source) {
+    ro search_asks = Chan[SearchAsk].new(1)
+    match build_router(root, 59999, admin.tx, hub.tx, reg.tx, agents, "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, model_asks.tx, root, 1024, layout, None, root, diff_source, search_asks.tx) {
         Ok(router) => router
         Err(e) => panic("the router of the test did not build: ${e}")
     }
@@ -106,7 +107,8 @@ fn settings_router_inventory(root str, machines str) Detach -> Router {
     mut agents = []AgentChoice.new()
     agents.push(AgentChoice { id: "opencode", label: "OpenCode", program: "opencode", args: []str.new() })
     agents.push(AgentChoice { id: "codex", label: "Codex", program: "codex-acp", args: []str.new() })
-    match build_router(root, 59999, admin.tx, hub.tx, reg.tx, agents, "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, model_asks.tx, root, 1024, layout, None, root, diff_source) {
+    ro search_asks = Chan[SearchAsk].new(1)
+    match build_router(root, 59999, admin.tx, hub.tx, reg.tx, agents, "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, model_asks.tx, root, 1024, layout, None, root, diff_source, search_asks.tx) {
         Ok(router) => router
         Err(e) => panic("the router of the test did not build: ${e}")
     }

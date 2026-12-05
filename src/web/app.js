@@ -24,6 +24,7 @@ import { environmentDaemon, hasMachineSource, missingMachineSource } from './pro
 import { routeSignal, normalizeRoute, parseRouteState } from './routes.js';
 import { canopusSignal } from './canopus-task.js';
 import { createLoading } from './loading.js';
+import { createSearchUi } from './search-ui.js';
 import { createDelivery, retryOffline, safeError } from './delivery.js';
 
 let inventoryRequest;
@@ -168,6 +169,7 @@ const ui = {
   historyPending: new Set(),
   historyPreview: new Set(),
   sidePanel: null,
+  split: null, // вторая лента рядом с текущей (разделённый вид): { id, turn, role }
   restoreQueued: new Map(),
   selected: null, projects: null, daemonMachines: [], pane: 'list', flash: '', flashTone: 'error', awaiting: linkedThread(), theme: readTheme(), pins: readPins(), unread: readUnread(), unviewedMail: readUnviewedMail(), acked: {}, silentMin: SILENT_DEFAULT_MIN, notify: { bell: notifier.bellOn(), sound: notifier.soundOn(), denied: false },
 };
@@ -358,6 +360,7 @@ function draw() {
   ui.notify = { bell: notifier.bellOn(), sound: notifier.soundOn(), denied: ui.notify.denied };
   requestHistory(ui.selected);
   if (ui.sidePanel && ui.sidePanel.source === ui.selected) requestHistory(ui.sidePanel.id);
+  if (ui.split && ui.split.id !== ui.selected) requestHistory(ui.split.id);
   for (const trace of ui.restoreQueued.keys()) if (trace !== ui.selected) requestHistory(trace);
   view.render(model, ui, status);
 }
@@ -741,6 +744,7 @@ const handlers = {
   },
   onSelect(trace) {
     ui.awaiting = null;
+    if (ui.split?.id === trace) ui.split = null; // поток открыт в основной ленте — вторая не нужна
     ui.selected = trace;
     ui.pane = 'chat';
     replaceThreadHash(trace);
@@ -775,6 +779,8 @@ const handlers = {
     loadProjects();
   },
   onBack() { ui.pane = 'list'; replaceThreadHash(null); render(); },
+  onOpenSearch() { threadSearch.open(); },
+  onCloseSplit() { ui.split = null; render(); },
   // «+» у проекта: пустой чат новой сессии; на сервер она уходит с первым сообщением (задача 192)
   onNewChild(trace) {
     const parent = model.sessions[trace];
@@ -1326,6 +1332,30 @@ async function start() {
     main: document.getElementById('main'), rail: document.getElementById('rail'),
     status: document.getElementById('status'), overlay: document.getElementById('overlay'),
   }, { agents, now: ctx.now, handlers, registryFailed, registryPending: picked.mode === 'ws', imageSrc: mock ? mock.mockImageSrc : undefined, projectsApi, pools: () => poolInfo, daemonMachines: () => ui.daemonMachines, openDaemonSettings: picked.mode === 'ws' ? openDaemonSettings : undefined, openSettings: picked.mode === 'ws' ? openSettings : undefined, modelMetadata: () => modelMetadata });
+  // Глобальный поиск потоков (задача 376): Ctrl+K (Cmd+K) открывает диалог поверх страницы; открытое окно настроек не трогаем.
+  const threadSearch = createSearchUi(document, { now: ctx.now, timers,
+    openThread(item) {
+      if (model.sessions[item.id]) handlers.onSelect(item.id);
+      else { ui.awaiting = item.id; render(); } // поток ещё не в индексе страницы: откроется, когда индекс придёт
+    },
+    // «Рядом»: найденный поток открывается второй лентой, текущий остаётся на месте; без текущего потока — обычный переход
+    openSplit(item) {
+      if (!ui.selected || ui.pane !== 'chat' || ui.split?.id === item.id || ui.selected === item.id) handlers.onSelect(item.id);
+      else {
+        ui.split = { id: item.id, turn: typeof item.excerpt?.turn === 'string' ? item.excerpt.turn : '', role: typeof item.excerpt?.role === 'string' ? item.excerpt.role : '' };
+        requestHistory(item.id);
+        render();
+      }
+    },
+  });
+  document.addEventListener('keydown', (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+    if (String(event.key).toLowerCase() !== 'k' || event.isComposing) return;
+    if (document.querySelector('dialog[open]')) return;
+    event.preventDefault();
+    threadSearch.toggle();
+  }, true);
+
   let metadataRequest = null;
   function refreshModelMetadata() {
     if (picked.mode !== 'ws' || !agentList.length || metadataRequest) return;

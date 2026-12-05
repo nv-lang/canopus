@@ -294,9 +294,14 @@ export function createView(doc, refs, deps) {
   settingsButton?.addEventListener('click', () => openSettings());
   const newChat = h(doc, 'button', { type: 'button', class: 'sidebar-new' }, icon(doc, 'i-chat-plus'), t('sessions.new_chat'));
   newChat.addEventListener('click', () => handlers.onNewToggle(true));
+  const globalSearch = handlers.onOpenSearch && h(doc, 'button', {
+    type: 'button', class: 'icon-btn small', title: t('search.open'), 'aria-label': t('search.open'), 'aria-haspopup': 'dialog',
+  }, icon(doc, 'i-search'));
+  globalSearch?.addEventListener('click', () => handlers.onOpenSearch());
   refs.side.replaceChildren(
     h(doc, 'div', { class: 'side-head' }, newChat),
     h(doc, 'div', { class: 'side-tools' },
+      globalSearch,
       h(doc, 'label', { class: 'search' }, icon(doc, 'i-search'), search)),
     agentNotice, retryAgents, loadingBox, groupsBox, listEmpty, notFound,
     h(doc, 'footer', { class: 'side-actions' }, bellButton, soundButton, themeButton, daemonSettingsButton, settingsButton),
@@ -2356,7 +2361,47 @@ export function createView(doc, refs, deps) {
       }
     } finally { sideSubmitting = false; }
   });
-  const workspace = h(doc, 'div', { class: 'chat-workspace' }, pick, chat, side);
+  // Вторая лента (разделённый вид, задача 376): найденный поиском поток читается рядом с текущим.
+  const splitTitle = h(doc, 'h3', { class: 'split-title' });
+  const splitOpen = h(doc, 'button', { type: 'button', class: 'link-btn', text: t('split.open') });
+  const splitOpenListener = () => { if (current.ui?.split) handlers.onSelect(current.ui.split.id); };
+  splitOpen.addEventListener('click', splitOpenListener);
+  const splitClose = h(doc, 'button', { type: 'button', class: 'icon-btn small', 'aria-label': t('split.close') }, icon(doc, 'i-x'));
+  const splitCloseListener = () => handlers.onCloseSplit?.();
+  splitClose.addEventListener('click', splitCloseListener);
+  const splitNotice = h(doc, 'p', { class: 'split-notice', role: 'status', hidden: true });
+  const splitFeed = h(doc, 'div', { class: 'split-feed', role: 'log', 'aria-label': t('split.label') });
+  const split = h(doc, 'section', { class: 'split-pane', 'aria-label': t('split.label'), hidden: true },
+    h(doc, 'header', { class: 'split-head' }, splitTitle, splitOpen, splitClose), splitNotice, splitFeed);
+  let splitSignature = '';
+  function renderSplit(model, ui) {
+    const panel = ui.split;
+    split.hidden = !panel;
+    if (!panel) { splitSignature = ''; return; }
+    const target = model.sessions[panel.id];
+    splitOpen.hidden = !target;
+    splitTitle.textContent = target?.name || panel.id;
+    splitTitle.title = target?.project || '';
+    const loading = !target || ui.historyPending?.has(panel.id);
+    const messages = target?.messages.filter(m => !m.inherited && ['user', 'agent'].includes(m.role) && m.text) || [];
+    const notice = target?.archived ? t('split.archived') : (loading ? t('loading.history') : (!messages.length ? t('split.empty') : ''));
+    splitNotice.textContent = notice;
+    splitNotice.hidden = !notice;
+    const signature = JSON.stringify([panel.id, panel.turn, panel.role, messages.map(m => [m.key, m.role, m.status, m.text])]);
+    if (signature === splitSignature) return;
+    splitSignature = signature;
+    splitFeed.replaceChildren(...messages.map(message => {
+      const hit = panel.turn && message.turn === panel.turn && message.role === (panel.role === 'user' ? 'user' : 'agent');
+      return h(doc, 'article', { class: 'split-message', 'data-role': message.role, 'data-hit': hit ? 'true' : 'false' },
+        h(doc, 'div', { class: 'split-meta' },
+          h(doc, 'span', { class: 'split-who', text: message.role === 'user' ? t('chat.you') : (target?.agent || t('chat.agent')) }),
+          message.at ? h(doc, 'time', { text: formatTime(message.at) }) : null),
+        h(doc, 'div', { class: 'prose' }, ...proseNodes(message.text)));
+    }));
+    const hitNode = splitFeed.querySelector('.split-message[data-hit="true"]');
+    (hitNode || splitFeed.lastElementChild)?.scrollIntoView?.({ block: hitNode ? 'start' : 'end' });
+  }
+  const workspace = h(doc, 'div', { class: 'chat-workspace' }, pick, chat, side, split);
   refs.main.replaceChildren(topbar, workspace);
 
   function renderSideChat(model, ui, source) {
@@ -3640,7 +3685,7 @@ export function createView(doc, refs, deps) {
     chat.hidden = !session;
     titleBlock.hidden = !session;
     if (currentTrace && currentTrace !== session?.id) activeAnswerMic?.();
-    if (!session) { browseTicket += 1; currentTrace = null; closeMenu(); return; }
+    if (!session) { browseTicket += 1; currentTrace = null; split.hidden = true; closeMenu(); return; }
     chat.dataset.draft = String(Boolean(session.draft));
     const awaitingHistory = Boolean(ui.historyPending?.has(session.id));
     chat.dataset.historyPending = String(awaitingHistory);
@@ -4979,6 +5024,7 @@ export function createView(doc, refs, deps) {
       renderWaitingThreads(model);
       renderChat(model, ui);
       renderSideChat(model, ui, session);
+      renderSplit(model, ui);
       auth.update(session?.id, ui.terminalAuth?.get(session?.id), session?.authResult);
       renderRail(session);
       renderAsk(model, ui);

@@ -1,0 +1,332 @@
+// thread_search_test.nv - the search of the threads (task 376): the folding, the words, the transcripts, the matches, the order, the pages and the parameters.
+module canopus.server.search
+
+import std.encoding.json.{Json, JsonValue, JsonObject}
+import std.os.{Os, real_os, temp_dir, pid}
+import std.fs.{Fs, real_fs, remove_dir_all, create_dir_all, write_text, Path}
+import canopus.storage.{read_thread_index}
+
+fn tsj_ev(kind str, step int, turn str, text str) -> str {
+    ro input = if turn.byte_len() > 0 {
+        "{\"turn\":\"${turn}\",\"text\":\"${text}\"}"
+    } else {
+        "{\"text\":\"${text}\"}"
+    }
+    "{\"kind\":\"${kind}\",\"step\":${step},\"time\":${1000 + step},\"input\":${input}}"
+}
+
+// The events of a transcript, as one text: the tests pass them one by one (an array literal of texts does not pass the strict code generation of the tests).
+fn tsj_events1(a str) -> str => a
+fn tsj_events2(a str, b str) -> str => "${a},${b}"
+fn tsj_events3(a str, b str, c str) -> str => "${a},${b},${c}"
+fn tsj_events4(a str, b str, c str, d str) -> str => "${a},${b},${c},${d}"
+fn tsj_events5(a str, b str, c str, d str, e str) -> str => "${a},${b},${c},${d},${e}"
+fn tsj_events6(a str, b str, c str, d str, e str, f str) -> str => "${a},${b},${c},${d},${e},${f}"
+
+fn tsj_preview(body str) -> str => "{\"entries\":[{\"kind\":\"session_created\",\"step\":0,\"time\":500,\"input\":{}},${body}],\"route\":\"\"}"
+
+fn tsj_t_thread(id str, name str, project str, archived bool, updated int, created int, transcript str) -> SearchThread {
+    ro (segs, at) = search_segments(transcript)
+    mut words = []str.new()
+    for seg in segs {
+        for w in search_words(seg.fold) {
+            words.push(w)
+        }
+    }
+    SearchThread {
+        id, name, fold: search_fold(name), project, project_fold: search_fold(project), project_starts: s_word_starts(search_fold(project)),
+        archived, created, updated, marker: "test", ready: true, bytes: 0, segs,
+        name_words: s_sorted_unique(search_words(search_fold(name))), segs_words: s_sorted_unique(words)
+    }
+}
+
+// Three threads: one speaks of the index, one is in the archive, one says nothing about it.
+fn tsj_t_index() -> SearchIndex {
+    mut threads = []SearchThread.new()
+    threads.push(tsj_t_thread("a1", "Рефакторинг поиска", "Canopus", false, 300, 100, tsj_preview(tsj_events4(tsj_ev("user_message", 1, "t1", "В индексе ошибка: дубли"), tsj_ev("agent_chunk", 2, "t1", "Исправляю "), tsj_ev("agent_chunk", 3, "t1", "индекс."), tsj_ev("agent_chunk", 4, "", "Заметка агента")))))
+    threads.push(tsj_t_thread("b2", "Планировщик задач", "Nova", false, 200, 300, tsj_preview(tsj_events2(tsj_ev("user_message", 1, "t1", "Распредели задачи по дням"), tsj_ev("agent_chunk", 2, "t1", "Готово.")))))
+    threads.push(tsj_t_thread("c3", "Старый поиск", "Canopus", true, 100, 50, tsj_preview(tsj_events1(tsj_ev("user_message", 1, "t1", "Ищем по заголовку")))))
+    SearchIndex { data_dir: "", cache_dir: "", threads }
+}
+
+fn tsj_jfield(item JsonValue, key str) -> str {
+    ro o = item.object() ?? JsonObject.new()
+    tsj_jstr(tsj_jget(o, key))
+}
+
+fn tsj_jitems(reply str) -> []JsonValue {
+    ro root = tsj_jroot(reply)
+    match root.get("items") {
+        Some(v) => v.array() ?? []JsonValue.new()
+        None => []JsonValue.new()
+    }
+}
+
+// The root object of a JSON text; empty when it is not a JSON object.
+fn tsj_jroot(reply str) -> JsonObject {
+    match Json.parse(reply) {
+        Ok(v) => v.object() ?? JsonObject.new()
+        Err(e) => JsonObject.new()
+    }
+}
+
+// The excerpt of an item as an object; empty when there is none.
+fn tsj_jexcerpt(item JsonValue) -> JsonObject {
+    ro row = item.object() ?? JsonObject.new()
+    match row.get("excerpt") {
+        Some(v) => v.object() ?? JsonObject.new()
+        None => JsonObject.new()
+    }
+}
+
+// A field of a JSON object; the null value when the field is absent.
+fn tsj_jget(o JsonObject, key str) -> JsonValue {
+    match o.get(key) {
+        Some(value) => value
+        None => JsonValue.null()
+    }
+}
+
+// The text (or the number as a text) of a JSON value; "" when it is neither.
+fn tsj_jstr(v JsonValue) -> str {
+    ro text = v.str()
+    ro number = v.int()
+    if text.is_some() {
+        return text ?? ""
+    }
+    if number.is_some() {
+        return "${number ?? 0}"
+    }
+    ""
+}
+
+fn tsj_jint(v JsonValue) -> int {
+    ro number = v.int()
+    if number.is_some() {
+        return number ?? 0
+    }
+    -1
+}
+
+fn tsj_jnumber_of(reply str, key str) -> int {
+    ro root = tsj_jroot(reply)
+    tsj_jint(tsj_jget(root, key))
+}
+
+fn tsj_jtotal(reply str, scope str) -> int {
+    ro root = tsj_jroot(reply)
+    ro totals = match root.get("totals") {
+        Some(v) => v.object() ?? JsonObject.new()
+        None => JsonObject.new()
+    }
+    tsj_jint(tsj_jget(totals, scope))
+}
+
+fn tsj_ids(reply str) -> str {
+    mut out = ""
+    for item in tsj_jitems(reply) {
+        out = "${out}${tsj_jfield(item, "id")} "
+    }
+    out.trim()
+}
+
+fn tsj_ask(index SearchIndex, query str, scope str, sort str, dir str, limit int, offset int) -> str {
+    search_reply(index, query, scope, sort, dir, limit, offset)
+}
+
+test "search fold: the Latin and the Cyrillic letters, byte for byte" {
+    assert(search_fold("Привет PRIMER") == "привет primer")
+    assert(search_fold("Ёж ЁЖ") == "ёж ёж")
+    assert(search_fold("aAбБ") == "aaбб")
+    // the length never changes: an offset in the folded text is an offset in the original
+    ro text = "Ошибка ОШИБКА Oshibka øØ"
+    assert(search_fold(text).byte_len() == text.byte_len())
+    assert(search_fold(text) == "ошибка ошибка oshibka øØ")
+}
+
+test "search words: the letters and the digits are words, the rest separates them" {
+    ro words = search_words(search_fold("Рефакторинг поиска: 2 файла, done!"))
+    assert(words.len() == 5)
+    assert(words[0] == "рефакторинг" && words[1] == "поиска" && words[2] == "2" && words[3] == "файла" && words[4] == "done")
+    ro tokens = search_tokens("  Поиск/ошибка поиск. ")
+    assert(tokens.len() == 2)
+    assert(tokens[0] == "поиск" && tokens[1] == "ошибка")
+}
+
+test "search segments: the words of the owner, the chunks of one turn as one text, a note, the time of creation" {
+    ro (segs, created) = search_segments(tsj_preview(tsj_events5(tsj_ev("user_message", 1, "t1", "Первое"), tsj_ev("agent_chunk", 2, "t1", "Часть 1 "), tsj_ev("agent_chunk", 3, "t1", "часть 2"), tsj_ev("agent_chunk", 4, "", "Заметка"), tsj_ev("user_message", 5, "t2", "Второе"))))
+    assert(created == 500)
+    assert(segs.len() == 4)
+    assert(segs[0].role == "user" && segs[0].text == "Первое" && segs[0].seq == 1 && segs[0].turn == "t1")
+    assert(segs[1].role == "agent" && segs[1].text == "Часть 1 часть 2" && segs[1].fold == "часть 1 часть 2")
+    assert(segs[2].role == "note" && segs[2].text == "Заметка")
+    assert(segs[3].role == "user" && segs[3].turn == "t2")
+    // a file that is not a transcript gives nothing and does not fail
+    ro (none, zero) = search_segments("not json")
+    assert(none.len() == 0 && zero == 0)
+}
+
+test "search: a word of the query is the beginning of a word of the name, of the project or of a message" {
+    ro index = tsj_t_index()
+    assert(tsj_ids(tsj_ask(index, "рефак", "active", "relevance", "desc", 20, 0)) == "a1")
+    assert(tsj_jfield(tsj_jitems(tsj_ask(index, "рефак", "active", "relevance", "desc", 20, 0))[0], "title_match") == "2")
+    // the message: the word is inside the message, the excerpt is that message
+    ro by_message = tsj_jitems(tsj_ask(index, "дубли", "active", "relevance", "desc", 20, 0))
+    assert(by_message.len() == 1)
+    assert(tsj_jfield(by_message[0], "id") == "a1" && tsj_jfield(by_message[0], "title_match") == "0")
+    // a thread found by its name has no excerpt; one found by a message has the message
+    assert(tsj_jexcerpt(tsj_jitems(tsj_ask(index, "рефак", "active", "relevance", "desc", 20, 0))[0]).len() == 0)
+    ro piece = tsj_jexcerpt(by_message[0])
+    assert(tsj_jstr(tsj_jget(piece, "role")) == "user")
+    assert(tsj_jstr(tsj_jget(piece, "text")) == "В индексе ошибка: дубли")
+    assert(tsj_jint(tsj_jget(piece, "seq")) == 1)
+    assert(tsj_jstr(tsj_jget(piece, "turn")) == "t1")
+}
+
+test "search: the letters of the query may follow in order in the name; the project matches by its beginning" {
+    ro index = tsj_t_index()
+    // "пск" are the letters of "поиска" in order, but not the beginning of one word
+    assert(tsj_ids(tsj_ask(index, "рфк", "active", "relevance", "desc", 20, 0)) == "a1")
+    // the project: "cano" begins "Canopus" - both threads of the project, the newer first
+    ro by_project = tsj_ids(tsj_ask(index, "cano", "active", "relevance", "desc", 20, 0))
+    assert(by_project == "a1")
+    ro row = tsj_jitems(tsj_ask(index, "cano", "active", "relevance", "desc", 20, 0))[0].object() ?? JsonObject.new()
+    assert(row.get("project_match") == Some(JsonValue.bool(true)))
+    assert(tsj_ids(tsj_ask(index, "nova", "active", "relevance", "desc", 20, 0)) == "b2")
+}
+
+test "search: every word must be found, in one place or in different places" {
+    ro index = tsj_t_index()
+    // one word in the name, another in a message
+    assert(tsj_ids(tsj_ask(index, "рефакторинг дубли", "active", "relevance", "desc", 20, 0)) == "a1")
+    // a word that is nowhere takes the thread away
+    assert(tsj_jitems(tsj_ask(index, "планировщик дубли", "active", "relevance", "desc", 20, 0)).len() == 0)
+    assert(tsj_jitems(tsj_ask(index, "несуществующий", "active", "relevance", "desc", 20, 0)).len() == 0)
+}
+
+test "search: one character looks at the names and the projects only; punctuation alone finds nothing" {
+    ro index = tsj_t_index()
+    // "з" is in the name of b2 and in a message of a1 ("Заметка"): a message is searched from two characters, so only b2 is found
+    assert(tsj_ids(tsj_ask(index, "з", "active", "relevance", "desc", 20, 0)) == "b2")
+    assert(tsj_jitems(tsj_ask(index, "з", "archived", "relevance", "desc", 20, 0)).len() == 0)
+    assert(tsj_jitems(tsj_ask(index, "!!?", "active", "relevance", "desc", 20, 0)).len() == 0)
+}
+
+test "search: an empty query is the recent threads, the newer first, and the scopes are apart" {
+    ro index = tsj_t_index()
+    assert(tsj_ids(tsj_ask(index, "", "active", "relevance", "desc", 20, 0)) == "a1 b2")
+    assert(tsj_ids(tsj_ask(index, "   ", "archived", "relevance", "desc", 20, 0)) == "c3")
+    assert(tsj_ids(tsj_ask(index, "", "active", "relevance", "desc", 20, 0)).contains("c3") == false)
+}
+
+test "search: the order by the last change and by the creation, in both directions" {
+    ro index = tsj_t_index()
+    assert(tsj_ids(tsj_ask(index, "", "active", "updated", "desc", 20, 0)) == "a1 b2")
+    assert(tsj_ids(tsj_ask(index, "", "active", "updated", "asc", 20, 0)) == "b2 a1")
+    assert(tsj_ids(tsj_ask(index, "", "active", "created", "desc", 20, 0)) == "b2 a1")
+    assert(tsj_ids(tsj_ask(index, "", "active", "created", "asc", 20, 0)) == "a1 b2")
+}
+
+test "search: the pages are bounded, the total is the whole scope" {
+    ro index = tsj_t_index()
+    ro first = tsj_ask(index, "", "active", "relevance", "desc", 1, 0)
+    assert(tsj_jitems(first).len() == 1)
+    assert(tsj_jnumber_of(first, "total") == 2 && tsj_jnumber_of(first, "offset") == 0 && tsj_jnumber_of(first, "limit") == 1)
+    ro second = tsj_ask(index, "", "active", "relevance", "desc", 1, 1)
+    assert(tsj_ids(second) == "b2")
+    assert(tsj_jitems(tsj_ask(index, "", "active", "relevance", "desc", 1, 2)).len() == 0)
+    // the totals of both scopes go with every answer
+    assert(tsj_jtotal(first, "active") == 2 && tsj_jtotal(first, "archived") == 1)
+    // the default page of BB is 20 threads; at most 50
+    assert(tsj_jitems(tsj_ask(index, "", "active", "relevance", "desc", 50, 0)).len() == 2)
+}
+
+test "search: by relevance the name is first, then a message; then the newer" {
+    mut threads = []SearchThread.new()
+    threads.push(tsj_t_thread("x1", "Очередь писем", "P", false, 100, 10, tsj_preview(tsj_events1(tsj_ev("user_message", 1, "t1", "Поговорим об очереди")))) )
+    threads.push(tsj_t_thread("x2", "Очередь задач", "P", false, 50, 20, ""))
+    threads.push(tsj_t_thread("x3", "Дневник", "P", false, 900, 30, tsj_preview(tsj_events1(tsj_ev("user_message", 1, "t1", "очередь сломалась")))) )
+    ro index = SearchIndex { data_dir: "", cache_dir: "", threads }
+    // the name wins over a message, even when the thread with the message is the newest; among equals the newer is first
+    assert(tsj_ids(tsj_ask(index, "очередь", "active", "relevance", "desc", 20, 0)) == "x1 x2 x3")
+}
+
+test "search: the excerpt is one message, the first with every word of the query" {
+    mut threads = []SearchThread.new()
+    threads.push(tsj_t_thread("y1", "Разное", "P", false, 10, 10, tsj_preview(tsj_events3(tsj_ev("user_message", 1, "t1", "Только первое слово"), tsj_ev("user_message", 2, "t2", "Первое и второе слово"), tsj_ev("user_message", 3, "t3", "Первое и второе слово снова")))))
+    ro index = SearchIndex { data_dir: "", cache_dir: "", threads }
+    ro piece = tsj_jexcerpt(tsj_jitems(tsj_ask(index, "первое второе", "active", "relevance", "desc", 20, 0))[0])
+    assert(tsj_jstr(tsj_jget(piece, "text")) == "Первое и второе слово")
+}
+
+test "search: a long message comes as a window around the match, never inside a letter" {
+    mut long = ""
+    for i in 0..200 {
+        long = "${long}Слово номер ${i} "
+    }
+    mut threads = []SearchThread.new()
+    threads.push(tsj_t_thread("z1", "Длинное", "P", false, 10, 10, tsj_preview(tsj_events1(tsj_ev("user_message", 1, "t1", "${long}иголка ${long}")))) )
+    ro index = SearchIndex { data_dir: "", cache_dir: "", threads }
+    ro piece = tsj_jexcerpt(tsj_jitems(tsj_ask(index, "иголка", "active", "relevance", "desc", 20, 0))[0])
+    ro text = tsj_jstr(tsj_jget(piece, "text"))
+    assert(text.contains("иголка"))
+    assert(text.byte_len() <= SEARCH_WINDOW_BEFORE + SEARCH_WINDOW_AFTER + 8)
+    // every cut of the window is the beginning of a letter, not the middle of one
+    assert(s_boundary(text, 0))
+    assert(s_boundary(text, text.byte_len()))
+}
+
+test "search: the threads that are not read yet are counted, and the parameters are checked" {
+    mut index = tsj_t_index()
+    assert(index.pending() == 0)
+    index.threads[1].ready = false
+    index.threads[2].ready = false
+    assert(index.pending() == 2)
+    assert(tsj_jnumber_of(tsj_ask(index, "", "active", "relevance", "desc", 20, 0), "pending") == 2)
+    assert(tsj_jnumber_of(tsj_ask(index, "", "active", "relevance", "desc", 20, 0), "threads") == 3)
+    assert(search_param_fault("", "active", "relevance", "desc", 20, 0).is_none())
+    assert(search_param_fault("x", "all", "relevance", "desc", 20, 0) == Some("scope"))
+    assert(search_param_fault("x", "active", "title", "desc", 20, 0) == Some("sort"))
+    assert(search_param_fault("x", "active", "relevance", "up", 20, 0) == Some("dir"))
+    assert(search_param_fault("x", "active", "relevance", "desc", 51, 0) == Some("limit"))
+    assert(search_param_fault("x", "active", "relevance", "desc", 0, 0) == Some("limit"))
+    assert(search_param_fault("x", "active", "relevance", "desc", 20, -1) == Some("offset"))
+}
+
+test "search: the index file and the transcripts are read from the folders of the instance, a side chat is not a thread" {
+    ro base = with Os = real_os() { temp_dir() }
+    ro id = with Os = real_os() { pid() }
+    ro dir = base.join("canopus-search-${id}").display()
+    ro data = "${dir}/data"
+    ro cache = "${dir}/cache"
+    with Fs = real_fs() {
+        ro made = create_dir_all(Path.from_bytes("${data}/t-one".bytes()))
+        ro made2 = create_dir_all(Path.from_bytes(cache.bytes()))
+        ro wrote = write_text(Path.from_bytes("${cache}/threads-index.json".bytes()), "[{\"id\":\"t-one\",\"trace\":\"t-one\",\"step\":0,\"kind\":\"session_created\",\"input\":{\"name\":\"Первый\",\"project\":\"Proj\"},\"time\":42},{\"id\":\"t-two\",\"trace\":\"t-two\",\"step\":0,\"kind\":\"session_created\",\"input\":{\"name\":\"Боковой\",\"side_chat\":true},\"time\":43},{\"id\":\"t-three\",\"trace\":\"t-three\",\"step\":0,\"kind\":\"session_created\",\"input\":{\"name\":\"Третий в архиве\",\"project\":\"Proj\",\"archived\":true},\"time\":44}]")
+        ro wrote2 = write_text(Path.from_bytes("${data}/t-one/history-preview.json".bytes()), tsj_preview(tsj_events1(tsj_ev("user_message", 1, "t1", "Слово иголка"))))
+        mut index = new_search_index(data, cache)
+        index.threads = search_sync(index, read_thread_index(cache) ?? "")
+        assert(index.threads.len() == 2)
+        assert(index.threads[0].id == "t-one" && index.threads[0].name == "Первый" && index.threads[0].updated == 42)
+        assert(index.threads[1].id == "t-three" && index.threads[1].archived)
+        // the thread with a transcript file waits for a reading; the one without a file has nothing to read
+        assert(index.pending() == 1)
+        assert(!index.threads[0].ready && index.threads[1].ready)
+        // one step reads one thread
+        index.threads[0] = search_read(data, index.threads[0])
+        assert(index.threads[0].ready && index.threads[0].segs.len() == 1 && index.threads[0].created == 500)
+        assert(index.pending() == 0)
+        assert(tsj_ids(search_reply(index, "иголка", "active", "relevance", "desc", 20, 0)) == "t-one")
+        assert(tsj_ids(search_reply(index, "", "archived", "relevance", "desc", 20, 0)) == "t-three")
+        // the file changed: the thread waits for a new reading, the other one does not
+        ro rewrote = write_text(Path.from_bytes("${data}/t-one/history-preview.json".bytes()), tsj_preview(tsj_events1(tsj_ev("user_message", 1, "t1", "Теперь другое"))))
+        index.threads = search_sync(index, read_thread_index(cache) ?? "")
+        assert(index.pending() == 1)
+        assert(!index.threads[0].ready && index.threads[1].ready)
+        // a thread that is gone from the index file is gone from the index
+        ro wrote3 = write_text(Path.from_bytes("${cache}/threads-index.json".bytes()), "[]")
+        index.threads = search_sync(index, read_thread_index(cache) ?? "")
+        assert(index.threads.len() == 0)
+        ro removed = remove_dir_all(Path.from_bytes(dir.bytes()))
+    }
+}

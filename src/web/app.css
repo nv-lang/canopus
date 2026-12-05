@@ -1950,6 +1950,49 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .side-chat-form textarea { width: 100%; min-width: 0; resize: vertical; font: inherit; color: inherit; background: var(--side); border: 1px solid var(--border); border-radius: .5rem; padding: .4rem; }
 @media (max-width: 760px) {
   .side-chat-panel { position: absolute; inset: 0 0 0 auto; width: min(100%, 32rem); z-index: 4; }
+
+/* ---- глобальный поиск потоков (задача 376): окно в три полосы — поле, инструменты, результаты ---- */
+.dialog.search-dialog { display: flex; flex-direction: column; width: min(680px, 100%); max-height: min(36rem, calc(100dvh - 2rem)); padding: 0; overflow: hidden; }
+.search-head { display: flex; align-items: center; gap: .6rem; padding: .7rem .9rem; border-bottom: 1px solid var(--border); }
+.search-head .icon { color: var(--fg-muted); flex: none; }
+.search-field { flex: 1; min-width: 0; font: inherit; font-size: 1.05rem; color: var(--fg); background: transparent; border: 0; box-shadow: none; padding: .3rem 0; }
+.search-field:focus { outline: none; }
+.search-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; padding: .5rem .9rem; border-bottom: 1px solid var(--border); background: var(--surface-2); font-size: .9rem; }
+.search-check { display: inline-flex; align-items: center; gap: .4rem; }
+.search-sort { font-size: .9rem; margin-left: auto; }
+.search-results { flex: 1; min-height: 0; overflow: auto; padding: .35rem; }
+.search-group { display: flex; justify-content: space-between; padding: .45rem .7rem .25rem; font-size: .78rem; color: var(--fg-muted); }
+.search-count { font-variant-numeric: tabular-nums; }
+.search-row, .search-more { display: block; width: 100%; text-align: start; border: 0; border-radius: var(--radius, 8px); padding: .5rem .7rem; background: transparent; color: var(--fg); font: inherit; cursor: pointer; }
+.search-row[aria-selected="true"], .search-more[aria-selected="true"] { background: var(--active); }
+.search-row-title, .search-row-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-row-text { font-size: .85rem; color: var(--fg-muted); margin-top: .15rem; }
+.search-row-meta { display: flex; align-items: center; gap: .4rem; font-size: .85rem; color: var(--fg-muted); margin-top: .15rem; }
+.search-row-project { display: inline-flex; align-items: center; gap: .3rem; overflow: hidden; text-overflow: ellipsis; }
+.search-row-project .icon { width: .9rem; height: .9rem; }
+.search-row mark, .search-row-project mark { background: var(--accent-soft); color: var(--fg); border-radius: 3px; padding: 0 1px; }
+.search-more { color: var(--fg-muted); font-size: .85rem; display: flex; align-items: center; gap: .3rem; }
+.search-status { margin: 0; padding: 1.2rem .9rem; text-align: center; color: var(--fg-muted); }
+.search-foot { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .9rem; padding: .5rem .9rem; border-top: 1px solid var(--border); font-size: .78rem; color: var(--fg-muted); }
+.search-note { color: var(--warn); }
+.search-hint { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .25rem; margin-left: auto; }
+.search-hint kbd { font: inherit; font-size: .72rem; line-height: 1.3; padding: 0 .3rem; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--surface-2); color: var(--fg); }
+
+/* ---- вторая лента рядом (разделённый вид, задача 376) ---- */
+.split-pane { display: flex; flex-direction: column; width: clamp(18rem, 38%, 30rem); flex: 0 0 auto; min-height: 0; min-width: 0; border-left: 1px solid var(--border); background: var(--center); }
+.split-head { display: flex; align-items: center; gap: .4rem; padding: .6rem .8rem; border-bottom: 1px solid var(--border); }
+.split-title { margin: 0 auto 0 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1rem; }
+.split-head .link-btn { font-size: .8rem; white-space: nowrap; }
+.split-notice { margin: .55rem .8rem; color: var(--fg-muted); }
+.split-feed { flex: 1; min-height: 0; overflow: auto; padding: .6rem .8rem; }
+.split-message { margin: 0 0 .8rem; padding: .5rem .65rem; border-radius: .6rem; border: 1px solid transparent; overflow-wrap: anywhere; }
+.split-message[data-role="user"] { background: var(--side); border-color: var(--border); }
+.split-message[data-hit="true"] { border-color: var(--accent); }
+.split-meta { display: flex; justify-content: space-between; gap: .5rem; margin: 0 0 .2rem; font-size: .78rem; color: var(--fg-muted); }
+.split-who { font-weight: 600; }
+@media (max-width: 799px) {
+  .split-pane { position: absolute; inset: 0 0 0 auto; width: min(100%, 30rem); z-index: 4; }
+}
 }
 
 /* Each sticky row is bounded by the list item that contains its descendants. */

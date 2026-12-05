@@ -46,6 +46,7 @@ async function app(storage = memory(), sendResult = true, hash = '#s=s', threadI
       : ({ ok: true, json: async () => url === '/api/sessions-index' ? threadIndex : url.startsWith('/api/session-history/') ? preview[url.split('/').at(-1)] : ({ agents: [{ id: 'agent', label: 'Agent' }] }) }),
     createNotifier: () => ({ bellOn: () => false, soundOn: () => false, update() {} }),
     createProjectsApi: () => ({ list: async () => ({ ok: true, projects: wire.projects || [] }) }),
+    createSearchUi: () => ({ open() {}, toggle() {}, close() {} }),
     createView: () => ({ render() { renderedDelivery.push(JSON.parse(storage.getItem(delivery.DELIVERY_KEY) || '[]')); }, tick() {}, setAgents() {} }),
     createTransport(deps) {
       callbacks = deps;
