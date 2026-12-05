@@ -1,0 +1,11 @@
+01-empty-cache rc=0 wall=169.22 hit=0 binary_changed=yes OK
+01b-unchanged rc=0 wall=92.91 hit=1 binary_changed=no OK
+02-source-changed rc=0 wall=245.26 hit=0 binary_changed=yes OK
+02-marker-in-binary count=1 OK
+03-source-restored rc=0 wall=166.21 hit=1 binary_changed=yes OK
+03-dependency-changed rc=0 wall=309.10 hit=0 binary_changed=yes OK
+04-dependency-restored rc=0 wall=79.92 hit=1 binary_changed=yes OK
+05-type-error rc=1 wall=10.38 hit=0 binary_changed=no OK
+06-after-fix rc=0 wall=105.85 hit=1 binary_changed=no OK
+07-stale-kit rc=1 kit_exists=no OK
+exit=0

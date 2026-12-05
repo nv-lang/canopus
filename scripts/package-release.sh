@@ -8,6 +8,9 @@
 #     затем зовёт стража scripts/guards/check-release-kit.py --kit на собранной папке.
 # Не проверяет: что программа собрана из этого дерева без --build, что nova в PATH (без --build не нужна).
 # Правило: задача 248; AGENTS.md п.14 (не должно быть ручных команд там, где их может сделать программа).
+#     Движок Whisper и зависимости веб-терминала собираются одновременно с nova build (задача 377):
+#     компилятор Nova однопоточный, эти работы от него не зависят; при сбое любой из трёх работ комплект
+#     не выдаётся.
 #
 # Использование: sh scripts/package-release.sh <папка комплекта> [--build] [--linux]
 # Код 0 — комплект собран и страж зелёный; иначе — строка FAIL и код 1 (2 — неверные аргументы).
@@ -36,13 +39,31 @@ if [ "$platform" = linux ]; then
   engine=whisper-server
 fi
 
+if [ -e "$kit" ] && [ -n "$(ls -A "$kit" 2>/dev/null)" ]; then
+  echo "FAIL: предпосылка: папка комплекта $kit не пуста"; exit 1
+fi
+work=$(mktemp -d) || { echo "FAIL: рабочая папка не создаётся"; exit 1; }
+trap 'rm -rf -- "$work"; kill $engine_job $web_job 2>/dev/null' EXIT
+engine_job=""; web_job=""
+mkdir -p "$work/engine" || exit 1
+
+# Независимые от программы работы стартуют первыми и идут, пока собирается программа.
+sh "$root/tools/stt/package-engine.sh" "$work/engine" "$engine" > "$work/engine.log" 2>&1 &
+engine_job=$!
+for manifest in package.json package-lock.json; do
+  cp "$root/src/web/$manifest" "$work/" || exit 1
+done
+npm ci --prefix "$work" --omit=dev --no-audit --no-fund > "$work/web.log" 2>&1 &
+web_job=$!
+
 if [ "$build" = 1 ]; then
   (cd "$root" && nova build --mode release src/canopus.nv -o "target/$program") || { echo "FAIL: nova build canopus"; exit 1; }
 fi
 [ -f "$root/target/$program" ] || { echo "FAIL: предпосылка: нет target/canopus.exe; соберите (--build)"; exit 1; }
-if [ -e "$kit" ] && [ -n "$(ls -A "$kit" 2>/dev/null)" ]; then
-  echo "FAIL: предпосылка: папка комплекта $kit не пуста"; exit 1
-fi
+wait "$engine_job" || { cat "$work/engine.log"; echo "FAIL: движок Whisper не собран"; exit 1; }
+engine_job=""
+wait "$web_job" || { cat "$work/web.log"; echo "FAIL: зависимости веб-терминала не установлены"; exit 1; }
+web_job=""
 
 mkdir -p "$kit/machines/product/libs" || { echo "FAIL: папка $kit не создаётся"; exit 1; }
 mkdir -p "$kit/docs/routes" || exit 1
@@ -50,7 +71,7 @@ for route in fast full interactive planning; do
   cp "$root/docs/routes/$route.md" "$kit/docs/routes/" || exit 1
 done
 cp "$root/target/$program" "$kit/" || { echo "FAIL: программа не скопирована"; exit 1; }
-sh "$root/tools/stt/package-engine.sh" "$kit" "$engine" || { echo "FAIL: движок Whisper не собран"; exit 1; }
+mv "$work/engine/whisper" "$kit/whisper" || { echo "FAIL: движок Whisper не собран"; exit 1; }
 cp "$root/tools/stt/manifest.json" "$kit/stt-manifest.json" || exit 1
 cp "$root/src/server/stt-model-download.mjs" "$kit/" || exit 1
 for preparation_asset in kimi-preparation.mjs kimi-preparation.md preparation-research.mjs; do
@@ -63,15 +84,8 @@ cp "$root/scripts/start-live.ps1" "$kit/start.ps1" || exit 1
 for asset in scripts/native-acp-catalog.mjs scripts/hub-health-probe.mjs scripts/zai-acp.mjs scripts/acp-silence.mjs scripts/hub-processes.ps1 scripts/zcode-acp/package.json scripts/zcode-acp/package-lock.json scripts/task-store.mjs scripts/task-store/shared-task-store.ts scripts/task-store/shared-task-config.ts scripts/task-store/shared-task-snapshot.ts scripts/task-store/task-numbers.ts scripts/task-store/task-assignment.ts; do
   cp "$root/$asset" "$kit/$asset" || { echo "FAIL: shared task adapter not copied: $asset"; exit 1; }
 done
-# Install the browser terminal dependencies for packaging.
-web_build=$(mktemp -d) || exit 1
-trap 'rm -rf -- "$web_build"' EXIT
 mkdir -p "$kit/web/fonts" || exit 1
-for manifest in package.json package-lock.json; do
-  cp "$root/src/web/$manifest" "$web_build/" || exit 1
-done
-npm ci --prefix "$web_build" --omit=dev --no-audit --no-fund || exit 1
-"$PYTHON" - "$root" "$kit" "$web_build" <<'PYTHON' || exit 1
+"$PYTHON" - "$root" "$kit" "$work" <<'PYTHON' || exit 1
 import json
 from pathlib import Path
 from shutil import copy2

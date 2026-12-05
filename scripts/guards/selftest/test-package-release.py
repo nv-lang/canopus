@@ -3,7 +3,7 @@
 
 Зачем: комплект — то, что владелец запускает; сборщик, который забыл файл машины, положил тесты,
     чат или чужие машины или не позвал стража, выдаёт комплект, который не стартует или несёт лишнее.
-Проверяет: зелёные — из дерева с программами в target/ собирается комплект: программа,
+Проверяет: сбой движка Whisper или установки зависимостей — комплекта нет (задача 377); зелёные — из дерева с программами в target/ собирается комплект: программа,
     machines/product с dialog.*, work-mode.*, family-approval.*, journal.md и libs/, без tests/ и chat.*,
     страж комплекта зелёный; красные — нет target/canopus.exe; папка комплекта не пуста; машины
     дерева несогласованы (страж красный); без папки комплекта — отказ с кодом 2.
@@ -127,6 +127,15 @@ def main():
         proc = package(fresh(tree_files(executable=False)), kit_path())
         assert proc.returncode == 1 and stlib.has_line(proc, "нет target/canopus.exe"), proc.out
 
+    def engine_broken():
+        # Задача 377: движок собирается одновременно с программой; его сбой — комплекта нет.
+        files = tree_files()
+        files["tools/stt/package-engine.sh"] = 'echo "fixture engine failure" >&2; exit 3\n'
+        kit = kit_path()
+        proc = package(fresh(files), kit)
+        assert proc.returncode == 1 and stlib.has_line(proc, "движок Whisper не собран") and stlib.has_line(proc, "fixture engine failure"), proc.out + proc.err
+        assert not os.path.exists(kit), proc.out + proc.err
+
     def not_empty():
         kit = kit_path()
         stlib.write_files(kit, {"old.txt": "x"})
@@ -152,6 +161,7 @@ def main():
     pr.probe("иной-синтаксис", "относительный путь комплекта разрешается от рабочего каталога", relative_kit)
     pr.probe("красная", "нет target/canopus.exe", no_executable)
     pr.probe("красная", "папка комплекта не пуста", not_empty)
+    pr.probe("красная", "сбой движка Whisper — комплекта нет, причина показана", engine_broken)
     pr.probe("красная", "хеш подключения не равен хешу библиотеки — страж красный", broken_hash)
     for name in ("family-approval.alula.json", "family-approval.alula.md"):
         pr.probe("красная", "нет обязательной политики " + name, lambda name=name: missing_policy(name))
