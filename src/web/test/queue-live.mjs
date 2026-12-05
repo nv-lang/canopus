@@ -5,7 +5,7 @@
 // пробу: она умеет задерживать ответы хаба (отложенная доставка) и рвать соединение после конкретного сообщения.
 // Считается то же, что в queue-browser.mjs: узел сообщения один и тот же, геометрия пузыря по кадрам, снятия из ленты.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -45,7 +45,7 @@ const children = [];
 const results = [];
 
 function start(args, stream, pattern) {
-  const child = spawn(path.resolve(binary), args, { cwd: repo, env: { ...process.env, HOME: folder('profile'), USERPROFILE: folder('profile'), PYTHONDONTWRITEBYTECODE: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(path.resolve(binary), args, { cwd: repo, env: { ...process.env, HOME: folder('profile'), USERPROFILE: folder('profile'), PYTHONDONTWRITEBYTECODE: '1' }, stdio: ['ignore', 'pipe', 'pipe'], detached: true }); // своя группа процессов: остановка убирает и агентов, и управляемый демон
   children.push(child);
   let log = '';
   for (const pipe of [child.stdout, child.stderr]) pipe.on('data', chunk => { log = (log + chunk).slice(-6000); });
@@ -64,6 +64,7 @@ writeFileSync(folder('config.json'), JSON.stringify({
   port, store: 'files', voice: false, parent_notifications: 'off',
   agents: [{ id: 'fixture', label: 'Fixture', program: process.execPath, args: [self, '--agent'], ask: 'off' }],
 }));
+writeFileSync(folder('local-daemon.json'), JSON.stringify({ id: 'queue-live-hub' }));
 await start(['hub', 'start', '--config', folder('config.json')], 'stderr', /listening on http/);
 const origin = `http://127.0.0.1:${port}/`;
 for (let i = 0; i < 100 && !(await fetch(origin).catch(() => null))?.ok; i += 1) await sleep(100);
@@ -260,7 +261,15 @@ try {
   throw error;
 } finally {
   await browser.close().catch(() => {});
-  for (const child of children) { child.kill(); }
+  // штатная остановка управляемого демона хаба (он переживает группу процессов), затем вся группа хаба
+  spawnSync(path.resolve(binary), ['--config', folder('config.json'), 'daemon', 'stop', '--id', 'queue-live-hub'], { cwd: folder(''), env: { ...process.env, HOME: folder('profile') }, stdio: 'ignore', timeout: 15000 });
+  for (const child of children) {
+    try { process.kill(-child.pid, 'SIGTERM'); } catch { /* группа уже закончилась */ }
+  }
+  await sleep(1500);
+  for (const child of children) {
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { /* группа уже закончилась */ }
+  }
   await sleep(300);
   rmSync(root, { recursive: true, force: true });
 }
