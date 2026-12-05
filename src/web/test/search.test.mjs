@@ -1,10 +1,10 @@
 // Глобальный поиск потоков (задача 376): чистая логика search.js и диалог search-ui.js на поддельном DOM.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createFakeDocument, key, input, settle } from './fake-dom.mjs';
+import { createFakeDocument, key, input, settle, event } from './fake-dom.mjs';
 import {
   normalizeScope, normalizeSort, normalizeDir, initialSearch, queryTokens, foldText, highlightRanges, snippet, shownTime, relativeTime,
-  titleMatchesFirst, searchRows, shownScopes, searchStatus, keepHighlight, moveHighlight, searchUrl, applyPage, emptyPage,
+  titleMatchesFirst, searchRows, shownScopes, searchStatus, keepHighlight, moveHighlight, searchUrl, applyPage, emptyPage, nextPage,
 } from '../search.js';
 import { createSearchUi } from '../search-ui.js';
 import { t } from '../strings.js';
@@ -78,7 +78,7 @@ test('строки диалога и его состояния', () => {
   assert.equal(searchStatus(short, searchRows(short)), 'short');
   assert.equal(searchStatus({ ...state, error: 'failed' }, []), 'error');
   // строки выбора: потоки и «показать ещё»; области без результатов не показываются
-  const page = { items: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }], total: 5, more: true, loading: false, failed: false };
+  const page = { items: [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }], total: 5, cursor: '|1|b', loading: false, failed: false };
   const rowsState = { ...state, byScope: { active: page, archived: emptyPage() } };
   assert.deepEqual(searchRows(rowsState).map(r => r.kind), ['item', 'item', 'more']);
   const both = { ...rowsState, scope: ['active', 'archived'], byScope: { active: page, archived: { ...emptyPage(), loading: true } } };
@@ -87,7 +87,7 @@ test('строки диалога и его состояния', () => {
 });
 
 test('подсветка выбора: кольцо, края, сохранение той же строки при смене фильтра', () => {
-  const rows = searchRows({ ...initialSearch(), byScope: { active: { items: [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }], more: false }, archived: emptyPage() } });
+  const rows = searchRows({ ...initialSearch(), byScope: { active: { items: [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd' }], cursor: '', loading: false }, archived: emptyPage() } });
   assert.equal(rows.length, 4);
   assert.equal(moveHighlight(rows, 3, 'ArrowDown'), 0);
   assert.equal(moveHighlight(rows, 0, 'ArrowUp'), 3);
@@ -101,16 +101,18 @@ test('подсветка выбора: кольцо, края, сохранен�
 });
 
 test('адрес запроса и слияние страниц', () => {
-  assert.equal(searchUrl({ query: 'а б', scope: 'archived', sort: 'updated', dir: 'asc', offset: 20 }),
-    '/api/thread-search?q=%D0%B0+%D0%B1&scope=archived&sort=updated&dir=asc&limit=20&offset=20');
+  assert.equal(searchUrl({ query: 'а б', scope: 'archived', sort: 'updated', dir: 'asc' }),
+    '/api/thread-search?q=%D0%B0+%D0%B1&scope=archived&sort=updated&dir=asc&limit=20');
+  assert.equal(searchUrl({ query: '', scope: 'active', sort: 'relevance', dir: 'desc', cursor: '|12|t1' }),
+    '/api/thread-search?q=&scope=active&sort=relevance&dir=desc&limit=20&cursor=%7C12%7Ct1');
   let state = { ...initialSearch(), pending: 3 };
-  state = applyPage(state, 'active', { items: [{ id: 'a' }, { id: 'b' }], total: 3, pending: 1, totals: { active: 3, archived: 0 } }, 0);
-  assert.equal(state.byScope.active.more, true);
+  state = applyPage(state, 'active', { items: [{ id: 'a' }, { id: 'b' }], total: 3, next_cursor: '|12|b', pending: 1, totals: { active: 3, archived: 0 } });
+  assert.deepEqual(nextPage(state.byScope.active), { more: true, cursor: '|12|b' });
   assert.equal(state.pending, 1);
   assert.deepEqual(state.totals, { active: 3, archived: 0 });
-  state = applyPage(state, 'active', { items: [{ id: 'b' }, { id: 'c' }], total: 3, pending: 0 }, 2);
+  state = applyPage(state, 'active', { items: [{ id: 'b' }, { id: 'c' }], total: 3, next_cursor: '', pending: 0 }, '|12|b');
   assert.deepEqual(state.byScope.active.items.map(i => i.id), ['a', 'b', 'c']);
-  assert.equal(state.byScope.active.more, false);
+  assert.deepEqual(nextPage(state.byScope.active), { more: false, cursor: '' });
   assert.equal(titleMatchesFirst({ name: 'Поиск потока' }, ['поиск', 'пот']), true);
   assert.equal(titleMatchesFirst({ name: 'Поиск потока' }, ['поиск', 'иная']), false);
 });
@@ -159,8 +161,9 @@ test('диалог: ввод уходит с паузой, пустой резу
   const h = harness({ reply: (url) => {
     served += 1;
     if (url.includes('q=%D0%B1%D0%B5%D0%B7')) return { items: [], total: 0, pending: 0, totals: { active: 0, archived: 0 } };
-    if (url.includes('offset=0')) return replyFor([{ id: 'a', name: 'A' }], 2);
-    return replyFor([{ id: 'b', name: 'B' }], 2);
+    if (!url.includes('cursor=')) return { ...replyFor([{ id: 'a', name: 'A' }], 2), next_cursor: '|9|a' };
+    assert.ok(url.includes('cursor=%7C9%7Ca'), 'the cursor of the server goes back as it came');
+    return { ...replyFor([{ id: 'b', name: 'B' }], 2), next_cursor: '' };
   } });
   h.ui.open();
   await settle();
@@ -171,7 +174,7 @@ test('диалог: ввод уходит с паузой, пустой резу
   const before = h.calls.length;
   more.click();
   await settle();
-  assert.ok(h.calls.slice(before).some(c => c.url.includes('offset=1')));
+  assert.ok(h.calls.slice(before).some(c => c.url.includes('cursor=%7C9%7Ca')));
   assert.equal(dialog.querySelectorAll('.search-row').length, 2);
   assert.equal(dialog.querySelector('.search-more'), null);
   // ввод: запрос уходит не сразу
@@ -239,17 +242,21 @@ test('вторая лента: показывается рядом с текущ
   const doc = createFakeDocument(); const refs = {};
   for (const key of ['app', 'side', 'main', 'rail', 'status', 'overlay']) { refs[key] = doc.createElement('div'); doc.body.append(refs[key]); }
   const closed = [];
+  const sent = [];
+  const queued = [];
   const view = createView(doc, refs, { agents: [{ id: 'opencode' }], now: () => 5000, handlers: {
     queued: () => 0, queuedItems: () => [], onCloseSplit: () => closed.push(1), onSelect: () => {}, onOpenSearch: () => {},
+    onSend: (...args) => { sent.push(args); return true; }, onQueue: (...args) => { queued.push(args); return true; },
   } });
-  const event = (trace, step, kind, input) => ({ id: `${trace}-${step}`, trace, step, time: 1000 + step, kind, input });
-  let model = reduce(initialModel(), event('main', 0, 'session_created', { name: 'Текущий', agent: 'opencode' }));
-  model = reduce(model, event('main', 1, 'user_message', { turn: 't1', text: 'Вопрос' }));
-  model = reduce(model, event('other', 0, 'session_created', { name: 'Найденный', agent: 'opencode', project: 'Canopus' }));
-  model = reduce(model, event('other', 1, 'user_message', { turn: 'o1', text: 'Первое' }));
-  model = reduce(model, event('other', 2, 'agent_chunk', { turn: 'o1', text: 'Ответ с иголкой' }));
-  model = reduce(model, event('other', 3, 'agent_done', { turn: 'o1' }));
-  model = reduce(model, event('other', 4, 'user_message', { turn: 'o2', text: 'Второе' }));
+  const pageEvent = (trace, step, kind, input) => ({ id: `${trace}-${step}`, trace, step, time: 1000 + step, kind, input });
+  let model = reduce(initialModel(), pageEvent('main', 0, 'session_created', { name: 'Текущий', agent: 'opencode' }));
+  model = reduce(model, pageEvent('main', 1, 'user_message', { turn: 't1', text: 'Вопрос' }));
+  model = reduce(model, pageEvent('other', 0, 'session_created', { name: 'Найденный', agent: 'opencode', project: 'Canopus' }));
+  model = reduce(model, pageEvent('other', 1, 'user_message', { turn: 'o1', text: 'Первое' }));
+  model = reduce(model, pageEvent('other', 2, 'agent_chunk', { turn: 'o1', text: 'Ответ с иголкой' }));
+  model = reduce(model, pageEvent('other', 3, 'agent_done', { turn: 'o1' }));
+  model = reduce(model, pageEvent('other', 4, 'user_message', { turn: 'o2', text: 'Второе' }));
+  model = reduce(model, pageEvent('other', 5, 'agent_done', { turn: 'o2' }));
   const ui = { selected: 'main', pane: 'chat', projects: [], pins: {}, theme: 'system', split: null };
   view.render(model, ui, { state: 'connected' });
   const pane = refs.main.querySelector('.split-pane');
@@ -266,6 +273,24 @@ test('вторая лента: показывается рядом с текущ
   assert.equal(messages.filter(m => m.dataset.hit === 'true')[0].dataset.role, 'agent');
   assert.match(pane.textContent, /Ответ с иголкой/);
   assert.doesNotMatch(pane.textContent, /Вторая лента.*Вторая лента/);
+  // вторая лента — обычный поток: сообщение уходит её обработчиком отправки, поле очищается
+  const field = pane.querySelector('textarea');
+  const form = pane.querySelector('form');
+  assert.equal(field.disabled, false);
+  field.value = '  Ответ во второй поток  ';
+  field.dispatchEvent(event('input'));
+  form.dispatchEvent(event('submit'));
+  await settle();
+  assert.deepEqual(sent, [['other', 'Ответ во второй поток', [], false, true]]);
+  assert.equal(field.value, '');
+  // ход агента идёт — сообщение становится в очередь
+  model = reduce(model, pageEvent('other', 6, 'user_message', { turn: 'o3', text: 'Ещё' }));
+  view.render(model, ui, { state: 'connected' });
+  field.value = 'Пока идёт';
+  form.dispatchEvent(event('submit'));
+  await settle();
+  assert.deepEqual(queued, [['other', 'Пока идёт', [], true]]);
+  assert.match(pane.querySelector('.split-pending').textContent, /работает/);
   pane.querySelectorAll('button').find(b => b.getAttribute('aria-label') === t('split.close')).click();
   assert.deepEqual(closed, [1]);
   // текущий поток открыт в основной ленте — вторую закрывать не нужно, она просто скрывается

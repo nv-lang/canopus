@@ -35,7 +35,7 @@ fn tsj_t_thread(id str, name str, project str, archived bool, updated int, creat
     }
     SearchThread {
         id, name, fold: search_fold(name), project, project_fold: search_fold(project), project_starts: s_word_starts(search_fold(project)),
-        archived, created, updated, marker: "test", ready: true, bytes: 0, segs,
+        archived, created, updated, marker: "test", ready: true, fed: false, fed_at: 0, bytes: 0, segs,
         name_words: s_sorted_unique(search_words(search_fold(name))), segs_words: s_sorted_unique(words)
     }
 }
@@ -130,8 +130,13 @@ fn tsj_ids(reply str) -> str {
     out.trim()
 }
 
-fn tsj_ask(index SearchIndex, query str, scope str, sort str, dir str, limit int, offset int) -> str {
-    search_reply(index, query, scope, sort, dir, limit, offset)
+fn tsj_ask(index SearchIndex, query str, scope str, sort str, dir str, limit int, cursor str) -> str {
+    search_reply(index, query, scope, sort, dir, limit, cursor)
+}
+
+// The text field of the root of an answer.
+fn tsj_field(reply str, key str) -> str {
+    tsj_jstr(tsj_jget(tsj_jroot(reply), key))
 }
 
 test "search fold: the Latin and the Cyrillic letters, byte for byte" {
@@ -168,14 +173,14 @@ test "search segments: the words of the owner, the chunks of one turn as one tex
 
 test "search: a word of the query is the beginning of a word of the name, of the project or of a message" {
     ro index = tsj_t_index()
-    assert(tsj_ids(tsj_ask(index, "рефак", "active", "relevance", "desc", 20, 0)) == "a1")
-    assert(tsj_jfield(tsj_jitems(tsj_ask(index, "рефак", "active", "relevance", "desc", 20, 0))[0], "title_match") == "2")
+    assert(tsj_ids(tsj_ask(index, "рефак", "active", "relevance", "desc", 20, "")) == "a1")
+    assert(tsj_jfield(tsj_jitems(tsj_ask(index, "рефак", "active", "relevance", "desc", 20, ""))[0], "title_match") == "2")
     // the message: the word is inside the message, the excerpt is that message
-    ro by_message = tsj_jitems(tsj_ask(index, "дубли", "active", "relevance", "desc", 20, 0))
+    ro by_message = tsj_jitems(tsj_ask(index, "дубли", "active", "relevance", "desc", 20, ""))
     assert(by_message.len() == 1)
     assert(tsj_jfield(by_message[0], "id") == "a1" && tsj_jfield(by_message[0], "title_match") == "0")
     // a thread found by its name has no excerpt; one found by a message has the message
-    assert(tsj_jexcerpt(tsj_jitems(tsj_ask(index, "рефак", "active", "relevance", "desc", 20, 0))[0]).len() == 0)
+    assert(tsj_jexcerpt(tsj_jitems(tsj_ask(index, "рефак", "active", "relevance", "desc", 20, ""))[0]).len() == 0)
     ro piece = tsj_jexcerpt(by_message[0])
     assert(tsj_jstr(tsj_jget(piece, "role")) == "user")
     assert(tsj_jstr(tsj_jget(piece, "text")) == "В индексе ошибка: дубли")
@@ -186,59 +191,125 @@ test "search: a word of the query is the beginning of a word of the name, of the
 test "search: the letters of the query may follow in order in the name; the project matches by its beginning" {
     ro index = tsj_t_index()
     // "пск" are the letters of "поиска" in order, but not the beginning of one word
-    assert(tsj_ids(tsj_ask(index, "рфк", "active", "relevance", "desc", 20, 0)) == "a1")
+    assert(tsj_ids(tsj_ask(index, "рфк", "active", "relevance", "desc", 20, "")) == "a1")
     // the project: "cano" begins "Canopus" - both threads of the project, the newer first
-    ro by_project = tsj_ids(tsj_ask(index, "cano", "active", "relevance", "desc", 20, 0))
+    ro by_project = tsj_ids(tsj_ask(index, "cano", "active", "relevance", "desc", 20, ""))
     assert(by_project == "a1")
-    ro row = tsj_jitems(tsj_ask(index, "cano", "active", "relevance", "desc", 20, 0))[0].object() ?? JsonObject.new()
+    ro row = tsj_jitems(tsj_ask(index, "cano", "active", "relevance", "desc", 20, ""))[0].object() ?? JsonObject.new()
     assert(row.get("project_match") == Some(JsonValue.bool(true)))
-    assert(tsj_ids(tsj_ask(index, "nova", "active", "relevance", "desc", 20, 0)) == "b2")
+    assert(tsj_ids(tsj_ask(index, "nova", "active", "relevance", "desc", 20, "")) == "b2")
 }
 
 test "search: every word must be found, in one place or in different places" {
     ro index = tsj_t_index()
     // one word in the name, another in a message
-    assert(tsj_ids(tsj_ask(index, "рефакторинг дубли", "active", "relevance", "desc", 20, 0)) == "a1")
+    assert(tsj_ids(tsj_ask(index, "рефакторинг дубли", "active", "relevance", "desc", 20, "")) == "a1")
     // a word that is nowhere takes the thread away
-    assert(tsj_jitems(tsj_ask(index, "планировщик дубли", "active", "relevance", "desc", 20, 0)).len() == 0)
-    assert(tsj_jitems(tsj_ask(index, "несуществующий", "active", "relevance", "desc", 20, 0)).len() == 0)
+    assert(tsj_jitems(tsj_ask(index, "планировщик дубли", "active", "relevance", "desc", 20, "")).len() == 0)
+    assert(tsj_jitems(tsj_ask(index, "несуществующий", "active", "relevance", "desc", 20, "")).len() == 0)
 }
 
 test "search: one character looks at the names and the projects only; punctuation alone finds nothing" {
     ro index = tsj_t_index()
     // "з" is in the name of b2 and in a message of a1 ("Заметка"): a message is searched from two characters, so only b2 is found
-    assert(tsj_ids(tsj_ask(index, "з", "active", "relevance", "desc", 20, 0)) == "b2")
-    assert(tsj_jitems(tsj_ask(index, "з", "archived", "relevance", "desc", 20, 0)).len() == 0)
-    assert(tsj_jitems(tsj_ask(index, "!!?", "active", "relevance", "desc", 20, 0)).len() == 0)
+    assert(tsj_ids(tsj_ask(index, "з", "active", "relevance", "desc", 20, "")) == "b2")
+    assert(tsj_jitems(tsj_ask(index, "з", "archived", "relevance", "desc", 20, "")).len() == 0)
+    assert(tsj_jitems(tsj_ask(index, "!!?", "active", "relevance", "desc", 20, "")).len() == 0)
 }
 
 test "search: an empty query is the recent threads, the newer first, and the scopes are apart" {
     ro index = tsj_t_index()
-    assert(tsj_ids(tsj_ask(index, "", "active", "relevance", "desc", 20, 0)) == "a1 b2")
-    assert(tsj_ids(tsj_ask(index, "   ", "archived", "relevance", "desc", 20, 0)) == "c3")
-    assert(tsj_ids(tsj_ask(index, "", "active", "relevance", "desc", 20, 0)).contains("c3") == false)
+    assert(tsj_ids(tsj_ask(index, "", "active", "relevance", "desc", 20, "")) == "a1 b2")
+    assert(tsj_ids(tsj_ask(index, "   ", "archived", "relevance", "desc", 20, "")) == "c3")
+    assert(tsj_ids(tsj_ask(index, "", "active", "relevance", "desc", 20, "")).contains("c3") == false)
 }
 
 test "search: the order by the last change and by the creation, in both directions" {
     ro index = tsj_t_index()
-    assert(tsj_ids(tsj_ask(index, "", "active", "updated", "desc", 20, 0)) == "a1 b2")
-    assert(tsj_ids(tsj_ask(index, "", "active", "updated", "asc", 20, 0)) == "b2 a1")
-    assert(tsj_ids(tsj_ask(index, "", "active", "created", "desc", 20, 0)) == "b2 a1")
-    assert(tsj_ids(tsj_ask(index, "", "active", "created", "asc", 20, 0)) == "a1 b2")
+    assert(tsj_ids(tsj_ask(index, "", "active", "updated", "desc", 20, "")) == "a1 b2")
+    assert(tsj_ids(tsj_ask(index, "", "active", "updated", "asc", 20, "")) == "b2 a1")
+    assert(tsj_ids(tsj_ask(index, "", "active", "created", "desc", 20, "")) == "b2 a1")
+    assert(tsj_ids(tsj_ask(index, "", "active", "created", "asc", 20, "")) == "a1 b2")
 }
 
-test "search: the pages are bounded, the total is the whole scope" {
+test "search: the pages are bounded, the total is the whole scope, the cursor leads to the next page" {
     ro index = tsj_t_index()
-    ro first = tsj_ask(index, "", "active", "relevance", "desc", 1, 0)
-    assert(tsj_jitems(first).len() == 1)
-    assert(tsj_jnumber_of(first, "total") == 2 && tsj_jnumber_of(first, "offset") == 0 && tsj_jnumber_of(first, "limit") == 1)
-    ro second = tsj_ask(index, "", "active", "relevance", "desc", 1, 1)
-    assert(tsj_ids(second) == "b2")
-    assert(tsj_jitems(tsj_ask(index, "", "active", "relevance", "desc", 1, 2)).len() == 0)
-    // the totals of both scopes go with every answer
+    ro first = tsj_ask(index, "", "active", "relevance", "desc", 1, "")
+    assert(tsj_jitems(first).len() == 1 && tsj_ids(first) == "a1")
+    assert(tsj_jnumber_of(first, "total") == 2 && tsj_jnumber_of(first, "limit") == 1)
+    ro cursor = tsj_field(first, "next_cursor")
+    assert(cursor.byte_len() > 0)
+    ro second = tsj_ask(index, "", "active", "relevance", "desc", 1, cursor)
+    assert(tsj_ids(second) == "b2" && tsj_field(second, "next_cursor") == "")
+    // an empty cursor is the first page; the totals of both scopes go with every answer
     assert(tsj_jtotal(first, "active") == 2 && tsj_jtotal(first, "archived") == 1)
-    // the default page of BB is 20 threads; at most 50
-    assert(tsj_jitems(tsj_ask(index, "", "active", "relevance", "desc", 50, 0)).len() == 2)
+    assert(tsj_jitems(tsj_ask(index, "", "active", "relevance", "desc", 50, "")).len() == 2)
+}
+
+test "search: the cursor is the place in the order, so a thread that moved does not repeat and does not vanish" {
+    mut threads = []SearchThread.new()
+    threads.push(tsj_t_thread("m1", "Первый", "P", false, 300, 10, ""))
+    threads.push(tsj_t_thread("m2", "Второй", "P", false, 200, 20, ""))
+    threads.push(tsj_t_thread("m3", "Третий", "P", false, 100, 30, ""))
+    ro index = SearchIndex { data_dir: "", cache_dir: "", threads }
+    // by the last change, the newer first: m1, m2 | m3
+    ro first = tsj_ask(index, "", "active", "updated", "desc", 2, "")
+    ro cursor = tsj_field(first, "next_cursor")
+    assert(tsj_ids(first) == "m1 m2")
+    // a new thread comes before the cursor: the next page is still m3
+    mut later = []SearchThread.new()
+    later.push(tsj_t_thread("m0", "Новый", "P", false, 400, 40, ""))
+    for t in index.threads {
+        later.push(t)
+    }
+    ro grown = SearchIndex { data_dir: "", cache_dir: "", threads: later }
+    assert(tsj_ids(tsj_ask(grown, "", "active", "updated", "desc", 2, cursor)) == "m3")
+    // and by the creation, the old first: m1, m2 | m3
+    ro asc = tsj_ask(index, "", "active", "created", "asc", 2, "")
+    ro asc_cursor = tsj_field(asc, "next_cursor")
+    assert(tsj_ids(asc) == "m1 m2")
+    mut fewer = []SearchThread.new()
+    fewer.push(index.threads[0])
+    fewer.push(index.threads[2])
+    assert(tsj_ids(tsj_ask(SearchIndex { data_dir: "", cache_dir: "", threads: fewer }, "", "active", "created", "asc", 2, asc_cursor)) == "m3")
+    // a damaged cursor is refused; an empty one is the first page
+    assert(search_param_fault("x", "active", "updated", "desc", 20, "not a cursor") == Some("cursor"))
+    assert(search_param_fault("x", "active", "updated", "desc", 20, "12|abc|t") == Some("cursor"))
+    assert(search_param_fault("x", "active", "relevance", "desc", 20, "1234|5|t") == Some("cursor"))
+    assert(search_param_fault("", "active", "relevance", "desc", 20, "").is_none())
+}
+
+test "search: the lines the hub hands over are the transcript of the thread - a thread with an open turn" {
+    // the hub holds the lines of the page in memory; the turn is not closed (there is no agent_done)
+    mut lines = []str.new()
+    lines.push("not json")
+    lines.push("{\"kind\":\"session_created\",\"step\":0,\"time\":1000,\"input\":{\"text\":\"\"}}")
+    lines.push("{\"kind\":\"user_message\",\"step\":1,\"time\":1001,\"input\":{\"turn\":\"t1\",\"text\":\"Незакрытая иголка\"}}")
+    lines.push("{\"kind\":\"agent_chunk\",\"step\":2,\"time\":1002,\"input\":{\"turn\":\"t1\",\"text\":\"Ответ в \"}}")
+    lines.push("{\"kind\":\"agent_chunk\",\"step\":3,\"time\":1003,\"input\":{\"turn\":\"t1\",\"text\":\"ходе\"}}")
+    lines.push("not json")
+    mut threads = []SearchThread.new()
+    threads.push(tsj_t_thread("open", "Открытый ход", "P", false, 900, 0, ""))
+    ro index = SearchIndex { data_dir: "", cache_dir: "", threads }
+    // there is no transcript of this thread on the disk: it says nothing
+    assert(tsj_ids(tsj_ask(index, "иголка", "active", "relevance", "desc", 20, "")) == "")
+    assert(search_fed(index, SearchFeed { thread: "gone", from: 0, lines }) == None)
+    ro fed = match search_fed(index, SearchFeed { thread: "open", from: 0, lines }) {
+        Some(t) => t
+        None => panic("the thread of the index takes the lines")
+    }
+    assert(fed.ready && fed.fed && fed.created == 1000 && fed.segs.len() == 2)
+    mut with_feed = []SearchThread.new()
+    with_feed.push(fed)
+    ro live = SearchIndex { data_dir: "", cache_dir: "", threads: with_feed }
+    ro reply = tsj_ask(live, "иголка", "active", "relevance", "desc", 20, "")
+    assert(tsj_ids(reply) == "open")
+    ro piece = tsj_jexcerpt(tsj_jitems(reply)[0])
+    assert(tsj_jstr(tsj_jget(piece, "text")) == "Незакрытая иголка")
+    assert(tsj_jstr(tsj_jget(piece, "turn")) == "t1")
+    // the answer of the agent is one text: the chunks of the turn are joined
+    assert(tsj_ids(tsj_ask(live, "ходе", "active", "relevance", "desc", 20, "")) == "open")
+    assert(live.pending() == 0)
 }
 
 test "search: by relevance the name is first, then a message; then the newer" {
@@ -248,14 +319,14 @@ test "search: by relevance the name is first, then a message; then the newer" {
     threads.push(tsj_t_thread("x3", "Дневник", "P", false, 900, 30, tsj_preview(tsj_events1(tsj_ev("user_message", 1, "t1", "очередь сломалась")))) )
     ro index = SearchIndex { data_dir: "", cache_dir: "", threads }
     // the name wins over a message, even when the thread with the message is the newest; among equals the newer is first
-    assert(tsj_ids(tsj_ask(index, "очередь", "active", "relevance", "desc", 20, 0)) == "x1 x2 x3")
+    assert(tsj_ids(tsj_ask(index, "очередь", "active", "relevance", "desc", 20, "")) == "x1 x2 x3")
 }
 
 test "search: the excerpt is one message, the first with every word of the query" {
     mut threads = []SearchThread.new()
     threads.push(tsj_t_thread("y1", "Разное", "P", false, 10, 10, tsj_preview(tsj_events3(tsj_ev("user_message", 1, "t1", "Только первое слово"), tsj_ev("user_message", 2, "t2", "Первое и второе слово"), tsj_ev("user_message", 3, "t3", "Первое и второе слово снова")))))
     ro index = SearchIndex { data_dir: "", cache_dir: "", threads }
-    ro piece = tsj_jexcerpt(tsj_jitems(tsj_ask(index, "первое второе", "active", "relevance", "desc", 20, 0))[0])
+    ro piece = tsj_jexcerpt(tsj_jitems(tsj_ask(index, "первое второе", "active", "relevance", "desc", 20, ""))[0])
     assert(tsj_jstr(tsj_jget(piece, "text")) == "Первое и второе слово")
 }
 
@@ -267,7 +338,7 @@ test "search: a long message comes as a window around the match, never inside a 
     mut threads = []SearchThread.new()
     threads.push(tsj_t_thread("z1", "Длинное", "P", false, 10, 10, tsj_preview(tsj_events1(tsj_ev("user_message", 1, "t1", "${long}иголка ${long}")))) )
     ro index = SearchIndex { data_dir: "", cache_dir: "", threads }
-    ro piece = tsj_jexcerpt(tsj_jitems(tsj_ask(index, "иголка", "active", "relevance", "desc", 20, 0))[0])
+    ro piece = tsj_jexcerpt(tsj_jitems(tsj_ask(index, "иголка", "active", "relevance", "desc", 20, ""))[0])
     ro text = tsj_jstr(tsj_jget(piece, "text"))
     assert(text.contains("иголка"))
     assert(text.byte_len() <= SEARCH_WINDOW_BEFORE + SEARCH_WINDOW_AFTER + 8)
@@ -282,15 +353,14 @@ test "search: the threads that are not read yet are counted, and the parameters 
     index.threads[1].ready = false
     index.threads[2].ready = false
     assert(index.pending() == 2)
-    assert(tsj_jnumber_of(tsj_ask(index, "", "active", "relevance", "desc", 20, 0), "pending") == 2)
-    assert(tsj_jnumber_of(tsj_ask(index, "", "active", "relevance", "desc", 20, 0), "threads") == 3)
-    assert(search_param_fault("", "active", "relevance", "desc", 20, 0).is_none())
-    assert(search_param_fault("x", "all", "relevance", "desc", 20, 0) == Some("scope"))
-    assert(search_param_fault("x", "active", "title", "desc", 20, 0) == Some("sort"))
-    assert(search_param_fault("x", "active", "relevance", "up", 20, 0) == Some("dir"))
-    assert(search_param_fault("x", "active", "relevance", "desc", 51, 0) == Some("limit"))
-    assert(search_param_fault("x", "active", "relevance", "desc", 0, 0) == Some("limit"))
-    assert(search_param_fault("x", "active", "relevance", "desc", 20, -1) == Some("offset"))
+    assert(tsj_jnumber_of(tsj_ask(index, "", "active", "relevance", "desc", 20, ""), "pending") == 2)
+    assert(tsj_jnumber_of(tsj_ask(index, "", "active", "relevance", "desc", 20, ""), "threads") == 3)
+    assert(search_param_fault("", "active", "relevance", "desc", 20, "").is_none())
+    assert(search_param_fault("x", "all", "relevance", "desc", 20, "") == Some("scope"))
+    assert(search_param_fault("x", "active", "title", "desc", 20, "") == Some("sort"))
+    assert(search_param_fault("x", "active", "relevance", "up", 20, "") == Some("dir"))
+    assert(search_param_fault("x", "active", "relevance", "desc", 51, "") == Some("limit"))
+    assert(search_param_fault("x", "active", "relevance", "desc", 0, "") == Some("limit"))
 }
 
 // The lines of the index file as the hub writes them: `id` is `summary-<thread>`, the thread is `trace`.
@@ -317,8 +387,8 @@ test "search: the index file and the transcripts are read from the folders of th
         index.threads[0] = search_read(data, index.threads[0])
         assert(index.threads[0].ready && index.threads[0].segs.len() == 1 && index.threads[0].created == 500)
         assert(index.pending() == 0)
-        assert(tsj_ids(search_reply(index, "иголка", "active", "relevance", "desc", 20, 0)) == "t-one")
-        assert(tsj_ids(search_reply(index, "", "archived", "relevance", "desc", 20, 0)) == "t-three")
+        assert(tsj_ids(search_reply(index, "иголка", "active", "relevance", "desc", 20, "")) == "t-one")
+        assert(tsj_ids(search_reply(index, "", "archived", "relevance", "desc", 20, "")) == "t-three")
         // the file changed: the thread waits for a new reading, the other one does not
         ro rewrote = write_text(Path.from_bytes("${data}/t-one/history-preview.json".bytes()), tsj_preview(tsj_events1(tsj_ev("user_message", 1, "t1", "Теперь другое"))))
         index.threads = search_sync(index, read_thread_index(cache) ?? "")
@@ -332,3 +402,40 @@ test "search: the index file and the transcripts are read from the folders of th
     }
 }
 
+// The feed is incremental: the second handing over continues the first one, the chunk of the open turn joins the text of its turn.
+test "search: the lines from the hub come in parts and continue the thread" {
+    mut threads = []SearchThread.new()
+    threads.push(tsj_t_thread("live", "Живой", "P", false, 900, 0, ""))
+    ro index = SearchIndex { data_dir: "", cache_dir: "", threads }
+    mut one = []str.new()
+    one.push("{\"kind\":\"session_created\",\"step\":0,\"time\":1000,\"input\":{\"text\":\"\"}}")
+    one.push("{\"kind\":\"user_message\",\"step\":1,\"time\":1001,\"input\":{\"turn\":\"t1\",\"text\":\"Первое слово\"}}")
+    one.push("{\"kind\":\"agent_chunk\",\"step\":2,\"time\":1002,\"input\":{\"turn\":\"t1\",\"text\":\"Ответ \"}}")
+    mut two = []str.new()
+    two.push("{\"kind\":\"agent_chunk\",\"step\":3,\"time\":1003,\"input\":{\"turn\":\"t1\",\"text\":\"продолжается\"}}")
+    two.push("{\"kind\":\"agent_done\",\"step\":4,\"time\":1004,\"input\":{\"turn\":\"t1\",\"text\":\"\"}}")
+    two.push("{\"kind\":\"user_message\",\"step\":5,\"time\":1005,\"input\":{\"turn\":\"t2\",\"text\":\"Второе слово\"}}")
+    ro part1 = match search_fed(index, SearchFeed { thread: "live", from: 0, lines: one }) {
+        Some(t) => t
+        None => panic("the first part is taken")
+    }
+    assert(part1.fed && part1.fed_at == 3 && part1.segs.len() == 2)
+    mut with_one = []SearchThread.new()
+    with_one.push(part1)
+    ro step = SearchIndex { data_dir: "", cache_dir: "", threads: with_one }
+    // a part that does not continue what the thread has is not taken
+    assert(search_fed(step, SearchFeed { thread: "live", from: 9, lines: two }) == None)
+    ro part2 = match search_fed(step, SearchFeed { thread: "live", from: 3, lines: two }) {
+        Some(t) => t
+        None => panic("the second part continues the first")
+    }
+    // the chunk of the open turn joined the answer: one text, then the second message of the owner
+    assert(part2.fed_at == 6 && part2.segs.len() == 3)
+    assert(part2.segs[1].text == "Ответ продолжается")
+    mut with_two = []SearchThread.new()
+    with_two.push(part2)
+    ro live = SearchIndex { data_dir: "", cache_dir: "", threads: with_two }
+    assert(tsj_ids(tsj_ask(live, "продолжается", "active", "relevance", "desc", 20, "")) == "live")
+    assert(tsj_ids(tsj_ask(live, "первое второе", "active", "relevance", "desc", 20, "")) == "live")
+    assert(search_feed("live", 3, two) == "live\n3\n${two[0]}\n${two[1]}\n${two[2]}")
+}

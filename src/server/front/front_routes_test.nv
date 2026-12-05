@@ -131,7 +131,7 @@ test "routes: the search of the threads refuses an unknown parameter, a bad valu
     assert(search_refuses(router, "/api/thread-search?q=a&limit=51"))
     assert(search_refuses(router, "/api/thread-search?q=a&limit=0"))
     assert(search_refuses(router, "/api/thread-search?q=a&limit=x"))
-    assert(search_refuses(router, "/api/thread-search?q=a&offset=-1"))
+    assert(search_refuses(router, "/api/thread-search?q=a&cursor=not%7Ca%7Bcursor"))
     ro foreign = http_get(router, "/api/thread-search?q=a", "http://evil.example")
     assert(foreign.starts_with("HTTP/1.1 403") && foreign.contains("\"code\":\"forbidden_origin\""))
     // a fiber that does not answer is "busy"
@@ -150,12 +150,12 @@ test "routes: the search of the threads answers from its fiber, and the text of 
     ro router = search_router(asks.tx)
     detach {
         match asks.rx.recv() {
-            Some(ask) => { answer_search(ask, "{\"items\":[{\"id\":\"t1\",\"name\":\"N\",\"project\":\"P\",\"archived\":false,\"created\":1,\"updated\":2,\"title_match\":0,\"project_match\":false,\"excerpt\":{\"role\":\"user\",\"seq\":3,\"turn\":\"t\",\"text\":\"пароль Bearer abc123DEF\"}}],\"total\":1,\"offset\":0,\"limit\":20,\"totals\":{\"active\":1,\"archived\":0},\"pending\":0,\"threads\":1}") }
+            Some(ask) => { answer_search(ask, "{\"items\":[{\"id\":\"t1\",\"name\":\"N\",\"project\":\"P\",\"archived\":false,\"created\":1,\"updated\":2,\"title_match\":0,\"project_match\":false,\"excerpt\":{\"role\":\"user\",\"seq\":3,\"turn\":\"t\",\"text\":\"пароль Bearer abc123DEF\"}}],\"total\":1,\"limit\":20,\"totals\":{\"active\":1,\"archived\":0},\"pending\":0,\"threads\":1,\"next_cursor\":\"\"}") }
             None => ()
         }
     }
-    ro ok = http_get(router, "/api/thread-search?q=a&scope=active&sort=updated&dir=asc&limit=5&offset=0", "")
+    ro ok = http_get(router, "/api/thread-search?q=a&scope=active&sort=updated&dir=asc&limit=5&cursor=%7C5%7Ct1", "")
     assert(ok.starts_with("HTTP/1.1 200"))
-    assert(ok.contains("\"total\":1") && ok.contains("\"id\":\"t1\"") && ok.contains("\"offset\":0") && ok.contains("\"pending\":0"))
+    assert(ok.contains("\"total\":1") && ok.contains("\"id\":\"t1\"") && ok.contains("\"next_cursor\":\"\"") && ok.contains("\"pending\":0"))
     assert(!ok.contains("abc123DEF") && ok.contains("Bearer <token>"))
 }

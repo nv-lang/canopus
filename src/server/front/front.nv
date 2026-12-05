@@ -25,7 +25,7 @@ import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
 import std.fs.{DirFs, File, Path, Fs, real_fs, read_text, create_dir_all}
 import canopus.storage.{read_thread_index, thread_file, secret_redact}
-import canopus.server.search.{SearchAsk, search_param_fault, run_thread_search, new_search_index}
+import canopus.server.search.{SearchAsk, SearchLink, search_param_fault, run_thread_search, new_search_index}
 import std.io.{stderr}
 import std.net.{TcpListener, TcpStream, real_net}
 import std.prelude.effects.{real_random}
@@ -873,15 +873,12 @@ fn thread_search_route(asks ChanTx[SearchAsk], port int) -> fn(ServerRequest) ->
             Ok(n) => n
             Err(e) => -1
         }
-        ro offset = match (req.query_param("offset") ?? "0").to_int() {
-            Ok(n) => n
-            Err(e) => -1
-        }
-        match search_param_fault(query, scope, sort, dir, limit, offset) {
+        ro cursor = req.query_param("cursor") ?? ""
+        match search_param_fault(query, scope, sort, dir, limit, cursor) {
             Some(name) => json_reply(400, api_error_json("invalid_parameter", "bad value of the query parameter: ${name}"))
             None => {
                 ro answer = Chan[str].new(1)
-                mut waiting = asks.try_send(SearchAsk { query, scope, sort, dir, limit, offset, reply: answer.tx })
+                mut waiting = asks.try_send(SearchAsk { query, scope, sort, dir, limit, cursor, reply: answer.tx })
                 mut waited = 0
                 mut text = ""
                 while waiting {
@@ -909,6 +906,7 @@ fn thread_search_route(asks ChanTx[SearchAsk], port int) -> fn(ServerRequest) ->
         }
     }
 }
+
 
 // ----- the query parameters: an unknown one is a refusal, not a silent ignore (task 326) -----
 
@@ -1147,7 +1145,7 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
     ro r4t = router.get("/api/session-trace/{id}", strict_query(["from", "to", "mail_at", "mail_bytes"], trace_route(data_dir, port)))?
     ro threads = router.get("/api/sessions-index", strict_query([]str.new(), thread_index_route(layout.cache, port)))?
     // the global search of the threads (task 376): one page of one scope from the index of the fiber of the search
-    ro search = router.get("/api/thread-search", strict_query(["q", "scope", "sort", "dir", "limit", "offset"], thread_search_route(search_asks, port)))?
+    ro search = router.get("/api/thread-search", strict_query(["q", "scope", "sort", "dir", "limit", "cursor"], thread_search_route(search_asks, port)))?
     ro history = router.get("/api/session-history/{id}", strict_query([]str.new(), history_preview_route(data_dir, port)))?
     ro r4diff = router.get("/api/session-diff/{id}", strict_query(["path"], thread_diff_route(diff_source, port)))?
     ro reviewed = router.post("/api/session-diff/{id}/review", strict_query([]str.new(), diff_review_route(diff_source, port)))?
@@ -1250,14 +1248,16 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
         Ok(_) => log_line("local daemon ${id} is ready")
         Err(reason) => { log_line(reason); panel.close(); exit_process(2); return }
     }
+    // the hub hands the lines of its threads to the search through this channel, without waiting
+    ro search_feed = Chan[str].new(64)
     detach {
-        ro code = run_hub_loop(hub_settings, commands.rx, events.tx, false)
+        ro code = run_hub_loop(hub_settings, commands.rx, events.tx, false, search: SearchLink { on: true, tx: search_feed.tx })
         exit_process(code)
     }
     ro diff_source = ReviewSource { data: settings.data_dir, state: settings.layout.state, store: hub_settings.store, pg: hub_settings.pg }
     // the search of the threads reads the transcripts in a fiber of its own, never in the loop of the hub (task 376)
     ro search_asks = Chan[SearchAsk].new(64)
-    detach { with Fs = real_fs() { run_thread_search(search_asks.rx, new_search_index(settings.data_dir, settings.layout.cache)) } }
+    detach { with Fs = real_fs() { run_thread_search(search_asks.rx, search_feed.rx, new_search_index(settings.data_dir, settings.layout.cache)) } }
     match build_router(settings.web_dir, settings.port, daemon_admin.tx, commands.tx, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, settings.stt_model, stt_asks.tx, stt_mgr.tx, model_asks.tx, settings.data_dir, settings.max_image_bytes, settings.layout, meta_source, work_dir_now(), diff_source, default_agent: hub_settings.default_agent, search_asks: search_asks.tx) {
         Err(e) => {
             log_line("the routes cannot be set: ${e}")

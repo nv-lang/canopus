@@ -10,6 +10,7 @@
 //
 module canopus.server
 
+import canopus.server.search.{SearchLink, search_link_none}
 import canopus.acp.{LineSplitter}
 import canopus.storage.{thread_index_path, replace_file}
 import std.fs.{Fs, Path}
@@ -136,9 +137,9 @@ fn trace_ready_stage(enabled bool, stage str, started int) Time Io -> () {
     if elapsed >= 500 { to_log("sessions_ready ${finished} ${stage} ms=${elapsed}") }
 }
 
-export fn run_hub_loop(settings ServerSettings, commands ChanRx[HubCommand], events ChanTx[Outgoing], stdio bool) Proc Detach Time Net Fs Os Io -> int {
+export fn run_hub_loop(settings ServerSettings, commands ChanRx[HubCommand], events ChanTx[Outgoing], stdio bool, search SearchLink = search_link_none()) Proc Detach Time Net Fs Os Io -> int {
     ro trace_ready = (env("CANOPUS_TRACE_SESSIONS_READY") ?? "") == "1"
-    match start_hub_for_pages(settings) {
+    match start_hub_for_pages(settings, search: search) {
         Err(reason) => {
             to_log("the hub cannot start: ${reason}")
             1
@@ -213,6 +214,8 @@ export fn run_hub_loop(settings ServerSettings, commands ChanRx[HubCommand], eve
                 }
                 ro pump_end = Time.now().unix_millis()
                 running_hub.hub.collect_history_previews()
+                // the search of the threads is fed in every pass, busy or not: the lines of a thread with an open turn are searched while it runs
+                running_hub.hub.feed_search(8)
                 if running && !busy && preview_due > 0 && Time.now().unix_millis() >= preview_due && !running_hub.hub.prioritize_agent_start() {
                     ro preview_started = if trace_ready { Time.now().unix_millis() } else { 0 }
                     if running_hub.hub.schedule_history_preview() { preview_due = 0 }

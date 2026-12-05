@@ -39,12 +39,59 @@ type SearchSeg { role str, seq int, turn str, text str, fold str }
 // `name_words`, `project_starts` and `segs_words` serve the match: the beginnings of the words of the name, of the name of the project and of the messages.
 type SearchThread {
     id str, name str, fold str, project str, project_fold str, project_starts []int, archived bool, created int, updated int,
-    marker str, ready bool, bytes int, segs []SearchSeg, name_words []str, segs_words []str
+    marker str, ready bool, fed bool, fed_at int, bytes int, segs []SearchSeg, name_words []str, segs_words []str
 }
 
 type SearchIndex { data_dir str, cache_dir str, threads []SearchThread }
 
-type SearchAsk { query str, scope str, sort str, dir str, limit int, offset int, reply ChanTx[str] }
+type SearchAsk { query str, scope str, sort str, dir str, limit int, cursor str, reply ChanTx[str] }
+
+// The transcript of one thread as the hub holds it in memory, as ONE text: the first line is the thread, the second is the number of the line of the page the
+// rest starts from, the rest are the lines the page received since the previous handing over (one JSON event per line; an event line has no break of its own).
+// It comes to the fiber off the disk - so a thread with an open turn and a thread of the PostgreSQL store (which keeps no files) are searched too. The loop
+// of the hub only hands the text over, it never waits. Only the new lines go: the garbage of the loop of the hub grows with what was written, not with the
+// whole transcript each time.
+export fn search_feed(thread str, from int, lines []str) -> str {
+    "${thread}\n${from}\n${lines.join("\n")}"
+}
+
+// The thread, the start and the lines of a transcript as it came from the hub.
+export type SearchFeed { thread str, from int, lines []str }
+
+// The feed is split by its line breaks by bytes (the `lines` of the library is not proven safe for a fiber); a line of a page event has no break of its own.
+fn feed_parse(text str) -> SearchFeed {
+    mut parts = []str.new()
+    mut start = 0
+    ro len = text.byte_len()
+    mut i = 0
+    while i < len {
+        if (text.bytes()[i] as int) == 10 {
+            parts.push(text[start..i])
+            start = i + 1
+        }
+        i += 1
+    }
+    if start < len {
+        parts.push(text[start..len])
+    }
+    mut lines = []str.new()
+    for n in 0..parts.len() {
+        if n >= 2 {
+            lines.push(parts[n])
+        }
+    }
+    ro from = match parts[1].to_int() {
+        Ok(n) => n
+        Err(e) => 0
+    }
+    SearchFeed { thread: parts[0], from, lines }
+}
+
+// The link from the hub to the fiber of the search. A hub without the search has the link switched off and a channel nobody reads: the option of a channel is not
+// written as `Option[ChanTx[..]]` (the code generation of Oracle 0.1.11 does not emit that type), the switch is a field.
+export type SearchLink { on bool, tx ChanTx[str] }
+
+export fn search_link_none() -> SearchLink => { on: false, tx: Chan[str].new(1).tx }
 
 // One thread that matches the query, with what matched.
 type SearchHit { t SearchThread, tier int, project bool, excerpt Option[SearchSeg], excerpt_at int }
@@ -358,21 +405,36 @@ fn ts_seg(role str, turn str, seq int, parts []str) -> Option[SearchSeg] {
 }
 
 /// The texts of one transcript (`history-preview.json` of a thread): the words of the owner, the answers of the agent (the chunks of one turn are one text) and its notes.
-/// The second value is the time the thread was created. After `SEARCH_THREAD_BYTES` the thread keeps what it has.
+/// The second value is the time the thread was created.
 export fn search_segments(preview str) -> ([]SearchSeg, int) {
-    mut segs = []SearchSeg.new()
-    mut created = 0
-    ro root = match Json.parse(preview) {
-        Ok(v) => v.object()
-        Err(e) => return (segs, created)
-    }
-    ro entries = match root {
-        Some(o) => match o.get("entries") {
-            Some(v) => v.array() ?? []JsonValue.new()
+    ro entries = match Json.parse(preview) {
+        Ok(v) => match v.object() {
+            Some(o) => match o.get("entries") {
+                Some(items) => items.array() ?? []JsonValue.new()
+                None => []JsonValue.new()
+            }
             None => []JsonValue.new()
         }
-        None => []JsonValue.new()
+        Err(e) => []JsonValue.new()
     }
+    ts_segments(entries)
+}
+
+/// The texts of the lines the hub hands over (one page event per line).
+export fn search_segments_of_lines(lines []str) -> ([]SearchSeg, int) {
+    mut entries = []JsonValue.new()
+    for line in lines {
+        match Json.parse(line) {
+            Ok(v) => entries.push(v)
+            Err(e) => ()
+        }
+    }
+    ts_segments(entries)
+}
+
+fn ts_segments(entries []JsonValue) -> ([]SearchSeg, int) {
+    mut segs = []SearchSeg.new()
+    mut created = 0
     mut role = ""
     mut turn = ""
     mut seq = 0
@@ -382,7 +444,8 @@ export fn search_segments(preview str) -> ([]SearchSeg, int) {
         ro rec = item.object() ?? JsonObject.new()
         ro kind = ts_text(rec, "kind")
         if kind == "session_created" {
-            created = ts_number(rec, "time"); continue
+            created = ts_number(rec, "time")
+            continue
         }
         if kind != "user_message" && kind != "agent_chunk" {
             continue
@@ -415,7 +478,6 @@ export fn search_segments(preview str) -> ([]SearchSeg, int) {
     (segs, created)
 }
 
-// A thread of the index from its line in `threads-index.json`; what was read before is kept.
 fn ts_thread(rec JsonObject, old SearchThread) -> SearchThread {
     ro input = ts_child(rec, "input") ?? JsonObject.new()
     ro name = ts_text(input, "name")
@@ -424,7 +486,7 @@ fn ts_thread(rec JsonObject, old SearchThread) -> SearchThread {
     mut t = SearchThread {
         id: ts_text(rec, "trace"), name, fold: search_fold(name), project, project_fold, project_starts: s_word_starts(project_fold),
         archived: ts_flag(input, "archived"), created: old.created, updated: ts_number(rec, "time"),
-        marker: old.marker, ready: old.ready, bytes: old.bytes, segs: old.segs, name_words: s_sorted_unique(search_words(search_fold(name))), segs_words: old.segs_words
+        marker: old.marker, ready: old.ready, fed: old.fed, fed_at: old.fed_at, bytes: old.bytes, segs: old.segs, name_words: s_sorted_unique(search_words(search_fold(name))), segs_words: old.segs_words
     }
     t
 }
@@ -467,7 +529,8 @@ export fn search_sync(index SearchIndex, index_text str) Fs -> []SearchThread {
         }
         mut t = ts_thread(rec, old)
         ro marker = ts_marker(index.data_dir, id)
-        if marker != t.marker {
+        // a thread fed by the hub is not read from the disk again: the hub brings every change of its lines itself
+if marker != t.marker && !t.fed {
             t.ready = false
         }
         fresh.push(t)
@@ -482,6 +545,7 @@ export fn search_read(data_dir str, mut t SearchThread) Fs -> SearchThread {
     t.segs_words = []str.new()
     t.bytes = 0
     t.ready = true
+    t.fed = false
     if t.marker == "" {
         return t
     }
@@ -508,6 +572,134 @@ export fn search_read(data_dir str, mut t SearchThread) Fs -> SearchThread {
     t
 }
 
+/// The union of two lists sorted without repeats.
+fn s_union(a []str, b []str) -> []str {
+    mut out = []str.new()
+    mut i = 0
+    mut j = 0
+    ro na = a.len()
+    ro nb = b.len()
+    while !(i >= na && j >= nb) {
+        ro a_left = if i < na { true } else { false }
+        ro b_left = if j < nb { true } else { false }
+        ro left = if a_left {
+            a[i]
+        } else {
+            ""
+        }
+        ro right = if b_left {
+            b[j]
+        } else {
+            ""
+        }
+        ro both = if a_left && b_left { 0 } else { 1 }
+        ro compared = left.compare(right)
+        ro order = if both == 0 {
+            compared
+        } else {
+            if b_left {
+                -1
+            } else {
+                1
+            }
+        }
+        if a_left && (order <= 0 || !b_left) {
+            ro word = a[i]
+            if out.len() == 0 || out[out.len() - 1] != word {
+                out.push(word)
+            }
+            i += 1
+        }
+        if b_left && (order >= 0 || !a_left) {
+            ro word = b[j]
+            if out.len() == 0 || out[out.len() - 1] != word {
+                out.push(word)
+            }
+            j += 1
+        }
+    }
+    out
+}
+
+/// Lines of the thread from the hub: the thread of the index takes them as its own and is ready. The lines continue what the thread already has (the
+/// number of the first line says so); the first new segment that belongs to the turn of the last one (the chunks of one turn) joins it. `None` when
+/// the thread is not in the index (yet) or the lines do not continue what it has (the hub hands the whole transcript over again then).
+export fn search_fed(index SearchIndex, feed SearchFeed) -> Option[SearchThread] {
+    for known in index.threads {
+        if known.id != feed.thread {
+            continue
+        }
+        mut t = known
+        if !t.fed && feed.from > 0 {
+            return None
+        }
+        if t.fed && feed.from != t.fed_at {
+            return None
+        }
+        ro (segs, created) = search_segments_of_lines(feed.lines)
+        mut joined = []SearchSeg.new()
+        mut rest = segs
+        if t.fed && t.segs.len() > 0 && segs.len() > 0 {
+            ro last = t.segs[t.segs.len() - 1]
+            ro first = segs[0]
+            if last.role == first.role && last.turn == first.turn && first.role != "user" {
+                ro text = "${last.text}${first.text}"
+                ro fold = "${last.fold}${first.fold}"
+                joined.push(SearchSeg { role: last.role, turn: last.turn, seq: last.seq, text, fold })
+                mut tail = []SearchSeg.new()
+                for n in 0..segs.len() {
+                    if n > 0 {
+                        tail.push(segs[n])
+                    }
+                }
+                rest = tail
+            }
+        }
+        mut added = 0
+        for seg in segs {
+            added += seg.text.byte_len() + seg.fold.byte_len()
+        }
+        mut bytes = t.bytes + added
+        mut words = []str.new()
+        // the words of every new segment, the joined one included
+        for seg in segs {
+            for w in search_words(seg.fold) {
+                words.push(w)
+            }
+        }
+        mut kept = []SearchSeg.new()
+        for n in 0..t.segs.len() {
+            if joined.len() > 0 && n == t.segs.len() - 1 {
+                continue
+            }
+            kept.push(t.segs[n])
+        }
+        for seg in joined {
+            kept.push(seg)
+        }
+        for seg in rest {
+            kept.push(seg)
+        }
+        t.segs = kept
+        t.segs_words = if t.fed { s_union(t.segs_words, s_sorted_unique(words)) } else { s_sorted_unique(words) }
+        if !t.fed {
+            bytes = 0
+            for seg in kept {
+                bytes += seg.text.byte_len() + seg.fold.byte_len()
+            }
+        }
+        t.bytes = bytes
+        t.fed = true
+        t.fed_at = feed.from + feed.lines.len()
+        t.ready = true
+        if created > 0 {
+            t.created = created
+        }
+        return Some(t)
+    }
+    None
+}
+
 export fn SearchIndex @pending() -> int {
     mut n = 0
     for t in @threads {
@@ -520,7 +712,7 @@ export fn SearchIndex @pending() -> int {
 
 fn s_new_thread() -> SearchThread => {
     id: "", name: "", fold: "", project: "", project_fold: "", project_starts: []int.new(), archived: false, created: 0, updated: 0,
-    marker: "", ready: true, bytes: 0, segs: []SearchSeg.new(), name_words: []str.new(), segs_words: []str.new()
+    marker: "", ready: true, fed: false, fed_at: 0, bytes: 0, segs: []SearchSeg.new(), name_words: []str.new(), segs_words: []str.new()
 }
 
 // Does the query of the project match the name of the project: the whole query is the beginning of the name or of one of its words.
@@ -690,14 +882,85 @@ fn s_hit_json(h SearchHit) -> JsonObject {
     o
 }
 
-/// The answer of the search: one page of one scope and the totals of both. `pending` is how many threads are not read yet (the page asks again while it is not zero).
-export fn search_reply(index SearchIndex, query str, scope str, sort str, dir str, limit int, offset int) -> str {
+// A cursor is the place of the last row of a page in the order of the answer: `<class>|<time>|<thread>`. The class is the rank of a row by relevance (three digits:
+// the match of the name, of the project, of a message); for the orders by time it is empty. The next page is everything after that place, whatever changed in between:
+// a thread that moved does not repeat and does not vanish. The thread id cannot hold `|` (`valid_thread_name`), so the cursor is split at its two bars.
+const SEARCH_MAX_ID = 128
+
+/// The class of a row by relevance, as one text of three digits.
+fn s_class(h SearchHit) -> str {
+    ro project = if h.project { 1 } else { 0 }
+    ro excerpt = if h.excerpt.is_some() { 1 } else { 0 }
+    "${h.tier}${project}${excerpt}"
+}
+
+/// The cursor of a row under the order of the answer.
+fn s_cursor_of(h SearchHit, sort str) -> str {
+    ro class = if sort == "relevance" { s_class(h) } else { "" }
+    ro time = if sort == "created" { h.t.created } else { h.t.updated }
+    "${class}|${time}|${h.t.id}"
+}
+
+/// The cursor of a request, checked: the class, the time and the thread. `Err` names the parameter when the text is not a cursor.
+fn s_cursor_parse(cursor str, sort str) -> Result[(str, int, str), str] {
+    ro first = match cursor.find("|") {
+        Some(i) => i
+        None => return Err("cursor")
+    }
+    ro rest = cursor[first + 1..cursor.byte_len()]
+    ro second = match rest.find("|") {
+        Some(i) => i
+        None => return Err("cursor")
+    }
+    ro class = cursor[..first]
+    ro time_text = rest[..second]
+    ro id = rest[second + 1..rest.byte_len()]
+    if class.byte_len() > 3 || id.byte_len() == 0 || id.byte_len() > SEARCH_MAX_ID {
+        return Err("cursor")
+    }
+    for c in class.chars() {
+        if !c.is_numeric() {
+            return Err("cursor")
+        }
+    }
+    match time_text.to_int() {
+        Ok(time) => Ok((class, time, id))
+        Err(e) => Err("cursor")
+    }
+}
+
+/// Is the row after the place of the cursor in the order of the answer?
+fn s_after(h SearchHit, class str, time int, id str, sort str, dir str) -> bool {
+    if sort == "relevance" {
+        ro mine = s_class(h)
+        ro by_class = mine.compare(class)
+        if by_class != 0 {
+            return by_class < 0
+        }
+        if h.t.updated != time {
+            return h.t.updated < time
+        }
+        return h.t.id.compare(id) < 0
+    }
+    ro mine = if sort == "created" { h.t.created } else { h.t.updated }
+    ro by_time = s_dir(mine, time, dir)
+    if by_time != 0 {
+        return by_time > 0
+    }
+    h.t.id.compare(id) < 0
+}
+
+/// The answer of the search: one page of one scope, the cursor of the next page and the totals of both. `pending` is how many threads are not read yet (the page
+/// asks again while it is not zero). An empty cursor is the first page; `next_cursor` is empty when the page is the last.
+export fn search_reply(index SearchIndex, query str, scope str, sort str, dir str, limit int, cursor str) -> str {
     ro hits = search_hits(index, query)
     mut active = 0
     mut archived = 0
     mut page_hits = []SearchHit.new()
     for h in hits {
-        if h.t.archived { archived += 1 } else {
+        if h.t.archived {
+            archived += 1
+        } else {
             active += 1
         }
         if (scope == "archived") == h.t.archived {
@@ -705,21 +968,27 @@ export fn search_reply(index SearchIndex, query str, scope str, sort str, dir st
         }
     }
     s_sort_hits(page_hits, sort, dir)
+    ro (class, time, id) = match s_cursor_parse(cursor, sort) {
+        Ok(parts) => parts
+        Err(name) => ("", 0, "")
+    }
+    mut start = 0
+    if cursor.byte_len() > 0 {
+        while start < page_hits.len() && !s_after(page_hits[start], class, time, id, sort, dir) {
+            start += 1
+        }
+    }
     mut rows = []JsonValue.new()
-    for i in 0..page_hits.len() {
-        if i < offset {
-            continue
-        }
-        if rows.len() >= limit {
-            break
-        }
-        rows.push(JsonValue.object(s_hit_json(page_hits[i])))
+    mut at = start
+    while at < page_hits.len() && rows.len() < limit {
+        rows.push(JsonValue.object(s_hit_json(page_hits[at])))
+        at += 1
     }
     mut o = JsonObject.new()
     s_put(o, "items", JsonValue.array(rows))
     s_put(o, "total", JsonValue.int(page_hits.len()))
-    s_put(o, "offset", JsonValue.int(offset))
     s_put(o, "limit", JsonValue.int(limit))
+    s_put(o, "next_cursor", JsonValue.str(if at < page_hits.len() && at > start { s_cursor_of(page_hits[at - 1], sort) } else { "" }))
     mut totals = JsonObject.new()
     s_put(totals, "active", JsonValue.int(active))
     s_put(totals, "archived", JsonValue.int(archived))
@@ -732,8 +1001,8 @@ export fn search_reply(index SearchIndex, query str, scope str, sort str, dir st
 /// A new index over the folders of one instance; nothing is read until the first request.
 export fn new_search_index(data_dir str, cache_dir str) -> SearchIndex => { data_dir, cache_dir, threads: []SearchThread.new() }
 
-/// Are the parameters of a request those the route knows? The first bad one is named by its machine code.
-export fn search_param_fault(query str, scope str, sort str, dir str, limit int, offset int) -> Option[str] {
+/// Are the parameters of a request those the route knows? The first bad one is named by its machine code. The cursor must be a cursor of this sort.
+export fn search_param_fault(query str, scope str, sort str, dir str, limit int, cursor str) -> Option[str] {
     if query.byte_len() > SEARCH_MAX_QUERY {
         return Some("query")
     }
@@ -749,41 +1018,96 @@ export fn search_param_fault(query str, scope str, sort str, dir str, limit int,
     if limit < 1 || limit > SEARCH_MAX_LIMIT {
         return Some("limit")
     }
-    if offset < 0 || offset > 100000 {
-        return Some("offset")
+    // an empty cursor is the first page
+    if cursor.byte_len() > 0 {
+        match s_cursor_parse(cursor, sort) {
+            Ok(parts) => ()
+            Err(name) => return Some(name)
+        }
     }
     None
 }
 
-/// The fiber of the search: reads the transcripts that wait, one per step, and answers the requests by what is indexed. It ends when the channel closes.
-// `#fiber_safe` on the index: the fiber is the only owner of it (it is made in the body of the `detach` that starts the fiber) and it is reached through no other way.
-export fn run_thread_search(asks ChanRx[SearchAsk], #fiber_safe mut index SearchIndex) Fs Time -> () {
-    mut running = true
+// Longer than the 300 ms for which the front keeps the connection of an answer before it closes it (the timer of the close of a stream in Polaris).
+const SEARCH_QUIET_MS = 450
+// How many transcripts are read from the disk in one turn.
+const SEARCH_READ_PER_TURN = 8
+
+/// The fiber of the search: takes the transcripts the hub hands over, reads the ones on the disk that wait, and answers the requests by what is indexed.
+/// The turn is driven by the requests: with nothing to do the fiber sleeps on its channel, it never polls.
+///
+/// The turn begins with a pause. Reading and folding the transcripts makes the most garbage of the process, and the collector of garbage of Oracle 0.1.11
+/// frees the timer with which the front closes a connection 300 ms after an answer while that timer still waits in the loop: the process ends with
+/// SIGSEGV in `uv_timer_start` (a check of the task 376; the same end comes on a clean main with any route asked next to a page at work). So the
+/// fiber is quiet while the timer of the last answer can be alive, and makes its garbage only before an answer of its own, when no close waits.
+export fn run_thread_search(asks ChanRx[SearchAsk], feed ChanRx[str], #fiber_safe mut index SearchIndex) Fs Time -> () {
     mut synced = 0
-    while running {
-         // one waiting transcript is read, then the requests are looked at again: a request never waits for more than one transcript
-        mut read_one = false
+    while true {
+        SEARCH_QUIET_MS.to_millis().sleep()
+        // the transcripts from the hub that came: all of them, never a wait
+        for n in 0..64 {
+            ro item = feed.try_recv()
+            match item {
+                Some(text) => {
+                    ro given = feed_parse(text)
+                    // the thread may be new to the index: the list is read again before the lines are looked for
+                    ro now = Time.now().unix_millis()
+                    if now - synced >= SEARCH_RESTAT_MS {
+                        index.threads = search_sync(index, read_thread_index(index.cache_dir) ?? "")
+                        synced = now
+                    }
+                    for i in 0..index.threads.len() {
+                        if index.threads[i].id != given.thread {
+                            continue
+                        }
+                        match search_fed(index, given) {
+                            Some(t) => {
+                                index.threads[i] = t
+                            }
+                            None => ()
+                        }
+                    }
+                }
+                None => break
+            }
+        }
+        // the waiting transcripts are read from the disk (the threads without a feed), a few per turn, all before the answers of the turn
+        mut read = 0
         for i in 0..index.threads.len() {
+            if read >= SEARCH_READ_PER_TURN {
+                break
+            }
             if index.threads[i].ready {
                 continue
             }
             index.threads[i] = search_read(index.data_dir, index.threads[i])
-            read_one = true
-            break
+            read += 1
         }
-        ro ask = if read_one { asks.try_recv() } else { asks.recv() }
+        // the first request is waited for; the ones that came while the fiber worked are answered in the same turn
+        ro ask = asks.recv()
         match ask {
             Some(ask) => {
-                 // the list of the threads and the files of their transcripts are looked at again not more often than once in `SEARCH_RESTAT_MS`
+                // the list of the threads and the files of their transcripts are looked at again not more often than once in `SEARCH_RESTAT_MS`
                 ro now = Time.now().unix_millis()
                 if now - synced >= SEARCH_RESTAT_MS {
                     index.threads = search_sync(index, read_thread_index(index.cache_dir) ?? "")
                     synced = now
                 }
-                ro text = search_reply(index, ask.query, ask.scope, ask.sort, ask.dir, ask.limit, ask.offset)
+                ro text = search_reply(index, ask.query, ask.scope, ask.sort, ask.dir, ask.limit, ask.cursor)
                 ro sent = ask.reply.send(text)
+                while true {
+                    match asks.try_recv() {
+                        Some(next) => {
+                            ro more = search_reply(index, next.query, next.scope, next.sort, next.dir, next.limit, next.cursor)
+                            ro sent_next = next.reply.send(more)
+                        }
+                        None => break
+                    }
+                }
             }
-            None => { if !read_one { running = false } }
+            None => {
+                return
+            }
         }
     }
 }

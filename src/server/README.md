@@ -136,20 +136,27 @@ The front turns a recording into text with a local recognizer (task 192f); nothi
 
 ### The search of the threads: `/api/thread-search` (task 376)
 
-`GET /api/thread-search?q=&scope=active|archived&sort=relevance|updated|created&dir=asc|desc&limit=1..50&offset=0..100000` answers with one page of one scope:
-`{"items":[...], "total", "offset", "limit", "totals":{"active","archived"}, "pending", "threads"}`. An item is
-`{"id","name","project","archived","created","updated","title_match","project_match","excerpt"}`; `excerpt` is `null` or `{"role","seq","turn","text"}` with a window of one message
-around the first match, through `secret_redact`.
+`GET /api/thread-search?q=&scope=active|archived&sort=relevance|updated|created&dir=asc|desc&limit=1..50&cursor=` answers with one page of one scope:
+`{"items":[...], "total", "limit", "next_cursor", "totals":{"active","archived"}, "pending", "threads"}`. An item is
+`{"id","name","project","archived","created","updated","title_match","project_match","excerpt"}`; `excerpt` is `null` or `{"role","seq","turn","text"}` with a
+window of one message around the first match, through `secret_redact`.
+
+The pages go by a cursor: `next_cursor` is the place of the last row of the page in the order of the answer (`<class>|<time>|<thread>`; the class is the rank by
+relevance, empty for the orders by time). The next page is everything after that place, so a thread that moved between the pages does not repeat and does not
+vanish. An empty `cursor` is the first page; an empty `next_cursor` says the page is the last. A damaged cursor is 400 `invalid_parameter`.
 
 What is searched: the name of the thread, the name of its project and the texts of the messages (the words of the owner, the answers and the notes of the agent). Every word of the
 query must be the beginning of a word of the thread; the words may sit in different places (one in the name, another in a message). The name also matches when the letters of the query
 follow in it in order; the project matches when the whole query is the beginning of its name or of a word of it. An empty query returns the recent threads. One character looks at the
 names and the projects only: the messages are searched from two characters.
 
-The search runs in a fiber of its own ([`search/thread_search.nv`](search/thread_search.nv)), never in the loop of the hub. The fiber keeps an index in memory: one record per thread
-of `threads-index.json` and the texts of its `history-preview.json`. A record is rebuilt when the file changes, one thread per step, between the requests; `pending` says how many
-threads are not read yet, and the page asks again while it is not zero. The PostgreSQL store keeps no transcripts on the disk: there the search covers the names and the projects only.
-A bad value of a parameter is 400 `invalid_parameter`; a foreign `Origin` is 403; a fiber that does not answer in 1.5 s is 503 `busy`.
+The search runs in a fiber of its own ([`search/thread_search.nv`](search/thread_search.nv)), never in the loop of the hub, and nothing in it polls: the fiber sleeps on its
+channel and wakes for a request. The transcripts come two ways. The hub hands over the lines of a thread as it holds them in memory (one text through a channel, without waiting,
+in its own pass): so a thread with an open turn and a thread of the PostgreSQL store (which keeps no files) are searched too, and a message written in a running turn is found
+while the turn runs. For a hub that hands nothing over (the stdio hub) and for a thread before its first handing over, the fiber reads `history-preview.json` from the disk.
+`pending` says how many threads are not read yet; the page asks again while it is not zero. A fiber that does not answer loses the request: the route waits on its channel.
+
+A bad value of a parameter is 400 `invalid_parameter`; a foreign `Origin` is 403; a full queue of the search is 503 `busy`.
 
 ### The pictures of a message: `/api/session-image` (task 192)
 

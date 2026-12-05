@@ -6,7 +6,7 @@ import { h, icon } from './dom.js';
 import { t } from './strings.js';
 import {
   SEARCH_DEBOUNCE_MS, SEARCH_SORTS, SCOPES, initialSearch, savedSearch, queryTokens, highlightRanges,
-  snippet, shownTime, relativeTime, searchRows, shownScopes, searchStatus, keepHighlight, moveHighlight, searchUrl, applyPage, emptyPage,
+  snippet, shownTime, relativeTime, searchRows, shownScopes, searchStatus, keepHighlight, moveHighlight, searchUrl, applyPage, emptyPage, nextPage,
 } from './search.js';
 
 const STORAGE_KEY = 'canopus.thread-search';
@@ -176,7 +176,7 @@ export function createSearchUi(doc, deps) {
     state.ticket += 1;
   }
 
-  async function fetchPage(scope, offset) {
+  async function fetchPage(scope, cursor = '') {
     const ticket = state.ticket;
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     inflight.get(scope)?.abort();
@@ -184,13 +184,13 @@ export function createSearchUi(doc, deps) {
     state.byScope[scope] = { ...state.byScope[scope], loading: true, failed: false };
     draw();
     try {
-      const response = await fetchFn(searchUrl({ query: state.query, scope, sort: state.sort, dir: state.dir, offset }), {
+      const response = await fetchFn(searchUrl({ query: state.query, scope, sort: state.sort, dir: state.dir, cursor }), {
         signal: controller?.signal, cache: 'no-store',
       });
       if (!response.ok) throw new Error(`search ${response.status}`);
       const reply = await response.json();
       if (ticket !== state.ticket) return;
-      state = applyPage(state, scope, reply, offset);
+      state = applyPage(state, scope, reply, cursor);
       state.error = '';
     } catch {
       if (ticket !== state.ticket) return;
@@ -212,7 +212,7 @@ export function createSearchUi(doc, deps) {
     if (!state.open || !(state.pending > 0)) return;
     pendingTimer = timers.set(() => {
       pendingTimer = null;
-      if (state.open && state.pending > 0) for (const scope of state.scope) fetchPage(scope, 0);
+      if (state.open && state.pending > 0) for (const scope of state.scope) fetchPage(scope);
     }, PENDING_REPEAT_MS);
   }
 
@@ -225,7 +225,7 @@ export function createSearchUi(doc, deps) {
       state = { ...state, byScope: { active: emptyPage(), archived: emptyPage() }, totals: { active: 0, archived: 0 }, error: '' };
       state.highlight = keepHighlight(rows(), state.highlight, previousKey);
     }
-    const run = () => { for (const scope of state.scope) fetchPage(scope, 0); };
+    const run = () => { for (const scope of state.scope) fetchPage(scope); };
     if (state.query !== lastQueried && state.query) debounce = timers.set(run, SEARCH_DEBOUNCE_MS);
     else run();
     lastQueried = state.query;
@@ -235,8 +235,9 @@ export function createSearchUi(doc, deps) {
 
   function loadMore(scope) {
     const page = state.byScope[scope];
-    if (page.loading || !page.more) return;
-    fetchPage(scope, page.items.length);
+    const next = nextPage(page);
+    if (page.loading || !next.more) return;
+    fetchPage(scope, next.cursor);
   }
 
   function setScope(scope, on) {

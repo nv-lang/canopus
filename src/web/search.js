@@ -45,7 +45,8 @@ export function initialSearch(saved = {}) {
 }
 
 export function emptyPage() {
-  return { items: [], total: 0, loading: false, more: false, failed: false };
+  // cursor — место последней строки страницы в порядке ответа; ключ устойчив: поток, изменившийся между страницами, не повторяется и не пропадает. Пустой — страниц больше нет
+  return { items: [], total: 0, loading: false, cursor: '', failed: false };
 }
 
 export function savedSearch(state) {
@@ -158,7 +159,7 @@ export function searchRows(state) {
   for (const scope of shownScopes(state)) {
     const page = state.byScope[scope];
     for (const item of page.items) rows.push({ kind: 'item', scope, key: item.id, item });
-    if (page.more || page.loading) rows.push({ kind: 'more', scope, key: `more:${scope}` });
+    if (nextPage(page).more || page.loading) rows.push({ kind: 'more', scope, key: `more:${scope}` });
   }
   return rows;
 }
@@ -195,29 +196,30 @@ export function moveHighlight(rows, index, key) {
   return (index + step + rows.length) % rows.length;
 }
 
-export function searchUrl({ query, scope, sort, dir, limit = SEARCH_PAGE, offset = 0 }) {
-  const params = new URLSearchParams({ q: query, scope, sort, dir, limit: String(limit), offset: String(offset) });
+export function searchUrl({ query, scope, sort, dir, limit = SEARCH_PAGE, cursor = '' }) {
+  const params = new URLSearchParams({ q: query, scope, sort, dir, limit: String(limit) });
+  if (cursor) params.set('cursor', cursor);
   return `/api/thread-search?${params}`;
 }
 
-/** Новая страница ответа сервера по одному из списков. */
-export function applyPage(state, scope, reply, offset) {
+/** Новая страница ответа сервера по одному из списков: первая (без курсора) заменяет строки, следующая добавляется. */
+export function applyPage(state, scope, reply, cursor = '') {
   const page = state.byScope[scope];
   const items = Array.isArray(reply?.items) ? reply.items : [];
   const total = Number(reply?.total) || 0;
-  const fresh = offset === 0 ? items : page.items.concat(items.filter((it) => !page.items.some((old) => old.id === it.id)));
+  const fresh = cursor === '' ? items : page.items.concat(items.filter((it) => !page.items.some((old) => old.id === it.id)));
   return {
     ...state,
-    byScope: { ...state.byScope, [scope]: { items: fresh, total, loading: false, failed: false, more: fresh.length < total } },
+    byScope: { ...state.byScope, [scope]: {
+      items: fresh, total, loading: false, cursor: typeof reply?.next_cursor === 'string' ? reply.next_cursor : '', failed: false,
+    } },
     totals: reply?.totals && typeof reply.totals === 'object' ? { ...reply.totals } : state.totals,
     pending: Number(reply?.pending) || 0,
     indexed: true,
   };
 }
 
-/** Запрос, который уйдёт серверу для области: первая страница или следующая. */
-export function pageRequest(state, scope) {
-  const page = state.byScope[scope];
-  const offset = page.items.length && page.more ? page.items.length : 0;
-  return { scope, offset, url: searchUrl({ query: state.query, scope, sort: state.sort, dir: state.dir, offset }) };
+/** Следующая страница области: есть ли она (сервер дал курсор) и какой курсор у неё. */
+export function nextPage(page) {
+  return { more: Boolean(page?.cursor), cursor: page?.cursor || '' };
 }

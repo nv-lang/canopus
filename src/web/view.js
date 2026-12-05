@@ -2371,14 +2371,43 @@ export function createView(doc, refs, deps) {
   splitClose.addEventListener('click', splitCloseListener);
   const splitNotice = h(doc, 'p', { class: 'split-notice', role: 'status', hidden: true });
   const splitFeed = h(doc, 'div', { class: 'split-feed', role: 'log', 'aria-label': t('split.label') });
+  // как и у образца, вторая лента — обычный поток: в него можно писать; очередь и вопрос идут теми же обработчиками, что и в основной ленте
+  const splitInput = h(doc, 'textarea', { rows: 2, 'aria-label': t('split.input') });
+  const splitSend = h(doc, 'button', { type: 'submit', class: 'primary', text: t('split.send') });
+  const splitForm = h(doc, 'form', { class: 'split-form' }, splitInput, splitSend);
   const split = h(doc, 'section', { class: 'split-pane', 'aria-label': t('split.label'), hidden: true },
-    h(doc, 'header', { class: 'split-head' }, splitTitle, splitOpen, splitClose), splitNotice, splitFeed);
+    h(doc, 'header', { class: 'split-head' }, splitTitle, splitOpen, splitClose), splitNotice, splitFeed, splitForm);
   let splitSignature = '';
+  let splitTrace = '';
+  let splitSubmitting = false;
+  // черновик второй ленты хранится отдельно от черновика основной: одно и то же слово в двух полях не смешивается
+  const splitDrafts = new Map();
+  splitInput.addEventListener('input', () => { if (splitTrace) splitDrafts.set(splitTrace, splitInput.value); });
+  splitForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    const id = splitTrace;
+    const target = current.model?.sessions[id];
+    const text = splitInput.value.trim();
+    if (!text || splitSubmitting || splitSend.disabled || !target) return;
+    splitSubmitting = true;
+    try {
+      const queued = isBusy(target.state) || Boolean(target.pendingQuestion);
+      const accepted = await (queued ? handlers.onQueue(id, text, [], true) : handlers.onSend(id, text, [], false, true));
+      if (accepted && splitDrafts.get(id)?.trim() === text) {
+        splitDrafts.set(id, '');
+        if (splitTrace === id) splitInput.value = '';
+      }
+    } finally { splitSubmitting = false; }
+  });
   function renderSplit(model, ui) {
     const panel = ui.split;
     split.hidden = !panel;
-    if (!panel) { splitSignature = ''; return; }
+    if (!panel) { splitSignature = ''; splitTrace = ''; return; }
     const target = model.sessions[panel.id];
+    if (splitTrace !== panel.id) {
+      splitTrace = panel.id;
+      splitInput.value = splitDrafts.get(panel.id) || '';
+    }
     splitOpen.hidden = !target;
     splitTitle.textContent = target?.name || panel.id;
     splitTitle.title = target?.project || '';
@@ -2387,19 +2416,30 @@ export function createView(doc, refs, deps) {
     const notice = target?.archived ? t('split.archived') : (loading ? t('loading.history') : (!messages.length ? t('split.empty') : ''));
     splitNotice.textContent = notice;
     splitNotice.hidden = !notice;
-    const signature = JSON.stringify([panel.id, panel.turn, panel.role, messages.map(m => [m.key, m.role, m.status, m.text])]);
-    if (signature === splitSignature) return;
-    splitSignature = signature;
-    splitFeed.replaceChildren(...messages.map(message => {
-      const hit = panel.turn && message.turn === panel.turn && message.role === (panel.role === 'user' ? 'user' : 'agent');
-      return h(doc, 'article', { class: 'split-message', 'data-role': message.role, 'data-hit': hit ? 'true' : 'false' },
-        h(doc, 'div', { class: 'split-meta' },
-          h(doc, 'span', { class: 'split-who', text: message.role === 'user' ? t('chat.you') : (target?.agent || t('chat.agent')) }),
-          message.at ? h(doc, 'time', { text: formatTime(message.at) }) : null),
-        h(doc, 'div', { class: 'prose' }, ...proseNodes(message.text)));
-    }));
-    const hitNode = splitFeed.querySelector('.split-message[data-hit="true"]');
-    (hitNode || splitFeed.lastElementChild)?.scrollIntoView?.({ block: hitNode ? 'start' : 'end' });
+    const pendingQuestion = target?.pendingQuestion;
+    splitForm.hidden = Boolean(target?.archived);
+    splitSend.disabled = !target || loading || Boolean(target.archived);
+    splitInput.disabled = !target || Boolean(target?.archived);
+    const signature = JSON.stringify([panel.id, panel.turn, panel.role, messages.map(m => [m.key, m.role, m.status, m.text]), loading]);
+    if (signature !== splitSignature) {
+      splitSignature = signature;
+      const follow = messages.length > 0 && splitFeed.scrollHeight - splitFeed.scrollTop - splitFeed.clientHeight < 48;
+      const rows = messages.map(message => {
+        const hit = Boolean(panel.turn) && message.turn === panel.turn && message.role === (panel.role === 'user' ? 'user' : 'agent');
+        return h(doc, 'article', { class: 'split-message', 'data-role': message.role, 'data-hit': hit ? 'true' : 'false' },
+          h(doc, 'div', { class: 'split-meta' },
+            h(doc, 'span', { class: 'split-who', text: message.role === 'user' ? t('chat.you') : (target?.agent || t('chat.agent')) }),
+            message.at ? h(doc, 'time', { text: formatTime(message.at) }) : null),
+          h(doc, 'div', { class: 'prose' }, ...proseNodes(message.text)));
+      });
+      // ход идёт — его видно; вопрос агента и очередь — как в основной ленте, через те же обработчики
+      if (target && isBusy(target.state)) rows.push(h(doc, 'p', { class: 'split-pending', role: 'status', text: t('split.pending') }));
+      for (const item of handlers.queuedItems?.(panel.id) || []) rows.push(h(doc, 'p', { class: 'muted split-queued', text: t('split.queued', { text: item.text }) }));
+      splitFeed.replaceChildren(...rows);
+      const hitNode = splitFeed.querySelector('.split-message[data-hit="true"]');
+      if (hitNode && !panel.scrolled) { panel.scrolled = true; hitNode.scrollIntoView?.({ block: 'start' }); }
+      else if (follow || !messages.length) splitFeed.scrollTop = splitFeed.scrollHeight;
+    }
   }
   const workspace = h(doc, 'div', { class: 'chat-workspace' }, pick, chat, side, split);
   refs.main.replaceChildren(topbar, workspace);

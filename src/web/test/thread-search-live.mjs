@@ -1,4 +1,5 @@
 // node src/web/test/thread-search-live.mjs <playwright-core/index.mjs> <Chromium executable> <Canopus binary> [screenshots folder]
+// SEARCH_LIVE_STORE=pg with SEARCH_LIVE_PG='{"host","port","database","user","password"}' runs the hub on the PostgreSQL store (no transcripts on the disk).
 //
 // The search of the threads (task 376) against a real hub: the binary is started on a fresh profile with a daemon and an echo agent, threads are
 // created and written through the page protocol (the hub keeps their real transcripts), then the route and the dialog in Chromium are checked:
@@ -100,8 +101,19 @@ function openPage(port) {
   };
 }
 
+// The front answers one request per connection and closes the socket: a reused connection may be reset. A network error is not an answer, so it is asked again.
 const get = async (origin, target, headers = {}) => {
-  const response = await fetch(`${origin}${target}`, { headers });
+  let response;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      response = await fetch(`${origin}${target}`, { headers, keepalive: false });
+      break;
+    } catch (error) {
+      console.error(`fetch ${target.slice(0, 70)} failed: ${error.cause?.code ?? error.message}`);
+      if (attempt >= 40) throw error;
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
   const text = await response.text();
   let body = null;
   try { body = JSON.parse(text); } catch { /* not JSON */ }
@@ -110,6 +122,8 @@ const get = async (origin, target, headers = {}) => {
 
 const TOTAL = 26;
 const ARCHIVED = 5;
+// the thread with the open turn (when it is made) is one more active thread
+const ACTIVE = process.env.SEARCH_LIVE_NO_OPEN ? TOTAL - ARCHIVED : TOTAL - ARCHIVED + 1;
 let browser;
 let page_;
 let hubLog = '';
@@ -122,17 +136,22 @@ try {
     'stdout', /listening on 127\.0\.0\.1:(\d+)/);
   const port = await freePort();
   json('state/daemon.json', { daemons: [{ id: machine, host: '127.0.0.1', port: Number(daemonPort), cwd: root }] });
+  const pgStore = process.env.SEARCH_LIVE_STORE === 'pg';
   json('config.json', {
-    port, store: 'files', voice: false, parent_notifications: 'off',
+    port, store: pgStore ? 'pg' : 'files', ...(pgStore ? { pg: JSON.parse(process.env.SEARCH_LIVE_PG) } : {}), voice: false, parent_notifications: 'off',
     agents: [{ id: 'search-fixture', label: 'Search fixture', program: process.env.PYTHON || 'python3',
       args: [path.join(repo, 'src/web/test/fixtures/search-agent-fixture.py'), '--agent'], ask: 'off' }],
   });
-  const hub = spawn(binary, ['hub', 'start', '--config', folder('config.json')], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  // SEARCH_LIVE_GDB=1: the hub under the debugger, a backtrace of a crash goes to the log (the checks of the search of a crash itself)
+  const hub = process.env.SEARCH_LIVE_GDB
+    ? spawn('gdb', ['--batch', '-ex', 'handle all nostop noprint pass', '-ex', 'handle SIGSEGV SIGBUS SIGABRT SIGFPE stop print nopass', '-ex', 'run', '-ex', 'thread apply all bt 25', '--args', binary, 'hub', 'start', '--config', folder('config.json')],
+      { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] })
+    : spawn(binary, ['hub', 'start', '--config', folder('config.json')], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] });
   children.push(hub);
-  for (const pipe of [hub.stdout, hub.stderr]) pipe.on('data', chunk => { hubLog = (hubLog + chunk).slice(-8000); });
-  await waited(async () => /listening on http/.test(hubLog), 30000, 'the listening hub');
+  for (const pipe of [hub.stdout, hub.stderr]) pipe.on('data', chunk => { hubLog = process.env.SEARCH_LIVE_GDB ? hubLog + chunk : (hubLog + chunk).slice(-8000); if (process.env.SEARCH_LIVE_GDB) writeFileSync(path.join(os.tmpdir(), 'canopus-search-gdb.log'), hubLog); });
+  await waited(async () => /listening on http/.test(hubLog), process.env.SEARCH_LIVE_GDB ? 180000 : 30000, 'the listening hub');
   const origin = `http://127.0.0.1:${port}`;
-  await waited(async () => (await fetch(origin).catch(() => null))?.ok, 30000, 'the page of the hub');
+  await waited(async () => (await fetch(origin).catch(() => null))?.ok, process.env.SEARCH_LIVE_GDB ? 180000 : 30000, 'the page of the hub');
 
   // --- the threads: real ones, through the page protocol; the hub keeps their transcripts
   const wire = openPage(port);
@@ -150,6 +169,46 @@ try {
     // a later thread is a newer one: the numbers give the order of the last change
     await new Promise(resolve => setTimeout(resolve, 15));
   }
+  // SEARCH_LIVE_PROBE=stt: a binary without the search (main) is asked the same way through a route that waits for a fiber too (the status of the
+  // recognizer): the preparation alone must not bring the process down
+  if (process.env.SEARCH_LIVE_PROBE === 'stt') {
+    let good = 0;
+    const codes = {};
+    for (let n = 0; n < 600; n += 1) {
+      const response = await fetch(`${origin}/api/stt/status`, { keepalive: false }).catch(error => ({ ok: false, status: error.cause?.code ?? 'error' }));
+      codes[response.status] = (codes[response.status] ?? 0) + 1;
+      if (response.ok) good += 1;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    const hubProcess = children[1];
+    console.log(`probe: ${good} of 600 answers of /api/stt/status; statuses ${JSON.stringify(codes)}; hub exit ${hubProcess.exitCode} signal ${hubProcess.signalCode}`);
+    process.exitCode = good === 600 ? 0 : 1;
+    await browser?.close().catch(() => {});
+    throw new Error('__done__');
+  }
+  // SEARCH_LIVE_NO_OPEN=1 leaves the thread with the open turn out (a probe of the preparation)
+  if (!process.env.SEARCH_LIVE_NO_OPEN) {
+  // a thread whose turn never ends: its message is searched while the turn runs
+  const openTrace = 'search-live-open';
+  wire.send('session_created', { trace: openTrace, agent: 'search-fixture', daemon_id: machine, name: 'Открытый ход', project: 'Canopus', workspace_explicit: true });
+  await wire.until(item => item.kind === 'session_created' && item.trace === openTrace, 'session_created');
+  wire.send('user_message', { trace: openTrace, text: 'hold-turn иголканайдётся' });
+  await wire.until(item => item.kind === 'agent_chunk' && item.trace === openTrace, 'agent_chunk');
+  const openNeedle = encodeURIComponent('иголканайдётся');
+  let openFound = null;
+  for (const until = Date.now() + 15000; Date.now() < until && !openFound;) {
+    const answer = await get(origin, `/api/thread-search?q=${openNeedle}&scope=active&limit=5`);
+    if (answer.body?.items?.length) openFound = answer.body;
+    else await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  check('a message of a thread whose turn is still open is found while the turn runs',
+    openFound?.items?.[0]?.id === openTrace && String(openFound.items[0].excerpt?.text).includes('иголканайдётся'),
+    openFound ? '' : 'not found in 15 s');
+  if (!pgStore) {
+    const preview = path.join(folder('data/threads'), openTrace, 'history-preview.json');
+    check('... and not from the disk: the hub keeps no transcript of a thread with an open turn', !existsSync(preview), preview);
+  }
+  }
   for (const trace of created.slice(0, ARCHIVED)) {
     wire.send('session_archive', { trace, archived: true });
     await wire.until(item => item.kind === 'session_archive_state' && item.trace === trace, 'session_archive_state');
@@ -159,11 +218,28 @@ try {
   const legacyDir = folder('data/sessions');
   const dataDir = existsSync(threadsDir) ? threadsDir : legacyDir;
   // the hub writes the transcripts in idle passes: wait for every one
-  // the hub copies a transcript in its idle passes, a few threads per pass: under the load of the machine this takes longer than the turns themselves
-  await waited(() => created.every(trace => existsSync(path.join(dataDir, trace, 'history-preview.json'))), 180000, 'the transcripts');
-  const size = created.reduce((sum, trace) => sum + readFileSync(path.join(dataDir, trace, 'history-preview.json')).length, 0);
-  check('the hub wrote a real transcript for every thread', created.every(trace => existsSync(path.join(dataDir, trace, 'history-preview.json'))), dataDir);
+  // every thread is searchable by its message before the checks: in files the hub copies a transcript in its idle passes (a few threads per pass), in
+  // PostgreSQL the lines come to the search from the memory of the hub
+  if (!pgStore && !process.env.SEARCH_LIVE_EAGER) {
+    // the page connection is closed before the HTTP checks: requests of the route next to an open page connection
+  // brought the process of the hub down in these runs (the same on main without the search, see SEARCH_LIVE_PROBE)
   wire.close();
+  await new Promise(resolve => setTimeout(resolve, 300));
+  // in files the hub first copies the transcripts (idle passes): the search is not asked until they are written
+    await waited(() => created.every(trace => existsSync(path.join(dataDir, trace, 'history-preview.json'))), 180000, 'the transcripts');
+  }
+  const messageNeedle = encodeURIComponent('номер 24');
+  await waited(async () => {
+    const answer = await get(origin, `/api/thread-search?q=${messageNeedle}&scope=active&limit=50`);
+    return answer.body?.totals?.active >= ACTIVE - 1 && answer.body?.pending === 0;
+  }, 180000, 'the transcripts in the index');
+  if (!pgStore) {
+    await waited(() => created.every(trace => existsSync(path.join(dataDir, trace, 'history-preview.json'))), 180000, 'the transcripts');
+    const size = created.reduce((sum, trace) => sum + readFileSync(path.join(dataDir, trace, 'history-preview.json')).length, 0);
+    check('the hub wrote a real transcript for every thread on the disk', created.every(trace => existsSync(path.join(dataDir, trace, 'history-preview.json'))), `${size} bytes in ${dataDir}`);
+  } else {
+    check('the PostgreSQL store keeps no transcript on the disk, the search still covers the messages', !existsSync(path.join(dataDir, created.at(-1), 'history-preview.json')), dataDir);
+  }
 
   // --- the route over the real transcripts
   const NEEDLE = encodeURIComponent('ошибк'); // the beginning of the word of every third thread
@@ -183,10 +259,15 @@ try {
   check('the totals of both scopes travel with every answer', active.body.totals.active === needleActive && active.body.totals.archived === needleArchived
     && archived.body.totals.active === needleActive, JSON.stringify(active.body.totals));
   // the pages: the recent threads are more than one page
-  const pageA = await get(origin, '/api/thread-search?q=&scope=active&limit=20&offset=0');
-  const pageB = await get(origin, '/api/thread-search?q=&scope=active&limit=20&offset=20');
-  check('a page is bounded and the next one is the rest, without repeats', pageA.body.items.length === 20 && pageA.body.total === TOTAL - ARCHIVED
-    && pageB.body.items.length === TOTAL - ARCHIVED - 20 && !pageB.body.items.some(item => pageA.body.items.some(old => old.id === item.id)), `${pageA.body.items.length}+${pageB.body.items.length}`);
+  // the thread with the open turn is one more active thread
+  const pageA = await get(origin, '/api/thread-search?q=&scope=active&limit=20');
+  const pageB = await get(origin, `/api/thread-search?q=&scope=active&limit=20&cursor=${encodeURIComponent(pageA.body.next_cursor)}`);
+  check('a page is bounded and the next one (by the cursor of the answer) is the rest, without repeats', pageA.body.items.length === 20
+    && pageA.body.total === ACTIVE && typeof pageA.body.next_cursor === 'string' && pageA.body.next_cursor.length > 0
+    && pageB.body.items.length === ACTIVE - 20 && pageB.body.next_cursor === ''
+    && !pageB.body.items.some(item => pageA.body.items.some(old => old.id === item.id)), `${pageA.body.items.length}+${pageB.body.items.length}, cursor ${pageA.body.next_cursor}`);
+  const damaged = await get(origin, `/api/thread-search?q=&scope=active&cursor=${encodeURIComponent('not a cursor')}`);
+  check('a damaged cursor is 400 invalid_parameter', damaged.status === 400 && damaged.body?.code === 'invalid_parameter', String(damaged.status));
   const capped = await get(origin, '/api/thread-search?q=&scope=active&limit=500');
   check('a page over 50 is refused', capped.status === 400, String(capped.status));
   const byName = await get(origin, `/api/thread-search?q=${encodeURIComponent('проверк')}&scope=active&limit=50&offset=0`);
@@ -201,7 +282,7 @@ try {
   const newest = await get(origin, '/api/thread-search?q=&scope=active&sort=updated&dir=desc&limit=50&offset=0');
   const oldest = await get(origin, '/api/thread-search?q=&scope=active&sort=updated&dir=asc&limit=50&offset=0');
   check('the sort by the last change follows its direction', newest.body.items[0].id === created.at(-1) && oldest.body.items[0].id === created[ARCHIVED]
-    && newest.body.items.length === TOTAL - ARCHIVED, `${newest.body.items[0]?.id} ${oldest.body.items[0]?.id}`);
+    && newest.body.items.length === ACTIVE, `${newest.body.items[0]?.id} ${oldest.body.items[0]?.id}`);
   const createdSort = await get(origin, '/api/thread-search?q=&scope=active&sort=created&dir=asc&limit=50&offset=0');
   check('the sort by the creation knows the time of creation', createdSort.body.items.every(item => item.created > 0)
     && createdSort.body.items[0].id === created[ARCHIVED], `${createdSort.body.items[0]?.id}`);
@@ -241,8 +322,8 @@ try {
   // «показать ещё» by the keyboard: End, Enter
   await page.keyboard.press('End');
   await page.keyboard.press('Enter');
-  await waited(async () => (await page.locator('.search-row').count()) === TOTAL - ARCHIVED, 15000, 'the second page');
-  check('«показать ещё» from the keyboard loads the next page', (await page.locator('.search-row').count()) === TOTAL - ARCHIVED
+  await waited(async () => (await page.locator('.search-row').count()) === ACTIVE, 15000, 'the second page');
+  check('«показать ещё» from the keyboard loads the next page', (await page.locator('.search-row').count()) === ACTIVE
     && await dialog.isVisible(), '');
   // a query: the archive is apart until it is chosen
   await page.fill('.search-field', 'Ошибкa');
@@ -296,8 +377,21 @@ try {
   check('Esc closes the dialog', !(await dialog.count()));
   check('no error in the page during the run', errors.length === 0, errors.slice(0, 3).join(' | '));
 } catch (error) {
+  if (String(error?.message) === '__done__') { failed = false; throw error; }
   failed = true;
   console.error(error.stack || String(error));
+  console.error(`--- hub log (tail) ---\n${hubLog.slice(process.env.SEARCH_LIVE_GDB ? -9000 : -1500)}`);
+  {
+    const hubProcess = children[1];
+    const port = 0;
+    console.error(`--- hub process: pid ${hubProcess?.pid} exitCode ${hubProcess?.exitCode} signal ${hubProcess?.signalCode}`);
+    if (hubProcess && hubProcess.exitCode === null) {
+      const { execSync } = await import('node:child_process');
+      for (const cmd of [`ss -ltnp 2>/dev/null | grep ':${port} '`, `ps -o pid,stat,pcpu,rss,wchan:20,args -p ${hubProcess.pid}`, `cat /proc/${hubProcess.pid}/status 2>/dev/null | grep -E 'State|Threads|Sig'`, `ls /proc/${hubProcess.pid}/task | wc -l`]) {
+        try { console.error(execSync(cmd, { encoding: 'utf8' }).trim()); } catch (error) { console.error(`(no output) ${cmd}`); }
+      }
+    }
+  }
 } finally {
   await browser?.close().catch(() => {});
   for (const child of children.reverse()) {
@@ -305,9 +399,14 @@ try {
   }
   await new Promise(resolve => setTimeout(resolve, 1500));
   for (const child of children) if (child.exitCode === null) child.kill('SIGKILL');
+  for (const child of children) if (child.signalCode || (child.exitCode !== null && child.exitCode !== 0)) console.error(`a Canopus process ended by itself: code ${child.exitCode} signal ${child.signalCode}`);
+  // the hub makes its own managed daemon; it is not a child of this script, so it is stopped by its command (a crashed hub leaves it running)
+  try { execFileSync(binary, ['daemon', 'stop', '--id', 'local'], { cwd: repo, env, stdio: 'ignore', timeout: 20000 }); } catch { /* no daemon of this profile */ }
+
   if (process.env.SEARCH_LIVE_KEEP) console.error(`profile kept: ${root}`); else rmSync(root, { recursive: true, force: true });
 }
 
+if (process.env.SEARCH_LIVE_PROBE) process.exit(process.exitCode ?? 0);
 const passed = checks.filter(c => c.ok).length;
 for (const item of checks) console.log(`${item.ok ? 'ok  ' : 'FAIL'} ${item.name}${item.detail ? ` — ${item.detail}` : ''}`);
 console.log(`search live: ${passed} of ${checks.length} checks${failed ? ', the run stopped early' : ''}`);

@@ -19,12 +19,19 @@ def agent():
             result = dict(sessionId=identity)
         elif method == "session/prompt":
             text = "\n".join(part["text"] for part in request["params"]["prompt"] if part["type"] == "text")
+
+            def say(chunk):
+                update = dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text=chunk))
+                print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(sessionId=identity, update=update)), ensure_ascii=False), flush=True)
+
+            if "hold-turn" in text:
+                # a turn that never ends: one chunk of the answer and no result (the check of the search of an open turn)
+                say("ответ не закончен")
+                continue
             words = text.split()
             answer = "Эхо агента: " + " ".join(words[-6:]) if words else "Эхо агента"
-            print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(
-                sessionId=identity, update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text=answer[:40] + " ")))), ensure_ascii=False), flush=True)
-            print(json.dumps(dict(jsonrpc="2.0", method="session/update", params=dict(
-                sessionId=identity, update=dict(sessionUpdate="agent_message_chunk", content=dict(type="text", text=answer[40:])))), ensure_ascii=False), flush=True)
+            say(answer[:40] + " ")
+            say(answer[40:])
             result = dict(stopReason="end_turn")
         elif "id" in request:
             print(json.dumps(dict(jsonrpc="2.0", id=request["id"], error=dict(code=-32601, message="method unavailable"))), flush=True)
