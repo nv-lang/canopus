@@ -1525,6 +1525,18 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .msg-time { white-space: nowrap; }
 .msg-state { padding: 0 6px; border-radius: 6px; background: var(--hover); white-space: nowrap; }
 .msg-progress { color: var(--accent); }
+.msg-failed { color: var(--warn); }
+.msg-now:disabled { color: var(--fg-muted); text-decoration: none; cursor: not-allowed; }
+/* Подробности сбоя доставки раскрываются из ряда вверх и вне потока: сообщение и лента не сдвигаются (378). */
+.failure-more > .failure-popover {
+  position: absolute; bottom: calc(100% + 6px); right: 0; z-index: 25; width: max-content; max-width: min(440px, calc(100vw - var(--chat-inset, 16px) * 2 - 56px));
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: var(--shadow-card);
+  color: var(--fg); font-size: 12.5px; text-align: left; overflow-wrap: anywhere; overflow-y: auto;
+}
+.failure-popover time, .failure-popover .delivery-guidance { color: var(--fg-muted); }
+.failure-popover .delivery-actions { margin-top: 8px; }
+.failure-popover summary { white-space: normal; overflow-wrap: anywhere; }
+.failure-popover pre { max-width: 100%; }
 .msg-slot { flex: none; width: var(--hit); height: var(--hit); }
 .msg-now { min-height: 24px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--fg); font-size: 12px; white-space: nowrap; text-decoration: underline; cursor: pointer; }
 .msg-now:hover { background: var(--hover); }
@@ -1715,11 +1727,9 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 @media (prefers-reduced-motion: reduce) { .session-item[data-blink="true"] .session-glyph { animation: none; } .delivery-head .chev { transition: none; } }
 .delivery-pending { color: var(--fg-muted); margin: 8px 0; }
 .delivery-error { color: var(--fg); margin: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
-/* Карточка сбоя под пузырём сообщения не задаёт его ширину (378): пузырь одной ширины до сбоя, при повторе и после отправки. */
-.item-user > .delivery-error { width: 0; min-width: 100%; }
 .delivery-error p { margin: 8px 0; }
 .delivery-error pre { white-space: pre-wrap; font-size: 12px; }
-.delivery-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; min-height: 32px; padding: 4px 8px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.delivery-head { display: flex; align-items: center; gap: 8px; max-width: 100%; min-height: 32px; padding: 4px 8px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .delivery-head:hover, .delivery-head[aria-expanded="true"] { background: var(--hover); }
 .delivery-head:focus-visible { outline-offset: 1px; }
 .delivery-label { font-weight: 600; }

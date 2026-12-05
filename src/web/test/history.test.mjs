@@ -66,7 +66,7 @@ test('поле ввода: стрелки не перехватываются п
   const view = read('view.js');
   assert.match(view, /e\.key === 'ArrowUp' \|\| e\.key === 'ArrowDown'\) && !e\.isComposing && !e\.shiftKey && !e\.ctrlKey && !e\.altKey && !e\.metaKey/);
   assert.match(view, /m\.role === 'user' && m\.text\.trim\(\)\.length > 0/);
-  assert.match(view, /historyState = NO_HISTORY;\s*for \(const entry of nodes\.values\(\)\) releaseOutgoing\(entry\);\s*nodes\.clear\(\);/);
+  assert.match(view, /historyState = NO_HISTORY;\s*carried\.clear\(\);\s*for \(const \[key, entry\] of nodes\) \{[\s\S]{0,400}?nodes\.clear\(\);/);
   assert.doesNotMatch(view, /input\.addEventListener\('input', \(\) => \{\s*historyState = NO_HISTORY;/, 'правка историю не сбрасывает');
   assert.match(view, /historyState = NO_HISTORY; \/\/ после отправки/);
 });

@@ -150,18 +150,38 @@ test('378: вложение в очереди и в пути показано м
   assert.equal(page.doc.querySelectorAll('.queued-images').length, 0, 'строки «Изображений: 1» больше нет');
 });
 
-test('378: сбой доставки остаётся карточкой с действиями повтора на месте сообщения; повтор и возврат доступны', () => {
-  const page = rig();
+test('378: сбой доставки остаётся в том же узле: ряд с подписью, повтором и подробностями; повтор и возврат доступны', () => {
+  const page = rig(state => ({ onRetry: (...args) => state.calls.push(['retry', ...args]) }));
   page.state.queued = [{ id: 'q-1', text: 'Привет', images: [] }];
   const items = page.draw();
-  const node = items.find(node => node.textContent.includes('Привет'));
+  const node = items.find(item => item.textContent.includes('Привет'));
+  const bubble = node.querySelector('.bubble');
   page.state.queued = [];
   page.state.delivery = [{ id: 'd-1', trace: 's', state: 'not_sent', reason: 'offline', text: 'Привет', images: [], at: 5001, turn: '', clientTurn: 't9', origin: 'q-1', canRetry: true }];
   page.draw(model => ({ ...model, sessions: { ...model.sessions, s: { ...model.sessions.s, state: 'idle' } } }));
-  assert.equal(page.doc.querySelectorAll('.bubble').filter(item => item.textContent.includes('Привет')).length, 1);
-  assert.equal(page.doc.querySelectorAll('.delivery-error').length, 1);
-  assert.ok(page.doc.querySelectorAll('.delivery-error .delivery-actions button').some(button => button.textContent === 'Повторить'));
+  assert.equal(page.doc.querySelectorAll('.delivery-error').length, 0, 'отдельной карточки под пузырём больше нет');
   assert.equal(page.doc.querySelectorAll('.delivery-pending').length, 0);
+  assert.equal(node.dataset.state, 'failed');
+  assert.equal(node.querySelector('.bubble'), bubble, 'пузырь сбоя — тот же узел');
+  const row = node.querySelector('.msg-actions');
+  assert.equal(row.dataset.state, 'failed');
+  assert.equal(row.querySelector('.msg-state').textContent, 'Не отправлено');
+  const retry = row.querySelector('.msg-now');
+  assert.equal(retry.textContent, 'Повторить');
+  assert.equal(retry.disabled, false);
+  retry.click();
+  assert.deepEqual(page.state.calls.at(-1), ['retry', 's', 'd-1']);
+  assert.equal(retry.disabled, false, 'кнопка не залипает');
+  const more = row.querySelector('.failure-more');
+  assert.ok(more, 'подробности сбоя раскрываются из ряда');
+  const labels = more.querySelectorAll('.failure-popover button, .failure-popover summary').map(x => x.textContent);
+  for (const label of ['Вернуть запрос в поле ввода', 'Убрать локальную копию', 'Копировать подробности', 'Технические подробности (без секретов)']) assert.ok(labels.includes(label), label);
+  assert.match(more.querySelector('.delivery-reason').textContent, /соедин|сеть|/i);
+  // «не подтверждено» нельзя повторить: кнопка отключена, пояснение — в подсказке
+  page.state.delivery = [{ ...page.state.delivery[0], state: 'unknown', canRetry: false }];
+  page.draw();
+  assert.equal(node.querySelector('.msg-state').textContent, 'Доставка не подтверждена');
+  assert.equal(node.querySelector('.msg-now').disabled, true);
 });
 
 test('378: запись доставки стёрта сверкой с историей до отрисовки — узел всё равно переезжает в сообщение истории', () => {
@@ -179,4 +199,23 @@ test('378: запись доставки стёрта сверкой с исто
   assert.equal(node.dataset.state, 'sent');
   assert.equal(node.querySelector('.bubble'), bubble);
   assert.equal(bubbles(page, 'Привет').length, 1);
+});
+
+test('378: хаб переименовал ход и прислал сообщение истории раньше квитанции с новым ходом — дубля и замены узла нет', () => {
+  const page = rig();
+  page.state.delivery = [{ id: 'd-1', trace: 's', state: 'received', text: 'Привет', images: [], at: 5001, reason: '', turn: '', clientTurn: 'client-9', origin: 'q-1' }];
+  let items = page.draw(model => ({ ...model, sessions: { ...model.sessions, s: { ...model.sessions.s, state: 'idle' } } }));
+  const node = items.find(item => item.textContent.includes('Привет'));
+  assert.equal(node.dataset.state, 'received');
+  const bubble = node.querySelector('.bubble');
+  // сообщение истории с ходом хоба: квитанции с этим ходом ещё нет
+  items = page.draw(model => ({ ...model, sessions: { ...model.sessions, s: { ...model.sessions.s,
+    messages: [...model.sessions.s.messages, { role: 'user', key: 'u:input-11', turn: 'input-11', text: 'Привет', images: [], at: 5002 }] } } }));
+  assert.equal(bubbles(page, 'Привет').length, 1, 'один блок на сообщение');
+  assert.equal(items.find(item => item.textContent.includes('Привет')), node);
+  assert.equal(node.querySelector('.bubble'), bubble);
+  // то же текстом другое сообщение другой записи не подтягивается: у каждой записи своё эхо
+  page.state.delivery = [...page.state.delivery, { id: 'd-2', trace: 's', state: 'sending', text: 'Пока', images: [], at: 5003, reason: '', turn: '', clientTurn: 'client-10' }];
+  items = page.draw();
+  assert.equal(items.filter(item => item.textContent.includes('Пока')).length, 1);
 });

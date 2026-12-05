@@ -13,16 +13,36 @@ export function deliveryLoadingWord(language, previous = '') {
 }
 
 // Карточка сбоя доставки: сворачивается в компактную строку (иконка, краткая причина, кнопка раскрытия).
+const DELIVERY_LABELS = () => ({
+  uploading: t('delivery.uploading'), sending: t('delivery.sending'), unknown: t('delivery.unknown'), not_sent: t('delivery.not_sent'),
+  received: t('delivery.received'), accepted: t('delivery.accepted'), agent_error: t('delivery.agent_error'),
+  agent_refused: t('delivery.agent_refused'), error: t('delivery.error'),
+});
+
+/** Что известно о сбое доставки: подписи, причина, пояснение и технические подробности — общие для карточки и ряда сообщения. */
+export function deliveryFacts(item, canRetry) {
+  const labels = DELIVERY_LABELS();
+  const timestamp = Number.isFinite(item.at) && item.at > 0 ? new Date(item.at).toLocaleString('ru-RU') : '';
+  const reason = item.reason ? safeError(item.reason) : '';
+  const partial = Boolean(item.partialAnswer) && ['agent_error', 'agent_refused'].includes(item.state);
+  const outgoing = typeof item.text === 'string' && item.text.trim();
+  const explanation = partial ? t('delivery.partial_guidance') : canRetry ? t('delivery.retry_action') : t('delivery.no_retry');
+  const detail = [labels[item.state] || labels.unknown, reason, explanation,
+    t('delivery.state', { state: Object.hasOwn(labels, item.state) ? item.state : 'unknown' }),
+    Number.isInteger(item.httpStatus) && item.httpStatus >= 400 && item.httpStatus < 600 ? t('delivery.http', { status: item.httpStatus }) : '',
+    t('delivery.hidden')].filter(Boolean).join('\n');
+  return { labels, timestamp, reason, partial, outgoing, explanation, detail };
+}
+
+/** Можно ли повторить неотправленное сообщение: только явный «не отправлено» и с разрешением страницы. */
+export const deliveryRetryable = (item, allowed) => item.state === 'not_sent' && allowed !== false && item.canRetry !== false;
+
 // Сообщение и ошибка не скрываются из модели и не удаляются: свёрнутость — только вид тела карточки.
 export function deliveryCard(doc, item, actions) {
   if (item.checking) return h(doc, 'div', { class: 'delivery-pending', role: 'status', 'aria-label': t('delivery.checking'), 'data-delivery-loading': '', text: deliveryLoadingWord(doc.defaultView?.navigator?.language) });
   const archived = item.restored === true && item.state === 'error';
-  const timestamp = Number.isFinite(item.at) && item.at > 0 ? new Date(item.at).toLocaleString('ru-RU') : '';
-  const labels = {
-    uploading: t('delivery.uploading'), sending: t('delivery.sending'), unknown: t('delivery.unknown'), not_sent: t('delivery.not_sent'),
-    received: t('delivery.received'), accepted: t('delivery.accepted'), agent_error: t('delivery.agent_error'),
-    agent_refused: t('delivery.agent_refused'), error: t('delivery.error'),
-  };
+  const canRetry = deliveryRetryable(item, actions.canRetry);
+  const { labels, timestamp, reason, partial, outgoing, explanation, detail } = deliveryFacts(item, canRetry);
   if (item.state === 'waiting_restore') {
     const cancel = h(doc, 'button', { class: 'link-btn', type: 'button', text: t('delivery.restore_cancel') });
     cancel.addEventListener('click', () => actions.forget(item.id));
@@ -34,16 +54,6 @@ export function deliveryCard(doc, item, actions) {
   const pending = !item.reason && ['uploading', 'sending', 'received', 'accepted'].includes(item.state);
   if (pending) return h(doc, 'div', { class: 'delivery-pending', role: 'status', text: labels[item.state] });
   const uncertain = item.state === 'unknown' && !item.reason;
-  const canRetry = item.state === 'not_sent' && actions.canRetry !== false && item.canRetry !== false;
-  const reason = item.reason ? safeError(item.reason) : '';
-  const partial = item.partialAnswer && ['agent_error', 'agent_refused'].includes(item.state);
-  const outgoing = typeof item.text === 'string' && item.text.trim();
-  const explanation = partial ? t('delivery.partial_guidance') : canRetry
-    ? t('delivery.retry_action') : t('delivery.no_retry');
-  const detail = [labels[item.state] || labels.unknown, reason, explanation,
-    t('delivery.state', { state: Object.hasOwn(labels, item.state) ? item.state : 'unknown' }),
-    Number.isInteger(item.httpStatus) && item.httpStatus >= 400 && item.httpStatus < 600 ? t('delivery.http', { status: item.httpStatus }) : '',
-    t('delivery.hidden')].filter(Boolean).join('\n');
   const retry = h(doc, 'button', { type: 'button', text: t('delivery.retry'), disabled: !canRetry, title: canRetry ? t('delivery.retry_hint') : explanation });
   retry.addEventListener('click', () => { if (!canRetry || retry.disabled) return; retry.disabled = true; actions.retry(item.id); });
   const restore = h(doc, 'button', { type: 'button', text: t('delivery.restore_request') });
@@ -78,4 +88,13 @@ export function deliveryCard(doc, item, actions) {
     h(doc, 'details', {}, h(doc, 'summary', { text: t('delivery.details') }), h(doc, 'pre', { text: detail }), copy));
   if (actions.toggle) head.addEventListener('click', () => actions.toggle(head, body));
   return h(doc, 'div', { class: archived ? 'delivery-error delivery-history' : uncertain ? 'delivery-error delivery-uncertain' : 'delivery-error', role: archived ? 'note' : 'status' }, head, body);
+}
+
+/** Короткая подпись состояния сбоя в ряду под пузырём сообщения. */
+export function deliveryShortState(item) {
+  const short = {
+    not_sent: t('msg.failed_not_sent'), unknown: t('msg.failed_unknown'), received: t('msg.failed_received'),
+    agent_error: t('msg.failed_agent'), agent_refused: t('msg.failed_agent'),
+  };
+  return Object.hasOwn(short, item.state) ? short[item.state] : short.unknown;
 }

@@ -527,6 +527,9 @@ async function prepareHandoff(trace, choice, text, images, asText = false) {
   });
 }
 
+// Ход, названный хабом, -> id записи доставки (378): страница рисует сообщение истории тем же узлом, что и отправку.
+const deliveryTurns = new Map();
+
 // Очередь сообщений (Enter при работающем агенте): живёт только в странице, по сессиям, FIFO.
 const queue = createQueue();
 let checkoutInProgress = null;
@@ -686,6 +689,12 @@ const handlers = {
   onRetryProjects() { loadProjects(); },
   onRetryThreads() { transport?.retry(); },
   onRetrySetup(trace) { send('session_retry_setup', trace, nextStep(model, trace), {}); },
+  /** Id записи доставки, которую хаб записал в этот ход; '' — ход странице не знаком. */
+  deliveryTurned(trace, turn) {
+    const id = deliveryTurns.get(`${trace}\n${turn}`);
+    if (id && deliveryTurns.size > 200) deliveryTurns.delete(deliveryTurns.keys().next().value);
+    return id || '';
+  },
   deliveryItems(trace) {
     return delivery.items(trace).map(item => ({ ...item, canRetry: delivery.canRetry(item.id) && Boolean(canRetryMessage(trace)) }));
   },
@@ -1452,7 +1461,12 @@ async function start() {
         }
         if (event.kind === 'route_state' || (event.kind === 'error' && !event.input?.turn)) view.taskDraftReply?.(event.trace);
         if (event.kind === 'error' && event.input?.code?.startsWith('task_draft_')) flash(safeError(event.input.message));
-        if (event.kind === 'message_delivery') delivery.receipt(event.input);
+        if (event.kind === 'message_delivery') {
+          // (378) хаб называет ход сообщения в квитанции; сверка с историей стирает запись в этом же кадре, до отрисовки —
+          // связь хода с записью запоминается здесь, чтобы узел сообщения переехал в сообщение истории, а не пересоздался
+          if (event.input?.client_id && event.input.turn) deliveryTurns.set(`${event.trace}\n${event.input.turn}`, event.input.client_id);
+          delivery.receipt(event.input);
+        }
         if (event.kind === 'error' && event.input) delivery.error(event);
         if (event.kind === 'approval_result') {
           const key = JSON.stringify([event.trace, event.input?.family]);

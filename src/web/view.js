@@ -38,7 +38,7 @@ import { createCanopusTaskUi } from './canopus-task-ui.js';
 import { subWaitsText } from './canopus-task.js';
 import { labelOf } from './labels-ru.js';
 import { createDraftStore, safeError, restoreText, afterSendText } from './delivery.js';
-import { deliveryCard, deliveryLoadingWord } from './delivery-ui.js';
+import { deliveryCard, deliveryFacts, deliveryRetryable, deliveryShortState, deliveryLoadingWord } from './delivery-ui.js';
 import {
   createForm, selectOption, setOtherText, setCursor, moveCursor, setActive, isAnswered, nextUnanswered, canSubmit,
   markSent, buildAnswer, buildSkip, digitOption, otherIndex,
@@ -2456,6 +2456,7 @@ export function createView(doc, refs, deps) {
   let currentTrace = null;
   const nodes = new Map(); // key элемента ленты -> { node, sig, item }
   const outgoingTurns = new Map(); // ход -> ключ узла сообщения в пути (задача 378)
+  const carried = new Map(); // исходящие узлы первого сообщения черновика: поток получает id сессии, узел переезжает (378)
 
   let historyState = NO_HISTORY; // где мы в истории отправленных сообщений (↑ и ↓ в поле)
   let uploading = false; // картинки уходят на сервер: второй отправки пока нет
@@ -3145,7 +3146,8 @@ export function createView(doc, refs, deps) {
         break;
       }
       case 'delivery': {
-        if (inFlight(item)) { fillOutgoing(entry, item); break; }
+        // с пузырём — всегда исходящее сообщение: в пути, при проверке доставки и при сбое узел и пузырь те же
+        if (withBubble(item)) { fillOutgoing(entry, item); break; }
         entry.outgoing = false;
         entry.content = null;
         node.className = 'item item-delivery';
@@ -3463,8 +3465,12 @@ export function createView(doc, refs, deps) {
   // Пузырь (миниатюры и текст) и ряд действий, место которого занято всегда. От постановки в очередь до записи
   // в историю меняется только содержимое ряда, поэтому у сообщения окончательная геометрия с первого кадра.
   const IN_FLIGHT = ['uploading', 'sending', 'retrying', 'received', 'accepted'];
+  // запись доставки с ожиданием восстановления — отдельная строка карточки, не сообщение
+  const FAILED_ROW = ['not_sent', 'unknown', 'received', 'agent_error', 'agent_refused', 'error'];
   const objectUrls = new WeakMap(); // blob вложения -> адрес превью; живёт, пока сообщение в ленте
   const inFlight = item => !item.checking && !item.reason && IN_FLIGHT.includes(item.state);
+  // карточка доставки с пузырём (кроме ожидания восстановления и ошибки без текста) — исходящее сообщение
+  const withBubble = item => item.type === 'delivery' && item.state !== 'error' && item.state !== 'waiting_restore' && !item.hasUserMessage;
   function previewUrl(blob) {
     if (!blob) return '';
     if (!objectUrls.has(blob)) {
@@ -3511,7 +3517,9 @@ export function createView(doc, refs, deps) {
   function fillOutgoing(entry, item) {
     const { node } = entry;
     const state = item.type === 'user' ? 'sent' : item.type === 'queued' ? 'queued'
-      : item.state === 'retrying' || item.attempt > 0 ? 'retrying' : item.state;
+      : item.checking ? 'checking'
+      : inFlight(item) ? (item.state === 'retrying' || item.attempt > 0 ? 'retrying' : item.state)
+      : FAILED_ROW.includes(item.state) ? 'failed' : item.state;
     node.className = `item item-user${item.type === 'queued' ? ' item-queued' : item.type === 'delivery' ? ' item-delivery' : ''}`;
     node.dataset.state = state;
     if (item.turn) node.dataset.turn = item.turn; else node.removeAttribute('data-turn');
@@ -3524,7 +3532,7 @@ export function createView(doc, refs, deps) {
     }
     item.images.forEach((image, at) => { if (image.src && entry.imgs[at]?.getAttribute('src') !== image.src) swapImage(entry.imgs[at], image.src); });
     entry.blobs = item.images.map(image => image.blob).filter(Boolean);
-    const sig = JSON.stringify([state, item.paused, item.at, item.index, item.turn, item.forkSequence]);
+    const sig = JSON.stringify([state, item.paused, item.at, item.index, item.turn, item.forkSequence, item.id, item.reason, item.canRetry, item.httpStatus]);
     if (sig === entry.stateSig) return;
     entry.stateSig = sig;
     entry.actions.dataset.state = state;
@@ -3546,6 +3554,23 @@ export function createView(doc, refs, deps) {
       now2.addEventListener('click', () => handlers.onSendNow(currentTrace, item.index));
       return [chip, copy, back, now2, moreSlot()].filter(Boolean);
     }
+    if (state === 'checking') {
+      // проверка доставки после перезагрузки: живое слово статуса, как у прежней карточки
+      return [h(doc, 'span', { class: 'msg-state msg-progress', role: 'status', 'data-delivery-loading': '', 'aria-label': t('delivery.checking'),
+        text: deliveryLoadingWord(doc.defaultView?.navigator?.language) }), copy, moreSlot()].filter(Boolean);
+    }
+    if (state === 'failed') {
+      // сбой: то же место, что ряд отправки; подпись, повтор и подробности в ряду, тело подробностей — вне потока
+      const canRetry = deliveryRetryable(item, item.canRetry);
+      const retry = h(doc, 'button', { type: 'button', class: 'msg-now', text: t('delivery.retry'), disabled: !canRetry, title: canRetry ? t('delivery.retry_hint') : deliveryFacts(item, false).explanation });
+      retry.addEventListener('click', () => {
+        if (!canRetry || retry.disabled) return;
+        retry.disabled = true;
+        handlers.onRetry(currentTrace, item.id);
+        retry.disabled = !canRetry; // повтор не принят: кнопка снова доступна
+      });
+      return [h(doc, 'span', { class: 'msg-state msg-failed', role: 'status', text: deliveryShortState(item) }), retry, failureDetails(item)];
+    }
     if (state !== 'sent') {
       // статус хода отправки — в ряду, без отдельной строки под пузырём; подпись состояния, без смены слова и анимации
       return [h(doc, 'span', { class: 'msg-state msg-progress', role: 'status', text: OUTGOING_LABEL[state] ?? OUTGOING_LABEL.sending }), copy, moreSlot()].filter(Boolean);
@@ -3554,6 +3579,40 @@ export function createView(doc, refs, deps) {
     return [h(doc, 'span', { class: 'msg-check', title: t('msg.delivered'), 'aria-label': t('msg.delivered') }, icon(doc, 'i-check2')),
       h(doc, 'span', { class: 'msg-time', 'data-at': item.at || undefined, text: timeText(item.at) }),
       copy, iconButton(doc, 'i-undo', t('msg.restore'), () => putInField(item.text)), more ?? moreSlot()].filter(Boolean);
+  }
+  /** Подробности сбоя доставки: раскрываются из ряда вверх, вне потока ленты — геометрия сообщения не меняется. */
+  function failureDetails(item) {
+    const canRetry = deliveryRetryable(item, item.canRetry);
+    const { labels, timestamp, reason, partial, outgoing, explanation, detail } = deliveryFacts(item, canRetry);
+    const label = t('msg.failure_details');
+    const restore = h(doc, 'button', { type: 'button', text: t('delivery.restore_request') });
+    restore.addEventListener('click', () => putInField(item.text));
+    const resume = h(doc, 'button', { type: 'button', text: t('delivery.resume') });
+    resume.addEventListener('click', () => putInField(t('delivery.resume_draft')));
+    const copy = h(doc, 'button', { type: 'button', text: t('delivery.copy') });
+    copy.addEventListener('click', () => handlers.onCopy(detail));
+    const forget = h(doc, 'button', { type: 'button', text: t('delivery.forget'), title: t('delivery.forget_hint') });
+    forget.addEventListener('click', () => handlers.onForgetDelivery(item.id));
+    const details = h(doc, 'details', { class: 'message-more failure-more' },
+      h(doc, 'summary', { class: 'icon-btn small', 'aria-label': label, title: label }, icon(doc, 'i-more')),
+      h(doc, 'div', { class: 'failure-popover' },
+        timestamp ? h(doc, 'time', { datetime: new Date(item.at).toISOString(), text: timestamp }) : null,
+        !partial || reason ? h(doc, 'p', { class: 'delivery-reason', text: reason || labels[item.state] || labels.unknown }) : false,
+        h(doc, 'p', { class: 'delivery-guidance', text: explanation }),
+        item.images.length ? h(doc, 'p', { text: t('delivery.images') }) : false,
+        outgoing ? h(doc, 'p', { class: 'delivery-request', text: t('delivery.request_preview', { text: outgoing.length > 160 ? outgoing.slice(0, 160) + '…' : outgoing }) }) : null,
+        h(doc, 'div', { class: 'delivery-actions' }, ...(item.state === 'error' ? [] : [...(partial ? [resume] : []), ...(outgoing ? [restore] : [])]), forget,
+          copy, h(doc, 'details', {}, h(doc, 'summary', { text: t('delivery.details') }), h(doc, 'pre', { text: detail })))));
+    // панели — не больше места над рядом: длинная ошибка прокручивается внутри, а не уходит за верх ленты
+    details.addEventListener('toggle', () => {
+      if (!details.open) return;
+      const above = details.getBoundingClientRect().top - log.getBoundingClientRect().top - 14;
+      details.querySelector('.failure-popover').style.maxHeight = `${Math.max(96, Math.floor(above))}px`;
+    });
+    details.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && details.open) { details.open = false; details.querySelector('summary').focus(); }
+    });
+    return details;
   }
   const OUTGOING_LABEL = {
     uploading: t('msg.uploading'), sending: t('msg.sending'), retrying: t('msg.retrying'),
@@ -3603,7 +3662,11 @@ export function createView(doc, refs, deps) {
       followTail = true;
       unseen = false;
       historyState = NO_HISTORY;
-      for (const entry of nodes.values()) releaseOutgoing(entry);
+      carried.clear();
+      for (const [key, entry] of nodes) {
+        // первое сообщение черновика ещё в пути, когда черновик становится сессией: его узел продолжает жить в новой ленте
+        if (entry.outgoing && key.startsWith('delivery:')) carried.set(key, entry); else releaseOutgoing(entry);
+      }
       nodes.clear();
       outgoingTurns.clear();
       thread.replaceChildren();
@@ -3867,10 +3930,20 @@ export function createView(doc, refs, deps) {
     for (let i = items.length - 1; i >= 0; i--) {
       if (localDelivery.some(r => r.errorId && items[i].key === `err:${r.errorId}`)) items.splice(i, 1);
     }
+    const echoed = new Set(); // ходы сообщений истории, узнанные по записи в пути (378)
+    // эхом может быть только свежий хвост истории: столько последних сообщений, сколько записей в пути
+    const fresh = session.messages.filter(m => m.role === 'user').slice(-localDelivery.filter(inFlight).length);
     for (const saved of localDelivery) {
       if (saved.state === 'error' && model.seen[saved.id]) continue;
+      // хаб называет ход иначе, чем страница, и присылает сообщение истории раньше квитанции с этим ходом:
+      // пока запись в пути, такое же текстом сообщение — его эхо; узел переезжает к нему, дубля и замены нет
+      if (inFlight(saved)) {
+        const echo = fresh.find(m => !echoed.has(m.turn) && m.text === saved.text
+          && m.turn !== saved.turn && m.turn !== saved.clientTurn);
+        if (echo) { echoed.add(echo.turn); outgoingTurns.set(echo.turn, `delivery:${saved.id}`); }
+      }
       if (saved.state === 'error' && saved.turn && session.messages.some(m => m.role === 'agent' && m.turn === saved.turn && m.status === 'done' && m.doneAt >= saved.at)) continue;
-      if (saved.state !== 'error' && session.messages.some(m => m.role === 'user' && m.turn === (saved.turn || saved.clientTurn))) continue;
+      if (saved.state !== 'error' && (session.messages.some(m => m.role === 'user' && m.turn === (saved.turn || saved.clientTurn)) || [...echoed].some(turn => outgoingTurns.get(turn) === `delivery:${saved.id}`))) continue;
       const user = saved.state === 'error' && saved.turn ? session.messages.find(m => m.role === 'user' && m.turn === saved.turn) : null;
       const card = { ...saved, checking: checking && saved.restored, ...(user ? { state: 'agent_error', text: user.text, hasUserMessage: true, partialAnswer: session.messages.some(m => m.role === 'agent' && m.turn === saved.turn && m.text.trim().length > 0) } : {}), retryAllowed: !session.draft && !isBusy(session.state), type: 'delivery', key: `delivery:${saved.id}` };
       const userIndex = user ? items.findIndex(item => item.type === 'user' && item.turn === saved.turn) : -1;
@@ -3920,9 +3993,17 @@ export function createView(doc, refs, deps) {
     const alive = new Set();
     items.forEach((item, i) => {
       let entry = nodes.get(item.key);
-      if (!entry && (item.type === 'user' || item.type === 'queued' || (item.type === 'delivery' && inFlight(item)))) {
-        const prior = links.get(item.key) ?? (item.type === 'user' ? outgoingTurns.get(item.turn) : undefined);
+      if (!entry && (item.type === 'user' || item.type === 'queued' || withBubble(item))) {
+        const turned = item.type === 'user' ? handlers.deliveryTurned?.(session.id, item.turn) : '';
+        const prior = links.get(item.key) ?? (item.type === 'user' ? outgoingTurns.get(item.turn) : undefined) ?? (turned ? `delivery:${turned}` : undefined);
         if (prior && nodes.get(prior)?.outgoing) { entry = nodes.get(prior); nodes.delete(prior); nodes.set(item.key, entry); }
+      }
+      if (!entry && carried.size && (item.type === 'user' || item.type === 'setup-request')) {
+        // первый ответ хаба на сообщение черновика: то же текстом и вложениями сообщение (или его заготовка) новой ленты
+        const [key, kept] = carried.entries().next().value;
+        if (kept.item?.type === 'delivery' && kept.item.text === item.text && kept.item.images.length === item.images.length) {
+          carried.delete(key); entry = kept; nodes.set(item.key, entry);
+        }
       }
       if (!entry) { entry = makeEntry(item); nodes.set(item.key, entry); }
       alive.add(item.key);
@@ -3933,6 +4014,7 @@ export function createView(doc, refs, deps) {
     });
     for (const [key, entry] of nodes) if (!alive.has(key)) { releaseOutgoing(entry); entry.node.remove(); nodes.delete(key); }
     for (const [turn, key] of outgoingTurns) if (!nodes.has(key)) outgoingTurns.delete(turn);
+    for (const [key, entry] of carried) if (!nodes.has(key)) { releaseOutgoing(entry); carried.delete(key); }
     if (!followTail && changed) unseen = true;
     if (usageTarget?.trace === session.id && !awaitingHistory) {
       const match = [...nodes.values()].find(entry => entry.item.type === 'user' && entry.item.turn === usageTarget.turn);

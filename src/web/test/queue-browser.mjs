@@ -27,9 +27,10 @@ const probe = { failUpload: false };
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const json = body => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(body)); };
-  if (url.pathname === '/probe/upload' && req.method === 'POST') { probe.failUpload = url.searchParams.get('fail') === '1'; res.writeHead(204).end(); return; }
+  // /probe/upload?fail=<текст ошибки>: сервер отклоняет загрузку картинки с этой ошибкой; без параметра — принимает
+  if (url.pathname === '/probe/upload' && req.method === 'POST') { probe.failUpload = url.searchParams.get('fail') || ''; res.writeHead(204).end(); return; }
   if (req.method === 'POST' && /^\/api\/session-image\/[^/]+$/.test(url.pathname)) {
-    if (probe.failUpload) { res.writeHead(413, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: '413' })); return; }
+    if (probe.failUpload) { res.writeHead(413, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: probe.failUpload })); return; }
     return json({ n: 1 });
   }
   if (/^\/api\/session-image\/[^/]+\/\d+$/.test(url.pathname)) { res.setHeader('content-type', 'image/png'); res.end(png); return; }
@@ -54,7 +55,18 @@ const long = 'Первый абзац длинного сообщения с н�
 async function hub(page, delay) {
   const state = { socket: null, step: 100, delay, out: [] };
   const send = frame => state.socket?.send(JSON.stringify({ trace: 's', time: Date.now(), step: state.step++, ...frame }));
+  let renamed = 0;
   const reply = frame => {
+    // как настоящий хаб: ход переименован, квитанция «принято» без хода, сообщение истории, затем квитанция с ходом
+    if (state.renamed) {
+      const turn = `input-${renamed++}`;
+      send({ id: `r0-${frame.id}`, kind: 'message_delivery', input: { client_id: frame.id, accepted: false, turn: '' } });
+      send({ id: `i-${frame.id}`, kind: 'message_images', input: { images: frame.input.images ?? [] } });
+      send({ id: `u-${frame.id}`, kind: 'user_message', input: { turn, text: frame.input.text } });
+      send({ id: `r-${frame.id}`, kind: 'message_delivery', input: { client_id: frame.id, accepted: true, turn } });
+      send({ id: `d-${frame.id}`, kind: 'agent_done', input: { turn } });
+      return;
+    }
     const turn = frame.input.turn;
     send({ id: `r-${frame.id}`, kind: 'message_delivery', input: { client_id: frame.id, accepted: true, turn } });
     // журнал кладёт запись о картинках прямо перед сообщением, к которому они относятся
@@ -140,7 +152,7 @@ async function waitState(page, marker, wanted, timeout = 8000) {
     if (!node) return false;
     if (wanted === 'sent') return node.classList.contains('item-user') && !/item-delivery|item-queued/.test(node.className) && !node.querySelector('.delivery-error');
     if (wanted === 'outgoing') return ['uploading', 'sending', 'retrying', 'received', 'accepted'].includes(node.dataset.state) || /item-delivery/.test(node.className);
-    if (wanted === 'failed') return Boolean(node.querySelector('.delivery-error'));
+    if (wanted === 'failed') return node.dataset.state === 'failed' || Boolean(node.querySelector('.delivery-error'));
     return false;
   }, [marker, wanted], { timeout });
 }
@@ -150,13 +162,15 @@ async function settle(page, marker) {
     const node = [...document.querySelectorAll('.thread > .item')].find(node => node.textContent.includes(marker));
     return node && (node.dataset.state === 'sent' || (node.classList.contains('item-user') && !/item-delivery|item-queued/.test(node.className)) || node.querySelector('.delivery-error'));
   }, marker, { timeout: 8000 }).catch(() => {});
+  await page.mouse.move(0, 0); // курсор после клика не держит ряд отправленного сообщения раскрытым
 }
 
-async function openPage({ width = 1280, height = 800, delay = 0, exchanges = 0 } = {}) {
+async function openPage({ width = 1280, height = 800, delay = 0, exchanges = 0, renamed = false } = {}) {
   const page = await browser.newPage({ viewport: { width, height } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const fake = await hub(page, delay);
+  fake.renamed = renamed;
   await page.goto(`${base}#s=s`);
   await page.locator('#composer-input').waitFor({ state: 'attached' });
   await page.waitForFunction(() => document.querySelector('.composer-status') !== null && document.querySelector('#composer-input').disabled === false);
@@ -202,7 +216,6 @@ async function scenario(name, options, run, moves = 0) {
 
 function check(entry, moves) {
   const { name, steps } = entry;
-  const failed = step => ['not_sent', 'unknown', 'error', 'agent_error', 'agent_refused'].includes(step.state); // карточка сбоя: свои действия вместо ряда
   assert.deepEqual(entry.errors, [], `${name}: ошибки страницы`);
   assert.ok(entry.seen > 0, `${name}: сообщение не появилось`);
   assert.deepEqual(entry.badCounts, [], `${name}: кадры, где узел сообщения не один: ${entry.badCounts}`);
@@ -210,7 +223,7 @@ function check(entry, moves) {
   assert.equal(entry.notSame, 0, `${name}: узел сообщения заменён другим`);
   assert.equal(entry.queueCount, 0, `${name}: счётчик очереди над полем`);
   assert.equal(entry.pending, 0, `${name}: строка ожидания под пузырём`);
-  const bubble = steps.filter(step => !failed(step) && step.bubble);
+  const bubble = steps.filter(step => step.bubble);
   const heights = new Set(bubble.map(step => step.bubble[1]));
   const widths = new Set(bubble.map(step => step.bubble[2]));
   assert.equal(heights.size, 1, `${name}: высота пузыря меняется: ${[...heights]}`);
@@ -218,10 +231,15 @@ function check(entry, moves) {
   const rows = new Set(bubble.map(step => step.row?.[1]));
   assert.equal(rows.size, 1, `${name}: высота ряда действий меняется: ${[...rows]}`);
   for (const step of steps) {
-    if (failed(step) || step.count === undefined) continue; // замер до отправки — только прокрутка и сосед
+    if (step.count === undefined) continue; // замер до отправки — только прокрутка и сосед
+    if (step.popover) {
+      assert.equal(step.popover.inside, true, `${name} / ${step.phase}: подробности сбоя выходят за ленту: ${JSON.stringify(step.popover)}`);
+      assert.equal(step.bubble[0], steps[0].bubble[0], `${name} / ${step.phase}: раскрытые подробности сдвинули пузырь`);
+    }
     assert.equal(step.count, 1, `${name} / ${step.phase}: блоков с сообщением ${step.count}`);
     assert.equal(step.same, true, `${name} / ${step.phase}: другой узел`);
     assert.equal(step.rowVisible, step.state === 'sent' ? 'hidden' : 'visible', `${name} / ${step.phase}: видимость ряда ${step.rowVisible}`);
+    if (step.phase === 'сбой') assert.equal(step.popover, null, `${name}: тело подробностей сбоя рисуется до раскрытия`);
   }
 }
 
@@ -272,6 +290,17 @@ await scenario('attachments', { delay: 1500 }, async ({ page, marker, shot }) =>
   await shot('sending');
   await settle(page, marker);
   await sleep(800);
+  steps.push({ phase: 'отправлено', ...(await state(page, marker)) });
+  return steps;
+});
+// 3b. порядок настоящего хаба: ход переименован, сообщение истории приходит раньше квитанции с этим ходом
+await scenario('hub-turn', { delay: 300, renamed: true }, async ({ page, marker }) => {
+  await sendText(page, `${marker} сообщение`);
+  await waitState(page, marker, 'outgoing');
+  await sleep(150);
+  const steps = [{ phase: 'в пути', ...(await state(page, marker)) }];
+  await settle(page, marker);
+  await sleep(250);
   steps.push({ phase: 'отправлено', ...(await state(page, marker)) });
   return steps;
 });
@@ -342,31 +371,51 @@ await scenario('send-now', { delay: 900 }, async ({ page, fake, marker, shot }) 
   steps.push({ phase: 'отправлено', ...(await state(page, marker)), order: await order() });
   return steps;
 }, 1);
-// 7. ошибка доставки и повтор: сервер отклоняет загрузку картинки, карточка сбоя, затем повтор при исправном сервере
-await scenario('error-retry', { delay: 600 }, async ({ page, marker, shot }) => {
-  await fetch(`${base}probe/upload?fail=1`, { method: 'POST' });
-  await input(page).fill(`${marker} с ошибкой`);
-  await attach(page, ['mock-image.png']);
-  await sleep(150);
-  await input(page).press('Enter');
-  await waitState(page, marker, 'failed', 15000);
-  await sleep(150);
-  await shot('failed');
-  const steps = [{ phase: 'сбой', ...(await state(page, marker)), buttons: await page.locator('.thread > .item').filter({ hasText: marker }).locator('.delivery-actions button').allTextContents() }];
-  await fetch(`${base}probe/upload?fail=0`, { method: 'POST' });
-  await sleep(300);
-  const failedCard = page.locator('.thread > .item').filter({ hasText: marker });
-  // карточка сбоя свёрнута в строку: действия открываются по её заголовку
-  await failedCard.locator('.delivery-head').click();
-  await failedCard.getByRole('button', { name: 'Повторить', exact: true }).click();
-  await waitState(page, marker, 'outgoing');
-  await sleep(150);
-  steps.push({ phase: 'повтор, в пути', ...(await state(page, marker)) });
-  await settle(page, marker);
-  await sleep(800);
-  steps.push({ phase: 'отправлено', ...(await state(page, marker)) });
-  return steps;
+// 7. ошибка доставки и повтор: сервер отклоняет загрузку картинки; сбой в том же узле, подробности раскрываются
+//    из ряда вверх и не сдвигают ни сообщение, ни прокрутку; затем повтор при исправном сервере
+const REFUSAL = 'Выберите более короткую цитату.';
+const popover = page => page.evaluate(() => {
+  const pop = document.querySelector('.failure-popover');
+  const log = document.querySelector('.log');
+  if (!pop || !pop.closest('details')?.open) return null; // закрытые подробности не рисуются
+  const r = pop.getBoundingClientRect(), l = log.getBoundingClientRect();
+  return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right), height: Math.round(r.height),
+    inside: r.left >= l.left - 0.5 && r.right <= l.right + 0.5 && r.top >= l.top - 0.5, logLeft: Math.round(l.left), logRight: Math.round(l.right), logTop: Math.round(l.top) };
 });
+const failUpload = async text => fetch(`${base}probe/upload${text ? `?fail=${encodeURIComponent(text)}` : ''}`, { method: 'POST' });
+for (const [name, options] of [['error-retry', { delay: 600 }], ['narrow-failure', { width: 360, height: 720, delay: 600 }]]) {
+  await scenario(name, options, async ({ page, marker, shot }) => {
+    await failUpload(REFUSAL);
+    await input(page).fill(`${marker} ${'длинный текст запроса для подробностей '.repeat(6)}`);
+    await attach(page, ['mock-image.png']);
+    await sleep(150);
+    await input(page).press('Enter');
+    await waitState(page, marker, 'failed', 15000);
+    await sleep(150);
+    await shot('failed');
+    const failedItem = page.locator('.thread > .item').filter({ hasText: marker });
+    const steps = [{ phase: 'сбой', ...(await state(page, marker)), popover: await popover(page),
+      buttons: await failedItem.locator('.msg-actions button, .failure-popover button, .failure-popover summary').allTextContents() }];
+    await failedItem.locator('.failure-more > summary').click();
+    await sleep(300);
+    await shot('failed-open');
+    steps.push({ phase: 'сбой, подробности раскрыты', ...(await state(page, marker)), popover: await popover(page) });
+    await failedItem.locator('.failure-popover details > summary').click();
+    await sleep(300);
+    steps.push({ phase: 'сбой, технические подробности раскрыты', ...(await state(page, marker)), popover: await popover(page) });
+    await shot('failed-open-details');
+    await failUpload('');
+    await sleep(200);
+    await failedItem.locator('.msg-actions .msg-now').click();
+    await waitState(page, marker, 'outgoing');
+    await sleep(150);
+    steps.push({ phase: 'повтор, в пути', ...(await state(page, marker)), popover: await popover(page) });
+    await settle(page, marker);
+    await sleep(800);
+    steps.push({ phase: 'отправлено', ...(await state(page, marker)) });
+    return steps;
+  });
+}
 // 8. узкий экран: очередь из двух сообщений при занятом агенте (наблюдаем второе), затем выдача с задержкой
 await scenario('narrow', { width: 360, height: 720, delay: 1200 }, async ({ page, fake, marker, shot }) => {
   fake.busy('busy', 'Работай');
