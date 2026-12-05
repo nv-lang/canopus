@@ -28,7 +28,7 @@ import { createSideKit } from './thread-row.js';
 import { LANGS, createVoiceSettings, langFor, pageLang } from './stt.js';
 import { isBusy, keyAction } from './queue.js';
 import { historyStep, NO_HISTORY } from './history.js';
-import { canSend } from './attachments.js';
+import { canSend, imageUrl } from './attachments.js';
 import { createAttachUi } from './attach-ui.js';
 import { createViewer } from './viewer-ui.js';
 import { createMachinesPanel } from './machines-ui.js';
@@ -1130,8 +1130,6 @@ export function createView(doc, refs, deps) {
   const urgentInput = h(doc, 'input', { type: 'checkbox' });
   const urgentLabel = h(doc, 'label', { class: 'composer-urgent', title: t('composer.urgent_hint'), hidden: true },
     urgentInput, t('composer.urgent'));
-  // счётчик очереди — над полем, position absolute: его появление не меняет высоту
-  const queueButton = h(doc, 'button', { type: 'button', class: 'queue-count', hidden: true, title: t('composer.queued_hint') });
   // картинки сообщения: полоска превью — первой строкой карточки (задача 192)
   const viewer = createViewer(doc, { h, icon });
   const attach = createAttachUi(doc, {
@@ -2273,7 +2271,7 @@ export function createView(doc, refs, deps) {
     renderTaskDraft(current.session, isBusy(current.session.state));
   });
 
-  const composer = h(doc, 'div', { class: 'composer' }, routeOver, auth.node, worktreeStatus, box, taskDraftCard, voiceHint, queueButton);
+  const composer = h(doc, 'div', { class: 'composer' }, routeOver, auth.node, worktreeStatus, box, taskDraftCard, voiceHint);
 
   // Кнопка «вниз»: круглая, по центру над полем; есть, только когда лента не в самом низу; точка — пришло новое, пока читали выше.
   const jumpButton = h(doc, 'button', { type: 'button', class: 'jump-btn', hidden: true, title: t('chat.to_bottom'), 'aria-label': t('chat.to_bottom') },
@@ -2457,6 +2455,7 @@ export function createView(doc, refs, deps) {
 
   let currentTrace = null;
   const nodes = new Map(); // key элемента ленты -> { node, sig, item }
+  const outgoingTurns = new Map(); // ход -> ключ узла сообщения в пути (задача 378)
 
   let historyState = NO_HISTORY; // где мы в истории отправленных сообщений (↑ и ↓ в поле)
   let uploading = false; // картинки уходят на сервер: второй отправки пока нет
@@ -2653,7 +2652,6 @@ export function createView(doc, refs, deps) {
       }
     }
   });
-  queueButton.addEventListener('click', () => { if (currentTrace) handlers.onUnqueue(currentTrace); });
   input.addEventListener('input', () => {
     commandDismissed = '';
     unknownCommand = '';
@@ -3147,9 +3145,14 @@ export function createView(doc, refs, deps) {
         break;
       }
       case 'delivery': {
+        if (inFlight(item)) { fillOutgoing(entry, item); break; }
+        entry.outgoing = false;
+        entry.content = null;
+        node.className = 'item item-delivery';
+        node.dataset.state = item.state;
         node.classList.toggle('item-user', item.state !== 'error' && !item.hasUserMessage);
         node.replaceChildren(...[
-          item.state !== 'error' && !item.hasUserMessage ? h(doc, 'div', { class: 'bubble' }, ...proseNodes(item.text)) : null,
+          item.state !== 'error' && !item.hasUserMessage ? outgoingBubble(item, entry) : null,
           deliveryCard(doc, { ...item, collapsed: !open.has(`delivery-detail:${item.key}`) }, {
             canRetry: item.retryAllowed,
             retry: id => handlers.onRetry(currentTrace, id),
@@ -3160,8 +3163,10 @@ export function createView(doc, refs, deps) {
           })].filter(Boolean));
         break;
       }
-      case 'setup-request':
-      case 'user': {
+      case 'user':
+        fillOutgoing(entry, item);
+        break;
+      case 'setup-request': {
         // картинки сообщения — миниатюры над текстом; клик открывает просмотрщик (стрелки листают картинки этого сообщения)
         const shown = item.images.map((image) => ({ src: imageSrc(image), name: image.name }));
         const thumbs = shown.length > 0
@@ -3176,20 +3181,13 @@ export function createView(doc, refs, deps) {
         const question = item.answeredQuestion ? answeredQuestions(item.answeredQuestion, item.choices) : null;
         node.replaceChildren(h(doc, 'span', { class: 'sr', text: t('chat.you') }),
           h(doc, 'div', { class: 'bubble' }, thumbs, ...(item.text.trim().length > 0 ? proseNodes(item.text) : []), question,
-            item.attachments > shown.length ? h(doc, 'p', { class: 'muted', text: t('setup.attachments', { n: item.attachments }) }) : null),
-          item.type === 'user' ? messageActions(item) : null);
+            item.attachments > shown.length ? h(doc, 'p', { class: 'muted', text: t('setup.attachments', { n: item.attachments }) }) : null));
         break;
       }
-      case 'queued': {
-        // сообщение в очереди: приглушённый пузырь под текущим ходом, ряд иконок виден всегда
-        node.dataset.queued = 'true';
-        node.replaceChildren(h(doc, 'span', { class: 'sr', text: t('chat.you') }),
-          h(doc, 'div', { class: 'bubble' },
-            item.images.length > 0 ? h(doc, 'p', { class: 'queued-images', text: t('msg.images_n', { n: item.images.length }) }) : false,
-            ...(item.text.trim().length > 0 ? proseNodes(item.text) : [])),
-          messageActions(item));
+      case 'queued':
+        // сообщение в очереди: тот же пузырь и ряд действий, что у отправленного; в ряду — состояние и действия очереди
+        fillOutgoing(entry, item);
         break;
-      }
       case 'handoff':
         node.dataset.phase = item.phase;
         node.setAttribute('role', 'status');
@@ -3461,28 +3459,106 @@ export function createView(doc, refs, deps) {
     return details;
   }
 
-  function messageActions(item) {
-    const queued = item.type === 'queued';
-    const row = h(doc, 'div', { class: 'msg-actions', 'data-queued': queued ? 'true' : undefined });
-    if (queued) {
-      row.append(h(doc, 'span', { class: 'msg-state', text: t('msg.queued') }));
-    } else {
-      row.append(h(doc, 'span', { class: 'msg-check', title: t('msg.delivered'), 'aria-label': t('msg.delivered') }, icon(doc, 'i-check2')),
-        h(doc, 'span', { class: 'msg-time', 'data-at': item.at || undefined, text: timeText(item.at) }));
+  // ---- исходящее сообщение владельца (задача 378): очередь, отправка и запись в истории — один узел ----
+  // Пузырь (миниатюры и текст) и ряд действий, место которого занято всегда. От постановки в очередь до записи
+  // в историю меняется только содержимое ряда, поэтому у сообщения окончательная геометрия с первого кадра.
+  const IN_FLIGHT = ['uploading', 'sending', 'retrying', 'received', 'accepted'];
+  const objectUrls = new WeakMap(); // blob вложения -> адрес превью; живёт, пока сообщение в ленте
+  const inFlight = item => !item.checking && !item.reason && IN_FLIGHT.includes(item.state);
+  function previewUrl(blob) {
+    if (!blob) return '';
+    if (!objectUrls.has(blob)) {
+      let url = '';
+      try { url = (doc.defaultView?.URL ?? globalThis.URL).createObjectURL(blob); } catch { /* не файл: превью не показывается */ }
+      objectUrls.set(blob, url);
     }
-    row.append(iconButton(doc, 'i-copy', t('msg.copy'), () => handlers.onCopy(item.text)),
-      ...(!queued ? [iconButton(doc, 'i-undo', t('msg.restore'), () => putInField(item.text)), forkMessageMenu(item)].filter(Boolean) : []));
-    if (queued) {
-      row.append(iconButton(doc, 'i-x', t('msg.unqueue'), () => {
+    return objectUrls.get(blob);
+  }
+  function releaseOutgoing(entry) {
+    for (const blob of entry.blobs ?? []) {
+      const url = objectUrls.get(blob);
+      if (url) (doc.defaultView?.URL ?? globalThis.URL).revokeObjectURL(url);
+      objectUrls.delete(blob);
+    }
+    entry.blobs = [];
+  }
+  function swapImage(img, src) {
+    // адрес миниатюры меняется без пустого кадра: новая картинка сначала грузится в фоне
+    const win = doc.defaultView;
+    if (!win) { img.setAttribute('src', src); return; }
+    const preload = doc.createElement('img');
+    preload.onload = () => img.setAttribute('src', src);
+    preload.src = src;
+  }
+  /** Пузырь исходящего сообщения: миниатюры над текстом; клик открывает просмотрщик (стрелки листают картинки этого сообщения). */
+  function outgoingBubble(item, entry) {
+    const shown = item.images.map((image) => ({ src: imageSrc(image) || previewUrl(image.blob) || (image.n ? imageUrl(currentTrace, image.n) : ''), name: image.name }));
+    entry.imgs = [];
+    const thumbs = shown.length > 0
+      ? h(doc, 'div', { class: 'thumbs' }, ...shown.map((image, at) => {
+        const label = t('images.open', { name: image.name });
+        const preview = h(doc, 'img', { class: 'thumb-img', src: image.src, alt: t('images.alt', { name: image.name }), loading: 'lazy' });
+        entry.imgs.push(preview);
+        const button = h(doc, 'button', { type: 'button', class: 'thumb', title: label, 'aria-label': label }, preview);
+        button.addEventListener('click', () => viewer.open(shown, at, button));
+        return button;
+      }))
+      : false;
+    const question = item.answeredQuestion ? answeredQuestions(item.answeredQuestion, item.choices) : null;
+    return h(doc, 'div', { class: 'bubble' }, thumbs, ...(item.text.trim().length > 0 ? proseNodes(item.text) : []), question,
+      item.attachments > shown.length ? h(doc, 'p', { class: 'muted', text: t('setup.attachments', { n: item.attachments }) }) : null);
+  }
+  function fillOutgoing(entry, item) {
+    const { node } = entry;
+    const state = item.type === 'user' ? 'sent' : item.type === 'queued' ? 'queued'
+      : item.state === 'retrying' || item.attempt > 0 ? 'retrying' : item.state;
+    node.className = `item item-user${item.type === 'queued' ? ' item-queued' : item.type === 'delivery' ? ' item-delivery' : ''}`;
+    node.dataset.state = state;
+    if (item.turn) node.dataset.turn = item.turn; else node.removeAttribute('data-turn');
+    entry.outgoing = true;
+    const content = JSON.stringify([item.text, item.images.length, item.answeredQuestion, item.choices, item.attachments]);
+    if (entry.content !== content) {
+      entry.content = content;
+      entry.actions ??= h(doc, 'div', { class: 'msg-actions' });
+      node.replaceChildren(h(doc, 'span', { class: 'sr', text: t('chat.you') }), outgoingBubble(item, entry), entry.actions);
+    }
+    item.images.forEach((image, at) => { if (image.src && entry.imgs[at]?.getAttribute('src') !== image.src) swapImage(entry.imgs[at], image.src); });
+    entry.blobs = item.images.map(image => image.blob).filter(Boolean);
+    const sig = JSON.stringify([state, item.paused, item.at, item.index, item.turn, item.forkSequence]);
+    if (sig === entry.stateSig) return;
+    entry.stateSig = sig;
+    entry.actions.dataset.state = state;
+    entry.actions.replaceChildren(...outgoingActions(item, state));
+  }
+  /** Содержимое ряда под пузырём по состоянию сообщения: очередь → в пути → отправлено. Высота ряда одна и та же. */
+  function outgoingActions(item, state) {
+    const copy = iconButton(doc, 'i-copy', t('msg.copy'), () => handlers.onCopy(item.text));
+    // место меню «⋯» (действия сообщения) занято с первого кадра: ряд не растёт, когда сообщение отправлено
+    const moreSlot = () => handlers.onForkThread ? h(doc, 'span', { class: 'msg-slot', 'aria-hidden': 'true' }) : null;
+    if (state === 'queued') {
+      const chip = h(doc, 'span', { class: 'msg-state', text: item.paused ? t('msg.queue_paused') : t('msg.queued') });
+      if (item.paused) chip.title = t('msg.queue_paused_hint');
+      const back = iconButton(doc, 'i-x', t('msg.unqueue'), () => {
         const back = handlers.onUnqueueAt(currentTrace, item.index);
         if (back) putInField(back.text, back.images ?? []);
-      }));
+      });
       const now2 = h(doc, 'button', { type: 'button', class: 'msg-now', text: t('msg.send_now') });
       now2.addEventListener('click', () => handlers.onSendNow(currentTrace, item.index));
-      row.append(now2);
+      return [chip, copy, back, now2, moreSlot()].filter(Boolean);
     }
-    return row;
+    if (state !== 'sent') {
+      // статус хода отправки — в ряду, без отдельной строки под пузырём; подпись состояния, без смены слова и анимации
+      return [h(doc, 'span', { class: 'msg-state msg-progress', role: 'status', text: OUTGOING_LABEL[state] ?? OUTGOING_LABEL.sending }), copy, moreSlot()].filter(Boolean);
+    }
+    const more = forkMessageMenu(item);
+    return [h(doc, 'span', { class: 'msg-check', title: t('msg.delivered'), 'aria-label': t('msg.delivered') }, icon(doc, 'i-check2')),
+      h(doc, 'span', { class: 'msg-time', 'data-at': item.at || undefined, text: timeText(item.at) }),
+      copy, iconButton(doc, 'i-undo', t('msg.restore'), () => putInField(item.text)), more ?? moreSlot()].filter(Boolean);
   }
+  const OUTGOING_LABEL = {
+    uploading: t('msg.uploading'), sending: t('msg.sending'), retrying: t('msg.retrying'),
+    received: t('msg.received'), accepted: t('msg.accepted'),
+  };
 
   function makeEntry(item) {
     const cls = { diffs: 'item card diffs', work: 'item item-work', 'setup-request': 'item item-user' }[item.type] ?? `item item-${item.type}`;
@@ -3527,7 +3603,9 @@ export function createView(doc, refs, deps) {
       followTail = true;
       unseen = false;
       historyState = NO_HISTORY;
+      for (const entry of nodes.values()) releaseOutgoing(entry);
       nodes.clear();
+      outgoingTurns.clear();
       thread.replaceChildren();
       commandDismissed = '';
       unknownCommand = '';
@@ -3565,7 +3643,6 @@ export function createView(doc, refs, deps) {
     const handoffText = handoff?.phase === 'error' ? handoff.message
       : handoff?.compacting ? t('handoff.compacting')
       : handoff?.phase === 'preparing' ? t('handoff.preparing', { agent: sourceLabel(handoff.source, pickerModelsFor(handoff.source.family, directModelsFor(handoff.source.family))) }) : '';
-    const queued = handlers.queued(session.id);
     const workspaceState = session.workspaceState || '';
     box.hidden = Boolean(workspaceState);
     worktreeStatus.hidden = !workspaceState;
@@ -3575,8 +3652,6 @@ export function createView(doc, refs, deps) {
       worktreeAction.textContent = t(workspaceState === 'closing' ? 'session.worktree_retry_close'
         : workspaceState === 'opening' ? 'session.worktree_retry_open' : 'session.worktree_open');
     }
-    queueButton.hidden = Boolean(workspaceState) || queued === 0;
-    if (queued > 0) queueButton.textContent = t(handlers.queuePaused?.(session.id) ? 'composer.queue_paused' : 'composer.queued', { n: queued });
     cancelButton.hidden = !busy;
     urgentLabel.hidden = !busy || awaitingHistory || Boolean(session.draft)
       || ['preparing', 'selected', 'deferred', 'applying'].includes(handoff?.phase);
@@ -3783,6 +3858,12 @@ export function createView(doc, refs, deps) {
     const items = timeline(session).filter(item => item.type !== 'running' || handoff?.phase !== 'preparing').map(item => checking && item.type === 'note' && ['error', 'refused'].includes(item.tone)
       ? { ...item, checking } : item);
     const localDelivery = handlers.deliveryItems?.(session.id) || [];
+    // сообщения в очереди — там, где они останутся в истории: перед строкой идущей работы, в порядке постановки
+    const queuePaused = handlers.queuePaused?.(session.id) === true;
+    handlers.queuedItems(session.id).forEach((q, index) => {
+      const at = items.findIndex(item => item.type === 'running' || item.type === 'needs');
+      items.splice(at < 0 ? items.length : at, 0, { type: 'queued', key: `queued:${q.id}`, text: q.text, images: q.images ?? [], index, paused: queuePaused });
+    });
     for (let i = items.length - 1; i >= 0; i--) {
       if (localDelivery.some(r => r.errorId && items[i].key === `err:${r.errorId}`)) items.splice(i, 1);
     }
@@ -3793,8 +3874,12 @@ export function createView(doc, refs, deps) {
       const user = saved.state === 'error' && saved.turn ? session.messages.find(m => m.role === 'user' && m.turn === saved.turn) : null;
       const card = { ...saved, checking: checking && saved.restored, ...(user ? { state: 'agent_error', text: user.text, hasUserMessage: true, partialAnswer: session.messages.some(m => m.role === 'agent' && m.turn === saved.turn && m.text.trim().length > 0) } : {}), retryAllowed: !session.draft && !isBusy(session.state), type: 'delivery', key: `delivery:${saved.id}` };
       const userIndex = user ? items.findIndex(item => item.type === 'user' && item.turn === saved.turn) : -1;
+      // сообщение в пути стоит после всей истории и перед оставшейся очередью: там, где оно останется после
+      // подтверждения сервером, в порядке отправки (378)
+      const next = inFlight(card) ? items.findIndex(item => ['queued', 'running', 'needs'].includes(item.type)) : -2;
       if (userIndex >= 0) items.splice(userIndex + 1, 0, card);
       else if (saved.restored && saved.state === 'error') items.unshift(card);
+      else if (next >= -1) items.splice(next < 0 ? items.length : next, 0, card);
       else {
         const next = items.findIndex(item => (item.type === 'user' && item.at > saved.at)
           || item.type === 'running' || item.type === 'needs');
@@ -3809,10 +3894,19 @@ export function createView(doc, refs, deps) {
       items.splice(first < 0 ? 0 : first + 1, 0, { ...session.setup, type: 'setup', key: 'session-setup' });
     }
     if (handoffText) items.push({ type: 'handoff', key: 'handoff', phase: handoff.phase, text: handoffText });
-    // сообщения в очереди — под текущим ходом, в порядке постановки
-    handlers.queuedItems(session.id).forEach((q, index) => {
-      items.push({ type: 'queued', key: `queued:${index}:${q.text.length}:${q.text.slice(0, 24)}`, text: q.text, images: q.images ?? [], index });
-    });
+    // Задача 378: одно сообщение проходит ключи «элемент очереди» → «карточка доставки» → «сообщение истории».
+    // Связи — id элемента очереди в записи доставки и ход, названный сервером; узел переезжает за своим ключом.
+    const live = new Set(items.map(item => item.key));
+    const userKeys = new Map(items.filter(item => item.type === 'user' && item.turn).map(item => [item.turn, item.key]));
+    const links = new Map();
+    for (const saved of localDelivery) {
+      const card = `delivery:${saved.id}`;
+      if (saved.origin && !live.has(`queued:${saved.origin}`)) links.set(card, `queued:${saved.origin}`);
+      const userKey = userKeys.get(saved.turn || saved.clientTurn);
+      if (userKey && !live.has(card)) links.set(userKey, card);
+      // запись доставки стирается по сверке с историей до отрисовки: узел ждёт свой ход и без неё
+      if (inFlight(saved) && (saved.turn || saved.clientTurn)) outgoingTurns.set(saved.turn || saved.clientTurn, card);
+    }
     // Новый поток без сообщений: лента пуста, редактор прижат к низу, выбор проекта — чипом в его ряду (задача 361).
     const choosingProject = Boolean(session.draft && items.length === 0);
     jumpWrap.hidden = choosingProject;
@@ -3826,6 +3920,10 @@ export function createView(doc, refs, deps) {
     const alive = new Set();
     items.forEach((item, i) => {
       let entry = nodes.get(item.key);
+      if (!entry && (item.type === 'user' || item.type === 'queued' || (item.type === 'delivery' && inFlight(item)))) {
+        const prior = links.get(item.key) ?? (item.type === 'user' ? outgoingTurns.get(item.turn) : undefined);
+        if (prior && nodes.get(prior)?.outgoing) { entry = nodes.get(prior); nodes.delete(prior); nodes.set(item.key, entry); }
+      }
       if (!entry) { entry = makeEntry(item); nodes.set(item.key, entry); }
       alive.add(item.key);
       entry.item = item;
@@ -3833,7 +3931,8 @@ export function createView(doc, refs, deps) {
       if (sig !== entry.sig) { entry.sig = sig; fillItem(entry, item); changed = true; }
       if (thread.children[i] !== entry.node) thread.insertBefore(entry.node, thread.children[i] ?? null);
     });
-    for (const [key, entry] of nodes) if (!alive.has(key)) { entry.node.remove(); nodes.delete(key); }
+    for (const [key, entry] of nodes) if (!alive.has(key)) { releaseOutgoing(entry); entry.node.remove(); nodes.delete(key); }
+    for (const [turn, key] of outgoingTurns) if (!nodes.has(key)) outgoingTurns.delete(turn);
     if (!followTail && changed) unseen = true;
     if (usageTarget?.trace === session.id && !awaitingHistory) {
       const match = [...nodes.values()].find(entry => entry.item.type === 'user' && entry.item.turn === usageTarget.turn);

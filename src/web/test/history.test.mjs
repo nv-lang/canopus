@@ -66,7 +66,7 @@ test('поле ввода: стрелки не перехватываются п
   const view = read('view.js');
   assert.match(view, /e\.key === 'ArrowUp' \|\| e\.key === 'ArrowDown'\) && !e\.isComposing && !e\.shiftKey && !e\.ctrlKey && !e\.altKey && !e\.metaKey/);
   assert.match(view, /m\.role === 'user' && m\.text\.trim\(\)\.length > 0/);
-  assert.match(view, /historyState = NO_HISTORY;\s*nodes\.clear\(\);/);
+  assert.match(view, /historyState = NO_HISTORY;\s*for \(const entry of nodes\.values\(\)\) releaseOutgoing\(entry\);\s*nodes\.clear\(\);/);
   assert.doesNotMatch(view, /input\.addEventListener\('input', \(\) => \{\s*historyState = NO_HISTORY;/, 'правка историю не сбрасывает');
   assert.match(view, /historyState = NO_HISTORY; \/\/ после отправки/);
 });
@@ -105,10 +105,10 @@ test('сообщение владельца: ряд иконок (доставл
   const view = read('view.js');
   const css = read('app.css');
   assert.match(css, /\.msg-actions \{[^}]*min-height: 24px[^}]*visibility: hidden;/);
-  assert.match(css, /\.item-user:hover \.msg-actions, \.item-user:has\(:focus-visible\) \.msg-actions, \.item-user\[data-tap="on"\] \.msg-actions, \.msg-actions\[data-queued="true"\] \{ visibility: visible; \}/);
+  assert.match(css, /\.item-user:hover \.msg-actions, \.item-user:has\(:focus-visible\) \.msg-actions, \.item-user\[data-tap="on"\] \.msg-actions, \.msg-actions:not\(\[data-state="sent"\]\) \{ visibility: visible; \}/);
   assert.match(view, /iconButton\(doc, 'i-copy', t\('msg\.copy'\), \(\) => handlers\.onCopy\(item\.text\)\)/);
   assert.match(view, /iconButton\(doc, 'i-undo', t\('msg\.restore'\), \(\) => putInField\(item\.text\)\)/);
-  assert.match(view, /if \(queued\) \{\s*row\.append\(iconButton\(doc, 'i-x', t\('msg\.unqueue'\)/);
+  assert.match(view, /const back = iconButton\(doc, 'i-x', t\('msg\.unqueue'\), \(\) => \{\s*const back = handlers\.onUnqueueAt\(currentTrace, item\.index\);/);
   assert.match(view, /handlers\.onSendNow\(currentTrace, item\.index\)/);
   // «вернуть»: текст встаёт перед набранным через пустую строку, курсор после вставленного, ничего не отправляется
   assert.match(view, /input\.value = restoreText\(text, keep\);/);
@@ -123,11 +123,12 @@ test('сообщение владельца: ряд иконок (доставл
   assert.equal(S['msg.send_now'], 'Отправить сейчас');
 });
 
-test('сообщения в очереди — приглушённые пузыри под текущим ходом, в порядке постановки', () => {
+test('378: сообщение в очереди — тот же пузырь без приглушения, в том же месте ленты, где оно останется в истории; ключ — id элемента очереди', () => {
   const view = read('view.js');
   const app = read('app.js');
-  assert.match(view, /handlers\.queuedItems\(session\.id\)\.forEach\(\(q, index\) => \{\s*items\.push\(\{ type: 'queued'/);
-  assert.match(read('app.css'), /\.item-queued \.bubble \{ opacity: \.7; \}/);
+  const css = read('app.css');
+  assert.match(view, /handlers\.queuedItems\(session\.id\)\.forEach\(\(q, index\) => \{\s*const at = items\.findIndex\(item => item\.type === 'running' \|\| item\.type === 'needs'\);\s*items\.splice\(at < 0 \? items\.length : at, 0, \{ type: 'queued', key: `queued:\$\{q\.id\}`/);
+  assert.doesNotMatch(css, /\.item-queued \.bubble \{ opacity/);
   assert.match(app, /onUnqueueAt\(trace, index\) \{\s*const item = queue\.removeAt\(trace, index\);/);
 });
 

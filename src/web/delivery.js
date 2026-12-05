@@ -90,9 +90,9 @@ export function createDelivery(storage) {
   return {
     items(trace) { return records.filter(r => r.trace === trace).map(r => ({ ...r })); },
     sessions() { return records.filter(r => r.session).map(r => r.session); },
-    add(event, session = null, state = 'sending') {
+    add(event, session = null, state = 'sending', origin = '') {
       if (records.some(r => r.id === event.id)) return false;
-      return save([...records, { id: event.id, trace: event.trace, text: event.input.text || '', images: event.input.images || [], at: event.time, state, clientTurn: event.input.turn, turn: '', reason: '', session, handoff: Boolean(event.input.handoff), ...(event.input.urgent ? { urgent: true } : {}), ...(event.input.as_text ? { asText: true } : {}) }]);
+      return save([...records, { id: event.id, trace: event.trace, text: event.input.text || '', images: event.input.images || [], at: event.time, state, clientTurn: event.input.turn, turn: '', reason: '', session, handoff: Boolean(event.input.handoff), ...(event.input.urgent ? { urgent: true } : {}), ...(event.input.as_text ? { asText: true } : {}), ...(origin ? { origin } : {}) }]);
     },
     uploading(id) { update(id, { state: 'uploading' }); },
     uploadComplete(id) {
@@ -102,7 +102,8 @@ export function createDelivery(storage) {
     },
     imageUploaded(id, index, image) {
       const record = records.find(r => r.id === id);
-      if (record) update(id, { images: record.images.map((item, i) => i === index ? image : item) });
+      // загруженный номер дополняет вложение: превью (blob) и имя остаются, пока страница держит сообщение тем же узлом
+      if (record) update(id, { images: record.images.map((item, i) => i === index ? { ...item, ...image } : item) });
     },
     failed(id, reason) { update(id, { state: 'not_sent', reason: safeError(reason), httpStatus: httpStatus(reason), attempt: 0 }); },
     waitForRetry(id, attempt) { update(id, { state: 'retrying', attempt }); },

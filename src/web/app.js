@@ -420,13 +420,14 @@ function savedThread(trace) {
     daemonId: s.daemonId, parent: s.parent || '', sourceThread: s.sourceThread || '', originKind: s.originKind || '', forkSequence: s.forkSequence, lifecycleOwner: s.lifecycleOwner || '',
     route: normalizeRoute(s.route), worktree: s.worktree === true, sourceBranch: s.sourceBranch || '', environmentPath: s.environmentPath || '', source: s.source || null, approvals: s.approvals || {}, createdAt: s.createdAt } : null;
 }
-function sendMessage(trace, text, images = [], reserved = null, urgent = false, asText = false) {
+// origin — id элемента очереди, из которого ушло сообщение: страница рисует его тем же узлом, что и очередь.
+function sendMessage(trace, text, images = [], reserved = null, urgent = false, asText = false, origin = '') {
   if (reserved) return attemptMessage({ ...reserved, trace, text, images, asText });
   const input = messageInput(newId(), text, images);
   if (urgent) input.urgent = true;
   if (asText) input.as_text = true;
   const event = makeEvent('user_message', trace, nextStep(model, trace), input, ctx);
-  if (!delivery.add(event, savedThread(trace))) {
+  if (!delivery.add(event, savedThread(trace), 'sending', origin)) {
     flash(t('delivery.storage'));
     return false;
   }
@@ -641,7 +642,7 @@ function drain() {
     if (item === undefined) continue;
     // в очереди лежит { text, images }: картинки уходят на сервер при выдаче, а не при постановке
     const images = item.images ?? [];
-    const delivered = handlers.onSend(trace, item.text, images, false, item.asText);
+    const delivered = handlers.onSend(trace, item.text, images, false, item.asText, item.id);
     if (typeof delivered?.then !== 'function') {
       if (!delivered) queue.restore(trace, item);
     } else {
@@ -709,7 +710,6 @@ const handlers = {
     drain();
     return true;
   },
-  onUnqueue(trace) { queue.popLast(trace); render(); },
   queuedItems(trace) { return queue.items(trace); },
   /** «Вернуть на редактирование»: сообщение уходит из очереди, страница кладёт его в поле. */
   onUnqueueAt(trace, index) {
@@ -722,7 +722,7 @@ const handlers = {
     const item = queue.removeAt(trace, index);
     if (!item) return;
     const urgent = isBusy(model.sessions[trace]?.state);
-    const sent = handlers.onSend(trace, item.text, item.images, urgent, item.asText);
+    const sent = handlers.onSend(trace, item.text, item.images, urgent, item.asText, item.id);
     const finish = (ok) => {
       if (!ok) queue.restore(trace, item, index);
       render();
@@ -938,8 +938,8 @@ const handlers = {
     clip.writeText(text).then(() => flash(t('chat.copied'), 'info'), () => flash(t('chat.copy_failed')));
   },
   // Без картинок — как раньше, сразу. С картинками — сначала они на сервер по очереди, потом сообщение с их номерами.
-  onSend(trace, text, images = [], urgent = false, asText = false) {
-    const sent = handlers.sendOwnerMessage(trace, text, images, urgent, asText);
+  onSend(trace, text, images = [], urgent = false, asText = false, origin = '') {
+    const sent = handlers.sendOwnerMessage(trace, text, images, urgent, asText, false, origin);
     const resume = ok => {
       if (ok && (asText || !isHubCommand(text))) queue.resume(trace);
       return ok;
@@ -948,7 +948,7 @@ const handlers = {
     resume(sent);
     return sent;
   },
-  sendOwnerMessage(trace, text, images, urgent, asText, registryWaited = false) {
+  sendOwnerMessage(trace, text, images, urgent, asText, registryWaited = false, origin = '') {
     const draft = model.sessions[trace];
     if (!asText && isHubCommand(text) && draft && !draft.draft) return sendMessage(trace, text);
     if (ui.historyPending.has(trace)) return sendAfterRestore(trace, text, images, asText);
@@ -974,11 +974,11 @@ const handlers = {
       // уйдёт с хаба без проекта и привязки к демону. Ждём их один раз, затем отправляем тем же текстом.
       if (!registryWaited && (draft.projectId || draft.daemonId) && (!ui.projects || !ui.daemonsLoaded)) {
         return Promise.all([ui.projects ? null : loadProjects(), ui.daemonsLoaded ? null : refreshDaemons().catch(() => null)])
-          .then(() => handlers.sendOwnerMessage(trace, text, images, urgent, asText, true));
+          .then(() => handlers.sendOwnerMessage(trace, text, images, urgent, asText, true, origin));
       }
       // Подключение checkout ещё завершается (перечитывается список проектов): отправка ждёт его, а не теряется.
       if (checkoutInProgress) {
-        return checkoutInProgress.then(() => handlers.sendOwnerMessage(trace, text, images, urgent, asText, registryWaited));
+        return checkoutInProgress.then(() => handlers.sendOwnerMessage(trace, text, images, urgent, asText, registryWaited, origin));
       }
       const project = ui.projects?.find(item => item.id === draft.projectId);
       const daemonId = environmentDaemon(project, ui.daemonMachines, draft.daemonId);
@@ -989,7 +989,7 @@ const handlers = {
       }
       if (project && machine && daemonId !== 'local' && !hasMachineSource(project, daemonId)) {
         return connectDraftDaemon(trace, project, daemonId, draft.worktree).then(connected =>
-          connected && handlers.sendOwnerMessage(trace, text, images, urgent, asText));
+          connected && handlers.sendOwnerMessage(trace, text, images, urgent, asText, false, origin));
       }
       if (project && ui.daemonMachines.length && !ui.daemonMachines.some(machine =>
         (!draft.daemonId || machine.id === draft.daemonId) && hasMachineSource(project, machine.id))) {
@@ -1050,7 +1050,7 @@ const handlers = {
       ui.awaiting = trace;
       watchCreated(trace);
     }
-    return sendMessage(trace, text, images, reserved, urgent, asText);
+    return sendMessage(trace, text, images, reserved, urgent, asText, origin);
   },
   onCancel(trace) {
     queue.pause(trace);

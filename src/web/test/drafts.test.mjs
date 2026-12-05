@@ -49,12 +49,12 @@ test('поздний ответ выбора папки не применяет 
 
 test('361: черновик с проектом или машиной ждёт проекты и инвентарь машин, если страница их ещё не получила', () => {
   assert.match(appSrc, /ui\.daemonsLoaded = true;/);
-  assert.match(appSrc, /sendOwnerMessage\(trace, text, images, urgent, asText, registryWaited = false\)/);
-  assert.match(appSrc, /if \(!registryWaited && \(draft\.projectId \|\| draft\.daemonId\) && \(!ui\.projects \|\| !ui\.daemonsLoaded\)\) \{\s*return Promise\.all\(\[ui\.projects \? null : loadProjects\(\), ui\.daemonsLoaded \? null : refreshDaemons\(\)\.catch\(\(\) => null\)\]\)\s*\.then\(\(\) => handlers\.sendOwnerMessage\(trace, text, images, urgent, asText, true\)\);/);
+  assert.match(appSrc, /sendOwnerMessage\(trace, text, images, urgent, asText, registryWaited = false, origin = ''\)/);
+  assert.match(appSrc, /if \(!registryWaited && \(draft\.projectId \|\| draft\.daemonId\) && \(!ui\.projects \|\| !ui\.daemonsLoaded\)\) \{\s*return Promise\.all\(\[ui\.projects \? null : loadProjects\(\), ui\.daemonsLoaded \? null : refreshDaemons\(\)\.catch\(\(\) => null\)\]\)\s*\.then\(\(\) => handlers\.sendOwnerMessage\(trace, text, images, urgent, asText, true, origin\)\);/);
 });
 
 test('361: отправка сразу после сохранения checkout ждёт окончания подключения и не теряется', () => {
-  assert.match(appSrc, /if \(checkoutInProgress\) \{\s*return checkoutInProgress\.then\(\(\) => handlers\.sendOwnerMessage\(trace, text, images, urgent, asText, registryWaited\)\);/);
+  assert.match(appSrc, /if \(checkoutInProgress\) \{\s*return checkoutInProgress\.then\(\(\) => handlers\.sendOwnerMessage\(trace, text, images, urgent, asText, registryWaited, origin\)\);/);
 });
 
 test('выбор/снятие проекта сохраняет черновик текста и вложения', () => {

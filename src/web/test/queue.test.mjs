@@ -56,14 +56,32 @@ test('очередь привязана к сессии', () => {
   assert.equal(q.count('b'), 0);
 });
 
-test('клик по счётчику убирает последнее, повторный — следующее с конца', () => {
+test('378: счётчик очереди над полем ввода убран — он перекрывал чат; состояние и действия очереди — в ряду под пузырём', () => {
+  const view = fs.readFileSync(path.join(web, 'view.js'), 'utf8');
+  const css = fs.readFileSync(path.join(web, 'app.css'), 'utf8');
+  const app = fs.readFileSync(path.join(web, 'app.js'), 'utf8');
+  assert.doesNotMatch(view, /queueButton|queue-count|composer\.queue/);
+  assert.doesNotMatch(css, /queue-count/);
+  assert.doesNotMatch(app, /onUnqueue\b|popLast/);
+  for (const key of Object.keys(S)) assert.doesNotMatch(key, /^composer\.queue/);
+  assert.equal(S['msg.queued'], 'в очереди');
+  assert.equal(S['msg.unqueue'], 'Вернуть на редактирование');
+  assert.equal(S['msg.send_now'], 'Отправить сейчас');
+});
+
+test('378: у элемента очереди постоянный id — страница держит его тем же узлом до записи в историю; возврат в очередь сохраняет id', () => {
   const q = createQueue();
-  for (const x of ['1', '2', '3']) q.push('a', x);
-  assert.equal(q.popLast('a'), '3');
-  assert.equal(q.popLast('a'), '2');
-  assert.equal(q.count('a'), 1);
-  assert.equal(q.popLast('a'), '1');
-  assert.equal(q.popLast('a'), undefined);
+  q.push('a', { text: 'one', images: [] });
+  q.push('a', { text: 'two', images: [] });
+  const [first, second] = q.items('a');
+  assert.notEqual(first.id, second.id);
+  assert.equal(typeof first.id, 'string');
+  const taken = q.take('a', session('idle', 2));
+  assert.equal(taken.id, first.id);
+  q.restore('a', taken);
+  assert.equal(q.items('a')[0].id, first.id);
+  assert.equal(q.removeAt('a', 0).id, first.id);
+  assert.equal(q.items('a')[0].id, second.id);
 });
 
 test('неудачная отправка возвращает сообщение в начало очереди', () => {
@@ -89,7 +107,6 @@ test('подсказка клавиш — подсказкой кнопки от
   assert.equal(S['composer.placeholder'], 'Опишите задачу');
   assert.equal(S['composer.hint'], 'Enter — отправить, Shift+Enter — новая строка');
   assert.ok(!/Ctrl/.test(S['composer.hint']));
-  assert.equal(t('composer.queued', { n: 3 }), 'В очереди: 3');
   const view = fs.readFileSync(path.join(web, 'view.js'), 'utf8');
   const css = fs.readFileSync(path.join(web, 'app.css'), 'utf8');
   assert.match(view, /placeholder: t\('composer\.placeholder'\)/);
@@ -104,7 +121,8 @@ test('Enter при занятом агенте ставит сообщение �
   assert.match(view, /sendButton\.disabled = !can \|\| recordingNow \|\| unavailable;/);
   assert.ok(!/err_queue/.test(view + S['composer.hint'] + JSON.stringify(Object.keys(S))));
   assert.match(app, /queue\.push\(trace, \{ text, images, asText \}\);/);
-  assert.match(app, /const delivered = handlers\.onSend\(trace, item\.text, images, false, item\.asText\);/);
+  // элемент очереди уходит с собственным id: страница рисует его тем же узлом, что и отправленное сообщение
+  assert.match(app, /const delivered = handlers\.onSend\(trace, item\.text, images, false, item\.asText, item\.id\);/);
   assert.ok(!/keyAction\(e, /.test(view));
 });
 
@@ -116,10 +134,15 @@ test('очередь с вложениями выдаётся по одному 
   q.push('s', b);
   assert.equal(q.take('s', session('answering')), undefined);
   const first = q.take('s', session('idle', 2));
-  assert.deepEqual(first, a);
+  assert.equal(first.text, a.text);
+  assert.deepEqual(first.images, a.images);
+  assert.equal(typeof first.id, 'string');
   q.restore('s', first);
-  assert.deepEqual(q.take('s', session('idle', 2)), a);
-  assert.deepEqual(q.take('s', session('idle', 4)), b);
+  const again = q.take('s', session('idle', 2));
+  assert.equal(again.text, a.text);
+  assert.equal(again.id, first.id, 'возврат в очередь сохраняет id элемента');
+  const second = q.take('s', session('idle', 4));
+  assert.equal(second.text, b.text);
   assert.equal(q.take('s', session('idle', 6)), undefined);
 });
 

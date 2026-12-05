@@ -51,8 +51,9 @@ test('новая ошибка перезапускает отсчёт; закр�
   assert.equal(log.hid, 1);
 });
 
-test('CSS: плашка ошибки и счётчик очереди вынесены из потока, поле не сдвигается', () => {
-  for (const selector of ['.voice-toast', '.queue-count']) assert.match(rule(selector), /position:\s*absolute/, selector);
+test('CSS: плашка ошибки вынесена из потока, поле не сдвигается; счётчика очереди над полем нет (378)', () => {
+  assert.match(rule('.voice-toast'), /position:\s*absolute/, '.voice-toast');
+  assert.doesNotMatch(css, /\.queue-count/);
   assert.match(rule('.composer'), /position:\s*relative/, 'плашка позиционируется от композера');
   assert.match(rule('.composer-status[data-empty="true"]'), /visibility:\s*hidden/, 'строка статуса держит место');
   assert.doesNotMatch(rule('.composer-status[data-empty="true"]'), /display:\s*none/);

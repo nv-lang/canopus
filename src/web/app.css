@@ -1075,9 +1075,6 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .cancel-btn .icon { display: none; }
 .cancel-btn::before { content: ""; width: 14px; height: 14px; border-radius: 3px; background: var(--fg); }
 .cancel-btn[hidden] { display: none; }
-.queue-count { position: absolute; right: 24px; bottom: calc(100% - 2px); z-index: 20; margin: 0; padding: 0 8px; min-height: 22px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); color: var(--fg-muted); font: inherit; font-size: 12px; cursor: pointer; }
-.queue-count:hover { text-decoration: underline; }
-.queue-count[hidden] { display: none; }
 .send-btn:disabled { background: transparent; border-color: transparent; color: var(--fg-muted); opacity: .45; filter: none; }
 .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .mic-btn { color: var(--fg-muted); touch-action: none; }
@@ -1505,29 +1502,32 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .jump-dot { position: absolute; top: 2px; right: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 .jump-dot[hidden] { display: none; }
 
-/* ---- сообщения: ряд мелких иконок под пузырём (задача 192) ----
-   Место ряда занято всегда (высота 24 px, visibility), поэтому лента не дёргается; владельцу ряд виден при наведении, фокусе и касании,
-   сообщению в очереди - всегда. Ряд под ответом агента (copy + время) - при наведении на ответ (data-hot ставит страница). */
-.item-user, .item-queued { position: relative; }
+/* ---- сообщения: ряд мелких иконок под пузырём (задачи 192, 378) ----
+   Место ряда занято всегда (высота 24 px, visibility), поэтому лента не дёргается; отправленному сообщению ряд виден
+   при наведении, фокусе и касании, сообщению в очереди и в пути - всегда: там его состояние и действия.
+   Ряд под ответом агента (copy + время) - при наведении на ответ (data-hot ставит страница). */
+.item-user { position: relative; }
 .message-more { position: relative; }
 .message-more > summary { cursor: pointer; list-style: none; }
 .message-more > summary::-webkit-details-marker { display: none; }
 .message-more > .menu { top: 100%; right: 0; min-width: max-content; }
 .msg-actions:has(.message-more[open]), .item-actions:has(.message-more[open]) { visibility: visible; }
-.msg-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-height: 24px; margin-top: 0; padding-top: 4px; color: var(--fg-muted); font-size: 12px; visibility: hidden; }
-.item-user:hover .msg-actions, .item-user:has(:focus-visible) .msg-actions, .item-user[data-tap="on"] .msg-actions, .msg-actions[data-queued="true"] { visibility: visible; }
+/* Ряд не задаёт ширину сообщения (width: 0, min-width: 100%): пузырь короткого сообщения одной ширины в очереди, в пути
+   и после отправки, а ряд не переносится, выравнивается по правому краю и выходит влево за пузырь (378). */
+.msg-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; width: 0; min-width: 100%; min-height: 24px; margin-top: 0; padding-top: 4px; color: var(--fg-muted); font-size: 12px; visibility: hidden; }
+.msg-actions > * { flex: none; }
+.item-user:hover .msg-actions, .item-user:has(:focus-visible) .msg-actions, .item-user[data-tap="on"] .msg-actions, .msg-actions:not([data-state="sent"]) { visibility: visible; }
 .msg-check { display: inline-flex; }
 .msg-check .icon, .msg-btn .icon { width: 16px; height: 16px; }
 .msg-btn { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; min-height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--fg-muted); cursor: pointer; }
 .msg-btn:hover { background: var(--hover); color: var(--fg); }
 .msg-btn:focus-visible { outline: 2px solid var(--fg-muted); outline-offset: 0; }
 .msg-time { white-space: nowrap; }
-.msg-state { padding: 0 6px; border-radius: 6px; background: var(--hover); }
-.msg-now { min-height: 24px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--fg); font-size: 12px; text-decoration: underline; cursor: pointer; }
+.msg-state { padding: 0 6px; border-radius: 6px; background: var(--hover); white-space: nowrap; }
+.msg-progress { color: var(--accent); }
+.msg-slot { flex: none; width: var(--hit); height: var(--hit); }
+.msg-now { min-height: 24px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--fg); font-size: 12px; white-space: nowrap; text-decoration: underline; cursor: pointer; }
 .msg-now:hover { background: var(--hover); }
-.item-queued { align-self: flex-end; max-width: min(78%, 620px); }
-.item-queued .bubble { opacity: .7; }
-.queued-images { margin: 0 0 6px; color: var(--fg-muted); font-size: 12px; }
 .item-actions[data-row="hover"] { visibility: hidden; }
 .item-actions[data-row="hover"][data-hot="on"], .item-actions[data-row="hover"]:has(:focus-visible) { visibility: visible; }
 
@@ -1715,9 +1715,11 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 @media (prefers-reduced-motion: reduce) { .session-item[data-blink="true"] .session-glyph { animation: none; } .delivery-head .chev { transition: none; } }
 .delivery-pending { color: var(--fg-muted); margin: 8px 0; }
 .delivery-error { color: var(--fg); margin: 4px 0; font-size: 13px; overflow-wrap: anywhere; }
+/* Карточка сбоя под пузырём сообщения не задаёт его ширину (378): пузырь одной ширины до сбоя, при повторе и после отправки. */
+.item-user > .delivery-error { width: 0; min-width: 100%; }
 .delivery-error p { margin: 8px 0; }
 .delivery-error pre { white-space: pre-wrap; font-size: 12px; }
-.delivery-head { display: flex; align-items: center; gap: 8px; max-width: 100%; min-height: 32px; padding: 4px 8px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.delivery-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: 100%; min-height: 32px; padding: 4px 8px; border: 0; border-radius: 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .delivery-head:hover, .delivery-head[aria-expanded="true"] { background: var(--hover); }
 .delivery-head:focus-visible { outline-offset: 1px; }
 .delivery-label { font-weight: 600; }

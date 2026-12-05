@@ -2,6 +2,7 @@
 //
 // Очередь живёт только в странице (в потоке событий её нет): по сессии, FIFO. Модуль чистый — ни
 // DOM, ни транспорта: app.js вызывает take() на каждое изменение модели, view.js — keyAction().
+// У элемента очереди есть постоянный id: страница рисует его тем же узлом, что и отправленное сообщение.
 
 /** Агент занят ходом: отвечает или ждёт разрешения (так же определён спиннер в view.js). */
 export function isBusy(state) {
@@ -19,6 +20,9 @@ export function keyAction(e) {
   return 'send';
 }
 
+let sequence = 0;
+const nextId = () => `q-${Date.now().toString(36)}-${(sequence++).toString(36)}`;
+
 export function createQueue() {
   const lists = new Map();
   const sentAt = new Map(); // Последний известный ход при отправке элемента.
@@ -29,7 +33,8 @@ export function createQueue() {
   return {
     push(trace, text) {
       const list = lists.get(trace) ?? [];
-      list.push(text);
+      // строка — текст сообщения; объект — { text, images, asText } от страницы, id выдаётся здесь
+      list.push(typeof text === 'string' ? text : { ...text, id: nextId() });
       lists.set(trace, list);
       return list.length;
     },
@@ -48,13 +53,6 @@ export function createQueue() {
     resume(trace) { paused.delete(trace); },
     paused(trace) { return paused.has(trace); },
     traces() { return [...lists.keys()]; },
-    /** Убрать последнее поставленное сообщение (клик по счётчику). Возвращает его текст или undefined. */
-    popLast(trace) {
-      const list = lists.get(trace);
-      const text = list ? list.pop() : undefined;
-      if (list && list.length === 0) lists.delete(trace);
-      return text;
-    },
     /**
      * Выдать один элемент после штатного завершения. До появления нового хода
      * служебные события и дописанные части предыдущего хода не дают второй выдачи.
