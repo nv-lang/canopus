@@ -1,12 +1,12 @@
 // node src/web/test/thread-search-live.mjs <playwright-core/index.mjs> <Chromium executable> <Canopus binary> [screenshots folder]
-// SEARCH_LIVE_STORE=pg with SEARCH_LIVE_PG='{"host","port","database","user","password"}' runs the hub on the PostgreSQL store (no transcripts on the disk).
+// SEARCH_LIVE_STORE=pg with SEARCH_LIVE_PG — адрес базы данных (database_url) runs the hub on the PostgreSQL store (no transcripts on the disk).
 //
 // The search of the threads (task 376) against a real hub: the binary is started on a fresh profile with a daemon and an echo agent, threads are
 // created and written through the page protocol (the hub keeps their real transcripts), then the route and the dialog in Chromium are checked:
 // the keyboard, the archive, the sort, the pages and the second feed. The hub is stopped in any case.
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { createWriteStream, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -107,6 +107,11 @@ const get = async (origin, target, headers = {}) => {
   for (let attempt = 0; ; attempt += 1) {
     try {
       response = await fetch(`${origin}${target}`, { headers, keepalive: false });
+      // 503 `busy`: the index has no snapshot at this moment (the fiber is replacing it or has not published one yet) - not an answer, asked again
+      if (response.status === 503 && attempt < 40) {
+        await new Promise(resolve => setTimeout(resolve, 150));
+        continue;
+      }
       break;
     } catch (error) {
       console.error(`fetch ${target.slice(0, 70)} failed: ${error.cause?.code ?? error.message}`);
@@ -117,6 +122,7 @@ const get = async (origin, target, headers = {}) => {
   const text = await response.text();
   let body = null;
   try { body = JSON.parse(text); } catch { /* not JSON */ }
+  if (!body) console.error(`answer without JSON: ${response.status} ${text.slice(0, 160)}`);
   return { status: response.status, body, text };
 };
 
@@ -138,17 +144,26 @@ try {
   json('state/daemon.json', { daemons: [{ id: machine, host: '127.0.0.1', port: Number(daemonPort), cwd: root }] });
   const pgStore = process.env.SEARCH_LIVE_STORE === 'pg';
   json('config.json', {
-    port, store: pgStore ? 'pg' : 'files', ...(pgStore ? { pg: JSON.parse(process.env.SEARCH_LIVE_PG) } : {}), voice: false, parent_notifications: 'off',
+    port, store: pgStore ? 'pg' : 'files', voice: false, parent_notifications: 'off',
     agents: [{ id: 'search-fixture', label: 'Search fixture', program: process.env.PYTHON || 'python3',
       args: [path.join(repo, 'src/web/test/fixtures/search-agent-fixture.py'), '--agent'], ask: 'off' }],
   });
   // SEARCH_LIVE_GDB=1: the hub under the debugger, a backtrace of a crash goes to the log (the checks of the search of a crash itself)
+  if (pgStore) {
+    // the address of the database is a secret: it lives in secrets.json beside the settings, as the application requires
+    json('secrets.json', { database_url: process.env.SEARCH_LIVE_PG });
+  }
   const hub = process.env.SEARCH_LIVE_GDB
     ? spawn('gdb', ['--batch', '-ex', 'handle all nostop noprint pass', '-ex', 'handle SIGSEGV SIGBUS SIGABRT SIGFPE stop print nopass', '-ex', 'run', '-ex', 'thread apply all bt 25', '--args', binary, 'hub', 'start', '--config', folder('config.json')],
       { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] })
     : spawn(binary, ['hub', 'start', '--config', folder('config.json')], { cwd: repo, env, stdio: ['ignore', 'pipe', 'pipe'] });
   children.push(hub);
-  for (const pipe of [hub.stdout, hub.stderr]) pipe.on('data', chunk => { hubLog = process.env.SEARCH_LIVE_GDB ? hubLog + chunk : (hubLog + chunk).slice(-8000); if (process.env.SEARCH_LIVE_GDB) writeFileSync(path.join(os.tmpdir(), 'canopus-search-gdb.log'), hubLog); });
+  if (process.env.CANOPUS_SEARCH_DEBUG) {
+    // the whole log of the hub to a file, as it comes
+    hub.stderr.pipe(createWriteStream(path.join(os.tmpdir(), 'canopus-search-hub.err'), { flags: 'w' }));
+    hub.stdout.pipe(createWriteStream(path.join(os.tmpdir(), 'canopus-search-hub.out'), { flags: 'w' }));
+  }
+  for (const pipe of [hub.stdout, hub.stderr]) pipe.on('data', chunk => { hubLog = process.env.SEARCH_LIVE_GDB || process.env.CANOPUS_SEARCH_DEBUG ? hubLog + chunk : (hubLog + chunk).slice(-8000); if (process.env.SEARCH_LIVE_GDB) writeFileSync(path.join(os.tmpdir(), 'canopus-search-gdb.log'), hubLog); if (process.env.CANOPUS_SEARCH_DEBUG) writeFileSync(path.join(os.tmpdir(), 'canopus-search-hub.log'), hubLog); });
   await waited(async () => /listening on http/.test(hubLog), process.env.SEARCH_LIVE_GDB ? 180000 : 30000, 'the listening hub');
   const origin = `http://127.0.0.1:${port}`;
   await waited(async () => (await fetch(origin).catch(() => null))?.ok, process.env.SEARCH_LIVE_GDB ? 180000 : 30000, 'the page of the hub');
@@ -162,29 +177,13 @@ try {
     const project = n % 2 ? 'Canopus' : 'Nova';
     wire.send('session_created', { trace, agent: 'search-fixture', daemon_id: machine, name: `Поток проверки ${n}`, project, workspace_explicit: true });
     await wire.until(item => item.kind === 'session_created' && item.trace === trace, 'session_created');
-    const text = n % 3 === 0 ? `Ошибкa индекса номер ${n}` : `Распределение задач на неделю ${n}`;
+    // every message ends with one common word: a query by it must find every thread of the index
+    const text = `${n % 3 === 0 ? `Ошибкa индекса номер ${n}` : `Распределение задач на неделю ${n}`} маркер${n % 2 ? '' : ' тоже'}`;
     wire.send('user_message', { trace, text });
     await wire.until(item => item.kind === 'agent_done' && item.trace === trace, `agent_done of ${trace}`);
     created.push(trace);
     // a later thread is a newer one: the numbers give the order of the last change
     await new Promise(resolve => setTimeout(resolve, 15));
-  }
-  // SEARCH_LIVE_PROBE=stt: a binary without the search (main) is asked the same way through a route that waits for a fiber too (the status of the
-  // recognizer): the preparation alone must not bring the process down
-  if (process.env.SEARCH_LIVE_PROBE === 'stt') {
-    let good = 0;
-    const codes = {};
-    for (let n = 0; n < 600; n += 1) {
-      const response = await fetch(`${origin}/api/stt/status`, { keepalive: false }).catch(error => ({ ok: false, status: error.cause?.code ?? 'error' }));
-      codes[response.status] = (codes[response.status] ?? 0) + 1;
-      if (response.ok) good += 1;
-      await new Promise(resolve => setTimeout(resolve, 100));
-    }
-    const hubProcess = children[1];
-    console.log(`probe: ${good} of 600 answers of /api/stt/status; statuses ${JSON.stringify(codes)}; hub exit ${hubProcess.exitCode} signal ${hubProcess.signalCode}`);
-    process.exitCode = good === 600 ? 0 : 1;
-    await browser?.close().catch(() => {});
-    throw new Error('__done__');
   }
   // SEARCH_LIVE_NO_OPEN=1 leaves the thread with the open turn out (a probe of the preparation)
   if (!process.env.SEARCH_LIVE_NO_OPEN) {
@@ -194,12 +193,18 @@ try {
   await wire.until(item => item.kind === 'session_created' && item.trace === openTrace, 'session_created');
   wire.send('user_message', { trace: openTrace, text: 'hold-turn иголканайдётся' });
   await wire.until(item => item.kind === 'agent_chunk' && item.trace === openTrace, 'agent_chunk');
+  // the lines reach the index through the hub without a request: one ask after a pause, then patiently
+  await new Promise(resolve => setTimeout(resolve, 2000));
   const openNeedle = encodeURIComponent('иголканайдётся');
   let openFound = null;
   for (const until = Date.now() + 15000; Date.now() < until && !openFound;) {
     const answer = await get(origin, `/api/thread-search?q=${openNeedle}&scope=active&limit=5`);
     if (answer.body?.items?.length) openFound = answer.body;
-    else await new Promise(resolve => setTimeout(resolve, 250));
+    else await new Promise(resolve => setTimeout(resolve, 1000));
+  }
+  if (!openFound) {
+    const anywhere = await get(origin, `/api/thread-search?q=${openNeedle}&scope=active&limit=50`);
+    console.error(`the open turn: totals ${JSON.stringify(anywhere.body?.totals)}, pending ${anywhere.body?.pending}, threads ${anywhere.body?.threads}`);
   }
   check('a message of a thread whose turn is still open is found while the turn runs',
     openFound?.items?.[0]?.id === openTrace && String(openFound.items[0].excerpt?.text).includes('иголканайдётся'),
@@ -213,6 +218,36 @@ try {
     wire.send('session_archive', { trace, archived: true });
     await wire.until(item => item.kind === 'session_archive_state' && item.trace === trace, 'session_archive_state');
   }
+  // SEARCH_LIVE_PROBE=stt: a binary without the search (main) is asked the same way through a route that waits for a fiber too (the status of the
+  // recognizer): the preparation alone must not bring the process down
+  if (process.env.SEARCH_LIVE_PROBE) {
+    // SEARCH_LIVE_PROBE_CLOSE=1: the page connection is closed before the asking (what of the two brings the process down)
+    if (process.env.SEARCH_LIVE_PROBE_CLOSE) { wire.close(); await new Promise(resolve => setTimeout(resolve, 1000)); }
+    let good = 0;
+    const codes = {};
+    if (process.env.SEARCH_LIVE_PROBE === 'none') {
+      // no request at all: the preparation alone must keep the process alive (what of the two brings it down)
+      await new Promise(resolve => setTimeout(resolve, 20000));
+      const alive = (await fetch(`${origin}/health`).catch(() => ({ ok: false }))).ok;
+      console.log(`probe: the hub is ${alive ? 'alive' : 'gone'} 20 s after the preparation, with no request made`);
+      process.exitCode = alive ? 0 : 1;
+      throw new Error('__done__');
+    }
+    for (let n = 0; n < 600; n += 1) {
+      const response = await fetch(`${origin}${process.env.SEARCH_LIVE_PROBE === 'index' ? '/api/sessions-index' : '/api/stt/status'}`, { keepalive: false }).catch(error => ({ ok: false, status: error.cause?.code ?? 'error' }));
+      codes[response.status] = (codes[response.status] ?? 0) + 1;
+      if (response.ok) good += 1;
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    const hubProcess = children[1];
+    const listed = await get(origin, '/api/sessions-index');
+    const archivedIds = (listed.body?.entries ?? []).filter(entry => entry?.input?.archived === true).map(entry => entry.trace).sort();
+    console.log(`probe archive: ${archivedIds.length} archived: ${archivedIds.join(',')}`);
+    console.log(`probe: ${good} of 600 answers of /api/stt/status; statuses ${JSON.stringify(codes)}; hub exit ${hubProcess.exitCode} signal ${hubProcess.signalCode}`);
+    process.exitCode = good === 600 ? 0 : 1;
+    await browser?.close().catch(() => {});
+    throw new Error('__done__');
+  }
   // the instance root is the folder of the config file: the threads are under its data
   const threadsDir = folder('data/threads');
   const legacyDir = folder('data/sessions');
@@ -221,14 +256,27 @@ try {
   // every thread is searchable by its message before the checks: in files the hub copies a transcript in its idle passes (a few threads per pass), in
   // PostgreSQL the lines come to the search from the memory of the hub
   if (!pgStore && !process.env.SEARCH_LIVE_EAGER) {
-    // the page connection is closed before the HTTP checks: requests of the route next to an open page connection
+    {
+    // what the hub itself says of the archive (the list of the threads): the checks below read the same through the search
+    const listed = await get(origin, '/api/sessions-index');
+    const archivedIds = (listed.body?.entries ?? []).filter(entry => entry?.input?.archived === true).map(entry => entry.trace).sort();
+    const late = archivedIds.filter(id => !created.slice(0, ARCHIVED).includes(id));
+    check('the hub lists the archived threads', archivedIds.length === ARCHIVED && late.length === 0, `${archivedIds.length} archived: ${archivedIds.join(',').slice(0, 120)}`);
+    const counts = {};
+    for (const entry of listed.body?.entries ?? []) counts[entry.trace] = (counts[entry.trace] ?? 0) + 1;
+    const twice = Object.entries(counts).filter(([, number]) => number > 1).map(([id, number]) => `${id}x${number}`);
+    const open05 = (listed.body?.entries ?? []).filter(entry => entry.trace === created[4]).map(entry => `archived=${entry.input?.archived} status=${entry.input?.list_status}`);
+    check('the hub lists every thread once', twice.length === 0, `${(listed.body?.entries ?? []).length} entries; twice: ${twice.join(',').slice(0, 120)}; ${created[4]}: ${open05.join(' / ')}`);
+  }
+  // the page connection is closed before the HTTP checks: requests of the route next to an open page connection
   // brought the process of the hub down in these runs (the same on main without the search, see SEARCH_LIVE_PROBE)
   wire.close();
   await new Promise(resolve => setTimeout(resolve, 300));
   // in files the hub first copies the transcripts (idle passes): the search is not asked until they are written
     await waited(() => created.every(trace => existsSync(path.join(dataDir, trace, 'history-preview.json'))), 180000, 'the transcripts');
   }
-  const messageNeedle = encodeURIComponent('номер 24');
+  // the hub copies a transcript to the disk in both stores once the turn is closed; a thread with an open turn has no copy - the feed of the hub covers it
+  const messageNeedle = encodeURIComponent('маркер');
   await waited(async () => {
     const answer = await get(origin, `/api/thread-search?q=${messageNeedle}&scope=active&limit=50`);
     return answer.body?.totals?.active >= ACTIVE - 1 && answer.body?.pending === 0;
@@ -238,20 +286,33 @@ try {
     const size = created.reduce((sum, trace) => sum + readFileSync(path.join(dataDir, trace, 'history-preview.json')).length, 0);
     check('the hub wrote a real transcript for every thread on the disk', created.every(trace => existsSync(path.join(dataDir, trace, 'history-preview.json'))), `${size} bytes in ${dataDir}`);
   } else {
-    check('the PostgreSQL store keeps no transcript on the disk, the search still covers the messages', !existsSync(path.join(dataDir, created.at(-1), 'history-preview.json')), dataDir);
+    // the hub names its store in the log of the start: the run is really on PostgreSQL
+    check('the hub runs on the PostgreSQL store', /store pg/.test(hubLog), hubLog.split('\n').find(line => line.includes('store pg'))?.slice(0, 160) ?? 'no line of the store');
+  }
+
+  // the index follows the hub with a lag (the fiber looks at the list and the files every half a second): give it time and measure the lag
+  {
+    const started = Date.now();
+    let converged = false;
+    while (Date.now() - started < 30000 && !converged) {
+      const answer = await get(origin, `/api/thread-search?q=&scope=active&limit=1`);
+      converged = answer.body?.totals?.archived === ARCHIVED && answer.body?.totals?.active === ACTIVE && answer.body?.pending === 0;
+      if (!converged) await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    check('the search follows the archive of the threads', converged, `${Date.now() - started} ms after the last archive`);
   }
 
   // --- the route over the real transcripts
   const NEEDLE = encodeURIComponent('ошибк'); // the beginning of the word of every third thread
   const started = Date.now();
-  const first = await get(origin, `/api/thread-search?q=${NEEDLE}&scope=active&sort=relevance&dir=desc&limit=20&offset=0`);
+  const first = await get(origin, `/api/thread-search?q=${NEEDLE}&scope=active&sort=relevance&dir=desc&limit=20`);
   const firstMs = Date.now() - started;
   await waited(async () => (await get(origin, '/api/thread-search?q=&scope=active&limit=1')).body?.pending === 0, 30000, 'the index');
   // «Ошибкa» is in every third thread (8); one of them is in the archive: 7 are active, 1 is archived
   const needleActive = 7;
   const needleArchived = 1;
-  const active = await get(origin, `/api/thread-search?q=${NEEDLE}&scope=active&limit=20&offset=0`);
-  const archived = await get(origin, `/api/thread-search?q=${NEEDLE}&scope=archived&limit=20&offset=0`);
+  const active = await get(origin, `/api/thread-search?q=${NEEDLE}&scope=active&limit=20`);
+  const archived = await get(origin, `/api/thread-search?q=${NEEDLE}&scope=archived&limit=20`);
   check('a page of the answers to the word', active.status === 200 && active.body.items.length === needleActive && active.body.total === needleActive, `${active.body.items.length}/${active.body.total}`);
   check('the archive is a scope of its own', archived.body.items.length === needleArchived && archived.body.items.every(item => item.archived === true)
     && archived.body.totals.archived === needleArchived, `${archived.body.items.length}`);
@@ -270,20 +331,20 @@ try {
   check('a damaged cursor is 400 invalid_parameter', damaged.status === 400 && damaged.body?.code === 'invalid_parameter', String(damaged.status));
   const capped = await get(origin, '/api/thread-search?q=&scope=active&limit=500');
   check('a page over 50 is refused', capped.status === 400, String(capped.status));
-  const byName = await get(origin, `/api/thread-search?q=${encodeURIComponent('проверк')}&scope=active&limit=50&offset=0`);
+  const byName = await get(origin, `/api/thread-search?q=${encodeURIComponent('проверк')}&scope=active&limit=50`);
   check('a word of the name matches and ranks first', byName.body.items.length === TOTAL - ARCHIVED && byName.body.items[0].title_match === 2, '');
-  const byProject = await get(origin, `/api/thread-search?q=nova&scope=active&limit=50&offset=0`);
+  const byProject = await get(origin, `/api/thread-search?q=nova&scope=active&limit=50`);
   check('the project matches by its beginning', byProject.body.items.length > 0 && byProject.body.items.every(item => item.project === 'Nova' && item.project_match === true), `${byProject.body.items.length}`);
-  const spread = await get(origin, `/api/thread-search?q=${encodeURIComponent('проверк ошибк')}&scope=active&limit=50&offset=0`);
+  const spread = await get(origin, `/api/thread-search?q=${encodeURIComponent('проверк ошибк')}&scope=active&limit=50`);
   // «Ошибкa» is in every third thread (8), one of them is in the archive: 7 remain
   check('the words of the query may sit in different places', spread.body.items.length === 7, `${spread.body.items.length}`);
-  const none = await get(origin, `/api/thread-search?q=${encodeURIComponent('иголка')}&scope=active`);
+  const none = await get(origin, `/api/thread-search?q=${encodeURIComponent('неттакогослова')}&scope=active`);
   check('no match is an empty page, not an error', none.status === 200 && none.body.items.length === 0 && none.body.total === 0, '');
-  const newest = await get(origin, '/api/thread-search?q=&scope=active&sort=updated&dir=desc&limit=50&offset=0');
-  const oldest = await get(origin, '/api/thread-search?q=&scope=active&sort=updated&dir=asc&limit=50&offset=0');
-  check('the sort by the last change follows its direction', newest.body.items[0].id === created.at(-1) && oldest.body.items[0].id === created[ARCHIVED]
+  const newest = await get(origin, '/api/thread-search?q=&scope=active&sort=updated&dir=desc&limit=50');
+  const oldest = await get(origin, '/api/thread-search?q=&scope=active&sort=updated&dir=asc&limit=50');
+  check('the sort by the last change follows its direction', newest.body.items[0].id === 'search-live-open' && oldest.body.items[0].id === created[ARCHIVED]
     && newest.body.items.length === ACTIVE, `${newest.body.items[0]?.id} ${oldest.body.items[0]?.id}`);
-  const createdSort = await get(origin, '/api/thread-search?q=&scope=active&sort=created&dir=asc&limit=50&offset=0');
+  const createdSort = await get(origin, '/api/thread-search?q=&scope=active&sort=created&dir=asc&limit=50');
   check('the sort by the creation knows the time of creation', createdSort.body.items.every(item => item.created > 0)
     && createdSort.body.items[0].id === created[ARCHIVED], `${createdSort.body.items[0]?.id}`);
   const bad = await get(origin, '/api/thread-search?q=x&scope=all');
@@ -298,7 +359,8 @@ try {
   page_ = page;
   const errors = [];
   page.on('pageerror', error => errors.push(String(error)));
-  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  // a thread without a copy of its transcript on the disk (a turn is open) answers 404 to the preview and the page takes the history from the socket: not an error
+  page.on('console', message => { if (message.type() === 'error' && !/404 \(Not Found\)/.test(message.text())) errors.push(message.text()); });
   await page.goto(`${origin}/`);
   await page.waitForSelector('.session-item', { timeout: 30000 });
   const dialog = page.locator('.search-dialog');

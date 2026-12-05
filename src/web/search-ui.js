@@ -187,6 +187,13 @@ export function createSearchUi(doc, deps) {
       const response = await fetchFn(searchUrl({ query: state.query, scope, sort: state.sort, dir: state.dir, cursor }), {
         signal: controller?.signal, cache: 'no-store',
       });
+      // 503: the index has no snapshot yet (the fiber of the search is reading the first transcripts) - asked again shortly
+      if (response.status === 503) {
+        if (ticket !== state.ticket) return;
+        inflight.delete(scope);
+        pendingTimer = timers.set(() => { pendingTimer = null; if (state.open && state.ticket === ticket) fetchPage(scope, cursor); }, PENDING_REPEAT_MS);
+        return;
+      }
       if (!response.ok) throw new Error(`search ${response.status}`);
       const reply = await response.json();
       if (ticket !== state.ticket) return;

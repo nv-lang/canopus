@@ -25,7 +25,7 @@ import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
 import std.fs.{DirFs, File, Path, Fs, real_fs, read_text, create_dir_all}
 import canopus.storage.{read_thread_index, thread_file, secret_redact}
-import canopus.server.search.{SearchAsk, SearchLink, search_param_fault, run_thread_search, new_search_index}
+import canopus.server.search.{SearchIndex, SearchLink, search_param_fault, search_reply, run_thread_search, new_search_index}
 import std.io.{stderr}
 import std.net.{TcpListener, TcpStream, real_net}
 import std.prelude.effects.{real_random}
@@ -37,8 +37,6 @@ type WsOut { kind int, text str, history Option[[]str] }
 // How often a page is pinged (ms): about twice a minute, so that a dead page is found in about a minute.
 const PING_EVERY_MS = 25000
 
-// How long a route waits for the fiber of the search of the threads (task 376).
-const SEARCH_WAIT_MS = 1500
 
 // A page that comes to the router (or goes: `gone`): its number and the channel to its writer.
 type Reg { id int, out ChanTx[WsOut], gone bool, ack ChanTx[int] }
@@ -816,53 +814,15 @@ fn stt_failure(status int, code str, reason str) -> ServerResponse => json_reply
 
 // ----- the search of the threads: GET /api/thread-search (task 376) -----
 
-// The request goes to the fiber of the search (search/thread_search.nv), which answers from its index; a fiber that does not answer in `SEARCH_WAIT_MS` is "busy" (503).
+// The route takes the last snapshot of the index that the fiber of the search (search/thread_search.nv) published, puts it back for the next ask and computes the
+// answer itself. It never waits: a route that waits for a fiber parks its own, and a parked fiber of the front ends the process (task 376). Without a
+// snapshot yet the answer is 503 `busy`, and the page asks again.
+// The route takes the last snapshot of the index that the fiber of the search (search/thread_search.nv) published, puts it back for the next ask and computes the
+// answer itself. It never waits: a route that waits for a fiber parks its own, and a parked fiber of the front ends the process (task 376). Without a
+// snapshot yet the answer is 503 `busy`, and the page asks again.
 // The texts of the messages go out through `secret_redact` (tokens, keys, user names of paths), as the trace and the view of the request do; the fiber of the search
 // itself does not call it (a fiber may call only what is proven safe for it, D446), so the route applies it to the answer.
-fn search_redacted(text str) -> str {
-    ro root = match Json.parse(text) {
-        Ok(v) => v.object()
-        Err(e) => return text
-    }
-    ro items = match root {
-        Some(o) => match o.get("items") {
-            Some(v) => v.array() ?? []JsonValue.new()
-            None => []JsonValue.new()
-        }
-        None => []JsonValue.new()
-    }
-    // the answer is built again: the parsed one is read-only
-    mut rows = []JsonValue.new()
-    for item in items {
-        ro row = item.object() ?? JsonObject.new()
-        mut copy = JsonObject.new()
-        for (key, value) in row.iter() {
-            ro kept = copy.insert(key, value)
-        }
-        ro excerpt = match row.get("excerpt") {
-            Some(v) => v.object()
-            None => None
-        }
-        match excerpt {
-            Some(piece) => {
-                mut clean = JsonObject.new()
-                for (key, value) in piece.iter() {
-                    ro kept = clean.insert(key, if key == "text" { JsonValue.str(secret_redact((value.str() ?? ""))) } else { value })
-                }
-                ro swapped = copy.insert("excerpt", JsonValue.object(clean))
-            }
-            None => ()
-        }
-        rows.push(JsonValue.object(copy))
-    }
-    mut out = JsonObject.new()
-    for (key, value) in (root ?? JsonObject.new()).iter() {
-        ro kept = out.insert(key, if key == "items" { JsonValue.array(rows) } else { value })
-    }
-    JsonValue.object(out).to_str()
-}
-
-fn thread_search_route(asks ChanTx[SearchAsk], port int) -> fn(ServerRequest) -> ServerResponse {
+fn thread_search_route(snapshots_rx ChanRx[SearchIndex], snapshots_tx ChanTx[SearchIndex], port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
         if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
         ro query = req.query_param("q") ?? ""
@@ -877,36 +837,27 @@ fn thread_search_route(asks ChanTx[SearchAsk], port int) -> fn(ServerRequest) ->
         match search_param_fault(query, scope, sort, dir, limit, cursor) {
             Some(name) => json_reply(400, api_error_json("invalid_parameter", "bad value of the query parameter: ${name}"))
             None => {
-                ro answer = Chan[str].new(1)
-                mut waiting = asks.try_send(SearchAsk { query, scope, sort, dir, limit, cursor, reply: answer.tx })
-                mut waited = 0
-                mut text = ""
-                while waiting {
-                    match answer.rx.try_recv() {
-                        Some(a) => {
-                            text = a
-                            waiting = false
-                        }
-                        None => {
-                            if waited >= SEARCH_WAIT_MS {
-                                waiting = false
-                            } else {
-                                5.to_millis().sleep()
-                                waited += 5
-                            }
-                        }
+                // the snapshot goes back at once: the next ask finds it; a snapshot is never changed after it was published
+                // the snapshot is taken out for a moment; while the fiber replaces it the channel is empty for a few instructions - looked again
+                // right away, without a wait: a route that parks its fiber ends the process (task 376)
+                mut taken = snapshots_rx.try_recv()
+                for n in 0..4000 {
+                    if taken.is_some() {
+                        break
                     }
+                    taken = snapshots_rx.try_recv()
                 }
-                if text.byte_len() == 0 {
-                    json_reply(503, api_error_json("busy", "the search does not answer"))
-                } else {
-                    json_reply(200, search_redacted(text))
+                match taken {
+                    Some(index) => {
+                        ro back = snapshots_tx.try_send(index)
+                        json_reply(200, search_reply(index, query, scope, sort, dir, limit, cursor, redact: true))
+                    }
+                    None => json_reply(503, api_error_json("busy", "the search is not ready yet, ask again"))
                 }
             }
         }
     }
 }
-
 
 // ----- the query parameters: an unknown one is a refusal, not a silent ignore (task 326) -----
 
@@ -1085,7 +1036,7 @@ fn image_get_route(data_dir str) -> fn(ServerRequest) -> ServerResponse {
     }
 }
 
-fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx ChanTx[HubCommand], reg_tx ChanTx[Reg], agents []AgentChoice, stt_url str, stt_language str, stt_model str, stt_asks ChanTx[SttAsk], stt_mgr ChanTx[SttMgrAsk], stt_models ChanTx[SttModelAsk], data_dir str, image_limit int, layout ConfigLayout, metadata_source Option[MetadataHook], metadata_directory str, diff_source ReviewSource, search_asks ChanTx[SearchAsk], cli_timeout_ms int = 310000, default_agent str = "") -> Result[Router, HttpError] {
+fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx ChanTx[HubCommand], reg_tx ChanTx[Reg], agents []AgentChoice, stt_url str, stt_language str, stt_model str, stt_asks ChanTx[SttAsk], stt_mgr ChanTx[SttMgrAsk], stt_models ChanTx[SttModelAsk], data_dir str, image_limit int, layout ConfigLayout, metadata_source Option[MetadataHook], metadata_directory str, diff_source ReviewSource, search_snapshots_rx ChanRx[SearchIndex], search_snapshots_tx ChanTx[SearchIndex], cli_timeout_ms int = 310000, default_agent str = "") -> Result[Router, HttpError] {
     mut router = Router.new()
     ro r1 = router.get("/", files_route(web_dir))?
     ro r2 = router.get("/health", fn(req ServerRequest) -> ServerResponse => ServerResponse.text(StatusCode.OK, "ok"))?
@@ -1145,7 +1096,7 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
     ro r4t = router.get("/api/session-trace/{id}", strict_query(["from", "to", "mail_at", "mail_bytes"], trace_route(data_dir, port)))?
     ro threads = router.get("/api/sessions-index", strict_query([]str.new(), thread_index_route(layout.cache, port)))?
     // the global search of the threads (task 376): one page of one scope from the index of the fiber of the search
-    ro search = router.get("/api/thread-search", strict_query(["q", "scope", "sort", "dir", "limit", "cursor"], thread_search_route(search_asks, port)))?
+    ro search = router.get("/api/thread-search", strict_query(["q", "scope", "sort", "dir", "limit", "cursor"], thread_search_route(search_snapshots_rx, search_snapshots_tx, port)))?
     ro history = router.get("/api/session-history/{id}", strict_query([]str.new(), history_preview_route(data_dir, port)))?
     ro r4diff = router.get("/api/session-diff/{id}", strict_query(["path"], thread_diff_route(diff_source, port)))?
     ro reviewed = router.post("/api/session-diff/{id}/review", strict_query([]str.new(), diff_review_route(diff_source, port)))?
@@ -1250,15 +1201,16 @@ export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSet
     }
     // the hub hands the lines of its threads to the search through this channel, without waiting
     ro search_feed = Chan[str].new(64)
+    ro search_acks = Chan[str].new(64)
     detach {
-        ro code = run_hub_loop(hub_settings, commands.rx, events.tx, false, search: SearchLink { on: true, tx: search_feed.tx })
+        ro code = run_hub_loop(hub_settings, commands.rx, events.tx, false, search: SearchLink { on: true, tx: search_feed.tx, back: search_acks.rx })
         exit_process(code)
     }
     ro diff_source = ReviewSource { data: settings.data_dir, state: settings.layout.state, store: hub_settings.store, pg: hub_settings.pg }
     // the search of the threads reads the transcripts in a fiber of its own, never in the loop of the hub (task 376)
-    ro search_asks = Chan[SearchAsk].new(64)
-    detach { with Fs = real_fs() { run_thread_search(search_asks.rx, search_feed.rx, new_search_index(settings.data_dir, settings.layout.cache)) } }
-    match build_router(settings.web_dir, settings.port, daemon_admin.tx, commands.tx, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, settings.stt_model, stt_asks.tx, stt_mgr.tx, model_asks.tx, settings.data_dir, settings.max_image_bytes, settings.layout, meta_source, work_dir_now(), diff_source, default_agent: hub_settings.default_agent, search_asks: search_asks.tx) {
+    ro search_snapshots = Chan[SearchIndex].new(1)
+    detach { with Fs = real_fs() { run_thread_search(search_feed.rx, search_acks.tx, search_snapshots.rx, search_snapshots.tx, new_search_index(settings.data_dir, settings.layout.cache)) } }
+    match build_router(settings.web_dir, settings.port, daemon_admin.tx, commands.tx, registrations.tx, settings.agents, settings.stt_url, settings.stt_language, settings.stt_model, stt_asks.tx, stt_mgr.tx, model_asks.tx, settings.data_dir, settings.max_image_bytes, settings.layout, meta_source, work_dir_now(), diff_source, default_agent: hub_settings.default_agent, search_snapshots_rx: search_snapshots.rx, search_snapshots_tx: search_snapshots.tx) {
         Err(e) => {
             log_line("the routes cannot be set: ${e}")
             exit_process(2)

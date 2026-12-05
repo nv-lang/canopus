@@ -439,3 +439,23 @@ test "search: the lines from the hub come in parts and continue the thread" {
     assert(tsj_ids(tsj_ask(live, "первое второе", "active", "relevance", "desc", 20, "")) == "live")
     assert(search_feed("live", 3, two) == "live\n3\n${two[0]}\n${two[1]}\n${two[2]}")
 }
+
+test "search: a snapshot keeps the threads it was given; two lists are compared by what the page sees" {
+    ro index = tsj_t_index()
+    ro snapshot = search_snapshot(index)
+    assert(search_same(snapshot.threads, index.threads))
+    assert(snapshot.threads.len() == 3 && snapshot.threads[0].id == "a1")
+    // the list of the fiber goes on, the snapshot does not follow it
+    mut later = []SearchThread.new()
+    for t in snapshot.threads {
+        later.push(t)
+    }
+    mut extra = s_new_thread()
+    extra.id = "new"
+    later.push(extra)
+    assert(!search_same(snapshot.threads, later))
+    assert(snapshot.threads.len() == 3 && snapshot.threads[2].id == "c3")
+    // the same threads read again are the same list
+    ro again = tsj_t_index()
+    assert(search_same(snapshot.threads, again.threads))
+}

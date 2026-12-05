@@ -6,9 +6,9 @@ import canopus.server.{HubCommand}
 import canopus.daemon.{DaemonAdminRequest}
 import canopus.config.{ConfigLayout, legacy_layout}
 import polaris.{Router, serve_once}
-import std.concurrency.nvchan.{Chan, ChanTx}
+import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
 import std.os.{Os, real_os, temp_dir, pid}
-import canopus.server.search.{SearchAsk}
+import canopus.server.search.{SearchAsk, SearchIndex, SearchFeed, SearchThread, s_new_thread, search_fed}
 import std.text
 
 // The router of the panel over an empty root: no agent, no recognizer, the flat layout of the root.
@@ -26,8 +26,8 @@ fn test_router_layout(root str, layout ConfigLayout) -> Router {
     ro model_asks = Chan[SttModelAsk].new(1)
     ro diff_source = ReviewSource { data: root, state: layout.state, store: "files",
         pg: { host: "", port: 0, database: "", user: "", password: "" } }
-    ro search_asks = Chan[SearchAsk].new(1)
-    match build_router(root, 59999, admin.tx, hub.tx, reg.tx, []AgentChoice.new(), "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, model_asks.tx, root, 1024, layout, None, root, diff_source, search_asks.tx) {
+    ro search_snapshots = Chan[SearchIndex].new(1)
+    match build_router(root, 59999, admin.tx, hub.tx, reg.tx, []AgentChoice.new(), "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, model_asks.tx, root, 1024, layout, None, root, diff_source, search_snapshots.rx, search_snapshots.tx) {
         Ok(router) => router
         Err(e) => panic("the router of the test did not build: ${e}")
     }
@@ -101,14 +101,14 @@ test "routes: the sessions index before the first cache write is an empty list, 
 }
 
 // The route of the search (task 376) over a channel nobody reads: the parameters are checked before the fiber is asked.
-fn search_router(asks ChanTx[SearchAsk]) -> Router {
+fn search_router(snapshots_rx ChanRx[SearchIndex], snapshots_tx ChanTx[SearchIndex]) -> Router {
     ro hub = Chan[HubCommand].new(4)
     ro admin = Chan[DaemonAdminRequest].new(1)
     ro reg = Chan[Reg].new(4)
     ro layout = fs_defaults().layout
     ro diff_source = ReviewSource { data: "no_such_root_376", state: layout.state, store: "files",
         pg: { host: "", port: 0, database: "", user: "", password: "" } }
-    match build_router("no_such_root_376", 59999, admin.tx, hub.tx, reg.tx, []AgentChoice.new(), "http://127.0.0.1:9", "ru", "small", Chan[SttAsk].new(1).tx, Chan[SttMgrAsk].new(1).tx, Chan[SttModelAsk].new(1).tx, "no_such_root_376", 1024, layout, None, "no_such_root_376", diff_source, search_asks: asks) {
+    match build_router("no_such_root_376", 59999, admin.tx, hub.tx, reg.tx, []AgentChoice.new(), "http://127.0.0.1:9", "ru", "small", Chan[SttAsk].new(1).tx, Chan[SttMgrAsk].new(1).tx, Chan[SttModelAsk].new(1).tx, "no_such_root_376", 1024, layout, None, "no_such_root_376", diff_source, search_snapshots_rx: snapshots_rx, search_snapshots_tx: snapshots_tx) {
         Ok(router) => router
         Err(e) => panic("the router of the test did not build: ${e}")
     }
@@ -121,8 +121,8 @@ fn search_refuses(router Router, target str) -> bool {
 }
 
 test "routes: the search of the threads refuses an unknown parameter, a bad value and a foreign Origin" {
-    ro asks = Chan[SearchAsk].new(8)
-    ro router = search_router(asks.tx)
+    ro asks = Chan[SearchIndex].new(8)
+    ro router = search_router(asks.rx, asks.tx)
     ro unknown = http_get(router, "/api/thread-search?q=a&bogus=1", "")
     assert(unknown.starts_with("HTTP/1.1 400") && unknown.contains("\"code\":\"invalid_parameter\"") && unknown.contains("bogus"))
     assert(search_refuses(router, "/api/thread-search?q=a&scope=all"))
@@ -134,28 +134,43 @@ test "routes: the search of the threads refuses an unknown parameter, a bad valu
     assert(search_refuses(router, "/api/thread-search?q=a&cursor=not%7Ca%7Bcursor"))
     ro foreign = http_get(router, "/api/thread-search?q=a", "http://evil.example")
     assert(foreign.starts_with("HTTP/1.1 403") && foreign.contains("\"code\":\"forbidden_origin\""))
-    // a fiber that does not answer is "busy"
+    // no snapshot yet: busy, the page asks again
     ro busy = http_get(router, "/api/thread-search?q=a", "")
     assert(busy.starts_with("HTTP/1.1 503") && busy.contains("\"code\":\"busy\""))
 }
 
 
-// The fiber of the test: one answer, ready made (the texts of the messages are redacted by the route).
-fn answer_search(ask SearchAsk, text str) -> () {
-    ro sent = ask.reply.send(text)
+// The snapshot of the test: one thread with a message that carries a secret; it is published the way the fiber publishes.
+fn publish_search(snapshots_tx ChanTx[SearchIndex]) -> () {
+    mut thread = s_new_thread()
+    thread.id = "t1"
+    thread.name = "N"
+    thread.project = "P"
+    thread.created = 1
+    thread.updated = 2
+    mut threads = []SearchThread.new()
+    threads.push(thread)
+    ro empty = SearchIndex { data_dir: "", cache_dir: "", threads }
+    mut lines = []str.new()
+    lines.push("{\"kind\":\"user_message\",\"step\":3,\"time\":9,\"input\":{\"turn\":\"t\",\"text\":\"пароль Bearer abc123DEF\"}}")
+    ro fed = match search_fed(empty, SearchFeed { thread: "t1", from: 0, lines }) {
+        Some(t) => t
+        None => panic("the lines of the test make the transcript of the thread")
+    }
+    mut ready = []SearchThread.new()
+    ready.push(fed)
+    ro sent = snapshots_tx.try_send(SearchIndex { data_dir: "", cache_dir: "", threads: ready })
 }
 
-test "routes: the search of the threads answers from its fiber, and the text of a message is redacted" {
-    ro asks = Chan[SearchAsk].new(8)
-    ro router = search_router(asks.tx)
-    detach {
-        match asks.rx.recv() {
-            Some(ask) => { answer_search(ask, "{\"items\":[{\"id\":\"t1\",\"name\":\"N\",\"project\":\"P\",\"archived\":false,\"created\":1,\"updated\":2,\"title_match\":0,\"project_match\":false,\"excerpt\":{\"role\":\"user\",\"seq\":3,\"turn\":\"t\",\"text\":\"пароль Bearer abc123DEF\"}}],\"total\":1,\"limit\":20,\"totals\":{\"active\":1,\"archived\":0},\"pending\":0,\"threads\":1,\"next_cursor\":\"\"}") }
-            None => ()
-        }
-    }
-    ro ok = http_get(router, "/api/thread-search?q=a&scope=active&sort=updated&dir=asc&limit=5&cursor=%7C5%7Ct1", "")
+test "routes: the search of the threads answers from the snapshot of its index, and the text of a message is redacted" {
+    ro snapshots = Chan[SearchIndex].new(1)
+    ro router = search_router(snapshots.rx, snapshots.tx)
+    publish_search(snapshots.tx)
+    ro ok = http_get(router, "/api/thread-search?q=%D0%BF%D0%B0%D1%80%D0%BE%D0%BB%D1%8C&scope=active&sort=updated&dir=asc&limit=5", "")
     assert(ok.starts_with("HTTP/1.1 200"))
     assert(ok.contains("\"total\":1") && ok.contains("\"id\":\"t1\"") && ok.contains("\"next_cursor\":\"\"") && ok.contains("\"pending\":0"))
     assert(!ok.contains("abc123DEF") && ok.contains("Bearer <token>"))
+    // the snapshot stays in the channel for the next ask
+    ro again = http_get(router, "/api/thread-search?q=&scope=active", "")
+    assert(again.starts_with("HTTP/1.1 200") && again.contains("\"id\":\"t1\""))
 }

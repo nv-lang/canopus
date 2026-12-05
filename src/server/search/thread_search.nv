@@ -18,7 +18,7 @@ module canopus.server.search
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.concurrency.nvchan.{ChanTx, ChanRx}
 import std.fs.{Fs, read_text, metadata}
-import canopus.storage.{thread_file, read_thread_index}
+import canopus.storage.{thread_file, read_thread_index, secret_redact}
 
 const SEARCH_MAX_LIMIT = 50
 const SEARCH_DEFAULT_LIMIT = 20
@@ -43,8 +43,6 @@ type SearchThread {
 }
 
 type SearchIndex { data_dir str, cache_dir str, threads []SearchThread }
-
-type SearchAsk { query str, scope str, sort str, dir str, limit int, cursor str, reply ChanTx[str] }
 
 // The transcript of one thread as the hub holds it in memory, as ONE text: the first line is the thread, the second is the number of the line of the page the
 // rest starts from, the rest are the lines the page received since the previous handing over (one JSON event per line; an event line has no break of its own).
@@ -87,11 +85,37 @@ fn feed_parse(text str) -> SearchFeed {
     SearchFeed { thread: parts[0], from, lines }
 }
 
-// The link from the hub to the fiber of the search. A hub without the search has the link switched off and a channel nobody reads: the option of a channel is not
-// written as `Option[ChanTx[..]]` (the code generation of Oracle 0.1.11 does not emit that type), the switch is a field.
-export type SearchLink { on bool, tx ChanTx[str] }
+// The link between the hub and the fiber of the search: the channel to the fiber and the channel back for the confirmations. A hub without the search has
+// the link switched off and channels nobody reads (the option of a channel is not written as `Option[ChanTx[..]]`: the code generation of Oracle 0.1.11
+// does not emit that type, the switch is a field).
+export type SearchLink { on bool, tx ChanTx[str], back ChanRx[str] }
 
-export fn search_link_none() -> SearchLink => { on: false, tx: Chan[str].new(1).tx }
+export fn search_link_none() -> SearchLink => { on: false, tx: Chan[str].new(1).tx, back: Chan[str].new(1).rx }
+
+// How long the hub waits for the confirmation of a handing over before it hands the same lines over again (ms).
+export const SEARCH_ACK_MS = 1500
+
+/// The confirmation of the fiber: the thread and the number of its lines the fiber has (the thread id cannot hold a bar).
+export fn search_ack(thread str, lines int) -> str {
+    "${thread}|${lines}"
+}
+
+/// The thread and the number of the lines of a confirmation.
+export fn search_ack_parse(text str) -> (str, int) {
+    mut thread = ""
+    mut number = 0
+    match text.find("|") {
+        Some(i) => {
+            thread = text[..i]
+            number = match text[i + 1..text.byte_len()].to_int() {
+                Ok(n) => n
+                Err(e) => 0
+            }
+        }
+        None => ()
+    }
+    (thread, number)
+}
 
 // One thread that matches the query, with what matched.
 type SearchHit { t SearchThread, tier int, project bool, excerpt Option[SearchSeg], excerpt_at int }
@@ -710,7 +734,8 @@ export fn SearchIndex @pending() -> int {
     n
 }
 
-fn s_new_thread() -> SearchThread => {
+/// A thread of the index before anything is known about it.
+export fn s_new_thread() -> SearchThread => {
     id: "", name: "", fold: "", project: "", project_fold: "", project_starts: []int.new(), archived: false, created: 0, updated: 0,
     marker: "", ready: true, fed: false, fed_at: 0, bytes: 0, segs: []SearchSeg.new(), name_words: []str.new(), segs_words: []str.new()
 }
@@ -858,7 +883,7 @@ fn s_window(seg SearchSeg, at int) -> str {
     seg.text[start..end]
 }
 
-fn s_hit_json(h SearchHit) -> JsonObject {
+fn s_hit_json(h SearchHit, redact bool) -> JsonObject {
     mut o = JsonObject.new()
     s_put(o, "id", JsonValue.str(h.t.id))
     s_put(o, "name", JsonValue.str(h.t.name))
@@ -874,7 +899,10 @@ fn s_hit_json(h SearchHit) -> JsonObject {
             s_put(e, "role", JsonValue.str(seg.role))
             s_put(e, "seq", JsonValue.int(seg.seq))
             s_put(e, "turn", JsonValue.str(seg.turn))
-            s_put(e, "text", JsonValue.str(s_window(seg, h.excerpt_at)))
+            ro window = s_window(seg, h.excerpt_at)
+            // on demand the texts of the messages go out through `secret_redact` (tokens, keys, user names of paths), as the trace and the view of the
+            // request do; the search of the tests works without it
+            s_put(e, "text", JsonValue.str(if redact { secret_redact(window) } else { window }))
             s_put(o, "excerpt", JsonValue.object(e))
         }
         None => s_put(o, "excerpt", JsonValue.null())
@@ -952,7 +980,7 @@ fn s_after(h SearchHit, class str, time int, id str, sort str, dir str) -> bool 
 
 /// The answer of the search: one page of one scope, the cursor of the next page and the totals of both. `pending` is how many threads are not read yet (the page
 /// asks again while it is not zero). An empty cursor is the first page; `next_cursor` is empty when the page is the last.
-export fn search_reply(index SearchIndex, query str, scope str, sort str, dir str, limit int, cursor str) -> str {
+export fn search_reply(index SearchIndex, query str, scope str, sort str, dir str, limit int, cursor str, redact bool = false) -> str {
     ro hits = search_hits(index, query)
     mut active = 0
     mut archived = 0
@@ -981,7 +1009,7 @@ export fn search_reply(index SearchIndex, query str, scope str, sort str, dir st
     mut rows = []JsonValue.new()
     mut at = start
     while at < page_hits.len() && rows.len() < limit {
-        rows.push(JsonValue.object(s_hit_json(page_hits[at])))
+        rows.push(JsonValue.object(s_hit_json(page_hits[at], redact)))
         at += 1
     }
     mut o = JsonObject.new()
@@ -1028,50 +1056,83 @@ export fn search_param_fault(query str, scope str, sort str, dir str, limit int,
     None
 }
 
-// Longer than the 300 ms for which the front keeps the connection of an answer before it closes it (the timer of the close of a stream in Polaris).
-const SEARCH_QUIET_MS = 450
+// How often the fiber looks at the channel of the hub and at the disk.
+const SEARCH_TICK_MS = 300
 // How many transcripts are read from the disk in one turn.
 const SEARCH_READ_PER_TURN = 8
 
-/// The fiber of the search: takes the transcripts the hub hands over, reads the ones on the disk that wait, and answers the requests by what is indexed.
-/// The turn is driven by the requests: with nothing to do the fiber sleeps on its channel, it never polls.
-///
-/// The turn begins with a pause. Reading and folding the transcripts makes the most garbage of the process, and the collector of garbage of Oracle 0.1.11
-/// frees the timer with which the front closes a connection 300 ms after an answer while that timer still waits in the loop: the process ends with
-/// SIGSEGV in `uv_timer_start` (a check of the task 376; the same end comes on a clean main with any route asked next to a page at work). So the
-/// fiber is quiet while the timer of the last answer can be alive, and makes its garbage only before an answer of its own, when no close waits.
-export fn run_thread_search(asks ChanRx[SearchAsk], feed ChanRx[str], #fiber_safe mut index SearchIndex) Fs Time -> () {
+/// A copy of the list of the threads for a snapshot: the fiber works with its own list, the snapshot keeps the threads it was given.
+export fn search_snapshot(index SearchIndex) -> SearchIndex {
+    mut threads = []SearchThread.new()
+    for t in index.threads {
+        threads.push(t)
+    }
+    SearchIndex { data_dir: index.data_dir, cache_dir: index.cache_dir, threads }
+}
+
+/// Do two lists of threads tell the same? Compared by what the page sees and by what was read.
+export fn search_same(a []SearchThread, b []SearchThread) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for n in 0..a.len() {
+        ro x = a[n]
+        ro y = b[n]
+        if x.id != y.id || x.name != y.name || x.project != y.project || x.archived != y.archived || x.updated != y.updated {
+            return false
+        }
+        if x.created != y.created || x.ready != y.ready || x.fed != y.fed || x.bytes != y.bytes {
+            return false
+        }
+    }
+    true
+}
+
+/// The lines of one transcript go into the thread of the index; true when the thread took them.
+fn s_take_feed(mut index SearchIndex, text str) -> bool {
+    ro given = feed_parse(text)
+    for i in 0..index.threads.len() {
+        if index.threads[i].id != given.thread {
+            continue
+        }
+        match search_fed(index, given) {
+            Some(t) => {
+                index.threads[i] = t
+                return true
+            }
+            None => ()
+        }
+    }
+    false
+}
+
+/// The fiber of the search: takes the transcripts the hub hands over, reads the ones on the disk that wait, and publishes the index as a snapshot
+/// after every change. It answers no request itself: a route that waits for another fiber parks its own fiber, and a parked fiber of the front
+/// wakes on another loop of the runtime and touches the stream of its own - the process ended with SIGSEGV in `uv_timer_start` (a check of task
+/// 376; a route of main that waits, `/api/stt/status`, ends the same way). The route of the search takes the last snapshot without waiting and
+/// computes the answer itself. The fiber is driven by its clock (a timer of `SEARCH_TICK_MS`), so it needs no request to see a change.
+export fn run_thread_search(feed ChanRx[str], acks_tx ChanTx[str], snapshots_rx ChanRx[SearchIndex], snapshots_tx ChanTx[SearchIndex], #fiber_safe mut index SearchIndex) Fs Time -> () {
     mut synced = 0
     while true {
-        SEARCH_QUIET_MS.to_millis().sleep()
+        SEARCH_TICK_MS.to_millis().sleep()
+        mut changed = false
         // the transcripts from the hub that came: all of them, never a wait
         for n in 0..64 {
             ro item = feed.try_recv()
             match item {
                 Some(text) => {
-                    ro given = feed_parse(text)
-                    // the thread may be new to the index: the list is read again before the lines are looked for
-                    ro now = Time.now().unix_millis()
-                    if now - synced >= SEARCH_RESTAT_MS {
-                        index.threads = search_sync(index, read_thread_index(index.cache_dir) ?? "")
-                        synced = now
-                    }
-                    for i in 0..index.threads.len() {
-                        if index.threads[i].id != given.thread {
-                            continue
-                        }
-                        match search_fed(index, given) {
-                            Some(t) => {
-                                index.threads[i] = t
-                            }
-                            None => ()
-                        }
+                    // lines that do not fit the thread of the index (the thread is not in the list yet, or they do not continue what it has) are not
+                    // confirmed: the hub hands them over again
+                    if s_take_feed(index, text) {
+                        changed = true
+                        ro given = feed_parse(text)
+                        ro confirmed = acks_tx.try_send(search_ack(given.thread, given.from + given.lines.len()))
                     }
                 }
                 None => break
             }
         }
-        // the waiting transcripts are read from the disk (the threads without a feed), a few per turn, all before the answers of the turn
+        // the waiting transcripts are read from the disk (the threads without a feed), a few per turn
         mut read = 0
         for i in 0..index.threads.len() {
             if read >= SEARCH_READ_PER_TURN {
@@ -1082,32 +1143,20 @@ export fn run_thread_search(asks ChanRx[SearchAsk], feed ChanRx[str], #fiber_saf
             }
             index.threads[i] = search_read(index.data_dir, index.threads[i])
             read += 1
+            changed = true
         }
-        // the first request is waited for; the ones that came while the fiber worked are answered in the same turn
-        ro ask = asks.recv()
-        match ask {
-            Some(ask) => {
-                // the list of the threads and the files of their transcripts are looked at again not more often than once in `SEARCH_RESTAT_MS`
-                ro now = Time.now().unix_millis()
-                if now - synced >= SEARCH_RESTAT_MS {
-                    index.threads = search_sync(index, read_thread_index(index.cache_dir) ?? "")
-                    synced = now
-                }
-                ro text = search_reply(index, ask.query, ask.scope, ask.sort, ask.dir, ask.limit, ask.cursor)
-                ro sent = ask.reply.send(text)
-                while true {
-                    match asks.try_recv() {
-                        Some(next) => {
-                            ro more = search_reply(index, next.query, next.scope, next.sort, next.dir, next.limit, next.cursor)
-                            ro sent_next = next.reply.send(more)
-                        }
-                        None => break
-                    }
-                }
-            }
-            None => {
-                return
-            }
+        // the list of the threads and the files of their transcripts are looked at again not more often than once in `SEARCH_RESTAT_MS`
+        ro now = Time.now().unix_millis()
+        if now - synced >= SEARCH_RESTAT_MS {
+            ro before = search_snapshot(index)
+            index.threads = search_sync(index, read_thread_index(index.cache_dir) ?? "")
+            synced = now
+            changed = !search_same(before.threads, index.threads) || changed
+        }
+        if changed {
+            // the snapshot of the channel is replaced: the old one is taken out first so that the new one always fits
+            ro old = snapshots_rx.try_recv()
+            ro sent = snapshots_tx.try_send(search_snapshot(index))
         }
     }
 }

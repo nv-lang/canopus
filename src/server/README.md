@@ -150,13 +150,21 @@ query must be the beginning of a word of the thread; the words may sit in differ
 follow in it in order; the project matches when the whole query is the beginning of its name or of a word of it. An empty query returns the recent threads. One character looks at the
 names and the projects only: the messages are searched from two characters.
 
-The search runs in a fiber of its own ([`search/thread_search.nv`](search/thread_search.nv)), never in the loop of the hub, and nothing in it polls: the fiber sleeps on its
-channel and wakes for a request. The transcripts come two ways. The hub hands over the lines of a thread as it holds them in memory (one text through a channel, without waiting,
-in its own pass): so a thread with an open turn and a thread of the PostgreSQL store (which keeps no files) are searched too, and a message written in a running turn is found
-while the turn runs. For a hub that hands nothing over (the stdio hub) and for a thread before its first handing over, the fiber reads `history-preview.json` from the disk.
-`pending` says how many threads are not read yet; the page asks again while it is not zero. A fiber that does not answer loses the request: the route waits on its channel.
+The index is kept by a fiber of its own ([`search/thread_search.nv`](search/thread_search.nv)); the loop of the hub never reads a journal. The transcripts come two ways.
 
-A bad value of a parameter is 400 `invalid_parameter`; a foreign `Origin` is 403; a full queue of the search is 503 `busy`.
+The hub hands the lines of a thread over to the fiber as soon as they are in its memory: only the lines the fiber has not confirmed yet, through a string channel,
+without waiting on either side (the fiber confirms through the channel back; what is not confirmed in 1.5 s is handed over again). So a message written in a
+running turn is found while the turn runs, and the PostgreSQL store, where nothing else would be read, is searched by its messages too. A hub that hands nothing
+over (the stdio hub) and a thread before its first handing over are read from `history-preview.json`, the copy the hub writes on the disk in both stores once
+the turn is closed.
+
+The route never waits for the fiber. After every change the fiber publishes a snapshot of the index (a copy of the list of the threads; a published snapshot is
+never changed) into a channel of one; the route takes the snapshot, puts it back at once and computes the answer itself. A route that parks its fiber waiting for
+another one brings the process down on Oracle 0.1.11: the parked fiber wakes on another loop and touches the stream of its own (SIGSEGV in `uv_timer_start`,
+found in task 376; the routes of main that wait, `/api/stt/status` and the CLI dispatch, end the same way under a load of requests). Until the first snapshot the
+answer is 503 `busy`, and the page asks again.
+
+A bad value of a parameter is 400 `invalid_parameter`; a foreign `Origin` is 403.
 
 ### The pictures of a message: `/api/session-image` (task 192)
 
