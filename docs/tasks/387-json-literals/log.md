@@ -21,3 +21,9 @@
 
 - Nova Oracle 0.1.13, `NOVA_MULTI_TU=1 nova test src/server --jobs 2 --timeout 120 --keep-artifacts`. Все три группы прошли, включая `src/server/front` и `src/server/search`.
 - `git diff --check` и `sh scripts/guards/run-all.sh`. Все 13 стражей прошли.
+
+Уточнение владельца в чате задачи: «должно работать `ro body JsonObject = { error: reason }`». Проба на Nova 0.1.13 подтвердила преобразование `str` в значение JSON внутри литерала. В ответах ошибок используем `{ error: reason }` и `{ error: reason, code }`.
+
+## Перебазирование
+
+По поручению интегратора в чате задачи 387 коммиты перенесены на `origin/main` (`77e5d52`). Для обычного пуша создана ветка `task/387-json-literals-r2`. Git применил оба коммита автоматически. Сверка `git range-diff` показала, что поменялся только контекст ответа в `stt_models.nv`: поверх serde-разбора задачи 388 применяется литерал ошибки задачи 387.

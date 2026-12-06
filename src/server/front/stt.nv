@@ -209,8 +209,7 @@ export fn stt_text_json(text str) -> str {
 
 /// `{"error":"...","code":"..."}` — the refusal of the front: `error` is the reason for the owner, `code` is the machine code of the closed set (task 326, see the API README).
 export fn api_error_json(code str, reason str) -> str {
-    ro code = JsonValue.str(code)
-    ro body JsonObject = { error: JsonValue.str(reason), code }
+    ro body JsonObject = { error: reason, code }
     JsonValue.object(body).to_str()
 }
 

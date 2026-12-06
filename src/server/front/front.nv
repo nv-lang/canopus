@@ -812,7 +812,7 @@ const STT_BOUNDARY = "----canopus-stt-6b1f0d9a47c2e853"
 fn json_error_origin() -> str => api_error_json("forbidden_origin", "origin not allowed")
 
 fn json_reason(reason str) -> str {
-    ro body JsonObject = { error: JsonValue.str(reason) }
+    ro body JsonObject = { error: reason }
     JsonValue.object(body).to_str()
 }
 

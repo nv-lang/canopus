@@ -197,7 +197,7 @@ fn id_of(text str) -> JsonValue {
 fn mcp_thread_token(master str, thread str) -> str => HmacSha256.compute_str(master.bytes(), "mcp:${thread}".bytes())
 
 fn mcp_http_error(status int, reason str) -> str {
-    ro body JsonObject = { error: JsonValue.str(reason) }
+    ro body JsonObject = { error: reason }
     http_answer(status, JsonValue.object(body).to_str())
 }
 
