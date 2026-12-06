@@ -38,39 +38,25 @@ See the [plugin guide](opencode-plugin/README.md) for OpenCode setup and operati
 The application uses Nova; its dependencies are declared in [`nova.toml`](nova.toml).
 The [release packaging script](scripts/package-release.sh) assembles and checks an application kit.
 
-### Windows x64 release with Oracle 0.1.4
+### Windows x64 release with Oracle 0.1.13
 
-For a long-running server, build with a static Boehm GC that enables
-`LARGE_CONFIG`. The stock Windows x64 Oracle 0.1.4 library has a 1,024-section
-heap table. Boehm 8.2.12 with `LARGE_CONFIG` raises this limit to 81,920.
+The product builds with [Nova Oracle 0.1.13](https://github.com/nv-lang/nova/releases/tag/oracle-v0.1.13)
+(`nova-oracle-0.1.13-windows-x86_64.zip`; check the archive against the release `SHA256SUMS`). The kits of
+this release ship a pinned Boehm collector built with `LARGE_CONFIG` (the heap table holds 81,920 sections),
+so no local collector rebuild is needed. Keep the toolchain version and the executable hash with the release
+verification.
 
-In an x64 Developer Command Prompt with CMake and Ninja on PATH, build Boehm
-8.2.12 with the libatomic_ops headers from Oracle. Adjust the example paths
-to match the extracted source and toolchain.
-
-```bat
-set "INCLUDE=C:\work\oracle-0.1.4\gc\include;%INCLUDE%"
-cmake -S C:/work/bdwgc-8.2.12 -B C:/work/bdwgc-large -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DBUILD_SHARED_LIBS=OFF -Denable_large_config=ON -Dbuild_cord=OFF -Denable_docs=OFF
-cmake --build C:/work/bdwgc-large --target gc
-```
-
-From the Canopus checkout, use the resulting `gc.lib` and Oracle's
-`atomic_ops.lib` in a separate library directory. Set the override after
-loading Oracle's environment.
+After unpacking the kit, load its environment and build with per-module compilation
+(`NOVA_MULTI_TU=1`, plan 297 of Nova, task 382 here):
 
 ```powershell
-. 'C:/work/oracle-0.1.4/setup-env.ps1'
-Copy-Item "$env:NOVA_GC_LIB_DIR/atomic_ops.lib" 'C:/work/bdwgc-large'
-$env:NOVA_GC_LIB_DIR = 'C:/work/bdwgc-large'
+. 'C:/work/nova-oracle-0.1.13-windows-x86_64/setup-env.ps1'
 New-Item -ItemType Directory -Force target | Out-Null
+$env:NOVA_MULTI_TU = '1'
 nova build --mode release src/canopus.nv -o target/canopus.exe --timeout 900
 ```
 
-Verify the limit in the resulting executable before packaging, for example
-by checking that the Windows abort path for `Too many heap sections` compares
-the section count to `0x14000` (81,920). Package that binary with the release
-packaging script. Keep the collector version, build flags and executable hash
-with the release verification.
+The release packaging script sets `NOVA_MULTI_TU=1` itself when it builds with `--build`.
 
 ## Configuration and data
 
@@ -111,12 +97,6 @@ Heavy builds and test runs use the machine queue.
 Read [AGENTS.md](AGENTS.md) and the [Canon](docs/canon/README.md) before changing this repository.
 The development process follows [unitcraft/ai-dev-methodology](https://github.com/unitcraft/ai-dev-methodology).
 The plugin's test commands are documented in its [README](opencode-plugin/README.md).
-
-For builds with Oracle v0.1.3, use the `std/src/fs/fs.nv` from Nova commit
-[`dd0e65f59`](https://github.com/nv-lang/nova/commit/dd0e65f59c43dbbe013f23ca6ce5306b59fde724).
-Canopus uses the `buffer_size` argument introduced there. Copy the release's `std` directory,
-replace `src/fs/fs.nv` in that copy with the file from the pinned commit, and point
-`NOVA_STD_PATH` at the copy after running the Oracle environment setup.
 
 Repository guards:
 

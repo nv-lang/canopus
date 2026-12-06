@@ -87,12 +87,12 @@ if git diff --name-only main...HEAD -- src/ | grep -v '^src/web/' | grep -q .; t
 front="$tree/target/canopus"
 if [ "$build" -eq 1 ]; then
     echo "building the server of THIS tree..."
-    nova build "src/canopus.nv" -o "target/canopus$exe"
+    NOVA_MULTI_TU=1 nova build "src/canopus.nv" -o "target/canopus$exe"
 else
     built="$main_copy/target/canopus$exe"
     if [ ! -x "$built" ]; then
         echo "The built server of the main copy is not there ($built). Build it in the main copy:" >&2
-        echo "  nova build src/canopus.nv -o target/canopus$exe" >&2
+        echo "  NOVA_MULTI_TU=1 nova build src/canopus.nv -o target/canopus$exe" >&2
         exit 1
     fi
     front="$tree/target/canopus-contour"

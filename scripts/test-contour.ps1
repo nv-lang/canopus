@@ -87,13 +87,14 @@ $buildHere = $Build -or $serverChange.Count -gt 0
 $front = Join-Path $tree 'target/canopus.exe'
 if ($buildHere) {
     Write-Output ('building the server of THIS tree (' + ($(if ($Build) { '-Build' } else { 'src/ changed' })) + ')...')
+    $env:NOVA_MULTI_TU = '1'
     & nova build src/canopus.nv -o target/canopus.exe
     if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('nova build src/canopus.nv failed'); exit 1 }
 } else {
     $built = Join-Path $mainCopy 'target/canopus.exe'
     if (-not (Test-Path $built)) {
         [Console]::Error.WriteLine("The built server of the main copy is not there ($built). Build it in the main copy:")
-        [Console]::Error.WriteLine('  nova build src/canopus.nv -o target/canopus.exe')
+        [Console]::Error.WriteLine('  $env:NOVA_MULTI_TU = ''1''; nova build src/canopus.nv -o target/canopus.exe')
         exit 1
     }
     $front = Join-Path $tree 'target/canopus-contour.exe'

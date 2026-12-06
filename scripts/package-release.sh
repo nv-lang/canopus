@@ -9,8 +9,9 @@
 # Не проверяет: что программа собрана из этого дерева без --build, что nova в PATH (без --build не нужна).
 # Правило: задача 248; AGENTS.md п.14 (не должно быть ручных команд там, где их может сделать программа).
 #     Движок Whisper и зависимости веб-терминала собираются одновременно с nova build (задача 377):
-#     компилятор Nova однопоточный, эти работы от него не зависят; при сбое любой из трёх работ комплект
-#     не выдаётся.
+#     эти работы от компилятора не зависят; при сбое любой из трёх работ комплект не выдаётся.
+#     Программа собирается с NOVA_MULTI_TU=1 — раздельная компиляция по модулям Oracle 0.1.13
+#     (задача 382, слово владельца 2026-12-06): чистая сборка ~52 с против ~166 с одним модулем.
 #
 # Использование: sh scripts/package-release.sh <папка комплекта> [--build] [--linux]
 # Код 0 — комплект собран и страж зелёный; иначе — строка FAIL и код 1 (2 — неверные аргументы).
@@ -57,7 +58,7 @@ npm ci --prefix "$work" --omit=dev --no-audit --no-fund > "$work/web.log" 2>&1 &
 web_job=$!
 
 if [ "$build" = 1 ]; then
-  (cd "$root" && nova build --mode release src/canopus.nv -o "target/$program") || { echo "FAIL: nova build canopus"; exit 1; }
+  (cd "$root" && NOVA_MULTI_TU=1 nova build --mode release src/canopus.nv -o "target/$program") || { echo "FAIL: nova build canopus"; exit 1; }
 fi
 [ -f "$root/target/$program" ] || { echo "FAIL: предпосылка: нет target/canopus.exe; соберите (--build)"; exit 1; }
 wait "$engine_job" || { cat "$work/engine.log"; echo "FAIL: движок Whisper не собран"; exit 1; }
