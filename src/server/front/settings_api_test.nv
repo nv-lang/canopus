@@ -6,7 +6,7 @@ module canopus.server.front
 import canopus.config.{layout_in}
 import canopus.server.{HubCommand}
 import canopus.daemon.{DaemonAdminRequest, DaemonAdminReply}
-import polaris.{Router, serve_once}
+import polaris.{Router, MethodRouter, serve_once}
 import std.concurrency.nvchan.{Chan}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.fs.{Fs, real_fs, write_text, read_text, create_dir_all, remove_dir_all, Path, set_permissions, Permissions, metadata}
@@ -370,4 +370,24 @@ test "settings: the reason a daemon cannot start an agent" {
     put(update, "phase", JsonValue.str("restarting"))
     put(online, "update", JsonValue.object(update))
     assert(agent_reason(true, no_sources, online, "opencode") == "daemon_updating")
+}
+
+test "STT model directory: invalid bodies keep the HTTP error and extra fields are accepted" {
+    ro asks = Chan[SttModelAsk].new(1)
+    ro reply = Chan[str].new(1)
+    // Keep the worker queue full to observe acceptance without a running worker.
+    assert(asks.tx.try_send(SttModelAsk { start: false, remove: false, model: "small", directory: "", reply: reply.tx }))
+    mut route = MethodRouter.new()
+    route.put(stt_model_route(asks.tx, 59999, false, change_directory: true))
+    mut router = Router.new()
+    ro added = router.route("/api/stt/model", route).unwrap()
+    ro target = "/api/stt/model?model=small"
+    for body in ["{", "[]", "{}", "{\"directory\":null}", "{\"directory\":1}", "{\"directory\":\"\"}"] {
+        ro response = put364http(router, target, body)
+        assert(response.starts_with("HTTP/1.1 400"))
+        assert(body364(response).get("error").unwrap().str() == Some("model and directory are required"))
+    }
+    ro valid = put364http(router, target, "{\"directory\":\"models\",\"extra\":true}")
+    assert(valid.starts_with("HTTP/1.1 503"))
+    assert(body364(valid).get("error").unwrap().str() == Some("model status unavailable"))
 }

@@ -3,6 +3,7 @@ module canopus.server.front
 import canopus.config.{install_paths, work_dir_now}
 import canopus.process.{acquire_workspace_lock, release_workspace_lock, command_run_timed}
 import std.encoding.json.{Json, JsonObject, JsonValue}
+import std.encoding.serde.{Deserialize, json_decode}
 import std.fs.{Fs, metadata, read_text, write_text, canonicalize, remove_file, create_dir_all, try_exists}
 import std.os.{Command}
 import std.prelude.effects.{real_random}
@@ -11,6 +12,10 @@ import polaris.{ServerRequest, ServerResponse}
 
 type SttModels { dir str, manifest str, helper str, model str, engine str, state str, active bool }
 type SttModelAsk { start bool, remove bool, model str, directory str, reply ChanTx[str] }
+
+#serde(allow_unknown)
+#impl(Deserialize)
+type SttDirectoryChange { directory str }
 
 fn stt_models_config(configured_dir str, model str, state str, active bool) Fs Os -> SttModels {
     ro path = stt_path(configured_dir)
@@ -28,7 +33,7 @@ fn stt_location_file(cfg SttModels, model str) -> str => "${cfg.state}/stt-model
 
 fn stt_model_directory(cfg SttModels, model str) Fs -> str {
     ro text = read_text(stt_path(stt_location_file(cfg, model))) ?? ""
-    ro directory = (Json.parse(text) ?? JsonValue.null()).str() ?? ""
+    ro directory = json_decode[str](text) ?? ""
     if directory != "" && stt_path(directory).is_absolute() { directory } else { "${cfg.dir}/models" }
 }
 
@@ -199,8 +204,10 @@ fn stt_model_route(asks ChanTx[SttModelAsk], port int, start_download bool, remo
         }
         mut directory = ""
         if change_directory {
-            ro payload = (Json.parse(req.body_bytes().to_str_lossy()) ?? JsonValue.null()).object() ?? JsonObject.new()
-            directory = (payload.get("directory") ?? JsonValue.null()).str() ?? ""
+            directory = match json_decode[SttDirectoryChange](req.body_bytes().to_str_lossy()) {
+                Ok(change) => change.directory
+                Err(_) => ""
+            }
             if chosen == "" || directory == "" {
                 return json_reply(400, "{\"error\":\"model and directory are required\"}")
             }
