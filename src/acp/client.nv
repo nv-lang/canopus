@@ -1,7 +1,9 @@
 // client.nv - the ACP client over stdio and the handler of the effect `Link` on it.
 //
 // What it speaks (Agent Client Protocol, JSON-RPC 2.0, one message per line): `initialize`, `session/new`,
-// `session/prompt` and `session/cancel` of ours; `session/update` (chunks, tools, plans, usage) and `session/request_permission`
+// `session/prompt` and `session/cancel` of ours, plus the cross-adapter steering extension `_session/steering`
+// when the agent advertises it (task 381); `session/update` (chunks, tools, plans, usage) and
+// `session/request_permission`
 // of the agent. Files and terminal of the client are NOT declared at `initialize`; if the agent asks for them anyway (`fs/*`,
 // `terminal/*`, any method we do not know) it gets the error -32601 "method not found" and a note for the journal.
 //
@@ -89,6 +91,10 @@ export type AcpClient {
     queue []AcpQueued,
     active str,
     cancelling bool,
+    steer_ok bool,
+    steer_rpc int,
+    steer_request str,
+    steer_text str,
     interrupt_rpc int,
     interrupted_rpcs []str,
     interrupt_result Option[str],
@@ -200,6 +206,25 @@ fn prompt_params(session str, text str, pictures []JsonValue) -> JsonValue {
 fn session_params(session str) -> JsonValue {
     mut o = JsonObject.new()
     put(o, "sessionId", JsonValue.str(session))
+    JsonValue.object(o)
+}
+
+// The steering request (task 381, the cross-adapter extension `_session/steering`): the text goes INTO the running
+// turn (`priority: "now"`); with no running turn the agent is asked to say so (`idleBehavior: "promptRequired"`)
+// instead of starting one.
+fn steer_params(session str, text str) -> JsonValue {
+    mut block = JsonObject.new()
+    put(block, "type", JsonValue.str("text"))
+    put(block, "text", JsonValue.str(text))
+    mut steer = JsonObject.new()
+    put(steer, "priority", JsonValue.str("now"))
+    put(steer, "idleBehavior", JsonValue.str("promptRequired"))
+    mut meta = JsonObject.new()
+    put(meta, "steering", JsonValue.object(steer))
+    mut o = JsonObject.new()
+    put(o, "sessionId", JsonValue.str(session))
+    put(o, "prompt", JsonValue.array([JsonValue.object(block)]))
+    put(o, "_meta", JsonValue.object(meta))
     JsonValue.object(o)
 }
 
@@ -401,7 +426,7 @@ export fn open_client_full(config AcpConfig, trace_path str, trace_limit int, as
             mut client = AcpClient {
                 config, session_cwd: if session_cwd == "" { config.cwd } else { session_cwd },
                 link, phase: "initializing", next_rpc: 0, init_rpc: -1, new_rpc: -1, prompt_rpc: -1,
-                session: "", agent: "", model_name: "", modes: JsonValue.null(), models: JsonValue.null(), choices_cfg: JsonValue.null(), mode_now: "", model_now: "", sets: []AcpSet.new(), queue: []AcpQueued.new(), active: "", cancelling: false, interrupt_rpc: -1, interrupted_rpcs: []str.new(), interrupt_result: None, updates: 0, auth_methods: "", auth_launch: AuthLaunch { program: config.program, args: config.args, cwd: config.cwd, env }, auth_descriptor: "", auth_retried: false, auth_terminals: []AuthTerminal.new(), auth_attempt: "", prompt_before: no_prompt(), prompt_updates: 0, prompt_handoff: "", permissions: []AcpPending.new(), handoff_only: false, handoff_context: "", hold_prompt: false, ask, asks: []AcpAsk.new(), mcp_http: false, hint_due: false,
+                session: "", agent: "", model_name: "", modes: JsonValue.null(), models: JsonValue.null(), choices_cfg: JsonValue.null(), mode_now: "", model_now: "", sets: []AcpSet.new(), queue: []AcpQueued.new(), active: "", cancelling: false, steer_ok: false, steer_rpc: -1, steer_request: "", steer_text: "", interrupt_rpc: -1, interrupted_rpcs: []str.new(), interrupt_result: None, updates: 0, auth_methods: "", auth_launch: AuthLaunch { program: config.program, args: config.args, cwd: config.cwd, env }, auth_descriptor: "", auth_retried: false, auth_terminals: []AuthTerminal.new(), auth_attempt: "", prompt_before: no_prompt(), prompt_updates: 0, prompt_handoff: "", permissions: []AcpPending.new(), handoff_only: false, handoff_context: "", hold_prompt: false, ask, asks: []AcpAsk.new(), mcp_http: false, hint_due: false,
                 ready, taken: []AcpInboxItem.new(), next_seq: next, processed_wire: 0, frame_wire: 0, frame_output: []str.new(), daemon_outgoing: []JsonValue.new(), daemon_command_seq: 0, checkpoint_writes: 0, stderr: "", exit_code: -2, last_error: "", trace,
                 images_ok: false, attached: []AcpImage.new(), prelude: "", prelude_native: false, presets: []AcpPreset.new(), strict_source: false, dispatch_family: "", required_mode: "", settled: []AcpPreset.new(), dropped: []AcpDrop.new(), marker: marker_start(), commands: []str.new()
             }
@@ -475,6 +500,9 @@ fn AcpClient mut @refuse(request str, code FailCode, revoked bool = false) -> ()
 fn AcpClient mut @refuse_everything(code FailCode, revoked bool = false) -> () {
     // the questions that wait for the owner end with the turn: the page is told, the process is not (it is gone or going)
     @resolve_asks(false)
+    @steer_rpc = -1
+    @steer_request = ""
+    @steer_text = ""
     if @active.byte_len() > 0 {
         @refuse(@active, code, revoked: revoked)
         @active = ""
@@ -535,6 +563,14 @@ fn AcpClient mut @on_result(id JsonValue, result JsonValue) -> () {
         @mcp_http = match field(result, "agentCapabilities") {
             Some(caps) => match field(caps, "mcpCapabilities") {
                 Some(mcp) => (field(mcp, "http") ?? JsonValue.null()).bool() ?? false
+                None => false
+            }
+            None => false
+        }
+        // task 381: the steering extension is used only when the agent advertises it (`_meta.steering.supported`)
+        @steer_ok = match field(result, "_meta") {
+            Some(meta) => match field(meta, "steering") {
+                Some(steer) => (field(steer, "supported") ?? JsonValue.null()).bool() ?? false
                 None => false
             }
             None => false
@@ -615,6 +651,10 @@ fn AcpClient mut @on_result(id JsonValue, result JsonValue) -> () {
         @push(stop_event(request, reason))
         return
     }
+    if @steer_rpc >= 0 && key == "${@steer_rpc}" {
+        @settle_steer(field_text(result, "outcome") ?? "", field_text(result, "reason") ?? "")
+        return
+    }
     if @settle_set(key, result) { return }
     if @interrupted_rpcs.contains(key) {
         @note("stale: a duplicate reply to the interrupted prompt (id ${key})")
@@ -669,6 +709,10 @@ fn AcpClient mut @on_failure(id JsonValue, code int, message str) -> () {
             @push(provider_refusal(request, provider))
         }
         else { @refuse(request, if acp_context_overflow(message) { FailCode.CeilingReached } else { FailCode.NoResult }) }
+        return
+    }
+    if @steer_rpc >= 0 && key == "${@steer_rpc}" {
+        @settle_steer("failed", why)
         return
     }
     if @fail_set(key, why) { return }
@@ -1249,6 +1293,46 @@ export fn AcpClient mut @try_interrupt(request str) -> bool {
     true
 }
 
+/// Does the agent advertise the steering extension (`_meta.steering.supported` at `initialize`, task 381)?
+export fn AcpClient @steer_supported() -> bool => @steer_ok
+
+/// The owner spoke while a turn runs (task 381). The answer says which way the words took:
+/// - "steer" - into the running turn by the extension `_session/steering`; the receipt comes as the event
+///   `steer_receipt` (`injected` / `queued` - delivered; `promptRequired` / `failed` - the client itself sends the
+///   words the fallback way and the receipt says so);
+/// - "restart" - the agent has no extension: cancel+resume, the running turn is cancelled and the words go as the
+///   next prompt;
+/// - "queued" - no turn is running (or its cancellation is already in flight): the words are a plain waiting prompt;
+/// - "refused" - the session is dead.
+export fn AcpClient mut @try_steer(request str, text str) -> str {
+    if @phase == "dead" || @phase == "closed" {
+        @refuse(request, FailCode.ConnectionLost)
+        return "refused"
+    }
+    if @phase == "failed" {
+        @refuse(request, FailCode.NoResult)
+        return "refused"
+    }
+    if @phase != "ready" || @prompt_rpc < 0 || @active.byte_len() == 0 || @cancelling {
+        @steer_fallback(request, text, false)
+        return "queued"
+    }
+    if @steer_ok && @steer_rpc < 0 {
+        @steer_rpc = @next_id()
+        @steer_request = request
+        @steer_text = text
+        @say(rpc_request_line(@steer_rpc, "_session/steering", steer_params(@session, text)))
+        return "steer"
+    }
+    if @steer_rpc >= 0 {
+        // one steering request is in flight already: the words wait for the next turn instead of racing it
+        @steer_fallback(request, text, false)
+        return "queued"
+    }
+    @steer_fallback(request, text, true)
+    "restart"
+}
+
 export fn AcpClient @interrupt_result() -> Option[str] => @interrupt_result
 
 export fn AcpClient @interrupt_reply_ready() -> bool {
@@ -1284,6 +1368,32 @@ fn AcpClient mut @request_cancel(request str) -> () {
     @cancelling = true
     @say(rpc_notification_line("session/cancel", session_params(@session)))
     @cancel_pending_calls()
+}
+
+// The receipt of a steering request (task 381): the page is told what became of the owner's words; a receipt that
+// did not put them into the running turn sends them the fallback way.
+fn AcpClient mut @settle_steer(outcome str, reason str) -> () {
+    ro request = @steer_request
+    ro text = @steer_text
+    @steer_rpc = -1
+    @steer_request = ""
+    @steer_text = ""
+    mut o = JsonObject.new()
+    put(o, "request", JsonValue.str(request))
+    put(o, "outcome", JsonValue.str(outcome))
+    if reason.byte_len() > 0 { put(o, "reason", JsonValue.str(reason)) }
+    @push(progress_event(@active, Projection { name: "steer_receipt", input: JsonValue.object(o).to_str() }))
+    if outcome == "injected" || outcome == "queued" { return }
+    // promptRequired (the turn was already over at the agent) - a plain prompt; failed or an unknown word -
+    // cancel+resume: the running turn is cancelled and the words go as the next prompt
+    @steer_fallback(request, text, outcome != "promptRequired")
+}
+
+// The words that steering did not deliver go as a new prompt; `cancel` - the running turn is cancelled first.
+fn AcpClient mut @steer_fallback(request str, text str, cancel bool) -> () {
+    if cancel && @prompt_rpc >= 0 && !@cancelling && @active.byte_len() > 0 { @request_cancel(@active) }
+    @queue.push(AcpQueued { request, text, images: []AcpImage.new(), pre: "", native_command: false })
+    @save_checkpoint(@ready.len())
 }
 
 fn AcpClient mut @cancel_pending_calls() -> () {

@@ -1,5 +1,5 @@
 // A fake ACP agent for the tests of src/acp (task 095): JSON-RPC 2.0 over stdio, one message per line.
-//   node fake_agent.mjs [--no-initialize] [--no-session] [--auth-error] [--live] [--ask]
+//   node fake_agent.mjs [--no-initialize] [--no-session] [--auth-error] [--live] [--ask] [--steer]
 // `--ask`: the agent says in its capabilities that it takes an HTTP MCP server (mcpCapabilities.http) and keeps the servers of session/new.
 // `--user-echo`: default echo strips leading crew reminders; without it raw prompt echo is preserved.
 // Answers `initialize` and `session/new`; what a `session/prompt` does depends on the first word of the prompt text:
@@ -44,6 +44,9 @@ if (!args.includes("--live")) setTimeout(() => process.exit(0), 25000);
 const noInitialize = args.includes("--no-initialize");
 // `--images`: the agent says at `initialize` that it takes pictures in a prompt (promptCapabilities.image)
 const takesImages = args.includes("--images");
+// `--steer`: the agent advertises the cross-adapter steering extension (`_meta.steering` at initialize, task 381);
+// `--steer-queue` / `--steer-fail`: the receipt of a steering request is "queued" / "failed" instead of "injected"
+const steerFlag = args.includes("--steer");
 const noSession = args.includes("--no-session");
 const authError = args.includes("--auth-error");
 const askFlag = args.includes("--ask") || args.includes("--handoff-overflow");
@@ -75,6 +78,7 @@ let clientCaps = null;
 let cancels = 0;
 let cancelWaiter = null;
 let interruptPrompt = null;
+let steerPrompt = null;
 let interruptedReply = null;
 let nextAgentId = 100;
 const pendingAgentCalls = new Map(); // id -> resolve
@@ -432,6 +436,11 @@ async function prompt(id, params) {
       interruptPrompt = { id, kind: word };
       chunk("original partial");
       return;
+    case "steer-wait":
+      // held until a `_session/steering` injects into it or a cancel ends it (task 381)
+      steerPrompt = { id };
+      chunk("original partial");
+      return;
     case "cancelled-by-agent":
       chunk("original partial");
       return respond(id, { stopReason: "cancelled" });
@@ -555,7 +564,11 @@ function handle(line) {
   }
   if (msg.method === "session/cancel") {
     cancels++;
-    if (interruptPrompt) {
+    if (steerPrompt) {
+      const held = steerPrompt;
+      steerPrompt = null;
+      respond(held.id, { stopReason: "cancelled" });
+    } else if (interruptPrompt) {
       const { id, kind } = interruptPrompt;
       if (kind === "interrupt-original") {
         interruptPrompt = null;
@@ -592,6 +605,7 @@ function handle(line) {
         agentCapabilities: { loadSession: false, promptCapabilities: { image: takesImages, audio: false, embeddedContext: false }, ...(askFlag ? { mcpCapabilities: { http: true, sse: false } } : {}) },
         agentInfo: { name: "fake-agent", title: "Fake ACP agent", version: "0.0.1" },
         authMethods: [],
+        ...(steerFlag ? { _meta: { steering: { supported: true, timings: ["now", "next"] } } } : {}),
       });
     case "session/new":
       if (noSession) return;
@@ -618,6 +632,18 @@ function handle(line) {
       }
       prompt(msg.id, msg.params);
       return;
+    case "_session/steering": {
+      if (!steerFlag) return write({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found: _session/steering" } });
+      const text = ((msg.params && msg.params.prompt) || []).filter((b) => b.type === "text").map((b) => b.text).join("\n");
+      if (!steerPrompt) return respond(msg.id, { outcome: "promptRequired", reason: "noRunningTurn" });
+      if (args.includes("--steer-queue")) return respond(msg.id, { outcome: "queued", reason: "guide.noToolBoundary" });
+      if (args.includes("--steer-fail")) return respond(msg.id, { outcome: "failed", reason: "fault.command.executionFailed" });
+      respond(msg.id, { outcome: "injected", _meta: { steering: { delivery: "guide", steerState: "guided" } } });
+      chunk("steered: " + text);
+      const held = steerPrompt;
+      steerPrompt = null;
+      return respond(held.id, { stopReason: "end_turn" });
+    }
     default:
       if (msg.id !== undefined) write({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found: " + msg.method } });
   }

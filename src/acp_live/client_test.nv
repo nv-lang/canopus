@@ -982,3 +982,139 @@ test "image: the pictures belong to one prompt" {
     }
     client.close()
 }
+
+// ----- steering of the running turn (task 381, the extension `_session/steering`) -----
+
+test "steer: the extension is seen only when the agent advertises it" {
+    mut with_steer = start(["--steer"])
+    assert(wait_phase(with_steer, "ready", 10000))
+    assert(with_steer.steer_supported())
+    with_steer.close()
+    mut plain = start([])
+    assert(wait_phase(plain, "ready", 10000))
+    assert(!plain.steer_supported())
+    plain.close()
+}
+
+test "steer: the words go into the running turn and the receipt is shown" {
+    mut client = start(["--steer"])
+    with Link = acp_link(client) {
+        Link.send(req("agent-1", "steer-wait"))
+        ro first = collect_until("agent_chunk", 10000)
+        assert(text_of(first).contains("original partial"))
+    }
+    assert(client.try_steer("agent-2", "вместо этого напиши ПЕРЕХВАЧЕНО") == "steer")
+    with Link = acp_link(client) {
+        ro events = collect_turn(10000)
+        ro receipts = with_name(events, "steer_receipt")
+        assert(receipts.len() == 1)
+        assert(receipts[0].input.contains("\"request\":\"agent-2\""))
+        assert(receipts[0].input.contains("\"outcome\":\"injected\""))
+        assert(text_of(events).contains("steered: вместо этого напиши ПЕРЕХВАЧЕНО"))
+        ro last = last_of(events)
+        assert(last.kind == EventKind.Answered)
+        assert(request_of(last) == "agent-1")
+    }
+    client.close()
+}
+
+test "steer: a queued receipt keeps the words with the agent, no fallback" {
+    mut client = start(["--steer", "--steer-queue"])
+    with Link = acp_link(client) {
+        Link.send(req("agent-1", "steer-wait"))
+        ro first = collect_until("agent_chunk", 10000)
+        assert(text_of(first).contains("original partial"))
+    }
+    assert(client.try_steer("agent-2", "добавка") == "steer")
+    with Link = acp_link(client) {
+        ro events = collect_until("steer_receipt", 10000)
+        ro receipt = last_of(events)
+        assert(receipt.input.contains("\"outcome\":\"queued\""))
+        assert(receipt.input.contains("\"reason\":\"guide.noToolBoundary\""))
+        // no cancel was sent: the running turn is still the agent's
+        Link.cancel("agent-1")
+        ro rest = collect_turn(10000)
+        assert(last_of(rest).kind == EventKind.Refused)
+        assert(last_of(rest).input == "StoppedByHuman")
+    }
+    client.close()
+}
+
+test "steer: a failed receipt falls back to cancel+resume" {
+    mut client = start(["--steer", "--steer-fail"])
+    with Link = acp_link(client) {
+        Link.send(req("agent-1", "steer-wait"))
+        ro first = collect_until("agent_chunk", 10000)
+        assert(text_of(first).contains("original partial"))
+    }
+    assert(client.try_steer("agent-2", "новое слово") == "steer")
+    with Link = acp_link(client) {
+        ro events = collect_turn(20000)
+        ro receipts = with_name(events, "steer_receipt")
+        assert(receipts.len() == 1)
+        assert(receipts[0].input.contains("\"outcome\":\"failed\""))
+        assert(receipts[0].input.contains("fault.command.executionFailed"))
+        assert(last_of(events).kind == EventKind.Refused)
+        assert(last_of(events).input == "StoppedByHuman")
+        ro second = collect_turn(10000)
+        assert(text_of(second) == "Echo: новое слово")
+        assert(request_of(last_of(second)) == "agent-2")
+    }
+    client.close()
+}
+
+test "steer: without the extension the words go by cancel+resume at once" {
+    mut client = start([])
+    with Link = acp_link(client) {
+        Link.send(req("agent-1", "steer-wait"))
+        ro first = collect_until("agent_chunk", 10000)
+        assert(text_of(first).contains("original partial"))
+    }
+    assert(client.try_steer("agent-2", "новое слово") == "restart")
+    with Link = acp_link(client) {
+        ro first_turn = collect_turn(10000)
+        assert(with_name(first_turn, "steer_receipt").len() == 0)
+        assert(last_of(first_turn).kind == EventKind.Refused)
+        assert(last_of(first_turn).input == "StoppedByHuman")
+        ro second = collect_turn(10000)
+        assert(text_of(second) == "Echo: новое слово")
+        assert(request_of(last_of(second)) == "agent-2")
+    }
+    client.close()
+}
+
+test "steer: with no running turn the words are a plain prompt" {
+    mut client = start(["--steer"])
+    assert(wait_phase(client, "ready", 10000))
+    assert(client.try_steer("agent-1", "просто слово") == "queued")
+    with Link = acp_link(client) {
+        ro events = collect_turn(10000)
+        assert(with_name(events, "steer_receipt").len() == 0)
+        assert(text_of(events) == "Echo: просто слово")
+    }
+    client.close()
+}
+
+test "steer: promptRequired in the receipt sends the words as the next prompt without a cancel" {
+    mut client = start(["--steer"])
+    with Link = acp_link(client) {
+        // "slow" keeps the turn open on the client while the fixture holds no steerable prompt: the receipt is promptRequired
+        Link.send(req("agent-1", "slow"))
+        ro first = collect_until("agent_chunk", 10000)
+        assert(text_of(first).contains("started"))
+    }
+    assert(client.try_steer("agent-2", "запасное слово") == "steer")
+    with Link = acp_link(client) {
+        ro events = collect_until("steer_receipt", 10000)
+        assert(last_of(events).input.contains("\"outcome\":\"promptRequired\""))
+        assert(last_of(events).input.contains("noRunningTurn"))
+        // no cancel: the running turn ends by itself (the fixture's waiter), then the words go as the next prompt
+        ro first_turn = collect_turn(20000)
+        assert(last_of(first_turn).kind == EventKind.Refused)
+        assert(last_of(first_turn).input == "StoppedByHuman")
+        ro second = collect_turn(10000)
+        assert(text_of(second) == "Echo: запасное слово")
+        assert(request_of(last_of(second)) == "agent-2")
+    }
+    client.close()
+}
