@@ -396,7 +396,7 @@ fn agents_route(agents []AgentChoice, default_agent str, admin ChanTx[DaemonAdmi
 
 fn daemon_admin_route(admin ChanTx[DaemonAdminRequest], port int, op str) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
-        if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
+        if !origin_allowed(req, port) { return json_reply(403, json_error_origin()) }
         ro host = req.header("Host") ?? ""
         if host != "127.0.0.1:${port}" && host != "localhost:${port}" && !(port == 80 && (host == "127.0.0.1" || host == "localhost")) {
             return json_reply(403, api_error_json("forbidden_host", "use the loopback hub address"))
@@ -592,7 +592,7 @@ fn daemon_cli_handler(hub ChanTx[HubCommand], admin ChanTx[DaemonAdminRequest], 
 
 fn trace_route(data_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
-        if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
+        if !origin_allowed(req, port) { return json_reply(403, json_error_origin()) }
         ro thread = req.param("id") ?? ""
         ro mail_at = match (req.query_param("mail_at") ?? "0").to_int() { Ok(n) => n, Err(e) => 0 }
         if mail_at > 0 {
@@ -613,7 +613,7 @@ fn trace_route(data_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
 
 fn pools_route(layout ConfigLayout, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
-        if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
+        if !origin_allowed(req, port) { return json_reply(403, json_error_origin()) }
         // D454: boundary override inside non-test code, see module-conventions (polaris Handler is effect-free)
         match with Fs = real_fs() { load_model_pools(layout) } {
             Ok(pools) => json_reply(200, model_pools_json(pools).to_str())
@@ -658,7 +658,7 @@ fn preview_chunks(path Path) Fs -> Option[[][]u8] {
 // The file the hub keeps (`<cache>/agents.json`, written whole by a rename), as it is; the front reads it each time, so it never holds a stale copy.
 fn history_preview_route(data_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
-        if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
+        if !origin_allowed(req, port) { return json_reply(403, json_error_origin()) }
         match thread_file(data_dir, req.param("id") ?? "", "history-preview.json") {
             Some(path) => match with Fs = real_fs() { preview_chunks(path) } {
                 Some(chunks) => {
@@ -677,7 +677,7 @@ fn history_preview_route(data_dir str, port int) -> fn(ServerRequest) -> ServerR
 // Task 323: the git patch of the changes of the tree of the session ("Показать дифф" of the feed).
 fn thread_diff_route(source ReviewSource, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
-        if !origin_allowed(req, port) { return json_reply(403, "{\"error\":\"origin not allowed\"}") }
+        if !origin_allowed(req, port) { return json_reply(403, json_reason("origin not allowed")) }
         // D454: boundary override inside non-test code, see module-conventions (polaris Handler is effect-free)
         ro id = req.param("id") ?? ""
         ro path = req.query_param("path") ?? ""
@@ -690,7 +690,7 @@ fn thread_diff_route(source ReviewSource, port int) -> fn(ServerRequest) -> Serv
 
 fn diff_review_route(source ReviewSource, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
-        if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
+        if !origin_allowed(req, port) { return json_reply(403, json_error_origin()) }
         ro raw = req.body_bytes()
         if (req.header("Content-Type") ?? "") != "application/json" || raw.len() > 16384 {
             return json_reply(400, api_error_json("invalid_body", "expected a JSON body up to 16 KiB"))
@@ -711,17 +711,24 @@ fn diff_review_route(source ReviewSource, port int) -> fn(ServerRequest) -> Serv
 
 fn thread_index_route(cache_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
-        if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
+        if !origin_allowed(req, port) { return json_reply(403, json_error_origin()) }
         ro index = with Fs = real_fs() {
-            read_thread_index(cache_dir) ?? "[]"
+            read_thread_index(cache_dir)
         }
-        json_reply(200, "{\"entries\":${index}}")
+        // Preserve the cached JSON bytes, including those from older hubs.
+        match index {
+            Some(text) => json_reply(200, "{\"entries\":${text}}")
+            None => {
+                ro body JsonObject = { entries: JsonValue.array([]) }
+                json_reply(200, JsonValue.object(body).to_str())
+            }
+        }
     }
 }
 
 fn catalog_route(cache_dir str, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
-        if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
+        if !origin_allowed(req, port) { return json_reply(403, json_error_origin()) }
         // D454: boundary override inside non-test code, see module-conventions (polaris Handler is effect-free)
         ro file = with Fs = real_fs() {
             match read_text(Path.from_bytes("${cache_dir}/agents.json".bytes())) {
@@ -761,7 +768,7 @@ fn native_acp_reply(text str, agents []AgentChoice, now int, directory str) -> s
 
 fn model_metadata_route(source Option[MetadataHook], port int, state_dir str, agents []AgentChoice, directory str) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
-        if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
+        if !origin_allowed(req, port) { return json_reply(403, json_error_origin()) }
         // D454: Polaris Handler is effect-free; native IO stays at this HTTP boundary.
         ro native = with Fs = real_fs() { read_metadata_snapshot("${state_dir}/metadata/native-acp-catalog.json") }
         match native {
@@ -802,7 +809,12 @@ fn hook_with_digest(base MetadataHook, snapshot str) -> MetadataHook {
 // A line that cannot be in a WAV file by chance, so the audio never closes the form early.
 const STT_BOUNDARY = "----canopus-stt-6b1f0d9a47c2e853"
 
-const json_error_origin = "{\"error\":\"origin not allowed\",\"code\":\"forbidden_origin\"}"
+fn json_error_origin() -> str => api_error_json("forbidden_origin", "origin not allowed")
+
+fn json_reason(reason str) -> str {
+    ro body JsonObject = { error: JsonValue.str(reason) }
+    JsonValue.object(body).to_str()
+}
 
 fn json_reply(status int, text str) -> ServerResponse {
     mut resp = ServerResponse.text(status, text)
@@ -824,7 +836,7 @@ fn stt_failure(status int, code str, reason str) -> ServerResponse => json_reply
 // itself does not call it (a fiber may call only what is proven safe for it, D446), so the route applies it to the answer.
 fn thread_search_route(snapshots_rx ChanRx[SearchIndex], snapshots_tx ChanTx[SearchIndex], port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
-        if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
+        if !origin_allowed(req, port) { return json_reply(403, json_error_origin()) }
         ro query = req.query_param("q") ?? ""
         ro scope = req.query_param("scope") ?? "active"
         ro sort = req.query_param("sort") ?? "relevance"
@@ -1021,7 +1033,7 @@ fn image_reply(r ImageReply) -> ServerResponse {
 
 fn image_put_route(data_dir str, limit int, port int) -> fn(ServerRequest) -> ServerResponse {
     fn(req ServerRequest) -> ServerResponse {
-        if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
+        if !origin_allowed(req, port) { return json_reply(403, json_error_origin()) }
         ro thread = req.param("id") ?? ""
         ro content_type = req.header("Content-Type") ?? ""
         image_reply(img_put(data_dir, thread, content_type, req.body_bytes(), limit))

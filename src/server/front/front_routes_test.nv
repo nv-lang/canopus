@@ -80,7 +80,7 @@ test "routes: a JSON refusal carries the machine code of its kind" {
     // a foreign Origin: 403 forbidden_origin
     ro foreign = http_get(router, "/api/projects", "http://evil.example")
     assert(foreign.starts_with("HTTP/1.1 403"))
-    assert(foreign.contains("\"code\":\"forbidden_origin\""))
+    assert(foreign.ends_with("\r\n\r\n{\"error\":\"origin not allowed\",\"code\":\"forbidden_origin\"}"))
     // a body that is not JSON: 400 invalid_body
     ro bad_body = http_post(router, "/api/projects", "not json")
     assert(bad_body.starts_with("HTTP/1.1 400"))
@@ -97,7 +97,7 @@ test "routes: the sessions index before the first cache write is an empty list, 
     ro router = test_router_layout(root, legacy_layout(root))
     ro resp = http_get(router, "/api/sessions-index", "")
     assert(resp.starts_with("HTTP/1.1 200"))
-    assert(resp.contains("{\"entries\":[]}"))
+    assert(resp.ends_with("\r\n\r\n{\"entries\":[]}"))
 }
 
 // The route of the search (task 376) over a channel nobody reads: the parameters are checked before the fiber is asked.

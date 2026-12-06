@@ -12,7 +12,7 @@ fn Hub mut @open_side_chat(conn int, trace str, input JsonObject) Proc Detach Ti
     if existing >= 0 {
         ro saved = @threads[existing]
         if saved.lifecycle_owner() == source && jchild(saved.creation_input(), "side_chat").is_some() {
-            @send(conn, thread_index_entry(saved, @index_tasks, @index_states))
+            @send(conn, JsonValue.object(thread_index_entry(saved, @index_tasks, @index_states)).to_str())
         } else {
             @tell_coded_error(conn, trace, 0, "", "side_chat_unavailable", "Идентификатор уже занят другим потоком.")
         }

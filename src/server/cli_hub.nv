@@ -39,7 +39,7 @@ fn Hub @cli_thread_rows(args JsonObject, caller int) -> []JsonValue {
     mut rows = []JsonValue.new()
     ro project = if caller >= 0 && !jflag(args, "all") { Some(@threads[caller].project_id) } else { None }
     for entry in @threads {
-        ro event = jobject(thread_index_entry(entry, @index_tasks, @index_states)) ?? JsonObject.new()
+        ro event = thread_index_entry(entry, @index_tasks, @index_states)
         ro row = cli_thread_row(entry.id, jchild(event, "input") ?? JsonObject.new(), false)
         if cli_thread_matches(row, args, project) { rows.push(row) }
     }

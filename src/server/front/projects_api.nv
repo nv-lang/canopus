@@ -55,6 +55,11 @@ fn result_repo_post_route(data_dir str, port int) -> fn(ServerRequest) -> Server
     }
 }
 
+fn project_ok() -> ServerResponse {
+    ro body JsonObject = { ok: JsonValue.bool(true) }
+    json_reply(200, JsonValue.object(body).to_str())
+}
+
 fn api_error(status int, code str, reason str) -> ServerResponse => json_reply(status, api_error_json(code, reason))
 
 // The machine code of a refusal of the store: 400 - a wrong body, 404 - no such project, anything else - the file itself (task 326).
@@ -138,7 +143,7 @@ fn projects_put_route(data_dir str, state_dir str, port int) -> fn(ServerRequest
             Ok(body) if body.contains("base_env") => {
                 match (body.get("base_env").unwrap().str(), (body.get("env") ?? JsonValue.null()).str()) {
                     (Some(base), Some(env)) => match projects_update_environment(data_dir, req.param("id") ?? "", base, env) {
-                        Ok(_) => json_reply(200, "{\"ok\":true}")
+                        Ok(_) => project_ok()
                         Err(f) => api_fail(f)
                     }
                     _ => api_error(400, "invalid_body", "Ожидается текст окружения проекта.")
@@ -147,7 +152,7 @@ fn projects_put_route(data_dir str, state_dir str, port int) -> fn(ServerRequest
             Ok(body) => match projects_replace(data_dir, req.param("id") ?? "", body) {
                 Ok(done) => {
                     remember_dir(state_dir, body)
-                    json_reply(200, "{\"ok\":true}")
+                    project_ok()
                 }
                 Err(f) => api_fail(f)
             }
@@ -169,7 +174,7 @@ fn projects_order_route(data_dir str, port int) -> fn(ServerRequest) -> ServerRe
                     None => ()
                 }
                 match projects_reorder(data_dir, ids) {
-                    Ok(done) => json_reply(200, "{\"ok\":true}")
+                    Ok(done) => project_ok()
                     Err(f) => api_fail(f)
                 }
             }
@@ -181,7 +186,7 @@ fn projects_delete_route(data_dir str, port int) -> fn(ServerRequest) -> ServerR
     fn(req ServerRequest) -> ServerResponse {
         if !origin_allowed(req, port) { return api_error(403, "forbidden_origin", "origin not allowed") }
         match projects_delete(data_dir, req.param("id") ?? "") {
-            Ok(done) => json_reply(200, "{\"ok\":true}")
+            Ok(done) => project_ok()
             Err(f) => api_fail(f)
         }
     }
@@ -407,7 +412,7 @@ fn project_checkout_delete_route(data_dir str, port int) -> fn(ServerRequest) ->
         ro daemon = req.param("daemon") ?? ""
         if !valid_daemon_id(daemon) { return api_error(400, "invalid_parameter", "Неверный ID демона.") }
         match with Fs = real_fs() { project_checkout_remove(data_dir, project.id, daemon) } {
-            Ok(done) => json_reply(200, "{\"ok\":true}")
+            Ok(done) => project_ok()
             Err(reason) => api_error(500, "internal", reason)
         }
     }

@@ -676,14 +676,19 @@ fn meta_text_child(name str, agent str, folder str, project str, project_id str,
 }
 
 fn event_line(id str, trace str, step int, kind str, input JsonObject, at int) -> str {
-    mut o = JsonObject.new()
-    jput(o, "id", JsonValue.str(id))
-    jput(o, "trace", JsonValue.str(trace))
-    jput(o, "step", JsonValue.int(step))
-    jput(o, "kind", JsonValue.str(kind))
-    jput(o, "input", JsonValue.object(input))
-    jput(o, "time", JsonValue.int(at))
-    JsonValue.object(o).to_str()
+    JsonValue.object(event_object(id, trace, step, kind, input, at)).to_str()
+}
+
+fn event_object(id str, trace str, step int, kind str, input JsonObject, at int) -> JsonObject {
+    ro event JsonObject = {
+        id: JsonValue.str(id),
+        trace: JsonValue.str(trace),
+        step: JsonValue.int(step),
+        kind: JsonValue.str(kind),
+        input: JsonValue.object(input),
+        time: JsonValue.int(at)
+    }
+    event
 }
 
 fn error_input(turn str, message str) -> JsonObject {
@@ -972,7 +977,7 @@ export fn Hub mut @pump_thread_index_metadata() Detach Time -> bool {
                 @index_tasks = snapshot.tasks
                 @index_states = snapshot.states
                 changed = true
-                if @conns.len() > 0 { @send(0, "{\"kind\":\"sessions_index\",\"entries\":${@thread_index()}}") }
+                if @conns.len() > 0 { @send(0, sessions_index_json(@thread_index_entries())) }
             }
         }
         None => ()
@@ -995,8 +1000,10 @@ fn add_indexed_task(mut input JsonObject, task_indexes JsonObject, thread str) -
 }
 
 /// Small, journal-derived index. No message, request, or tool output is included.
-export fn Hub @thread_index() -> str {
-    mut entries = []str.new()
+export fn Hub @thread_index() -> str => JsonValue.array(@thread_index_entries()).to_str()
+
+fn Hub @thread_index_entries() -> []JsonValue {
+    mut entries = []JsonValue.new()
     ro task_indexes = @index_tasks
     for key in @restoring.keys() {
         match @restoring.get(key) {
@@ -1006,7 +1013,7 @@ export fn Hub @thread_index() -> str {
                         mut input = jchild(item, "input") ?? JsonObject.new()
                         if jtext(input, "task_number") == "" { add_indexed_task(input, task_indexes, key) }
                         jput(item, "input", JsonValue.object(input))
-                        entries.push(JsonValue.object(item).to_str())
+                        entries.push(JsonValue.object(item))
                     }
                     None => ()
                 }
@@ -1014,8 +1021,14 @@ export fn Hub @thread_index() -> str {
             None => ()
         }
     }
-    for s in @threads { entries.push(thread_index_entry(s, task_indexes, @index_states, data_root: @settings.data_dir)) }
-    array_text(entries)
+    for s in @threads { entries.push(JsonValue.object(thread_index_entry(s, task_indexes, @index_states, data_root: @settings.data_dir))) }
+    entries
+}
+
+fn sessions_index_json(entries []JsonValue) -> str {
+    ro entries = JsonValue.array(entries)
+    ro body JsonObject = { kind: JsonValue.str("sessions_index"), entries }
+    JsonValue.object(body).to_str()
 }
 
 fn Dialog @creation_input() -> JsonObject {
@@ -1027,7 +1040,7 @@ fn Dialog @creation_input() -> JsonObject {
 
 fn Dialog @thread_parent() -> str => @sidebar_parent ?? jtext(@creation_input(), "parent")
 
-fn thread_index_entry(s Dialog, task_indexes JsonObject, task_states JsonObject, data_root str = "") -> str {
+fn thread_index_entry(s Dialog, task_indexes JsonObject, task_states JsonObject, data_root str = "") -> JsonObject {
     mut input = JsonObject.new()
     if data_root != "" {
         match thread_dir(data_root, s.id) {
@@ -1064,7 +1077,7 @@ fn thread_index_entry(s Dialog, task_indexes JsonObject, task_states JsonObject,
     } else {
         add_indexed_task(input, task_indexes, s.id)
     }
-    event_line("summary-${s.id}", s.id, 0, "session_created", input, s.rt.active_at)
+    event_object("summary-${s.id}", s.id, 0, "session_created", input, s.rt.active_at)
 }
 
 fn add_list_status(mut input JsonObject, s Dialog) -> () {
@@ -1108,7 +1121,7 @@ fn Hub mut @send_threads_ready(conn int) -> () {
 
 export fn Hub mut @attach_lazy(conn int) Fs -> () {
     if !@conns.contains(conn) { @conns.push(conn) }
-    @send(conn, "{\"kind\":\"sessions_index\",\"entries\":${@thread_index()}}")
+    @send(conn, sessions_index_json(@thread_index_entries()))
     @interrupt_attach(conn)
     for at in 0..@threads.len() {
         if @threads[at].auth.id != "" { @send_auth(conn, at) }
@@ -2079,7 +2092,7 @@ export fn Hub mut @pump_restores() Fs Proc Detach Time -> () {
                 ro cached_parent = (saved.get("sidebar_parent") ?? JsonValue.str(jtext(saved, "parent"))).str() ?? ""
                 if (publish_index || cached_parent != @threads[at].thread_parent()) && @conns.len() > 0 {
                     ro entry = thread_index_entry(@threads[at], @index_tasks, @index_states, data_root: @settings.data_dir)
-                    @send(0, "{\"kind\":\"sessions_index\",\"entries\":[${entry}]}")
+                    @send(0, sessions_index_json([JsonValue.object(entry)]))
                 }
                 @send_list_status(@threads[at])
             }

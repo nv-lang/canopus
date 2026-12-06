@@ -739,7 +739,7 @@ fn agent_json(id str, label str, rows []JsonValue, hub_agent bool, sources Optio
 
 fn owner_refusal(req ServerRequest, port int) -> ServerResponse {
     ro host = req.header("Host") ?? ""
-    if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
+    if !origin_allowed(req, port) { return json_reply(403, json_error_origin()) }
     json_reply(403, api_error_json("forbidden_host", "use the loopback hub address"))
 }
 

@@ -198,7 +198,7 @@ fn Hub mut @task_details_get(conn int, trace str) Time -> () {
         jput(input, "log", JsonValue.str(log))
     }
     @serial += 1
-    @send(conn, "{\"id\":\"srv-${@serial}\",\"trace\":${JsonValue.str(trace).to_str()},\"step\":${@serial},\"kind\":\"task_details\",\"input\":${JsonValue.object(input).to_str()},\"time\":${now_millis()}}")
+    @send(conn, event_line("srv-${@serial}", trace, @serial, "task_details", input, now_millis()))
 }
 
 // The input of `route_state` of a session now.

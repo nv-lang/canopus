@@ -17,7 +17,7 @@ import canopus.config.{ConfigLayout, legacy_layout, pick_prompt}
 import std.fs.{Fs, real_fs}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
 import std.crypto.hmac.{HmacSha256}
-import std.encoding.json.{Json, JsonValue}
+import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.net.{Net, TcpListener, TcpStream, SocketAddr}
 
 /// McpMsg: what the server tells the hub. `kind`: `ask` (a call of the tool: `session` of the path, `text` the JSON of the questions, `reply` where the hub sends
@@ -196,25 +196,30 @@ fn id_of(text str) -> JsonValue {
 
 fn mcp_thread_token(master str, thread str) -> str => HmacSha256.compute_str(master.bytes(), "mcp:${thread}".bytes())
 
+fn mcp_http_error(status int, reason str) -> str {
+    ro body JsonObject = { error: JsonValue.str(reason) }
+    http_answer(status, JsonValue.object(body).to_str())
+}
+
 // What to write back for one request.
 fn answer_request(request HttpRequest, token str, timeout_ms int, call int, inbox ChanTx[McpMsg], layout ConfigLayout, scoped bool, plugins []RegisteredPluginCommand) Time -> str {
-    if request.origin.byte_len() > 0 { return http_answer(403, "{\"error\":\"a request from a page is not accepted\"}") }
+    if request.origin.byte_len() > 0 { return mcp_http_error(403, "a request from a page is not accepted") }
     ro thread = match thread_of(request.path) {
         Some(s) => s
-        None => return http_answer(404, "{\"error\":\"not found\"}")
+        None => return mcp_http_error(404, "not found")
     }
-    if request.method != "POST" { return http_answer(405, "{\"error\":\"POST only\"}") }
+    if request.method != "POST" { return mcp_http_error(405, "POST only") }
     ro thread_name = thread_plain(thread)
     ro credential = if scoped { mcp_thread_token(token, thread_name) } else { token }
-    if request.auth != "Bearer ${credential}" { return http_answer(401, "{\"error\":\"the token is wrong\"}") }
+    if request.auth != "Bearer ${credential}" { return mcp_http_error(401, "the token is wrong") }
     ro requested = tools_of_thread(thread)
     if scoped {
         ro lookup = Chan[str].new(1)
         if !inbox.try_send(McpMsg { kind: "profile", call, thread: thread_name, text: "", reply: lookup.tx }) {
-            return http_answer(503, "{\"error\":\"the hub is busy\"}")
+            return mcp_http_error(503, "the hub is busy")
         }
         ro profile = await_answer(lookup.rx, 5000) ?? ""
-        if profile != requested { return http_answer(403, "{\"error\":\"tool profile is unavailable for this thread\"}") }
+        if profile != requested { return mcp_http_error(403, "tool profile is unavailable for this thread") }
     }
     ro out = mcp_handle_with(request.body, requested, tool_descriptions(layout), plugins: plugins)
     if out.kind == "none" { return "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
