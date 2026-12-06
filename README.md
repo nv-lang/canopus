@@ -58,6 +58,29 @@ nova build --mode release src/canopus.nv -o target/canopus.exe --timeout 900
 
 The release packaging script sets `NOVA_MULTI_TU=1` itself when it builds with `--build`.
 
+### Incremental builds on Linux
+
+Load the Oracle 0.1.13 Linux kit's `setup-env.sh` before building. For local checks, use the same
+dev build as the test contour. It skips the field-cache optimization pass.
+
+```sh
+NOVA_MULTI_TU=1 nova build --mode dev --no-field-cache src/canopus.nv -o target/canopus
+```
+
+Set `NOVA_DAEMON=1` on repeated builds to start the workspace's Nova build daemon
+and reuse dependency resolution while the manifest and lockfile stay the same.
+
+For iterative builds with release optimizations, use Clang and LLD on `PATH` and enable LLD's
+ThinLTO cache for this worktree.
+
+```sh
+NOVA_MULTI_TU=1 nova build --mode release --toolchain clang \
+  --clang "$PWD/scripts/clang-thinlto-cache.sh" src/canopus.nv -o target/canopus --timeout 900
+```
+
+The first release build fills the cache under `target/.nova-cache/thinlto`. Rebuilding unchanged
+inputs then reuses native objects at link time. [Measurements on Oracle 0.1.13](docs/tasks/383-incremental-build-speed/log.md)
+
 ## Configuration and data
 
 With the application executable on `PATH`, run `canopus hub start`.
