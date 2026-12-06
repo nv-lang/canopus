@@ -711,7 +711,7 @@ fn thread_index_route(cache_dir str, port int) -> fn(ServerRequest) -> ServerRes
     fn(req ServerRequest) -> ServerResponse {
         if !origin_allowed(req, port) { return json_reply(403, json_error_origin) }
         ro index = with Fs = real_fs() {
-            read_thread_index(cache_dir) ?? "null"
+            read_thread_index(cache_dir) ?? "[]"
         }
         json_reply(200, "{\"entries\":${index}}")
     }

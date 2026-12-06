@@ -4,19 +4,25 @@ module canopus.server.front
 
 import canopus.server.{HubCommand}
 import canopus.daemon.{DaemonAdminRequest}
+import canopus.config.{ConfigLayout, legacy_layout}
 import polaris.{Router, serve_once}
 import std.concurrency.nvchan.{Chan}
+import std.os.{Os, real_os, temp_dir, pid}
 import std.text
 
 // The router of the panel over an empty root: no agent, no recognizer, the flat layout of the root.
 fn test_router(root str) -> Router {
+    test_router_layout(root, fs_defaults().layout)
+}
+
+// The same router, but with an explicit layout: a test that needs the cache inside its own root passes legacy_layout(root).
+fn test_router_layout(root str, layout ConfigLayout) -> Router {
     ro hub = Chan[HubCommand].new(4)
     ro admin = Chan[DaemonAdminRequest].new(1)
     ro reg = Chan[Reg].new(4)
     ro stt_asks = Chan[SttAsk].new(1)
     ro stt_mgr = Chan[SttMgrAsk].new(1)
     ro model_asks = Chan[SttModelAsk].new(1)
-    ro layout = fs_defaults().layout
     ro diff_source = ReviewSource { data: root, state: layout.state, store: "files",
         pg: { host: "", port: 0, database: "", user: "", password: "" } }
     match build_router(root, 59999, admin.tx, hub.tx, reg.tx, []AgentChoice.new(), "http://127.0.0.1:9", "ru", "small", stt_asks.tx, stt_mgr.tx, model_asks.tx, root, 1024, layout, None, root, diff_source) {
@@ -80,4 +86,14 @@ test "routes: a JSON refusal carries the machine code of its kind" {
     // no raw exchange for the session: the answer of the trace carries not_found
     ro missing = http_get(router, "/api/session-trace/x?from=1", "")
     assert(missing.contains("\"code\":\"not_found\""))
+}
+
+test "routes: the sessions index before the first cache write is an empty list, not null" {
+    ro base = with Os = real_os() { temp_dir() }
+    ro id = with Os = real_os() { pid() }
+    ro root = base.join("canopus-front-379-${id}").display()
+    ro router = test_router_layout(root, legacy_layout(root))
+    ro resp = http_get(router, "/api/sessions-index", "")
+    assert(resp.starts_with("HTTP/1.1 200"))
+    assert(resp.contains("{\"entries\":[]}"))
 }
