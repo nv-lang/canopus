@@ -13,7 +13,7 @@ import canopus.config.{ConfigLayout, load_model_pools, model_pools_json, work_di
 import canopus.projects.{projects_load, project_daemon_sources, normalize_folder_path}
 import canopus.daemon.{daemon_source_id_exists, DaemonAdminRequest, DaemonAdminReply, DaemonCliHandler, run_daemon_admin, serve_enrollment, daemon_ingress, daemon_dispatch_key, daemon_relay, run_relay_client, hub_local_daemon_id, daemon_service_running, valid_daemon_id}
 import canopus.model_metadata.{MetadataHook, model_metadata_reply, read_metadata_snapshot}
-import http.{HeaderMap}
+import http.{ErrorKind, HeaderMap, Http}
 import polaris.{Router, MethodRouter, ServerRequest, ServerResponse, StreamBody, WebSocketUpgrade, StatusCode, HttpError, Log, real_log}
 import polaris.static.{Static, serve_path}
 import polaris.ws.{Frame, OpCode, frame_len_hint}
@@ -900,23 +900,23 @@ fn strict_query(allowed []str, next fn(ServerRequest) -> ServerResponse) -> fn(S
 
 // The audio of the body to the recognizer, the text of the answer to the page. 400 - not an audio we take, 413 - too big, 503 - the recognizer is not there,
 // 502 - it is there and did not give a text.
-fn stt_recognize(target SttTarget, audio []u8, language str) -> ServerResponse {
+fn stt_recognize(target SttTarget, audio []u8, language str) Http Time Proc -> ServerResponse {
     if audio.len() == 0 { return stt_failure(400, "invalid_body", "the body is empty: send a WAV file") }
     if audio.len() > STT_MAX_AUDIO { return stt_failure(413, "too_large", "the audio is too long") }
     if !stt_is_wav(audio) { return stt_failure(400, "unsupported_media", "the body must be a WAV file (16 kHz, mono, 16 bit)") }
     if !stt_language_ok(language) { return stt_failure(400, "invalid_parameter", "the language must be 2 to 8 letters, as ru, en or auto") }
-    // D454: boundary override inside non-test code, see module-conventions (Net would leak to the polaris Handler route closure)
-    ro exchanged = with Net = real_net() { stt_exchange(target, stt_request(target, STT_BOUNDARY, audio, language)) }
+    ro exchanged = stt_exchange(target, STT_BOUNDARY, audio, language)
     match exchanged {
-        Err(reason) => stt_failure(503, "upstream_unavailable", reason)
-        Ok(raw) => match stt_parse_reply(raw) {
-            Err(reason) => stt_failure(502, "upstream_unavailable", reason)
-            Ok(reply) => {
-                if reply.status != 200 { return stt_failure(502, "upstream_unavailable", "the recognizer answered with the status ${reply.status}") }
-                match stt_text_of(reply.body) {
-                    Err(reason) => stt_failure(502, "upstream_unavailable", reason)
-                    Ok(text) => json_reply(200, stt_text_json(text))
-                }
+        Err(error) => match error.kind {
+            ErrorKind.Connect | ErrorKind.Dns | ErrorKind.InvalidUrl | ErrorKind.Timeout =>
+                stt_failure(503, "upstream_unavailable", "the recognizer cannot be reached")
+            _ => stt_failure(502, "upstream_unavailable", "the recognizer sent no answer")
+        }
+        Ok(reply) => {
+            if reply.status != 200 { return stt_failure(502, "upstream_unavailable", "the recognizer answered with the status ${reply.status}") }
+            match stt_text_of(reply.body) {
+                Err(reason) => stt_failure(502, "upstream_unavailable", reason)
+                Ok(text) => json_reply(200, stt_text_json(text))
             }
         }
     }
@@ -936,14 +936,11 @@ fn stt_route(url str, default_language str, port int) -> fn(ServerRequest) -> Se
     }
 }
 
-// Does the recognizer answer `GET /` with 200? (Only the bytes of the status line are looked at: this runs in the prober fiber.)
-fn stt_alive(url str) Net -> bool {
+// Does the recognizer answer `GET /` with 200?
+fn stt_alive(url str) Http Time Proc -> bool {
     match stt_target(url) {
         Err(reason) => false
-        Ok(target) => match stt_exchange(target, stt_probe_request(target)) {
-            Err(reason) => false
-            Ok(raw) => stt_status_is_200(raw)
-        }
+        Ok(target) => stt_probe(target)
     }
 }
 
@@ -952,7 +949,7 @@ type SttAsk { reply ChanTx[bool] }
 
 // The prober is a fiber of its own (`run_front` starts it): it takes the channel of an answer, probes the recognizer and tells the answer.
 // A refused connection takes about two seconds on Windows, so the route waits for the answer up to one second and says "not available" after it.
-fn stt_prober(url str, asks ChanRx[SttAsk]) Net -> () {
+fn stt_prober(url str, asks ChanRx[SttAsk]) Http Time Proc -> () {
     mut running = true
     while running {
         match asks.recv() {
@@ -1117,7 +1114,7 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
 }
 
 /// Serve the panel and run its session engine in the same process.
-export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSettings, meta_source Option[MetadataHook]) Proc Net Time Detach Io Os Fs -> () {
+export fn run_front_with_metadata(settings FrontSettings, hub_settings ServerSettings, meta_source Option[MetadataHook]) Http Proc Net Time Detach Io Os Fs -> () {
     ro direct = match daemon_ingress(settings.layout.home) {
         Ok(config) => config
         Err(reason) => { log_line(reason); exit_process(2); return }

@@ -2,14 +2,15 @@
 // local recognizer (whisper.cpp `whisper-server`, `/inference`) as `multipart/form-data` and gives back `{"text": "..."}`.
 //
 // The audio goes to the address in the settings (`stt.url`, always a local http one: see src/server/settings.nv) and nowhere else.
-// This file holds the parts that need no routes: the address, the request, the answer, the one exchange over a socket.
+// This file holds the parts that need no routes: the address, the request, the answer, the exchange with the recognizer.
 module canopus.server.front
 
 import std.text
 import std.encoding.json.{Json, JsonValue, JsonObject}
-import std.net.{TcpStream}
+import http.{Http, HttpConfig, HttpError}
+import http.client.{HttpClient, RedirectPolicy, RequestBuilder}
 
-/// The most the recognizer may answer (its answer is a line of text): more is cut off.
+/// The maximum recognizer response body.
 const STT_MAX_REPLY = 1048576
 
 /// The most audio the front takes (25 MiB: about 13 minutes of 16 kHz mono 16 bit).
@@ -29,7 +30,7 @@ export fn stt_target(url str) -> Result[SttTarget, str] {
     ro slash = rest.find("/") ?? rest.byte_len()
     ro addr = rest[..slash]
     ro path = if slash < rest.byte_len() { rest[slash..] } else { "/" }
-    if addr.byte_len() == 0 || !addr.contains(":") { return Err("the stt url needs a host and a port") }
+    if addr.byte_len() == 0 || !addr.contains(":") || addr.contains("@") || addr.contains("?") || addr.contains("#") || addr.contains("\\") { return Err("the stt url needs a host and a port") }
     Ok(SttTarget { addr, host: addr, path })
 }
 
@@ -69,116 +70,26 @@ export fn stt_multipart(boundary str, audio []u8, language str) -> []u8 {
     out
 }
 
-/// The whole HTTP/1.1 request that sends `audio` to the recognizer; the connection is closed after the answer.
-export fn stt_request(target SttTarget, boundary str, audio []u8, language str) -> []u8 {
-    ro body = stt_multipart(boundary, audio, language)
-    mut out = []u8.new()
-    out.append("POST ${target.path} HTTP/1.1\r\nHost: ${target.host}\r\nContent-Type: multipart/form-data; boundary=${boundary}\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n".bytes())
-    out.append(body)
-    out
+fn stt_http_client(timeout_ms int) -> Result[HttpClient, HttpError] {
+    mut config = HttpConfig.new()
+    config.total_timeout = timeout_ms.to_millis()
+    config.encoded_body_bytes = STT_MAX_REPLY
+    config.decoded_body_bytes = STT_MAX_REPLY
+    mut builder = HttpClient.builder()
+    builder.config(config)
+    builder.redirect(RedirectPolicy.NoFollow)
+    builder.no_decompress()
+    builder.into_client()
 }
 
-/// The request that asks whether the recognizer is there (its start page).
-export fn stt_probe_request(target SttTarget) -> []u8 => "GET / HTTP/1.1\r\nHost: ${target.host}\r\nConnection: close\r\n\r\n".bytes()
-
-// The offset of the first "\r\n\r\n" in the bytes at or after `from`; -1 - there is none.
-fn stt_blank_line(raw []u8, from int) -> int {
-    mut i = from
-    while i + 3 < raw.len() {
-        if (raw[i] as int) == 13 && (raw[i + 1] as int) == 10 && (raw[i + 2] as int) == 13 && (raw[i + 3] as int) == 10 { return i }
-        i += 1
-    }
-    -1
-}
-
-// The offset of the first "\r\n" at or after `from`; -1 - there is none.
-fn stt_line_end(raw []u8, from int) -> int {
-    mut i = from
-    while i + 1 < raw.len() {
-        if (raw[i] as int) == 13 && (raw[i + 1] as int) == 10 { return i }
-        i += 1
-    }
-    -1
-}
-
-// The body of a chunked answer: "<hex size>\r\n<data>\r\n" ... "0\r\n".
-fn stt_unchunk(raw []u8) -> Result[[]u8, str] {
-    mut out = []u8.new()
-    mut at = 0
-    mut running = true
-    while running {
-        ro eol = stt_line_end(raw, at)
-        if eol < 0 { return Err("the recognizer sent a broken chunked answer") }
-        ro size_text = raw[at..eol].to_str_lossy()
-        ro semi = size_text.find(";") ?? size_text.byte_len()
-        ro size = match size_text[..semi].trim_ascii().to_int(radix: 16) {
-            Ok(n) => n
-            Err(e) => return Err("the recognizer sent a broken chunked answer")
-        }
-        if size == 0 {
-            running = false
-        } else {
-            ro start = eol + 2
-            if start + size > raw.len() { return Err("the recognizer sent a broken chunked answer") }
-            out.append(raw[start..start + size])
-            at = start + size + 2
-        }
-    }
-    Ok(out)
-}
-
-/// Does the answer begin with `HTTP/1.x 200`? Only bytes are compared (it is called from a fiber of its own, where the text functions are not allowed).
-export fn stt_status_is_200(raw []u8) -> bool {
-    raw.len() >= 12 && (raw[0] as int) == 72 && (raw[4] as int) == 47 && (raw[8] as int) == 32
-        && (raw[9] as int) == 50 && (raw[10] as int) == 48 && (raw[11] as int) == 48
-}
-
-/// The status and the body of a raw HTTP/1.1 answer (`Content-Length`, chunked, or until the close).
-export fn stt_parse_reply(raw []u8) -> Result[SttReply, str] {
-    ro end = stt_blank_line(raw, 0)
-    if end < 0 { return Err("the recognizer sent no answer") }
-    ro head = raw[..end].to_str_lossy()
-    ro lines = head.lines()
-    if lines.len() == 0 { return Err("the recognizer sent no answer") }
-    ro words = lines[0].split(" ")
-    mut parts = []str.new()
-    for w in words {
-        if w.byte_len() > 0 { parts.push(w) }
-    }
-    if parts.len() < 2 { return Err("the recognizer sent a broken status line") }
-    ro status = match parts[1].to_int() {
-        Ok(n) => n
-        Err(e) => return Err("the recognizer sent a broken status line")
-    }
-    mut chunked = false
-    mut length = -1
-    mut i = 1
-    while i < lines.len() {
-        ro line = lines[i]
-        ro colon = line.find(":") ?? -1
-        if colon > 0 {
-            ro name = line[..colon].trim_ascii()
-            ro value = line[colon + 1..].trim_ascii()
-            ro lower_name = name.to_ascii_lower()
-            if lower_name == "transfer-encoding" && value.to_ascii_lower() == "chunked" { chunked = true }
-            if lower_name == "content-length" {
-                match value.to_int() {
-                    Ok(n) => { length = n }
-                    Err(e) => ()
-                }
-            }
-        }
-        i += 1
-    }
-    ro rest = raw[end + 4..raw.len()]
-    if chunked {
-        ro body = stt_unchunk(rest)?
-        return Ok(SttReply { status, body })
-    }
-    if length >= 0 && length < rest.len() {
-        return Ok(SttReply { status, body: rest[..length] })
-    }
-    Ok(SttReply { status, body: rest })
+fn stt_request(target SttTarget, boundary str, audio []u8, language str) -> Result[RequestBuilder, HttpError] {
+    // The recognizer can take minutes on a long recording. Use the largest
+    // client budget to preserve the route's wait for the full result.
+    ro client = stt_http_client(2147483647)?
+    mut request = client.post("http://${target.addr}${target.path}")
+    request.header("Content-Type", "multipart/form-data; boundary=${boundary}")
+    request.body(stt_multipart(boundary, audio, language))
+    Ok(request)
 }
 
 /// The text of the answer `{"text": "..."}` of the recognizer, without the spaces and line breaks at the ends.
@@ -222,30 +133,25 @@ export fn stt_status_json(available bool) -> str {
     JsonValue.object(o).to_str()
 }
 
-/// One exchange: connect, send `request`, read the answer to the close. The error says why the recognizer could not be reached.
-export fn stt_exchange(target SttTarget, request []u8) Net -> Result[[]u8, str] {
-    consume stream = match TcpStream.connect(target.addr) {
-        Ok(consume s) => s
-        Err(e) => return Err("the recognizer cannot be reached")
+/// Submit audio to the recognizer through the HTTP client.
+export fn stt_exchange(target SttTarget, boundary str, audio []u8, language str) Http Time Proc Child ChildStdin ChildStdout DecodeGuard -> Result[SttReply, HttpError] {
+    consume response = match stt_request(target, boundary, audio, language)?.send() {
+        Ok(consume reply) => reply
+        Err(error) => return Err(error)
     }
-    match stream.write_all(request) {
-        Ok(done) => ()
-        Err(e) => return Err("the recognizer does not take the audio")
-    }
-    mut reply = []u8.new()
-    mut chunk []u8 = []u8.new()
-    chunk.resize(65536, 0 as u8)
-    mut reading = true
-    while reading {
-        match stream.read(chunk) {
-            Ok(0) => { reading = false }
-            Ok(n) => {
-                reply.append(chunk[..n])
-                if reply.len() > STT_MAX_REPLY { reading = false }
-            }
-            Err(e) => { reading = false }
+    ro status = response.status().code()
+    ro body = response.into_bytes()?
+    Ok(SttReply { status, body })
+}
+
+export fn stt_probe(target SttTarget) Http Time Proc Child ChildStdin ChildStdout DecodeGuard -> bool {
+    ro client = match stt_http_client(30000) { Ok(c) => c, Err(_) => return false }
+    match client.get("http://${target.addr}/").send() {
+        Ok(consume response) => {
+            ro ok = response.status().code() == 200
+            ro closed = response.into_reader().close()
+            ok
         }
+        Err(_) => false
     }
-    stream.close()
-    Ok(reply)
 }

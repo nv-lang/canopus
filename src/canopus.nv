@@ -241,7 +241,7 @@ fn execute_turn(call Invocation, gateway str) Fs Os Proc Net Time Detach Io -> C
     cli_output(3, "the requested result did not arrive before the timeout")
 }
 
-fn execute(cli CliArgs, call Invocation, daemon str) Os Fs Proc Net Time Detach Io Random -> CliOutput {
+fn execute(cli CliArgs, call Invocation, daemon str) Http Os Fs Proc Net Time Detach Io Random -> CliOutput {
     ro path = call.command.path
     if env(CLI_BEARER_ENV).is_some() && (path.starts_with("config ") || path == "doctor" ||
         ["hub start", "daemon start", "daemon enroll", "daemon stop", "relay start"].contains(path)) {
@@ -405,5 +405,5 @@ fn main() Os Fs Proc Net Time Detach Io Random -> () {
     }
     ro old_env = retired_env_problem()
     if old_env != "" { return finish(cli_output(2, old_env), json) }
-    finish(execute(cli, call, via), json)
+    with Http = real_http() { finish(execute(cli, call, via), json) }
 }

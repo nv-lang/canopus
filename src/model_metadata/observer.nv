@@ -21,12 +21,14 @@
 
 module canopus.model_metadata
 
+import http.{Http, HttpConfig}
+import http.client.{HttpClient, RedirectPolicy}
 import std.concurrency.nvchan.{Chan, ChanTx, ChanRx}
 import std.crypto.sha256.{Sha256}
 import std.encoding.base64.{Base64}
 import std.encoding.json.{Json, JsonValue, JsonObject}
 import std.fs.{Fs, real_fs, Path, read_text, create_dir_all, metadata}
-import std.net.{Net, real_net, TcpListener, TcpStream}
+import std.net.{Net, real_net, TcpListener}
 import std.os.{Os, real_os, vars, has_env, Command, Child, ChildStdout, Stdio, Tree}
 import std.io.{stderr}
 import std.time.{Time}
@@ -105,85 +107,6 @@ export fn server_password_of(line str) -> str {
     if at < 0 { return "" }
     ro rest = line[at + mark.byte_len()..].trim_ascii()
     rest
-}
-
-/// The body of a `GET /api/model` answer: status line must be 200, a chunked body is unchunked,
-/// a `Content-Length` shorter than the rest cuts it. The header block ends at the first empty line.
-export fn http_body_of(raw []u8) -> Result[str, str] {
-    ro end = raw_blank_line(raw, 0)
-    if end < 0 { return Err("no answer head") }
-    ro head = raw[..end].to_str_lossy()
-    ro lines = head.lines()
-    if lines.len() == 0 { return Err("no status line") }
-    ro status_words = lines[0].split(" ")
-    mut parts = []str.new()
-    for w in status_words {
-        if w.byte_len() > 0 { parts.push(w) }
-    }
-    if parts.len() < 2 { return Err("broken status line") }
-    ro status = match parts[1].to_int() {
-        Ok(n) => n
-        Err(e) => return Err("broken status line")
-    }
-    if status != 200 { return Err("the server answered ${status}") }
-    mut chunked = false
-    mut length = -1
-    mut i = 1
-    while i < lines.len() {
-        ro line = lines[i]
-        ro colon = line.find(":") ?? -1
-        if colon > 0 {
-            ro name = line[..colon].trim_ascii().to_ascii_lower()
-            ro value = line[colon + 1..].trim_ascii().to_ascii_lower()
-            if name == "transfer-encoding" && value == "chunked" { chunked = true }
-            if name == "content-length" {
-                match value.to_int() {
-                    Ok(n) => { length = n }
-                    Err(e) => ()
-                }
-            }
-        }
-        i += 1
-    }
-    ro rest = raw[end + 4..raw.len()]
-    if chunked {
-        return body_unchunk(rest)
-    }
-    if length >= 0 && length < rest.len() { return Ok(rest[..length].to_str_lossy()) }
-    Ok(rest.to_str_lossy())
-}
-
-// The index of the first `\r\n\r\n` from `from` (-1 - none).
-fn raw_blank_line(raw []u8, from int) -> int {
-    mut i = from
-    while i + 3 < raw.len() {
-        if raw[i] == (13 as u8) && raw[i + 1] == (10 as u8) && raw[i + 2] == (13 as u8) && raw[i + 3] == (10 as u8) { return i }
-        i += 1
-    }
-    -1
-}
-
-fn body_unchunk(raw []u8) -> Result[str, str] {
-    mut out = []u8.new()
-    mut at = 0
-    while at < raw.len() {
-        // the size line ends with `\r\n`; find that pair first
-        mut eol = at
-        while eol + 1 < raw.len() && !(raw[eol] == (13 as u8) && raw[eol + 1] == (10 as u8)) { eol += 1 }
-        if eol + 1 >= raw.len() { return Err("broken chunked body") }
-        ro size_text = raw[at..eol].to_str_lossy()
-        ro semi = size_text.find(";") ?? size_text.byte_len()
-        ro size = match size_text[..semi].trim_ascii().to_int() {
-            Ok(n) => n
-            Err(e) => return Err("broken chunk size")
-        }
-        if size == 0 { return Ok(out.to_str_lossy()) }
-        ro body_from = eol + 2
-        if body_from + size > raw.len() { return Err("truncated chunk") }
-        out.append(raw[body_from..body_from + size])
-        at = body_from + size + 2
-    }
-    Ok(out.to_str_lossy())
 }
 
 /// The binding of one observed launch: expected and observed are built equal in-process, the hook
@@ -292,9 +215,6 @@ fn observer_env(xdg str, token str) Os -> []EnvEntry {
 
 
 
-// `GET /api/model` over one connection; the server closes it (`Connection: close`), so reading to
-// the end of the stream is the whole answer. Never call this in the refresher fiber itself: a
-// connect to a port that is not listening yet parks the calling fiber forever (item 19 family).
 // The stdout of the child is drained to its end and discarded: the npm shim needs a living
 // reader on its stdout pipe (the password is ours by the token, nothing is parsed from here).
 fn drain_stdout(consume rx ChildStdout) Proc -> () {
@@ -311,44 +231,30 @@ fn drain_stdout(consume rx ChildStdout) Proc -> () {
     rx.close()
 }
 
-fn http_get_model(port int, auth str) Net -> Result[[]u8, str] {
-    ro head = "GET /api/model HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nAuthorization: ${auth}\r\nConnection: close\r\n\r\n"
-    consume stream = match TcpStream.connect("127.0.0.1:${port}") {
-        Ok(consume s) => s
-        Err(e) => return Err("the native server does not take the connection")
+fn http_get_model(port int, auth str) Http Time Proc -> Result[str, str] {
+    mut config = HttpConfig.new()
+    config.encoded_body_bytes = MODEL_METADATA_MAX_BYTES
+    config.decoded_body_bytes = MODEL_METADATA_MAX_BYTES
+    mut builder = HttpClient.builder()
+    builder.config(config)
+    builder.redirect(RedirectPolicy.NoFollow)
+    builder.no_decompress()
+    ro client = builder.into_client().map_err(|_| "invalid native server HTTP configuration")?
+    mut request = client.get("http://127.0.0.1:${port}/api/model")
+    request.header("Authorization", auth)
+    consume response = match request.send() {
+        Ok(consume reply) => reply
+        Err(_) => return Err("the native server does not take the connection")
     }
-    match stream.write_all(head.bytes()) {
-        Ok(done) => ()
-        Err(e) => return Err("the request cannot be written")
-    }
-    mut raw = []u8.new()
-    mut chunk []u8 = []u8.new()
-    chunk.resize(65536, 0 as u8)
-    mut reading = true
-    while reading {
-        match stream.read(chunk) {
-            Ok(0) => { reading = false }
-            Ok(n) => {
-                raw.append(chunk[..n])
-                if raw.len() > MODEL_METADATA_MAX_BYTES { reading = false }
-            }
-            Err(e) => { reading = false }
-        }
-    }
-    stream.close()
-    Ok(raw)
+    ro status = response.status().code()
+    ro bytes = response.into_bytes().map_err(|_| "the native server sent no answer")?
+    if status != 200 { return Err("the server answered ${status}") }
+    Ok(bytes.to_str_lossy())
 }
 
 // One read of the running server: GET, verify the location, pin the snapshot, return the wire.
-fn observe_read(port int, auth str, launch str, config_sha str, cwd str, state_dir str) Net Fs Time -> Result[str, str] {
-    ro answer = http_get_model(port, auth)
-    ro text = match answer {
-        Ok(raw) => match http_body_of(raw) {
-            Ok(t) => t
-            Err(why) => return Err(why)
-        }
-        Err(why) => return Err(why)
-    }
+fn observe_read(port int, auth str, launch str, config_sha str, cwd str, state_dir str) Http Fs Time Proc -> Result[str, str] {
+    ro text = http_get_model(port, auth)?
     ro value = match Json.parse(text) {
         Ok(v) => v
         Err(e) => return Err("the catalog is not JSON")

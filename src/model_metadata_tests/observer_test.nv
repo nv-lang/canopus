@@ -4,7 +4,7 @@
 module model_metadata_tests.observer_test
 
 import std.encoding.json.{Json}
-import canopus.model_metadata.{normalize_dir, launch_identity, launch_sha256, basic_auth_header, server_password_of, http_body_of, binding_of, envelope_text, default_opencode_program}
+import canopus.model_metadata.{normalize_dir, launch_identity, launch_sha256, basic_auth_header, server_password_of, binding_of, envelope_text, default_opencode_program}
 
 test "the location of the binding compares with forward slashes on both sides" {
     assert(normalize_dir("C:\\work\\canopus") == "C:/work/canopus")
@@ -24,18 +24,6 @@ test "the authorization header is basic auth with the fixed user" {
 test "the one-time password is taken only from its own line" {
     assert(server_password_of("server listening on http://127.0.0.1:4096") == "")
     assert(server_password_of("server password l0UJBqF40Ce7gs8E9USTZp0Qtv1UqPUiYIziE5ulnx0") == "l0UJBqF40Ce7gs8E9USTZp0Qtv1UqPUiYIziE5ulnx0")
-}
-
-test "the body of the catalog answer: status 200, chunked and content-length are handled" {
-    ro simple = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"data\":[]}"
-    assert(http_body_of(simple.bytes()).unwrap() == "{\"data\":[]}")
-    ro refused = http_body_of("HTTP/1.1 401 Unauthorized\r\n\r\n{}".bytes())
-    assert(refused.is_err())
-    ro chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n3\r\n wo\r\n0\r\n\r\n"
-    assert(http_body_of(chunked.bytes()).unwrap() == "hello wo")
-    ro cut = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello world"
-    assert(http_body_of(cut.bytes()).unwrap() == "hello")
-    assert(http_body_of("garbage".bytes()).is_err())
 }
 
 test "the binding keeps the exact contract of the version" {

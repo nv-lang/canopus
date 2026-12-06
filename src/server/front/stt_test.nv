@@ -1,6 +1,8 @@
 // stt_test.nv - the voice to the text (task 192f): the address, the request to the recognizer, its answer, the JSON of the front.
 module canopus.server.front
 
+import http.{Http, HttpError}
+import polaris.{Router, serve_once}
 import std.fs.{Path}
 import std.encoding.json.{Json}
 
@@ -75,54 +77,47 @@ test "stt: the form holds the file, the language and json, closed by the boundar
     assert(form.ends_with("\r\n--BND--\r\n"))
 }
 
-test "stt: the request has the right length and the form as the body" {
-    ro t = must_target("http://127.0.0.1:8178/inference")
+test "stt: the route inherits Http, posts binary audio and reads a chunked answer" {
     ro audio = wav_bytes(100)
-    ro raw = stt_request(t, "BND", audio, "en")
-    ro text = raw.to_str_lossy()
-    assert(text.starts_with("POST /inference HTTP/1.1\r\nHost: 127.0.0.1:8178\r\nContent-Type: multipart/form-data; boundary=BND\r\n"))
-    ro body = stt_multipart("BND", audio, "en")
-    assert(text.contains("Content-Length: ${body.len()}\r\n"))
-    assert(text.contains("Connection: close\r\n\r\n--BND\r\n"))
-    assert(raw.len() > body.len())
-    ro probe = stt_probe_request(t).to_str_lossy()
-    assert(probe.starts_with("GET / HTTP/1.1\r\nHost: 127.0.0.1:8178\r\n"))
+    mut incoming = "POST /api/stt HTTP/1.1\r\nHost: 127.0.0.1:8099\r\nContent-Length: ${audio.len()}\r\n\r\n".bytes()
+    incoming.append(audio)
+    mut router = Router.new()
+    ro route = router.post("/api/stt", stt_route("http://127.0.0.1:8178/inference", "en", 8099))
+    assert(route.is_ok())
+    ro result = with Http = effect Http {
+        send(host, port, secure, request, config) -> Result[[]u8, HttpError] {
+            assert(host == "127.0.0.1" && port == 8178 && !secure)
+            ro wire = request.to_str_lossy()
+            assert(wire.starts_with("POST /inference HTTP/1.1\r\n"))
+            ro marker = "content-type: multipart/form-data; boundary="
+            ro start = wire.to_ascii_lower().find(marker).unwrap() + marker.byte_len()
+            ro boundary_line = wire[start..]
+            ro boundary = boundary_line[..boundary_line.find("\r\n").unwrap()]
+            ro form = stt_multipart(boundary, audio, "en")
+            assert(wire.to_ascii_lower().contains("content-length: ${form.len()}\r\n"))
+            assert(request[request.len() - form.len()..] == form)
+            Ok("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nf\r\n{\"text\":\" hi \"}\r\n0\r\n\r\n".bytes())
+        }
+    } {
+        serve_once(router, incoming)
+    }
+    ro reply = result.to_str_lossy()
+    assert(reply.starts_with("HTTP/1.1 200"))
+    assert(reply.ends_with("{\"text\":\"hi\"}"))
 }
 
-test "stt: an answer with a length, without a length and chunked" {
-    ro whole = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 15\r\n\r\n{\"text\":\" hi \"}".bytes()
-    match stt_parse_reply(whole) {
-        Ok(r) => {
-            assert(r.status == 200)
-            assert(r.body.to_str_lossy() == "{\"text\":\" hi \"}")
+test "stt: the probe checks the root without following a redirect" {
+    ro target = must_target("http://127.0.0.1:8178/inference")
+    ro available = with Http = effect Http {
+        send(host, port, secure, request, config) -> Result[[]u8, HttpError] {
+            assert(host == "127.0.0.1" && port == 8178 && !secure)
+            assert(request.to_str_lossy().starts_with("GET / HTTP/1.1\r\n"))
+            Ok("HTTP/1.1 302 Found\r\nLocation: /inference\r\nContent-Length: 0\r\n\r\n".bytes())
         }
-        Err(e) => assert(false)
+    } {
+        stt_probe(target)
     }
-    ro cut = "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcdef".bytes()
-    match stt_parse_reply(cut) {
-        Ok(r) => assert(r.body.to_str_lossy() == "abc")
-        Err(e) => assert(false)
-    }
-    ro open = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\nbusy".bytes()
-    match stt_parse_reply(open) {
-        Ok(r) => {
-            assert(r.status == 503)
-            assert(r.body.to_str_lossy() == "busy")
-        }
-        Err(e) => assert(false)
-    }
-    ro chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n".bytes()
-    match stt_parse_reply(chunked) {
-        Ok(r) => assert(r.body.to_str_lossy() == "hello world")
-        Err(e) => assert(false)
-    }
-}
-
-test "stt: a broken answer is an error" {
-    assert(match stt_parse_reply([]u8.new()) { Ok(r) => false, Err(e) => true })
-    assert(match stt_parse_reply("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n".bytes()) { Ok(r) => false, Err(e) => true })
-    assert(match stt_parse_reply("garbage\r\n\r\nx".bytes()) { Ok(r) => false, Err(e) => true })
-    assert(match stt_parse_reply("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\nx".bytes()) { Ok(r) => false, Err(e) => true })
+    assert(!available)
 }
 
 test "stt: the text of the answer is trimmed; no text is an error" {
@@ -144,15 +139,6 @@ test "stt: the JSON of the front" {
     assert(api_error_json("upstream_unavailable", "busy") == "{\"error\":\"busy\",\"code\":\"upstream_unavailable\"}")
     assert(stt_status_json(true) == "{\"available\":true,\"provider\":\"local\",\"model\":\"small\"}")
     assert(stt_status_json(false) == "{\"available\":false,\"provider\":\"local\",\"model\":\"small\"}")
-}
-
-test "stt: the probe looks at the status line only" {
-    assert(stt_status_is_200("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".bytes()))
-    assert(stt_status_is_200("HTTP/1.0 200 OK\r\n\r\n".bytes()))
-    assert(!stt_status_is_200("HTTP/1.1 404 Not Found\r\n\r\n".bytes()))
-    assert(!stt_status_is_200("HTTP/1.1 500 Internal\r\n\r\n".bytes()))
-    assert(!stt_status_is_200("HTTP/1.1 20".bytes()))
-    assert(!stt_status_is_200([]u8.new()))
 }
 
 
