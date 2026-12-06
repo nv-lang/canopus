@@ -17,6 +17,8 @@
 // told to the page as a synthetic `error` event, with an id of its own ("srv-<n>"); it is not kept.
 module canopus.server
 
+import std.time.duration.{Monotonic}
+
 import alula.engine.{Engine, Incoming, EventKind, Journal, Store, Link, PartyRequest, FailCode, start_engine, resume_engine, decode_snapshot}
 import canopus.product_machines.{find_machines_dir, load_product_machines}
 import alula.machine_run.{AlulaMachine, AlulaState}
@@ -363,7 +365,7 @@ export type Hub {
     choices []PendingChoice,
     reviews []Review,
     route_reads JsonObject,
-    route_obs int,
+    route_obs Monotonic,
     check_pending bool,
     check_tx ChanTx[TaskCheckResult],
     check_rx ChanRx[TaskCheckResult],
@@ -1967,7 +1969,7 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool, sear
         plugin_commands: plugins.0, plugin_failures: plugins.1, plugin_actions_rx: plugin_actions.rx, plugin_actions_tx: plugin_actions.tx,
         cli_requests, cli_pending,
         preparation_fixtures: []PreparationFixture.new(),
-        handoffs: []ContextHandoff.new(), interrupts: []TurnInterrupt.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, threads: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, orphan_swept_at: 0, side_chat_swept_at: 0, orphan_running: false, orphan_tx: orphan_jobs.tx, orphan_rx: orphan_jobs.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, letter_starts: []LetterAgentStart.new(), letter_start_errors: JsonObject.new(), ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, ctl_delivered: JsonObject.new(), ctl_retry: JsonObject.new(), catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), history_pending: false, history_at: 0, history_rescan: false, history_tx: history_previews.tx, history_rx: history_previews.rx, search, search_sent: JsonObject.new(), search_sent_at: JsonObject.new(), search_fed: JsonObject.new(), search_at: 0,  catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_reads: JsonObject.new(), route_obs: 0, wip_observe_pending: false, wip_observe_tx: wip_observe.tx, wip_observe_rx: wip_observe.rx, check_pending: false, check_tx: checks.tx, check_rx: checks.rx, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), workspace_lifecycle_rx: workspace_lifecycle.rx, workspace_lifecycle_tx: workspace_lifecycle.tx, setup_rx: setup_chan.rx, setup_tx: setup_chan.tx, setup_messages: []RestoreCommand.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
+        handoffs: []ContextHandoff.new(), interrupts: []TurnInterrupt.new(), model_probes: []ModelProbe.new(), probe_results: JsonObject.new(), context_sizes: JsonObject.new(), settings, machine, work_mode, approval_policy, workdir, threads: []Dialog.new(), restoring: JsonObject.new(), restore_jobs: []str.new(), pump_cursor: 0, restore_commands: []RestoreCommand.new(), legacy_open: []int.new(), restore_tx: restores.tx, restore_rx: restores.rx, orphan_swept_at: 0, side_chat_swept_at: 0, orphan_running: false, orphan_tx: orphan_jobs.tx, orphan_rx: orphan_jobs.rx, index_tasks: JsonObject.new(), index_states: JsonObject.new(), index_signature: "", index_next: 0, index_pending: false, index_tx: index_metadata.tx, index_rx: index_metadata.rx, conns: []int.new(), out: []Outgoing.new(), log: []str.new(), serial: 0, mcps: []McpServer.new(), mcp_pending: []McpPending.new(), mcp_serial: 0, letter_starts: []LetterAgentStart.new(), letter_start_errors: JsonObject.new(), ctl_letters: []CtlLetter.new(), ctl_waits: []CtlWait.new(), ctl_serial: 0, ctl_delivered: JsonObject.new(), ctl_retry: JsonObject.new(), catalog: JsonObject.new(), catalog_dirty: false, history_saved: JsonObject.new(), history_pending: false, history_at: 0, history_rescan: false, history_tx: history_previews.tx, history_rx: history_previews.rx, search, search_sent: JsonObject.new(), search_sent_at: JsonObject.new(), search_fed: JsonObject.new(), search_at: 0,  catalog_saved_at: 0, choices: []PendingChoice.new(), reviews: []Review.new(), route_reads: JsonObject.new(), route_obs: poll_never(), wip_observe_pending: false, wip_observe_tx: wip_observe.tx, wip_observe_rx: wip_observe.rx, check_pending: false, check_tx: checks.tx, check_rx: checks.rx, route_git_pending: false, route_git_tx: route_git.tx, route_git_rx: route_git.rx, marks: []MachMark.new(), workspace_lifecycle_rx: workspace_lifecycle.rx, workspace_lifecycle_tx: workspace_lifecycle.tx, setup_rx: setup_chan.rx, setup_tx: setup_chan.tx, setup_messages: []RestoreCommand.new(), trees_tx: trees_chan.tx, trees_rx: trees_chan.rx, notes_tx: notes_chan.tx, notes_rx: notes_chan.rx, held: []HeldMsg.new(), reserved: []int.new()
     }
     for failure in plugins.1 { hub.say_log("external plugin rejected: ${failure}") }
     if settings.agents.len() > 0 { ro started = hub.start_mcp() }
@@ -2015,7 +2017,7 @@ fn start_hub_mode(settings ServerSettings, table_text str, background bool, sear
         // New questions must not reuse ids of a session whose journal is still restoring.
         if hub.restoring.keys().len() > 0 {
             hub.mcp_serial = now_millis()
-            hub.route_obs = now_millis()
+            hub.route_obs = Monotonic.now()
         }
     }
     for id in ids {

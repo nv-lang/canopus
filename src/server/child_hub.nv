@@ -582,6 +582,7 @@ fn Hub mut @cs_merged(cat int) Proc Detach Time -> () {
     me.rt.job = ""
     me.rt.attempt = 0
     me.rt.unmerged = 0
+    me.rt.unmerged_gen += 1
     @threads[cat] = me
     @rt_note(cat, "▸ задача ${s.rt.number} влита в ветку эпика")
     ro pat = @find(s.rt.parent)

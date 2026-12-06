@@ -6,6 +6,8 @@
 // Every change that must survive a restart is a signal of the journal (`route_set`, `route_task`, `route_step`, `route_note`, `route_review`); `RouteSession.apply` reads them again.
 module canopus.server
 
+import std.time.duration.{Monotonic, to_millis}
+
 import canopus.config.{modes_dirs}
 import alula.engine.{Incoming, EventKind, Link}
 import canopus.acp.{AcpClient, AcpConfig, AcpPreset, no_ask, acp_link}
@@ -20,10 +22,14 @@ import std.encoding.json.{Json, JsonValue, JsonObject}
 const REVIEW_LIMIT_MS = 1200000
 const OBSERVE_MS = 2000
 const UNMERGED_MS = 10000
+const CI_POLL_MS = 120000
+const MS_PER_SECOND = 1000
+const IDLE_DAY_MS = 86400000
+const SLOW_ROUTE_PUMP_MS = 1000
 
 // An independent review in flight: a hidden agent of another family, its answer is collected here.
 // `purpose` is "review" (a step of the mode) or "tests" (the button "Прогнать тесты": the hidden agent runs the tests in the tree and says the verdict).
-type Review { thread str, step int, family str, title str, clients []AcpClient, sent bool, text str, failed str, started_at int, prompt str, purpose str, selection str }
+type Review { thread str, step int, family str, title str, clients []AcpClient, sent bool, text str, failed str, started_at Monotonic, prompt str, purpose str, selection str }
 
 fn jint(o JsonObject, key str) -> int {
     match o.get(key) {
@@ -1114,7 +1120,8 @@ fn Hub mut @route_run_finished(at int) Proc Detach Time -> () {
         mut me = @threads[at]
         me.rt.unmerged = tk_unmerged(me.rt.worktree)
         // the count is fresh: an older sample of the git watcher still in flight must not overwrite it (task 384)
-        me.rt.unmerged_at = now_millis()
+        me.rt.unmerged_gen += 1
+        me.rt.unmerged_at = Monotonic.now()
         @threads[at] = me
         @rt_state(at, "ready", if requires_check { s.rt.check.reason } else { "" })
         @ct_note(at, "Задача ${s.rt.number} «${s.rt.title}» готова к сдаче. Ветка: ${s.rt.branch}.")
@@ -1253,7 +1260,7 @@ fn Hub mut @route_start_review(at int, index int, step RouteStep) Proc Detach Ti
             ro prompt = review_prompt(instruction, message, cut_text(if status.ok { status.text } else { "(папка не репозиторий git)" }, 4000), cut_text(if diff.ok { diff.text } else { "" }, 60000), cut_text(answer, 20000))
             mut clients = []AcpClient.new()
             clients.push(configured)
-            @reviews.push(Review { thread: s.id, step: index, family, title: step.title, clients, sent: false, text: "", failed: "", started_at: now_millis(), prompt, purpose: "review", selection: JsonValue.object(selection).to_str() })
+            @reviews.push(Review { thread: s.id, step: index, family, title: step.title, clients, sent: false, text: "", failed: "", started_at: Monotonic.now(), prompt, purpose: "review", selection: JsonValue.object(selection).to_str() })
             @rt_step(at, index + 1, "running")
             mut me = @threads[at]
             me.rt.reviewing = true
@@ -1321,7 +1328,7 @@ fn Hub mut @route_review_poll(i int) Proc Detach Time -> bool {
         over = true
         r.failed = "проверяющий не запустился или завершился: ${r.clients[0].last_error()}"
     }
-    if !over && now_millis() - r.started_at > REVIEW_LIMIT_MS {
+    if !over && Monotonic.now().elapsed_since(r.started_at) > REVIEW_LIMIT_MS.to_millis() {
         over = true
         r.failed = "проверяющий не ответил за 20 минут"
     }
@@ -1404,7 +1411,7 @@ fn Hub mut @route_pump_reviews() Proc Detach Time -> () {
 // The place of the subtask in the list of the tasks that go on: the files it says it touches, from its progress file.
 fn Hub mut @route_touches(s Dialog, n int) -> []str => tk_touches(@route_read("${task_artifact_dir(s.rt.task_dir)}/${s.rt.prog_file(n)}") ?? "")
 
-type RouteGitRequest { trace str, task_id str, tree str, previous int, tests_path str, main_copy str }
+type RouteGitRequest { trace str, task_id str, tree str, previous_gen int, tests_path str, main_copy str }
 type RouteGitResult { request RouteGitRequest, unmerged []u8, diff []u8, changes []u8, head []u8, committed []u8, main_tests Option[[]u8] }
 
 fn route_git_job(tx ChanTx[RouteGitResult], request RouteGitRequest) Proc Time -> () {
@@ -1425,8 +1432,8 @@ fn route_git_job(tx ChanTx[RouteGitResult], request RouteGitRequest) Proc Time -
 // One job at a time. The oldest sample goes next, even when a full round takes longer than the polling interval.
 fn Hub mut @route_git_start() Detach Time -> () {
     if @route_git_pending { return }
-    ro now = now_millis()
-    mut oldest = now - UNMERGED_MS
+    ro now = Monotonic.now()
+    mut oldest = now - UNMERGED_MS.to_millis()
     mut at = -1
     for i in 0..@threads.len() {
         ro s = @threads[i]
@@ -1437,8 +1444,8 @@ fn Hub mut @route_git_start() Detach Time -> () {
     }
     if at < 0 { return }
     ro s = @threads[at]
-    ro main_copy = if now - s.rt.ci_at > 120000 { @route_main_copy(s) } else { "" }
-    ro request = RouteGitRequest { trace: s.id, task_id: s.rt.task_id, tree: s.rt.worktree, previous: oldest, tests_path: "${task_artifact_dir(s.rt.task_dir)}/tests-run.json", main_copy }
+    ro main_copy = if now.elapsed_since(s.rt.ci_at) > CI_POLL_MS.to_millis() { @route_main_copy(s) } else { "" }
+    ro request = RouteGitRequest { trace: s.id, task_id: s.rt.task_id, tree: s.rt.worktree, previous_gen: s.rt.unmerged_gen, tests_path: "${task_artifact_dir(s.rt.task_dir)}/tests-run.json", main_copy }
     ro tx = @route_git_tx
     @route_git_pending = true
     detach { route_git_job(tx, request) }
@@ -1451,24 +1458,26 @@ fn Hub mut @route_git_collect() Time -> () {
     ro at = @find(request.trace)
     if at < 0 { return }
     mut s = @threads[at]
-    if !s.rt.task_open || s.rt.task_id != request.task_id || s.rt.worktree != request.tree || s.rt.unmerged_at != request.previous { return }
+    if !s.rt.task_open || s.rt.task_id != request.task_id || s.rt.worktree != request.tree || s.rt.unmerged_gen != request.previous_gen { return }
     ro now = now_millis()
+    s.rt.unmerged_gen += 1
     s.rt.unmerged = result.unmerged.to_str_lossy().trim_ascii().to_int() ?? 0
     mut diff = []DiffRec.new()
     for d in parse_diff_stat(result.diff.to_str_lossy()) { diff.push(DiffRec { path: d.path, added: d.added, removed: d.removed }) }
     s.rt.diff = diff
     s.rt.dirty = route_has_changes(result.changes.to_str_lossy().lines(), request.task_id)
-    s.rt.unmerged_at = now
+    ro sampled_at = Monotonic.now()
+    s.rt.unmerged_at = sampled_at
     ro main_tests = match result.main_tests {
         Some(tests) => {
-            s.rt.ci_at = now
+            s.rt.ci_at = sampled_at
             tests_rec_from_ci(parse_ci_run(tests.to_str_lossy()))
         }
         None => s.rt.extra.main_tests
     }
-    ro committed = (result.committed.to_str_lossy().trim_ascii().to_int() ?? 0) * 1000
+    ro committed = (result.committed.to_str_lossy().trim_ascii().to_int() ?? 0) * MS_PER_SECOND
     ro last = if s.rt.active_at > committed { s.rt.active_at } else { committed }
-    ro days = if last > 0 && now > last { (now - last) / 86400000 } else { 0 }
+    ro days = if last > 0 && now > last { (now - last) / IDLE_DAY_MS } else { 0 }
     ro keep = @settings.route_keep_days
     ro branch_tests = tests_rec_parse(read_file(request.tests_path) ?? "")
     ro head = result.head.to_str_lossy().trim_ascii()
@@ -1752,7 +1761,8 @@ fn Hub mut @route_new_task(trace str) Proc Detach Time -> () {
             mut me = @threads[at]
             me.rt.unmerged = count
             // the count is fresh: an older sample of the git watcher still in flight must not overwrite it (task 384)
-            me.rt.unmerged_at = now_millis()
+            me.rt.unmerged_gen += 1
+            me.rt.unmerged_at = Monotonic.now()
             @threads[at] = me
             @tell_error(0, trace, s.engine.step_number(), "", "в дереве задачи есть работа: слейте её в main или закончите шагами (карточка «Закончить задачу»), потом начинайте новую")
             @route_broadcast(at, false)
@@ -1823,6 +1833,7 @@ fn Hub mut @route_tree_drop(trace str, force bool) Proc Detach Time -> () {
     @rt_note(at, "▸ дерево и ветка задачи ${s.rt.number} удалены")
     mut me = @threads[at]
     me.rt.unmerged = 0
+    me.rt.unmerged_gen += 1
     me.rt.extra = task_extra_none()
     @threads[at] = me
     @route_broadcast(at, true)
@@ -1926,6 +1937,7 @@ fn Hub mut @route_publish_step(at int, mode str) Proc Detach Time -> () {
         mut me = @threads[at]
         me.rt.job = ""
         me.rt.unmerged = 0
+        me.rt.unmerged_gen += 1
         @threads[at] = me
         @rt_state(at, "done", "")
         @cs_detach_kids(at)
@@ -1983,7 +1995,9 @@ fn Hub mut @route_tests_record(at int, verdict str, command str) Proc Detach Tim
     if !s.rt.task_open || s.rt.task_dir.byte_len() == 0 { return }
     ro wrote = write_file("${task_artifact_dir(s.rt.task_dir)}/tests-run.json", tests_rec_text(if s.rt.worktree.byte_len() > 0 { tk_head(s.rt.worktree) } else { "" }, now_millis(), verdict, command))
     mut me = @threads[at]
-    me.rt.unmerged_at = 0
+    // Refresh the tests and Git snapshot, including any sample already in flight.
+    me.rt.unmerged_gen += 1
+    me.rt.unmerged_at = poll_never()
     @threads[at] = me
 }
 
@@ -2011,7 +2025,7 @@ fn Hub mut @route_tests_run(trace str) Proc Detach Time -> () {
                 Ok(client) => {
                     mut clients = []AcpClient.new()
                     clients.push(client)
-                    @reviews.push(Review { thread: s.id, step: -1, family: s.agent, title: "tests", clients, sent: false, text: "", failed: "", started_at: now_millis(), prompt: @route_tests_prompt(s), purpose: "tests", selection: "" })
+                    @reviews.push(Review { thread: s.id, step: -1, family: s.agent, title: "tests", clients, sent: false, text: "", failed: "", started_at: Monotonic.now(), prompt: @route_tests_prompt(s), purpose: "tests", selection: "" })
                     mut me = @threads[at]
                     me.rt.testing = true
                     @threads[at] = me
@@ -2041,11 +2055,11 @@ fn task_slug_of(id str) -> str {
 
 /// The modes of work at every pump: the steps, the reviews, the observer of the progress files (every 2 s).
 fn Hub mut @route_pump() Proc Detach Time -> () {
-    ro started = now_millis()
+    ro started = Monotonic.now()
     @route_git_collect()
     @wip_observe_collect()
     @task_check_collect()
-    ro collected = now_millis()
+    ro collected = Monotonic.now()
     mut at = 0
     while at < @threads.len() {
         ro s = @threads[at]
@@ -2055,33 +2069,33 @@ fn Hub mut @route_pump() Proc Detach Time -> () {
         @ct_pump(at)
         at += 1
     }
-    ro threads_done = now_millis()
+    ro threads_done = Monotonic.now()
     @cs_pump()
-    ro children_done = now_millis()
+    ro children_done = Monotonic.now()
     @ctl_pump()
-    ro tools_done = now_millis()
+    ro tools_done = Monotonic.now()
     if @reviews.len() > 0 { @route_pump_reviews() }
-    ro reviews_done = now_millis()
+    ro reviews_done = Monotonic.now()
     mut route_observe_ms = 0
     mut cs_observe_ms = 0
-    if @restoring.keys().len() == 0 && now_millis() - @route_obs >= OBSERVE_MS && !@prioritize_agent_start() {
+    if @restoring.keys().len() == 0 && Monotonic.now().elapsed_since(@route_obs) >= OBSERVE_MS.to_millis() && !@prioritize_agent_start() {
         mut k = 0
         while k < @threads.len() {
-            ro before = now_millis()
+            ro before = Monotonic.now()
             @route_observe(k)
-            ro between = now_millis()
+            ro between = Monotonic.now()
             @cs_observe(k)
-            route_observe_ms += between - before
-            cs_observe_ms += now_millis() - between
+            route_observe_ms += between.elapsed_since(before).millis()
+            cs_observe_ms += Monotonic.now().elapsed_since(between).millis()
             k += 1
         }
         @route_git_start()
         @wip_observe_start()
         // Leave time for front commands when a pass itself took longer than the interval.
-        @route_obs = now_millis()
+        @route_obs = Monotonic.now()
     }
-    ro finished = now_millis()
-    if finished - started >= 1000 {
-        @say_log("hub_slow_routes at_ms=${finished} elapsed_ms=${finished - started} collect_ms=${collected - started} threads_ms=${threads_done - collected} children_ms=${children_done - threads_done} tools_ms=${tools_done - children_done} reviews_ms=${reviews_done - tools_done} observe_ms=${finished - reviews_done} route_observe_ms=${route_observe_ms} cs_observe_ms=${cs_observe_ms} threads=${at} reviews=${@reviews.len()}")
+    ro finished = Monotonic.now()
+    if finished.elapsed_since(started) >= SLOW_ROUTE_PUMP_MS.to_millis() {
+        @say_log("hub_slow_routes at_ms=${now_millis()} elapsed_ms=${finished.elapsed_since(started).millis()} collect_ms=${collected.elapsed_since(started).millis()} threads_ms=${threads_done.elapsed_since(collected).millis()} children_ms=${children_done.elapsed_since(threads_done).millis()} tools_ms=${tools_done.elapsed_since(children_done).millis()} reviews_ms=${reviews_done.elapsed_since(tools_done).millis()} observe_ms=${finished.elapsed_since(reviews_done).millis()} route_observe_ms=${route_observe_ms} cs_observe_ms=${cs_observe_ms} threads=${at} reviews=${@reviews.len()}")
     }
 }

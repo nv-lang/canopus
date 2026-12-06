@@ -1,5 +1,7 @@
 module canopus.server
 
+import std.time.duration.{Monotonic, to_millis}
+
 import canopus.projects.{projects_create}
 import std.fs.{Fs, create_dir_all, Path}
 import std.os.{Os, real_os}
@@ -152,9 +154,11 @@ export fn scenario_workspace_failures(settings ServerSettings) Proc Detach Time 
     ro tat = rig.hub.find("s-timeout")
     c.expect(tat >= 0, "the timeout chat exists")
     if tat < 0 { rig.shut(); return c.report() }
-    ro generation = now_millis() - settings.wip_timeout_ms - 1
+    ro generation = 1
     mut pending = rig.hub.threads[tat]
+    pending.rt.wip_prep_gen = generation
     pending.rt.wip_prep = generation
+    pending.rt.wip_prep_at = Monotonic.now() - (settings.wip_timeout_ms + 1).to_millis()
     rig.hub.threads[tat] = pending
     rig.hub.wip_hold("s-timeout", "ACP-PROMPT-TIMEOUT-275", []JsonValue.new())
     rig.hub.wip_poll()
@@ -181,7 +185,9 @@ export fn scenario_workspace_failures(settings ServerSettings) Proc Detach Time 
         c.expect(!again.hub.threads[restored].rt.workspace_failed, "only a new explicit workspace choice clears failure")
         if plan.ok {
             mut retry = again.hub.threads[restored]
-            retry.rt.wip_prep = now_millis()
+            retry.rt.wip_prep_gen = generation + 1
+            retry.rt.wip_prep = retry.rt.wip_prep_gen
+            retry.rt.wip_prep_at = Monotonic.now()
             again.hub.threads[restored] = retry
             again.hub.wip_done(TreeDone { trace: "s-timeout", generation, code: 0, err: []u8.new(), note: "", path: plan.plan.path, base: plan.plan.base })
             c.expect(again.hub.threads[restored].rt.wip_tree == "", "an old generation cannot confirm a new explicit attempt")
