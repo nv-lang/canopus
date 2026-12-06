@@ -1113,6 +1113,8 @@ fn Hub mut @route_run_finished(at int) Proc Detach Time -> () {
     if s.rt.worktree.byte_len() > 0 {
         mut me = @threads[at]
         me.rt.unmerged = tk_unmerged(me.rt.worktree)
+        // the count is fresh: an older sample of the git watcher still in flight must not overwrite it (task 384)
+        me.rt.unmerged_at = now_millis()
         @threads[at] = me
         @rt_state(at, "ready", if requires_check { s.rt.check.reason } else { "" })
         @ct_note(at, "Задача ${s.rt.number} «${s.rt.title}» готова к сдаче. Ветка: ${s.rt.branch}.")
@@ -1749,6 +1751,8 @@ fn Hub mut @route_new_task(trace str) Proc Detach Time -> () {
             // work in the tree is not dropped quietly and is not parked: the owner finishes the task (the card: merge, or the steps of the finishing)
             mut me = @threads[at]
             me.rt.unmerged = count
+            // the count is fresh: an older sample of the git watcher still in flight must not overwrite it (task 384)
+            me.rt.unmerged_at = now_millis()
             @threads[at] = me
             @tell_error(0, trace, s.engine.step_number(), "", "в дереве задачи есть работа: слейте её в main или закончите шагами (карточка «Закончить задачу»), потом начинайте новую")
             @route_broadcast(at, false)
