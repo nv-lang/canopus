@@ -27,6 +27,7 @@
 | Никаких молчаливых ожиданий: сроки, сторожа, сироты | [no-silent-waits.md](no-silent-waits.md) |
 | Карта стражей (событие → страж → блокирует/наблюдает) | [guards.md](guards.md) |
 | Правила использования языка Nova | [nova-conventions.md](nova-conventions.md) |
+| Стек технологий продукта | [stack.md](stack.md) |
 | Отклонения HTTP/WebSocket API от конвенции (§19) | [api-deviations.md](api-deviations.md) |
 | Документация частей | README корня и частей (`opencode-plugin/README.md` и т.д.) |
 
