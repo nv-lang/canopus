@@ -9,7 +9,7 @@ module canopus.server
 import canopus.config.{modes_dirs}
 import alula.engine.{Incoming, EventKind, Link}
 import canopus.acp.{AcpClient, AcpConfig, AcpPreset, no_ask, acp_link}
-import std.fs.{Fs, real_fs}
+import std.fs.{Fs, real_fs, Path, metadata}
 import std.concurrency.nvchan.{ChanTx}
 import std.io.{real_io}
 import std.os.{env, real_os}
@@ -93,6 +93,50 @@ fn Hub @route_doc(route str) -> RouteDoc {
     { route, instruction: "", steps: []RouteStep.new() }
 }
 
+// The task files of the observe pass, re-read only after the file changed (the key is the write time
+// and the size): a pass over dozens of open tasks paid a full disk read of every progress file and mode
+// file every 2 s, and on Windows one slow read held the hub loop (the incident of 2026-12-04).
+const ROUTE_READS_MAX = 4096
+
+fn Hub mut @route_read(path str) -> Option[str] {
+    // D454: boundary override inside non-test code, see module-conventions
+    ro stamp = with Fs = real_fs() {
+        match metadata(Path.from_bytes(path.bytes())) {
+            Ok(m) => "${m.mtime_ns}:${m.len()}"
+            Err(e) => ""
+        }
+    }
+    if stamp == "" {
+        match @route_reads.remove(path) { Some(gone) => (), None => () }
+        return None
+    }
+    match jchild(@route_reads, path) {
+        Some(hit) => { if jtext(hit, "k") == stamp { return Some(jtext(hit, "t")) } }
+        None => ()
+    }
+    ro text = match read_file(path) {
+        Some(t) => t
+        None => return None
+    }
+    if @route_reads.len() >= ROUTE_READS_MAX { @route_reads.clear() }
+    mut entry = JsonObject.new()
+    js(entry, "k", stamp)
+    js(entry, "t", text)
+    jput(@route_reads, path, JsonValue.object(entry))
+    Some(text)
+}
+
+// `route_doc` through the cache of the observe pass; a changed mode file still acts at once.
+fn Hub mut @route_doc_cached(route str) -> RouteDoc {
+    for dir in @mode_dirs() {
+        match @route_read("${dir}/${route}.md") {
+            Some(t) => return parse_route_doc(route, t)
+            None => ()
+        }
+    }
+    { route, instruction: "", steps: []RouteStep.new() }
+}
+
 fn Hub @route_titles(doc RouteDoc) -> []str {
     mut titles = []str.new()
     for st in doc.steps { titles.push(st.title) }
@@ -158,12 +202,12 @@ fn Hub mut @task_details_get(conn int, trace str) Time -> () {
 }
 
 // The input of `route_state` of a session now.
-fn Hub @route_state_text(at int) -> str {
+fn Hub mut @route_state_text(at int) -> str {
     ro s = @threads[at]
-    ro doc = @route_doc(s.rt.route)
+    ro doc = @route_doc_cached(s.rt.route)
     mut progress = []Progress.new()
     for sub in s.rt.subs {
-        progress.push(parse_progress(read_file("${task_artifact_dir(s.rt.task_dir)}/${s.rt.prog_file(sub.n)}") ?? ""))
+        progress.push(parse_progress(@route_read("${task_artifact_dir(s.rt.task_dir)}/${s.rt.prog_file(sub.n)}") ?? ""))
     }
     ro suggest = task_too_big(s.rt.subs.len(), s.rt.messages, @settings.route_task_limit, @settings.route_task_messages)
     mut required = []bool.new()
@@ -1356,7 +1400,7 @@ fn Hub mut @route_pump_reviews() Proc Detach Time -> () {
 // ----- the observer: the progress files, the trees -----
 
 // The place of the subtask in the list of the tasks that go on: the files it says it touches, from its progress file.
-fn Hub @route_touches(s Dialog, n int) -> []str => tk_touches(read_file("${task_artifact_dir(s.rt.task_dir)}/${s.rt.prog_file(n)}") ?? "")
+fn Hub mut @route_touches(s Dialog, n int) -> []str => tk_touches(@route_read("${task_artifact_dir(s.rt.task_dir)}/${s.rt.prog_file(n)}") ?? "")
 
 type RouteGitRequest { trace str, task_id str, tree str, previous int, tests_path str, main_copy str }
 type RouteGitResult { request RouteGitRequest, unmerged []u8, diff []u8, changes []u8, head []u8, committed []u8, main_tests Option[[]u8] }

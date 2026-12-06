@@ -572,7 +572,7 @@ fn Hub @ctl_task_list(at int, a JsonObject) -> CtlRes {
     ctl_ok(joined(rows, "\n"))
 }
 
-fn Hub @ctl_task_show(at int, a JsonObject, project_only bool = false) -> CtlRes {
+fn Hub mut @ctl_task_show(at int, a JsonObject, project_only bool = false) -> CtlRes {
     ro n = jint(a, "n")
     if n <= 0 { return ctl_err("task show: нужен n — номер задачи (task {action: \"list\"})") }
     mut found = if project_only { -1 } else { @cs_find_number(n) }

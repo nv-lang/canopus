@@ -64,7 +64,7 @@ fn Hub @cs_taken_names(s Dialog) -> []str {
 }
 
 // The rows of the table of the children of a parent: the live sessions, then the rows of the file for the children whose session is gone. `progress`: read the boxes of each child.
-fn Hub @cs_rows(parent_id str, progress bool) -> []ChildRow {
+fn Hub mut @cs_rows(parent_id str, progress bool) -> []ChildRow {
     mut rows = []ChildRow.new()
     for i in @cs_kids(parent_id) {
         ro c = @threads[i]
@@ -72,7 +72,7 @@ fn Hub @cs_rows(parent_id str, progress bool) -> []ChildRow {
         mut done = 0
         mut total = 0
         if progress {
-            ro prog = parse_progress(read_file("${task_artifact_dir(c.rt.task_dir)}/progress.md") ?? "")
+            ro prog = parse_progress(@route_read("${task_artifact_dir(c.rt.task_dir)}/progress.md") ?? "")
             done = prog.done
             total = prog.total
         }
@@ -96,7 +96,7 @@ fn Hub @cs_rows(parent_id str, progress bool) -> []ChildRow {
     if pat >= 0 && @threads[pat].rt.task_open && @threads[pat].rt.task_dir.byte_len() > 0 {
         mut top = 0
         for r in rows { if r.k > top { top = r.k } }
-        for old in children_parse(cs_children_text(@threads[pat].rt.task_dir)) {
+        for old in children_parse(@cs_children_text(@threads[pat].rt.task_dir)) {
             mut live = false
             for r in rows { if r.number == old.number { live = true } }
             if !live {
@@ -129,7 +129,7 @@ fn Hub @cs_in_branch(s Dialog) -> []str {
 }
 
 /// The state of the page with the children, the info of a child and the mark of an epic added (called from `ct_view`).
-fn Hub @cs_view(at int, base str) -> str {
+fn Hub mut @cs_view(at int, base str) -> str {
     ro s = @threads[at]
     ro rows = @cs_rows(s.id, true)
     mut info = ChildInfo { parent: "", parent_name: "", kind: "", parent_no: "", k: 0, target: "", pbranch: "" }
@@ -157,8 +157,8 @@ fn cs_children_path(dir str) -> str {
     "${root}/input/children.md"
 }
 
-fn cs_children_text(dir str) -> str {
-    read_file(cs_children_path(dir)) ?? (read_file("${task_artifact_dir(dir)}/children.md") ?? "")
+fn Hub mut @cs_children_text(dir str) -> str {
+    @route_read(cs_children_path(dir)) ?? (@route_read("${task_artifact_dir(dir)}/children.md") ?? "")
 }
 
 // The table `children.md` is written when it changed (the hub keeps it; a hand may edit it, the rows are read back).
@@ -197,7 +197,7 @@ fn Hub mut @cs_make_epic(at int) Proc Detach Time -> () {
         ji(mark, "on", 1)
         @rt_task_op(at, "epic", mark)
     }
-    if s.rt.task_open && s.rt.task_dir.byte_len() > 0 && @cs_kids(s.id).len() == 0 && cs_children_text(s.rt.task_dir) == "" {
+    if s.rt.task_open && s.rt.task_dir.byte_len() > 0 && @cs_kids(s.id).len() == 0 && @cs_children_text(s.rt.task_dir) == "" {
         ro text = children_table_text(s.rt.number, []ChildRow.new())
         ro wrote = write_file(cs_children_path(s.rt.task_dir), text)
         mut me = @threads[at]
