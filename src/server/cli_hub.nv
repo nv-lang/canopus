@@ -24,7 +24,9 @@ fn cli_thread_row(id str, input JsonObject, restoring bool) -> JsonValue {
 fn cli_thread_matches(row JsonValue, args JsonObject, project Option[str]) -> bool {
     ro value = row.object() ?? JsonObject.new()
     if project.is_some() && jtext(value, "project_id") != project.unwrap() { return false }
-    for pair in [("project", "project_id"), ("environment", "environment"), ("machine", "daemon_id"),
+    ro daemon = jtext(args, if args.get("daemon").is_some() { "daemon" } else { "machine" })
+    if daemon != "" && jtext(value, "daemon_id") != daemon { return false }
+    for pair in [("project", "project_id"), ("environment", "environment"),
         ("parent_thread", "parent_thread_id"), ("status", "thread_status")] {
         ro wanted = jtext(args, pair.0)
         if wanted != "" && jtext(value, pair.1) != wanted { return false }
@@ -58,7 +60,7 @@ fn Hub @cli_list(args JsonObject, caller int, reply ChanTx[str]) -> () {
                 ro ids = value.array() ?? []JsonValue.new()
                 ids.len() > 0 && ids.len() <= 200
             }
-            else { ["project", "environment", "machine", "parent_thread", "status"].contains(key) && value.str().is_some() }
+            else { ["project", "environment", "daemon", "machine", "parent_thread", "status"].contains(key) && value.str().is_some() }
         if !valid { cli_problem(reply, 400, "invalid_arguments", "invalid thread list filter: ${key}"); return }
     }
     ro rows = @cli_thread_rows(args, caller)

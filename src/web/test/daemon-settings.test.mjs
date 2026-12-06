@@ -14,7 +14,7 @@ test('the panel issues and copies one install command, then hides it after regis
     navigator: { clipboard: { async writeText(value) { clipboard.push(value); } } },
   };
   const ui = createDaemonSettings(doc, {
-    async refresh() { return { machines: [] }; },
+    async refresh() { return { daemon_details: [] }; },
     async mutate(op, input) {
       calls.push([op, input]);
       return { id: input.id, install_command: command, expires_at: Date.now() + 60000 };
@@ -44,7 +44,7 @@ test('the panel issues and copies one install command, then hides it after regis
   assert.equal(commandField.value, '');
   assert.equal(q('.daemon-credential').hidden, true);
   assert.match(q('.daemon-list').textContent, /На связи.*Версия 0\.1\.0/);
-  assert.equal(q('.daemon-machine .daemon-status[data-status="online"]').textContent, 'На связи');
+  assert.equal(q('.daemon-entry .daemon-status[data-status="online"]').textContent, 'На связи');
 });
 
 test('the panel shows a relay refusal and pre-fills the installation origin', async () => {
@@ -57,7 +57,7 @@ test('the panel shows a relay refusal and pre-fills the installation origin', as
     reason: 'invalid relay hub credentials',
   };
   const ui = createDaemonSettings(doc, {
-    async refresh() { return { machines: [], relay }; },
+    async refresh() { return { daemon_details: [], relay }; },
   });
   const q = selector => doc.body.querySelector(selector);
   q('dialog').showModal = () => { q('dialog').open = true; };
@@ -78,16 +78,16 @@ test('the panel shows a relay refusal and pre-fills the installation origin', as
 test('the instance catalog keeps availability and compatibility visible', () => {
   const doc = createFakeDocument();
   const ui = createDaemonSettings(doc, {});
-  const machine = { id: 'worker', transport: 'direct', status: 'online', build: '0.2.0',
+  const daemon = { id: 'worker', transport: 'direct', status: 'online', build: '0.2.0',
     update_mode: 'manual', worktree_root: '/srv/worktrees',
     agents: [{ id: 'first', label: 'First', available: true }, { id: 'second', label: 'Second', available: false }] };
-  ui.render([machine]);
+  ui.render([daemon]);
   const list = doc.body.querySelector('.daemon-list');
   assert.match(list.textContent, /Обновление вручную.*\/srv\/worktrees.*First.*Second.*недоступен службе/);
-  assert.equal(daemonAgentAllowed(machine, 'first'), true);
-  assert.equal(daemonAgentAllowed(machine, 'second'), false);
-  assert.equal(daemonAgentAllowed(machine, 'unknown'), false);
-  const refused = { ...machine, status: 'refused', agents: [], reason: 'unsupported daemon protocol version' };
+  assert.equal(daemonAgentAllowed(daemon, 'first'), true);
+  assert.equal(daemonAgentAllowed(daemon, 'second'), false);
+  assert.equal(daemonAgentAllowed(daemon, 'unknown'), false);
+  const refused = { ...daemon, status: 'refused', agents: [], reason: 'unsupported daemon protocol version' };
   ui.render([refused]);
   assert.match(list.textContent, /Подключение отклонено.*unsupported daemon protocol version/);
   assert.equal(daemonAgentAllowed(refused, 'first'), false);
@@ -100,7 +100,7 @@ test('the panel binds an update to the displayed release and shows durable progr
   const worker = { id: 'worker', status: 'online', build: '0.3.0', target_build: '0.4.0', update_mode: 'hub' };
   const ui = createDaemonSettings(doc, {
     async mutate(action, input) { calls.push([action, input]); },
-    async refresh() { return { machines: [worker] }; },
+    async refresh() { return { daemon_details: [worker] }; },
   });
   const list = doc.body.querySelector('.daemon-list');
   const button = () => list.querySelectorAll('button').find(element => element.textContent === 'Обновить');
@@ -120,7 +120,7 @@ test('the managed daemon displays the hub binary and has no remote lifecycle con
   const doc = createFakeDocument();
   const ui = createDaemonSettings(doc, {});
   ui.render([{ id: 'local', status: 'online', update_mode: 'hub-binary', build: '0.3.0' }]);
-  const row = doc.body.querySelector('.daemon-machine');
+  const row = doc.body.querySelector('.daemon-entry');
   assert.match(row.textContent, /Бинарник хаба/);
   assert.equal(row.querySelector('button'), null);
 });

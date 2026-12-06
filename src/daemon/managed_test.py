@@ -358,7 +358,7 @@ def run(binary, use_relay=False):
                                       env=env, stdout=log, stderr=log)
             try:
                 wait_for(lambda: any(row["id"] == b and row["status"] == "online"
-                                     for row in json.loads(ha.api("daemons"))["machines"]), 20)
+                                     for row in json.loads(ha.api("daemons"))["daemon_details"]), 20)
                 spawned = command(binary, env, "--via", a, "thread", "spawn", "--daemon", b,
                                   "--agent", "fixture", "--title", "remote-target", "--json")
                 target = json.loads(spawned)["thread_id"]

@@ -23,7 +23,7 @@ const { chromium } = await import(pathToFileURL(path.resolve(playwrightPath)).hr
 const binary = path.resolve(binaryPath);
 const root = mkdtempSync(path.join(os.tmpdir(), 'canopus-search-live-'));
 const folder = name => path.join(root, name);
-const machine = 'fixture-search-daemon';
+const daemon = 'fixture-search-daemon';
 const env = { ...process.env, HOME: folder('profile'), USERPROFILE: folder('profile'), PYTHONDONTWRITEBYTECODE: '1' };
 delete env.CANOPUS_DAEMON_ID;
 const children = [];
@@ -84,7 +84,7 @@ function openPage(port) {
     send(kind, input) {
       socket.send(JSON.stringify({ id: `search-live-${Math.random().toString(36).slice(2)}`, trace: input.trace, step: 0, kind, input, time: Date.now() }));
     },
-    // the turn of the fixture agent is waited longer than the rest: under the load of the machine the first start of an agent is slow
+    // the turn of the fixture agent is waited longer than the rest: under host load the first start of an agent is slow
     until(predicate, label, timeout = 60000) {
       const at = queue.findIndex(predicate);
       if (at >= 0) return Promise.resolve(queue.splice(at, 1)[0]);
@@ -137,11 +137,11 @@ let failed = false;
 try {
   mkdirSync(folder('profile'));
   mkdirSync(folder('state/daemon-keys'), { recursive: true });
-  writeFileSync(folder(`state/daemon-keys/${machine}.key`), 'b'.repeat(64), { mode: 0o600 });
-  const [, daemonPort] = await start(['daemon', 'start', '--id', machine, '--port', '0', '--key-file', folder(`state/daemon-keys/${machine}.key`)],
+  writeFileSync(folder(`state/daemon-keys/${daemon}.key`), 'b'.repeat(64), { mode: 0o600 });
+  const [, daemonPort] = await start(['daemon', 'start', '--id', daemon, '--port', '0', '--key-file', folder(`state/daemon-keys/${daemon}.key`)],
     'stdout', /listening on 127\.0\.0\.1:(\d+)/);
   const port = await freePort();
-  json('state/daemon.json', { daemons: [{ id: machine, host: '127.0.0.1', port: Number(daemonPort), cwd: root }] });
+  json('state/daemon.json', { daemons: [{ id: daemon, host: '127.0.0.1', port: Number(daemonPort), cwd: root }] });
   const pgStore = process.env.SEARCH_LIVE_STORE === 'pg';
   json('config.json', {
     port, store: pgStore ? 'pg' : 'files', voice: false, parent_notifications: 'off',
@@ -175,7 +175,7 @@ try {
   for (let n = 1; n <= TOTAL; n += 1) {
     const trace = `search-live-${String(n).padStart(2, '0')}`;
     const project = n % 2 ? 'Canopus' : 'Nova';
-    wire.send('session_created', { trace, agent: 'search-fixture', daemon_id: machine, name: `Поток проверки ${n}`, project, workspace_explicit: true });
+    wire.send('session_created', { trace, agent: 'search-fixture', daemon_id: daemon, name: `Поток проверки ${n}`, project, workspace_explicit: true });
     await wire.until(item => item.kind === 'session_created' && item.trace === trace, 'session_created');
     // every message ends with one common word: a query by it must find every thread of the index
     const text = `${n % 3 === 0 ? `Ошибкa индекса номер ${n}` : `Распределение задач на неделю ${n}`} маркер${n % 2 ? '' : ' тоже'}`;
@@ -189,7 +189,7 @@ try {
   if (!process.env.SEARCH_LIVE_NO_OPEN) {
   // a thread whose turn never ends: its message is searched while the turn runs
   const openTrace = 'search-live-open';
-  wire.send('session_created', { trace: openTrace, agent: 'search-fixture', daemon_id: machine, name: 'Открытый ход', project: 'Canopus', workspace_explicit: true });
+  wire.send('session_created', { trace: openTrace, agent: 'search-fixture', daemon_id: daemon, name: 'Открытый ход', project: 'Canopus', workspace_explicit: true });
   await wire.until(item => item.kind === 'session_created' && item.trace === openTrace, 'session_created');
   wire.send('user_message', { trace: openTrace, text: 'hold-turn иголканайдётся' });
   await wire.until(item => item.kind === 'agent_chunk' && item.trace === openTrace, 'agent_chunk');

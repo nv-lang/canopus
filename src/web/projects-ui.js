@@ -96,12 +96,12 @@ export function createProjectsUi(doc, deps) {
   }
 
   /** Открыть окно выбора папки. Результат: нормальный путь или null (отмена). */
-  function pickFolder(start = '', { listFolders = api.fsList, machine = '', startAtLast = false } = {}) {
+  function pickFolder(start = '', { listFolders = api.fsList, daemon = '', startAtLast = false } = {}) {
     let state = { path: '', parent: null, entries: [], recent: [], error: '', loading: true, search: '', selectedPath: '' };
     let ticket = 0;
     let history = [];
     let historyAt = -1;
-    const FAVORITES_KEY = 'canopus-folder-picker-favorites-v1' + (machine ? ':' + machine : '');
+    const FAVORITES_KEY = 'canopus-folder-picker-favorites-v1' + (daemon ? ':' + daemon : '');
     let favorites = [];
     try {
       const saved = JSON.parse(doc.defaultView?.localStorage?.getItem(FAVORITES_KEY) || '[]');
@@ -142,7 +142,7 @@ export function createProjectsUi(doc, deps) {
         h(doc, 'div', { class: 'picker-bar' }, backButton, upButton, rootsButton, favoriteButton, h(doc, 'span', { class: 'muted picker-hint', text: t('picker.hint') })),
         breadcrumbs, listTitle, list, note, recentBox, errorBox);
     const dialog = dialogShell('picker-title', 'picker',
-      h(doc, 'h3', { id: 'picker-title', text: [t('picker.title'), machine].filter(Boolean).join(' · ') }),
+      h(doc, 'h3', { id: 'picker-title', text: [t('picker.title'), daemon].filter(Boolean).join(' · ') }),
       h(doc, 'div', { class: 'picker-body' }, content, cover),
       uiActions(doc, cancel, choose));
     const layer = pushLayer(dialog, { cancelValue: null, scrimClose: true });
@@ -617,7 +617,7 @@ export function createProjectsUi(doc, deps) {
   function editCheckout(project, daemon, availableDaemons = [], choice = Object.create(null)) {
     const path = h(doc, 'input', { type: 'text', name: 'path', class: 'mono', required: true, spellcheck: 'false', autocomplete: 'off' });
     const target = availableDaemons.length ? h(doc, 'select', { name: 'daemon', required: true },
-      ...availableDaemons.map(machine => h(doc, 'option', { value: machine.id, text: machine.name || machine.id }))) : null;
+      ...availableDaemons.map(daemon => h(doc, 'option', { value: daemon.id, text: daemon.name || daemon.id }))) : null;
     if (target) target.value = availableDaemons[0].id;
     const repository = h(doc, 'input', { type: 'text', name: 'repository', class: 'mono', spellcheck: 'false', autocomplete: 'off' });
     const existing = h(doc, 'input', { type: 'radio', name: 'checkout-mode', value: 'existing', checked: true });
@@ -637,8 +637,8 @@ export function createProjectsUi(doc, deps) {
       progress, error, uiActions(doc, cancel, save));
     const layer = pushLayer(dialogShell('checkout-title', 'proj-editor',
       h(doc, 'h3', { id: 'checkout-title', text: ['Подключение проекта', project.name, daemon].filter(Boolean).join(' · ') }), form));
-    const machine = () => target?.value || daemon;
-    let selections = choice[machine()] ??= {};
+    const selectedDaemonId = () => target?.value || daemon;
+    let selections = choice[selectedDaemonId()] ??= {};
     let home = '';
     let load = 0;
     function paint() {
@@ -657,7 +657,7 @@ export function createProjectsUi(doc, deps) {
     }
     async function loadDefaults() {
       const id = ++load;
-      const daemonId = machine();
+      const daemonId = selectedDaemonId();
       selections = choice[daemonId] ??= {};
       selections.folder ??= project.daemonSources?.[daemonId] || '';
       home = '';
@@ -689,9 +689,9 @@ export function createProjectsUi(doc, deps) {
     path.addEventListener('input', () => { selections[clone.checked ? 'clonePath' : 'folder'] = path.value; });
     repository.addEventListener('input', () => { selections.repository = repository.value; });
     browse.addEventListener('click', async () => {
-      const daemonId = machine();
+      const daemonId = selectedDaemonId();
       const picked = await pickFolder(path.value || home, {
-        machine: daemonId,
+        daemon: daemonId,
         listFolders: (folder) => api.checkoutFolders(project.id, daemonId, folder),
       });
       if (picked) {
@@ -709,7 +709,7 @@ export function createProjectsUi(doc, deps) {
       showError('');
       progress.textContent = clone.checked ? 'Демон клонирует репозиторий…' : 'Демон проверяет папку…';
       progress.hidden = false;
-      const result = await api.saveCheckout(project.id, machine(), path.value.trim(), clone.checked ? repository.value.trim() : '');
+      const result = await api.saveCheckout(project.id, selectedDaemonId(), path.value.trim(), clone.checked ? repository.value.trim() : '');
       layer.busy = false;
       for (const control of controls) control.disabled = false;
       progress.hidden = true;
@@ -725,9 +725,9 @@ export function createProjectsUi(doc, deps) {
     return layer.promise;
   }
 
-  // ---- новый проект (задача 361, по образцу BB ProjectPathDialog): машина → папка на ней → имя
+  // ---- новый проект (задача 361, по образцу BB ProjectPathDialog): демон → его папка → имя
 
-  /** Компактный обзор папок машины: путь редактируется вручную, ниже — подпапки открытой папки. Выбранный путь — всегда текст поля. */
+  /** Компактный обзор папок демона: путь редактируется вручную, ниже — подпапки открытой папки. Выбранный путь — всегда текст поля. */
   function folderBrowser({ listFolders, placeholder, onChange = () => {} }) {
     const pathInput = h(doc, 'input', { type: 'text', name: 'path', class: 'mono', required: true, spellcheck: 'false', autocomplete: 'off', placeholder, 'aria-label': t('project.new_path') });
     const upButton = h(doc, 'button', { type: 'button', class: 'icon-btn small', 'aria-label': t('project.new_up'), title: t('project.new_up'), hidden: true }, icon(doc, 'i-arrow-up'));
@@ -765,15 +765,15 @@ export function createProjectsUi(doc, deps) {
   }
 
   /**
-   * «Новый проект» из нового потока: машина выбирается до просмотра папок, папку проверяет машина (демон — на своей стороне),
-   * проект регистрируется и получает checkout на выбранной машине. Результат: { id, daemonId, path } или null (отмена).
+   * «Новый проект» из нового потока: демон выбирается до просмотра папок, папку проверяет демон,
+   * проект регистрируется и получает checkout на выбранном демоне. Результат: { id, daemonId, path } или null (отмена).
    */
-  function createProject({ names = [], machines = [], daemon = '' } = {}) {
-    const usable = machines.filter((machine) => machine.id && machine.status !== 'offline' && machine.status !== 'revoked');
-    const machineLabel = (machine) => machine.id === 'local' ? t('project.local_machine') : (machine.name || machine.id);
-    const target = usable.length ? h(doc, 'select', { name: 'daemon', required: true, 'aria-label': t('project.new_machine') },
-      ...usable.map((machine) => h(doc, 'option', { value: machine.id, text: machineLabel(machine) }))) : null;
-    if (target && usable.some((machine) => machine.id === daemon)) target.value = daemon;
+  function createProject({ names = [], daemons = [], daemon = '' } = {}) {
+    const usable = daemons.filter((daemon) => daemon.id && daemon.status !== 'offline' && daemon.status !== 'revoked');
+    const daemonLabel = (daemon) => daemon.id === 'local' ? t('project.local_daemon') : (daemon.name || daemon.id);
+    const target = usable.length ? h(doc, 'select', { name: 'daemon', required: true, 'aria-label': t('project.new_daemon') },
+      ...usable.map((daemon) => h(doc, 'option', { value: daemon.id, text: daemonLabel(daemon) }))) : null;
+    if (target && usable.some((entry) => entry.id === daemon)) target.value = daemon;
     const name = h(doc, 'input', { type: 'text', name: 'name', class: 'project-name-input', required: true, spellcheck: 'false', autocomplete: 'off', 'aria-label': t('project.new_name') });
     const error = h(doc, 'p', { class: 'field-error', role: 'alert', hidden: true });
     const progress = h(doc, 'p', { class: 'muted', role: 'status', hidden: true });
@@ -781,29 +781,29 @@ export function createProjectsUi(doc, deps) {
     const save = h(doc, 'button', { type: 'submit', class: 'primary', text: t('project.new_submit'), disabled: !target });
     const browserHost = h(doc, 'div', { class: 'browser-host' });
     const form = h(doc, 'form', { class: 'proj-form project-new' },
-      target ? h(doc, 'label', { class: 'field' }, h(doc, 'span', { text: t('project.new_machine') }), target)
-        : h(doc, 'p', { class: 'field-error', role: 'alert', text: t('project.new_no_machine') }),
+      target ? h(doc, 'label', { class: 'field' }, h(doc, 'span', { text: t('project.new_daemon') }), target)
+        : h(doc, 'p', { class: 'field-error', role: 'alert', text: t('project.new_no_daemon') }),
       browserHost,
       h(doc, 'label', { class: 'field' }, h(doc, 'span', { text: t('project.new_name') }), name),
       progress, error, uiActions(doc, cancel, save));
     const layer = pushLayer(dialogShell('project-new-title', 'proj-editor',
       h(doc, 'h3', { id: 'project-new-title', text: t('project.new_title') }),
       h(doc, 'p', { class: 'muted project-new-hint', text: t('project.new_hint') }), form), { cancelValue: null, scrimClose: true });
-    const machineId = () => target?.value || '';
+    const selectedDaemonId = () => target?.value || '';
     const browsers = new Map();
     let nameTouched = false;
     const deriveName = () => {
       if (nameTouched) return;
-      const path = browsers.get(machineId())?.value() || '';
+      const path = browsers.get(selectedDaemonId())?.value() || '';
       name.value = path ? uniqueProjectName(folderName(path) || path, names) : '';
     };
     function showBrowser() {
-      const id = machineId();
+      const id = selectedDaemonId();
       if (!browsers.has(id)) {
         const local = id === 'local';
-        // Имя выводится из папки, пока его не поправили; правка пути или смена машины снимает прежний отказ.
+        // Имя выводится из папки, пока его не поправили; правка пути или смена демона снимает прежний отказ.
         const changed = () => { deriveName(); showError(''); };
-        const browser = folderBrowser({ listFolders: local ? api.fsList : (folder) => api.daemonFolders(id, folder), placeholder: local ? '/path/to/project' : '/path/on/machine', onChange: changed });
+        const browser = folderBrowser({ listFolders: local ? api.fsList : (folder) => api.daemonFolders(id, folder), placeholder: local ? '/path/to/project' : '/path/to/checkout', onChange: changed });
         browser.input.addEventListener('input', changed);
         browsers.set(id, browser);
         browser.set('').then(deriveName);
@@ -818,7 +818,7 @@ export function createProjectsUi(doc, deps) {
     form.addEventListener('submit', async (event) => {
       event.preventDefault();
       if (layer.busy || !target) return;
-      const id = machineId();
+      const id = selectedDaemonId();
       const path = browsers.get(id)?.value() || '';
       if (!path) { showError(t('project.new_no_path')); browsers.get(id)?.input.focus(); return; }
       const local = id === 'local';

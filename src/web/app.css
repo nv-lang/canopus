@@ -1340,7 +1340,7 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .field { display: grid; gap: 6px; font-size: 13px; color: var(--fg-muted); }
 .field input { color: var(--fg); font-size: 15px; }
 .field-error { margin: 0 !important; color: var(--danger); font-size: 13px; }
-/* Новый проект (задача 361, по образцу BB ProjectPathDialog): машина, компактный обзор папок, имя; без лишних подписей. */
+/* Новый проект (задача 361, по образцу BB ProjectPathDialog): демон, компактный обзор папок, имя; без лишних подписей. */
 .project-new { gap: 12px; }
 .project-new-hint { margin: -6px 0 0; }
 .folder-browser { display: grid; gap: 6px; }
@@ -1879,8 +1879,8 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .daemon-settings { color: var(--fg); }
 .daemon-settings::backdrop { background: var(--scrim); }
 .daemon-list { display: grid; gap: 8px; padding: 0; margin: 0 0 16px; list-style: none; }
-.daemon-machine { display: flex; align-items: start; flex-wrap: wrap; gap: 8px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); }
-.daemon-machine > div { flex: 1; overflow-wrap: anywhere; }
+.daemon-entry { display: flex; align-items: start; flex-wrap: wrap; gap: 8px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius); }
+.daemon-entry > div { flex: 1; overflow-wrap: anywhere; }
 .daemon-credential { margin: 12px 0; }
 
 .composer-commands {

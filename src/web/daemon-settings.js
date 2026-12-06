@@ -23,21 +23,21 @@ const UPDATE_LABEL = {
   failed: 'daemon.update_failed',
 };
 
-export function daemonDisplayName(machine) {
-  return machine.update_mode === 'hub-binary' ? t('project.local_machine') : machine.name || machine.id;
+export function daemonDisplayName(daemon) {
+  return daemon.update_mode === 'hub-binary' ? t('project.local_daemon') : daemon.name || daemon.id;
 }
 
 export function daemonStatus(status) {
   return t(STATUS_LABEL[status] || STATUS_LABEL.checking);
 }
 
-export function daemonAgentAllowed(machine, id) {
-  if (machine?.transport !== 'direct') return true;
-  return machine.status === 'online' && (machine.agents || []).some(agent => agent.id === id && agent.available === true);
+export function daemonAgentAllowed(daemon, id) {
+  if (daemon?.transport !== 'direct') return true;
+  return daemon.status === 'online' && (daemon.agents || []).some(agent => agent.id === id && agent.available === true);
 }
 
-export function daemonAddress(machine) {
-  return machine.hub || (machine.host && machine.port ? `${machine.host}:${machine.port}` : '');
+export function daemonAddress(daemon) {
+  return daemon.hub || (daemon.host && daemon.port ? `${daemon.host}:${daemon.port}` : '');
 }
 
 export function daemonContact(lastContact) {
@@ -128,12 +128,12 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
     }
   }
 
-  function render(machines, relay) {
-    if (issuedId && (expiresAt <= Date.now() || machines.some(machine => machine.id === issuedId && machine.status !== 'pending'))) {
+  function render(daemons, relay) {
+    if (issuedId && (expiresAt <= Date.now() || daemons.some(daemon => daemon.id === issuedId && daemon.status !== 'pending'))) {
       clearCredential();
     }
     if (relay?.origin && !address.value) address.value = relay.origin;
-    const next = JSON.stringify([machines, relay?.address, relay?.status, relay?.reason]);
+    const next = JSON.stringify([daemons, relay?.address, relay?.status, relay?.reason]);
     if (next === signature) return;
     signature = next;
     if (relay && relay.address) {
@@ -146,13 +146,13 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
       relayLine.hidden = true;
       relayLine.textContent = '';
     }
-    list.replaceChildren(...machines.map((machine) => {
-      const { id, host, port, hub, cwd, status, build, reason, worktree_root: worktreeRoot, update_mode: updateMode, target_build: target, update: operation, last_contact: lastContact } = machine;
+    list.replaceChildren(...daemons.map((daemon) => {
+      const { id, host, port, hub, cwd, status, build, reason, worktree_root: worktreeRoot, update_mode: updateMode, target_build: target, update: operation, last_contact: lastContact } = daemon;
       const versionInfo = [build && t('daemon.version', { version: build }), updateMode && t(UPDATE_MODE[updateMode] || 'daemon.update_manual')].filter(Boolean).join(' · ');
-      const row = h(doc, 'li', { class: 'daemon-machine' },
+      const row = h(doc, 'li', { class: 'daemon-entry' },
         h(doc, 'div', {},
-          h(doc, 'strong', { text: daemonDisplayName(machine) }),
-          h(doc, 'span', { class: 'muted', text: ` · ${daemonAddress(machine)}` }),
+          h(doc, 'strong', { text: daemonDisplayName(daemon) }),
+          h(doc, 'span', { class: 'muted', text: ` · ${daemonAddress(daemon)}` }),
           h(doc, 'div', {},
             h(doc, 'span', { class: 'daemon-status', 'data-status': status, text: daemonStatus(status) }),
             versionInfo ? ` · ${versionInfo}` : null),
@@ -164,22 +164,22 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
             operation.reason,
           ].filter(Boolean).join(' · ') }) : null,
           worktreeRoot ? h(doc, 'div', { class: 'muted', text: `Корень рабочих деревьев · ${worktreeRoot}` }) : null,
-          machine.agents?.length ? h(doc, 'ul', {}, ...machine.agents.map(agent =>
+          daemon.agents?.length ? h(doc, 'ul', {}, ...daemon.agents.map(agent =>
             h(doc, 'li', { text: `${agent.label}${agent.available ? '' : ' · недоступен службе'}` }))) : null,
           reason ? h(doc, 'div', { text: reason }) : null,
           h(doc, 'div', { class: 'muted', text: daemonContact(lastContact) }),
-          machine.revocation === 'pending' ? h(doc, 'div', { class: 'muted', text: t('daemon.revoke_pending') })
-            : machine.revocation === 'unconfirmed' ? h(doc, 'div', { class: 'muted', text: t('daemon.revoke_unconfirmed') }) : null,
+          daemon.revocation === 'pending' ? h(doc, 'div', { class: 'muted', text: t('daemon.revoke_pending') })
+            : daemon.revocation === 'unconfirmed' ? h(doc, 'div', { class: 'muted', text: t('daemon.revoke_unconfirmed') }) : null,
         ),
       );
-      if (status === 'pending' || status === 'expired' || (status === 'refused' && machine.phase === 'pending')) {
+      if (status === 'pending' || status === 'expired' || (status === 'refused' && daemon.phase === 'pending')) {
         const reissue = h(doc, 'button', { type: 'button', text: t('daemon.reissue') });
         reissue.addEventListener('click', () => {
           if (pending) return;
           if (hub) {
             idInput.value = id;
             address.value = hub;
-            platform.value = machine.platform || 'windows';
+            platform.value = daemon.platform || 'windows';
             cwdInput.value = cwd || '';
             form.requestSubmit();
           } else {
@@ -209,7 +209,7 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
       }
       return row;
     }));
-    if (!machines.length) list.append(h(doc, 'li', { class: 'muted', text: t('daemon.empty') }));
+    if (!daemons.length) list.append(h(doc, 'li', { class: 'muted', text: t('daemon.empty') }));
   }
 
   async function issueCredential(input) {
@@ -242,7 +242,7 @@ export function createDaemonSettings(doc, { refresh, mutate }) {
     const current = generation;
     try {
       const data = await refresh();
-      if (current === generation && dialog.open) render(data.machines || [], data.relay);
+      if (current === generation && dialog.open) render(data.daemon_details ?? data.machines ?? [], data.relay);
     } catch {
       if (current === generation && dialog.open) notice.textContent = t('daemon.failed');
     }

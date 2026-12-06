@@ -101,7 +101,7 @@ export fn terminal_auth_available(program str) -> bool {
 }
 
 export fn start_auth_terminal(launch AuthLaunch, descriptor str, index int) Detach Time -> Result[AuthTerminal, str] {
-    if !terminal_auth_available(launch.program) { return Err("Терминальный вход на этой машине недоступен.") }
+    if !terminal_auth_available(launch.program) { return Err("Терминальный вход на этом демоне недоступен.") }
     ro init = match parse_rpc(descriptor) {
         RpcResult { id, result } => result
         _ => return Err("Способ входа устарел.")

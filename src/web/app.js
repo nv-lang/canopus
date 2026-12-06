@@ -20,7 +20,7 @@ import { chooseMode, createTransport, parseAgentRegistry, loadModelMetadata } fr
 import { createDaemonSettings, daemonAgentAllowed, daemonRequest } from './daemon-settings.js';
 import { createSettings, createSettingsApi } from './settings.js';
 import { createProjectsApi } from './projects-api.js';
-import { environmentDaemon, hasMachineSource, missingMachineSource } from './projects.js';
+import { environmentDaemon, hasDaemonSource, missingDaemonSource } from './projects.js';
 import { routeSignal, normalizeRoute, parseRouteState } from './routes.js';
 import { canopusSignal } from './canopus-task.js';
 import { createLoading } from './loading.js';
@@ -33,14 +33,15 @@ function refreshDaemons() {
     inventoryRequest = daemonRequest((...args) => fetch(...args)).then((data) => {
       if (Array.isArray(data?.daemons)) {
         const byId = new Map();
-        for (const machine of Array.isArray(data.machines) ? data.machines : []) {
-          if (!machine || ['expired', 'revoked'].includes(machine.status)) continue;
-          byId.set(machine.id, machine);
+        const details = data.daemon_details ?? data.machines;
+        for (const daemon of Array.isArray(details) ? details : []) {
+          if (!daemon || ['expired', 'revoked'].includes(daemon.status)) continue;
+          byId.set(daemon.id, daemon);
         }
         ui.daemonsLoaded = true; // инвентарь получен: черновик с проектом можно отправлять, не боясь уйти с хаба мимо демона
-        const machines = data.daemons.filter((id) => typeof id === 'string').map((id) => byId.get(id) || { id, status: 'checking' });
-        if (JSON.stringify(machines) !== JSON.stringify(ui.daemonMachines)) {
-          ui.daemonMachines = machines;
+        const daemons = data.daemons.filter((id) => typeof id === 'string').map((id) => byId.get(id) || { id, status: 'checking' });
+        if (JSON.stringify(daemons) !== JSON.stringify(ui.availableDaemons)) {
+          ui.availableDaemons = daemons;
           render();
         }
       }
@@ -171,7 +172,7 @@ const ui = {
   sidePanel: null,
   split: null, // вторая лента рядом с текущей (разделённый вид): { id, turn, role }
   restoreQueued: new Map(),
-  selected: null, projects: null, daemonMachines: [], pane: 'list', flash: '', flashTone: 'error', awaiting: linkedThread(), theme: readTheme(), pins: readPins(), unread: readUnread(), unviewedMail: readUnviewedMail(), acked: {}, silentMin: SILENT_DEFAULT_MIN, notify: { bell: notifier.bellOn(), sound: notifier.soundOn(), denied: false },
+  selected: null, projects: null, availableDaemons: [], pane: 'list', flash: '', flashTone: 'error', awaiting: linkedThread(), theme: readTheme(), pins: readPins(), unread: readUnread(), unviewedMail: readUnviewedMail(), acked: {}, silentMin: SILENT_DEFAULT_MIN, notify: { bell: notifier.bellOn(), sound: notifier.soundOn(), denied: false },
 };
 // A failed first create has no server row to select. Reopen its saved local copy on reload;
 // an explicit session link always takes precedence. This never resends anything.
@@ -550,7 +551,7 @@ function connectDraftDaemon(trace, project, daemonId, worktree) {
     await loadProjects();
     if (model.sessions[trace]?.projectId !== project.id || !model.sessions[trace]?.draft) return false;
     const updated = ui.projects?.find(item => item.id === project.id);
-    if (!hasMachineSource(updated || project, daemonId)) {
+    if (!hasDaemonSource(updated || project, daemonId)) {
       flash('Checkout сохранён. Не удалось обновить список проектов. Повторите запуск.');
       return false;
     }
@@ -985,7 +986,7 @@ const handlers = {
     }
     let reserved = null;
     if (draft && draft.draft) {
-      // Задача 361: после загрузки страницы проекты и инвентарь машин могут ещё не прийти; отправленный сейчас черновик
+      // Задача 361: после загрузки страницы проекты и список демонов могут ещё не прийти; отправленный сейчас черновик
       // уйдёт с хаба без проекта и привязки к демону. Ждём их один раз, затем отправляем тем же текстом.
       if (!registryWaited && (draft.projectId || draft.daemonId) && (!ui.projects || !ui.daemonsLoaded)) {
         return Promise.all([ui.projects ? null : loadProjects(), ui.daemonsLoaded ? null : refreshDaemons().catch(() => null)])
@@ -996,23 +997,23 @@ const handlers = {
         return checkoutInProgress.then(() => handlers.sendOwnerMessage(trace, text, images, urgent, asText, registryWaited, origin));
       }
       const project = ui.projects?.find(item => item.id === draft.projectId);
-      const daemonId = environmentDaemon(project, ui.daemonMachines, draft.daemonId);
-      const machine = ui.daemonMachines.find(entry => entry.id === daemonId);
-      if (machine?.status === 'offline' || machine?.status === 'revoked') {
+      const daemonId = environmentDaemon(project, ui.availableDaemons, draft.daemonId);
+      const daemon = ui.availableDaemons.find(entry => entry.id === daemonId);
+      if (daemon?.status === 'offline' || daemon?.status === 'revoked') {
         flash(t('daemon.unavailable', { id: daemonId }));
         return false;
       }
-      if (project && machine && daemonId !== 'local' && !hasMachineSource(project, daemonId)) {
+      if (project && daemon && daemonId !== 'local' && !hasDaemonSource(project, daemonId)) {
         return connectDraftDaemon(trace, project, daemonId, draft.worktree).then(connected =>
           connected && handlers.sendOwnerMessage(trace, text, images, urgent, asText, false, origin));
       }
-      if (project && ui.daemonMachines.length && !ui.daemonMachines.some(machine =>
-        (!draft.daemonId || machine.id === draft.daemonId) && hasMachineSource(project, machine.id))) {
-        flash(missingMachineSource);
+      if (project && ui.availableDaemons.length && !ui.availableDaemons.some(daemon =>
+        (!draft.daemonId || daemon.id === draft.daemonId) && hasDaemonSource(project, daemon.id))) {
+        flash(missingDaemonSource);
         return false;
       }
-      if (!daemonAgentAllowed(machine, draft.agent)) {
-        flash(machine.reason || 'Выберите агента, доступного на этом демоне.');
+      if (!daemonAgentAllowed(daemon, draft.agent)) {
+        flash(daemon.reason || 'Выберите агента, доступного на этом демоне.');
         return false;
       }
       // Protect the first message before even creating its session (creation may fail too).
@@ -1038,7 +1039,7 @@ const handlers = {
       input.worktree = Boolean(draft.projectId && draft.folder) && input.worktree;
       input.workspace_explicit = true; // new UI always states the chosen place, unlike old journal defaults
       if (draft.projectId && draft.sourceBranch) input.source_branch = draft.sourceBranch;
-      if (draft.daemonId || machine?.transport === 'direct' || remote || (draft.parent && daemonId)) input.daemon_id = daemonId;
+      if (draft.daemonId || daemon?.transport === 'direct' || remote || (draft.parent && daemonId)) input.daemon_id = daemonId;
       if (draft.projectId && draft.environmentPath) {
         input.environment_mode = 'reuse';
         input.environment_path = draft.environmentPath;
@@ -1147,10 +1148,10 @@ const handlers = {
     if (!draft) return false;
     if (!draft.draft) return send('task_draft_save', trace, nextStep(model, trace), { base: '', text: '' });
     const project = ui.projects?.find(item => item.id === draft.projectId);
-    const daemonId = environmentDaemon(project, ui.daemonMachines, draft.daemonId);
-    const machine = ui.daemonMachines.find(entry => entry.id === daemonId);
-    if (['offline', 'revoked'].includes(machine?.status) || !daemonAgentAllowed(machine, draft.agent)) {
-      flash(machine?.reason || t('daemon.unavailable', { id: daemonId }));
+    const daemonId = environmentDaemon(project, ui.availableDaemons, draft.daemonId);
+    const daemon = ui.availableDaemons.find(entry => entry.id === daemonId);
+    if (['offline', 'revoked'].includes(daemon?.status) || !daemonAgentAllowed(daemon, draft.agent)) {
+      flash(daemon?.reason || t('daemon.unavailable', { id: daemonId }));
       return false;
     }
     if (project && daemonId && daemonId !== 'local' && draft.worktree) {
@@ -1281,7 +1282,7 @@ async function start() {
       async mutate(action, input) {
         const result = await daemonRequest((...args) => fetch(...args), action, input);
         await inventoryRequest?.catch(() => {});
-        refreshDaemons().then((data) => daemonSettings.render(data.machines || [])).catch(() => {});
+        refreshDaemons().then((data) => daemonSettings.render(data.daemon_details ?? data.machines ?? [])).catch(() => {});
         return result;
       },
     });
@@ -1314,7 +1315,7 @@ async function start() {
         await loadProjects();
         return result;
       },
-      daemons: () => ui.daemonMachines ?? [],
+      daemons: () => ui.availableDaemons ?? [],
     });
     settings.open(id, section);
   }
@@ -1331,7 +1332,7 @@ async function start() {
     app: document.getElementById('app'), side: document.getElementById('side'),
     main: document.getElementById('main'), rail: document.getElementById('rail'),
     status: document.getElementById('status'), overlay: document.getElementById('overlay'),
-  }, { agents, now: ctx.now, handlers, registryFailed, registryPending: picked.mode === 'ws', imageSrc: mock ? mock.mockImageSrc : undefined, projectsApi, pools: () => poolInfo, daemonMachines: () => ui.daemonMachines, openDaemonSettings: picked.mode === 'ws' ? openDaemonSettings : undefined, openSettings: picked.mode === 'ws' ? openSettings : undefined, modelMetadata: () => modelMetadata });
+  }, { agents, now: ctx.now, handlers, registryFailed, registryPending: picked.mode === 'ws', imageSrc: mock ? mock.mockImageSrc : undefined, projectsApi, pools: () => poolInfo, availableDaemons: () => ui.availableDaemons, openDaemonSettings: picked.mode === 'ws' ? openDaemonSettings : undefined, openSettings: picked.mode === 'ws' ? openSettings : undefined, modelMetadata: () => modelMetadata });
   // Глобальный поиск потоков (задача 376): Ctrl+K (Cmd+K) открывает диалог поверх страницы; открытое окно настроек не трогаем.
   const threadSearch = createSearchUi(document, { now: ctx.now, timers,
     openThread(item) {

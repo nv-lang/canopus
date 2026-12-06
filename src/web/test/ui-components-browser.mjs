@@ -43,7 +43,7 @@ try {
       await dialog.getByRole('button', { name: 'Диагностика запуска агентов', exact: true }).click();
       await dialog.getByRole('button', { name: 'Показать актуальные статусы', exact: true }).waitFor();
       await page.screenshot({ path: join(outDir, `components-diagnostic-${theme}-${width}.png`) });
-      await dialog.getByRole('button', { name: 'Демон на машине Хаба', exact: true }).click();
+      await dialog.getByRole('button', { name: 'Демон хаба', exact: true }).click();
       const env = dialog.getByRole('textbox', { name: 'Разрешённые имена переменных окружения', exact: true });
       await env.fill('NAME=VALUE');
       assert.equal(await env.getAttribute('aria-describedby'), 'settings-project-env-hint settings-project-env-error');

@@ -78,12 +78,12 @@ fn settings_router(root str) -> Router {
     }
 }
 
-/// The daemon management of the test: answers every `list` with the given machines (the rest is refused).
-fn serve_inventory(rx ChanRx[DaemonAdminRequest], machines str) -> () {
+/// The daemon management of the test: answers every `list` with the given daemons (the rest is refused).
+fn serve_inventory(rx ChanRx[DaemonAdminRequest], daemons str) -> () {
     while true {
         match rx.recv() {
             Some(req) => {
-                ro body = if req.op == "list" { "{\"machines\":[${machines}]}" } else { "{}" }
+                ro body = if req.op == "list" { "{\"daemon_details\":[${daemons}]}" } else { "{}" }
                 ro status = if req.op == "list" { 200 } else { 400 }
                 ro sent = req.reply.try_send(DaemonAdminReply { status, body })
             }
@@ -92,8 +92,8 @@ fn serve_inventory(rx ChanRx[DaemonAdminRequest], machines str) -> () {
     }
 }
 
-/// The router of an instance whose daemon management is served: the inventory has exactly the given machines.
-fn settings_router_inventory(root str, machines str) Detach -> Router {
+/// The router of an instance whose daemon management is served: the inventory has exactly the given daemons.
+fn settings_router_inventory(root str, daemons str) Detach -> Router {
     ro hub = Chan[HubCommand].new(4)
     ro admin = Chan[DaemonAdminRequest].new(4)
     ro reg = Chan[Reg].new(4)
@@ -103,7 +103,7 @@ fn settings_router_inventory(root str, machines str) Detach -> Router {
     ro layout = layout_in(root, "")
     ro diff_source = ReviewSource { data: root, state: layout.state, store: "files",
         pg: { host: "", port: 0, database: "", user: "", password: "" } }
-    detach { serve_inventory(admin.rx, machines) }
+    detach { serve_inventory(admin.rx, daemons) }
     mut agents = []AgentChoice.new()
     agents.push(AgentChoice { id: "opencode", label: "OpenCode", program: "opencode", args: []str.new() })
     agents.push(AgentChoice { id: "codex", label: "Codex", program: "codex-acp", args: []str.new() })

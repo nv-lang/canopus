@@ -250,12 +250,12 @@ export fn remote_daemons(id str) Fs Os Time Proc Net Detach Io -> CliOutput {
     ro response = remote_command(id, request, raw: true)
     if response.code != 0 { return response }
     ro body = response.data.object() ?? JsonObject.new()
-    ro machines = (body.get("machines") ?? JsonValue.null()).array() ?? []JsonValue.new()
-    if machines.len() == 0 { return cli_output(0, "No registered daemons.", data: response.data) }
+    ro daemons = (body.get("daemon_details") ?? body.get("machines") ?? JsonValue.null()).array() ?? []JsonValue.new()
+    if daemons.len() == 0 { return cli_output(0, "No registered daemons.", data: response.data) }
     consume text = StringBuilder.new()
     mut first = true
-    for machine in machines {
-        ro row = machine.object() ?? JsonObject.new()
+    for daemon in daemons {
+        ro row = daemon.object() ?? JsonObject.new()
         if !first { text.append("\n") }
         first = false
         text.append("${cli_text(row, "id")}  ${cli_text(row, "status")}")

@@ -49,15 +49,15 @@ def agent(root):
 
 def check(binary, verify_cli=False):
     repo = Path(__file__).resolve().parents[2]
-    machine = "fixture-fork-daemon"
+    daemon_id = "fixture-fork-daemon"
     with tempfile.TemporaryDirectory(prefix="canopus-fork-") as directory, ExitStack() as stack:
         root = Path(directory)
         state = root / "state"
         keys = state / "daemon-keys"
         keys.mkdir(parents=True)
-        key = keys / (machine + ".key")
+        key = keys / (daemon_id + ".key")
         key.touch(mode=0o600)
-        endpoint, _ = stack.enter_context(daemon_endpoint(binary, root, key, None, root, daemon_id=machine))
+        endpoint, _ = stack.enter_context(daemon_endpoint(binary, root, key, None, root, daemon_id=daemon_id))
         (state / "daemon.json").write_text(json.dumps(dict(daemons=[{**endpoint, "host": "127.0.0.1", "cwd": str(root)}])))
         port = free_port()
         config = root / "config.json"
@@ -78,7 +78,7 @@ def check(binary, verify_cli=False):
             return json.loads(line)
 
         def create(trace, **values):
-            send("session_created", trace=trace, agent="history-fixture", daemon_id=machine,
+            send("session_created", trace=trace, agent="history-fixture", daemon_id=daemon_id,
                  name=trace, workspace_explicit=True, **values)
 
         def prompt(trace, text):

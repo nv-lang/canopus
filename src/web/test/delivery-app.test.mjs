@@ -10,7 +10,7 @@ import * as attention from '../attention.js';
 import * as strings from '../strings.js';
 import * as queue from '../queue.js';
 import * as loading from '../loading.js';
-import { environmentDaemon, hasMachineSource, missingMachineSource } from '../projects.js';
+import { environmentDaemon, hasDaemonSource, missingDaemonSource } from '../projects.js';
 import * as attachments from '../attachments.js';
 import * as routes from '../routes.js';
 import * as crew from '../canopus-task.js';
@@ -33,7 +33,7 @@ async function app(storage = memory(), sendResult = true, hash = '#s=s', threadI
   const renderedDelivery = [];
   const context = {
     ...state, ...attention, ...strings, ...queue, ...attachments, ...routes, ...crew, ...delivery, ...loading,
-    chooseMode, parseAgentRegistry, daemonAgentAllowed, daemonRequest, isHubCommand, environmentDaemon, hasMachineSource, missingMachineSource,
+    chooseMode, parseAgentRegistry, daemonAgentAllowed, daemonRequest, isHubCommand, environmentDaemon, hasDaemonSource, missingDaemonSource,
     console, URL, URLSearchParams, AbortSignal, Date, Math, Promise,
     crypto: { randomUUID: () => `client-${sent.length}-${Math.random()}` },
     localStorage: storage, sessionStorage: memory(),
@@ -146,7 +146,7 @@ test('260: передача первого сообщения сокету не 
   assert.equal(first.handlers.deliveryItems(draft.id)[0].text, 'первое сообщение без эха');
 });
 
-test('329: выбранная машина отправляется при создании сессии и сохраняется при потере связи', async () => {
+test('329: выбранный демон отправляется при создании сессии и сохраняется при потере связи', async () => {
   const first = await app(memory(), false);
   first.handlers.onNewToggle(true);
   const id = first.getUI().selected;
@@ -166,7 +166,7 @@ test('340: черновик отправляет выбранную ветку �
     folders: [{ path: '/hub/project', repo: false }],
     daemonSources: { local: '/hub/project', selectel: '/daemon/project' } };
   const appState = await app(storage, true, '#s=s', undefined, {}, { projects: [project] });
-  appState.getUI().daemonMachines = [{ id: 'local' }, { id: 'selectel' }];
+  appState.getUI().availableDaemons = [{ id: 'local' }, { id: 'selectel' }];
   appState.getUI().daemonsLoaded = true;
   appState.handlers.onNewToggle(true, project.id);
   const draft = Object.values(appState.getModel().sessions).find(session => session.draft);
@@ -224,7 +224,7 @@ test('361: копия разговора сохраняет источник, в
 test('353: a draft can only launch a family available on its selected instance', async () => {
   const appState = await app(memory(), true);
   const worker = { id: 'worker', transport: 'direct', status: 'online', agents: [] };
-  appState.getUI().daemonMachines = [worker];
+  appState.getUI().availableDaemons = [worker];
   appState.getUI().daemonsLoaded = true;
   appState.handlers.onNewToggle(true);
   const draft = Object.values(appState.getModel().sessions).find(session => session.draft);
@@ -242,7 +242,7 @@ test('344: a child of a remote Git session uses the existing worktree flow', asy
     folders: [{ path: '/hub/project', repo: true }],
     daemonSources: { local: '/hub/project', selectel: '/daemon/project' } };
   const appState = await app(memory(), true, '#s=s', undefined, {}, { projects: [project] });
-  appState.getUI().daemonMachines = [{ id: 'local' }, { id: 'selectel' }];
+  appState.getUI().availableDaemons = [{ id: 'local' }, { id: 'selectel' }];
   appState.getUI().daemonsLoaded = true;
   appState.event('session_created', { name: 'Parent', agent: 'opencode', project_id: project.id, folder: '/hub/project', daemon_id: 'selectel' }, { trace: 'parent' });
   appState.handlers.onNewChild('parent');

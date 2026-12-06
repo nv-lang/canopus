@@ -86,8 +86,8 @@ fn project_checkout_overlay(root str, project str, mut sources JsonObject) Fs ->
 export fn project_local_checkout(root str, project str) Fs -> Result[Option[str], str] {
     if !valid_project_id(project) { return Err("Неверный ID проекта.") }
     ro record = checkout_records(root, project).join("daemon-local.path")
-    if !try_exists(record).map_err(|_| "Не удалось проверить привязку на машине хаба.")? { return Ok(None) }
-    ro path = read_text(record).map_err(|_| "Не удалось прочитать привязку на машине хаба.")?
+    if !try_exists(record).map_err(|_| "Не удалось проверить привязку на демоне хаба.")? { return Ok(None) }
+    ro path = read_text(record).map_err(|_| "Не удалось прочитать привязку на демоне хаба.")?
     if path == "" { return Ok(Some("")) }
     Ok(Some(normalize_folder_path(path)?))
 }

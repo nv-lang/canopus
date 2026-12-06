@@ -143,7 +143,7 @@ def main(binary, caddy):
                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
         def online():
-            return {row["id"] for row in api("/api/daemons")["machines"] if row["status"] == "online"}
+            return {row["id"] for row in api("/api/daemons")["daemon_details"] if row["status"] == "online"}
 
         wait_for(lambda: online() == {"local", *sockets}, timeout=20)
         for kind in sockets:

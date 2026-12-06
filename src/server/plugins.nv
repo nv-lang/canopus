@@ -171,7 +171,7 @@ fn Hub mut @plugin_invoke(msg McpMsg) Proc Detach Time -> () {
         ro args = jchild(request, "arguments") ?? JsonObject.new()
         ro reason = plugin_arguments_problem(entry, args)
         if reason != "" { ro sent = msg.reply.send("invalid:${reason}"); return }
-        // D454: resolve the endpoint using the real machine registration.
+        // D454: resolve the endpoint using the daemon registration.
         ro endpoint = with Fs = real_fs() { daemon_endpoint(@settings.layout.state, s.daemon_id) }
         ro target = match endpoint {
             Ok(Some(value)) => value

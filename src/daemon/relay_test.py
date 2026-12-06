@@ -218,8 +218,8 @@ https://:{https} {{
             instance_ids = ["test352-a-" + secrets.token_hex(4), "test352-b-" + secrets.token_hex(4)]
             work_dirs = {}
 
-            def machine(id):
-                return next(row for row in api(port, "/api/daemons")["machines"] if row["id"] == id)
+            def daemon_entry(id):
+                return next(row for row in api(port, "/api/daemons")["daemon_details"] if row["id"] == id)
 
             def cleanup_service(unit):
                 subprocess.run(["systemctl", "--user", "disable", "--now", unit], capture_output=True)
@@ -237,7 +237,7 @@ https://:{https} {{
                               dict(id=id, hub=origin, platform="linux", cwd=str(work)))["install_command"]
                 configure_instance(root / "daemon-data/canopus-daemon" / id, root / f"trees-{id}")
                 install(command, env)
-                wait_for(lambda: machine(id)["status"] == "online", timeout=20)
+                wait_for(lambda: daemon_entry(id)["status"] == "online", timeout=20)
             first, second = instance_ids
 
             lines, send = open_page(spawn, port)
@@ -289,10 +289,10 @@ https://:{https} {{
             assert original["pid"] > 0 and original["instance"]
             assert exchange("127.0.0.1", dispatch["port"], envelope) == original
             api(port, "/api/daemons/revoke", dict(id=first))
-            wait_for(lambda: machine(first)["status"] == "revoked", timeout=20)
+            wait_for(lambda: daemon_entry(first)["status"] == "revoked", timeout=20)
             reconnect = dict(identity, op="exchange", protocol=2, build="acceptance")
             assert post(origin, ca, reconnect, status=403)["code"] == "daemon_revoked"
-            assert machine(second)["status"] == "online"
+            assert daemon_entry(second)["status"] == "online"
             send("user_message", trace="second-session", turn="after-revoke", text="after revoke")
             await_event("agent_chunk", "second-session", "daemon-echo")
             await_event("agent_done", "second-session")
@@ -434,7 +434,7 @@ https://:{https} {{
                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
         def online():
-            return {row["id"] for row in api_hub("/api/daemons")["machines"] if row["status"] == "online"}
+            return {row["id"] for row in api_hub("/api/daemons")["daemon_details"] if row["status"] == "online"}
 
         wait_for(lambda: online() == {"a", "b", "local"}, timeout=20)
         def spawn_page(command, **kwargs):

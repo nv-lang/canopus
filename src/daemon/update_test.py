@@ -104,12 +104,13 @@ def main(args):
         def request(version, status=200):
             return api(port, "/api/daemons/update", dict(id=first, version=version), status=status)
 
-        def machine(id):
-            return next((row for row in api(port, "/api/daemons")["machines"] if row["id"] == id), {})
+        def daemon_entry(id):
+            inventory = api(port, "/api/daemons")
+            return next((row for row in inventory.get("daemon_details", inventory.get("machines", [])) if row["id"] == id), {})
 
         def phase(name):
-            wait_for(lambda: machine(first).get("update", {}).get("phase") == name, timeout=95)
-            return machine(first)
+            wait_for(lambda: daemon_entry(first).get("update", {}).get("phase") == name, timeout=95)
+            return daemon_entry(first)
 
         config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
         front = hub()
@@ -125,7 +126,7 @@ def main(args):
             stack.callback(cleanup, f"canopus-daemon-{id}.service")
             command = api(port, "/api/daemons/issue", dict(id=id, hub=origin, platform="linux"))["install_command"]
             install(command, service_env)
-            wait_for(lambda: machine(id).get("update_mode") == "hub", timeout=20)
+            wait_for(lambda: daemon_entry(id).get("update_mode") == "hub", timeout=20)
 
         bin_dir = daemon_data / first / "bin"
         key_file = daemon_data / first / "identity.json"
@@ -135,7 +136,7 @@ def main(args):
         second_unit = f"canopus-daemon-{second}.service"
         old_pid = systemctl("show", "-p", "MainPID", "--value", unit)
         other_pid = systemctl("show", "-p", "MainPID", "--value", second_unit)
-        old_version = machine(first)["build"]
+        old_version = daemon_entry(first)["build"]
 
         assert key_file.stat().st_mode & 0o777 == 0o600
         assert bin_dir.stat().st_mode & 0o777 == 0o700
@@ -183,13 +184,13 @@ def main(args):
 
         manifest(artifacts, args.new, args.version)
         operation = request(args.version)["id"]
-        wait_for(lambda: machine(first).get("update", {}).get("phase") == "downloading", timeout=20)
+        wait_for(lambda: daemon_entry(first).get("update", {}).get("phase") == "downloading", timeout=20)
         stop(tls)
         assert request(args.version)["id"] == operation
-        assert machine(first)["update"]["phase"] == "downloading"
+        assert daemon_entry(first)["update"]["phase"] == "downloading"
         stop(front)
         front = hub()
-        assert machine(first)["update"]["id"] == operation
+        assert daemon_entry(first)["update"]["id"] == operation
         proxy()
         completed = phase("succeeded")
         assert completed["id"] == first and completed["update"]["id"] == operation
@@ -198,7 +199,7 @@ def main(args):
         assert key_file.read_bytes() == identity
         assert systemctl("show", "-p", "MainPID", "--value", unit) != old_pid
         assert systemctl("show", "-p", "MainPID", "--value", second_unit) == other_pid
-        assert machine(second)["status"] == "online" and machine(second)["build"] == old_version
+        assert daemon_entry(second)["status"] == "online" and daemon_entry(second)["build"] == old_version
         print("Linux HTTPS update, compatibility refusal, SHA-256 failure, rollback through systemd,")
         print("resumed operation after link/hub restart, unchanged identity and neighbor: OK")
 

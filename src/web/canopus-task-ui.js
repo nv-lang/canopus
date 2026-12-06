@@ -16,8 +16,8 @@ const actionLabel = (a, session) => session.route === 'planning' && ['start', 'e
  */
 export function createCanopusTaskUi(doc, handlers, deps = {}) {
   const agentList = typeof deps.agents === 'function' ? deps.agents : () => [];
-  const daemonMachines = deps.daemonMachines || (() => []);
-  const daemons = new Map();
+  const availableDaemons = deps.availableDaemons || (() => []);
+  const childDaemonIds = new Map();
   const ways = new Map(); // «сессия:карточка» -> выбранный способ «способ:номер» (переживает перерисовку)
   const agents = new Map(); // «сессия:карточка» -> семья агента для сессии задачи ('' — как у этой)
   const runs = new Map(); // «сессия:карточка» -> режим выполнения (interactive | fast | full)
@@ -55,24 +55,24 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
     return { key, way: ways.get(key) || defaultWay(p, canopus), agent: agents.get(key) || '' };
   }
 
-  function childMachine(key, way) {
-    const machines = daemonMachines();
-    if (parseWay(way).mode !== 'child' || !machines.length) return false;
-    const selected = daemons.get(key) || '';
+  function childDaemon(key, way) {
+    const daemons = availableDaemons();
+    if (parseWay(way).mode !== 'child' || !daemons.length) return false;
+    const selected = childDaemonIds.get(key) || '';
     const picker = h(doc, 'select', { class: 'canopus-daemon', 'aria-label': t('chat.draft_daemon') },
       h(doc, 'option', { value: '', text: t('daemon.inherit') }),
-      ...machines.map(machine => h(doc, 'option', { value: machine.id,
-        text: [machine.id, daemonAddress(machine), daemonStatus(machine.status)].filter(Boolean).join(' · ') })));
+      ...daemons.map(daemon => h(doc, 'option', { value: daemon.id,
+        text: [daemon.id, daemonAddress(daemon), daemonStatus(daemon.status)].filter(Boolean).join(' · ') })));
     const warning = h(doc, 'small', { class: 'canopus-field-hint muted', role: 'status', text: t('daemon.offline_warning') });
     function updateWarning() {
-      warning.hidden = machines.find(machine => machine.id === picker.value)?.status !== 'offline';
+      warning.hidden = daemons.find(daemon => daemon.id === picker.value)?.status !== 'offline';
     }
-    if (selected && !machines.some(machine => machine.id === selected)) {
+    if (selected && !daemons.some(daemon => daemon.id === selected)) {
       picker.append(h(doc, 'option', { value: selected, disabled: true, text: t('daemon.unavailable', { id: selected }) }));
     }
     picker.value = selected;
     updateWarning();
-    picker.addEventListener('change', () => { daemons.set(key, picker.value); updateWarning(); });
+    picker.addEventListener('change', () => { childDaemonIds.set(key, picker.value); updateWarning(); });
     return field(t('chat.draft_daemon'), picker, warning);
   }
 
@@ -83,7 +83,7 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
     if (work) {
       const key = `${session.id}:${p.id}`;
       const opts = { mode, target, agent, run: runs.get(key) || DEFAULT_RUN };
-      if (mode === 'child') opts.daemonId = daemons.get(key);
+      if (mode === 'child') opts.daemonId = childDaemonIds.get(key);
       if (mode === 'epic' && p.children.length > 0) opts.children = childrenPicked(p.children.length, kidsOff.get(key) || new Set());
       submit(session, canopus, [p.id], () => handlers.onCanopusProp(session.id, p.id, action, opts));
     } else submit(session, canopus, [p.id], () => handlers.onCanopusProp(session.id, p.id, action));
@@ -164,7 +164,7 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
       controls = h(doc, 'div', { class: 'canopus-controls' },
         field(t('canopustask.how_label'), waySelect, wayHintEl),
         who,
-        childMachine(key, way),
+        childDaemon(key, way),
         field(t('canopustask.run_label'), runSelect, runHint),
         kids);
     }
@@ -200,7 +200,7 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
       pending.delete(session.id);
       operation = undefined;
     }
-    const next = JSON.stringify([operation?.waiting, session && session.id, session && session.route, show, canopus, [...ways], [...agents], [...runs], [...kidsOff].map(([k, v]) => [k, [...v]]), agentList(), show ? daemonMachines().map(({ id, host, port, status }) => [id, host, port, status]) : []]);
+    const next = JSON.stringify([operation?.waiting, session && session.id, session && session.route, show, canopus, [...ways], [...agents], [...runs], [...kidsOff].map(([k, v]) => [k, [...v]]), agentList(), show ? availableDaemons().map(({ id, host, port, status }) => [id, host, port, status]) : []]);
     if (next === sig) return;
     sig = next;
     if (!show) { el.hidden = true; el.replaceChildren(); return }

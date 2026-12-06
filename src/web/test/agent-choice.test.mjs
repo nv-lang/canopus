@@ -514,11 +514,11 @@ test('пикер сортирует каталог выбранного демо
     doc.body.append(refs[key]);
   }
   const agents = [{ id: 'one', label: 'Alpha', available: true }, { id: 'two', label: 'Beta', available: false }];
-  const machines = [
+  const daemons = [
     { id: 'east', transport: 'direct', status: 'online', agents },
     { id: 'west', transport: 'direct', status: 'online', agents: [...agents].reverse() },
   ];
-  const view = createView(doc, refs, { agents, daemonMachines: () => machines, now: () => 1,
+  const view = createView(doc, refs, { agents, availableDaemons: () => daemons, now: () => 1,
     handlers: { queued: () => 0, queuedItems: () => [] } });
   const first = addDraft(initialModel(), { id: 'draft', agent: 'one', daemonId: 'east', now: 1 });
   const ui = { selected: 'draft', projects: [], pins: {}, theme: 'system' };

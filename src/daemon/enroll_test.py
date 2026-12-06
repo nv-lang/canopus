@@ -149,7 +149,7 @@ def main(binary, host="127.0.0.1"):
         api(port, "/api/daemons/revoke", dict(id="race"))
         inventory = api(port, "/api/daemons")
         assert inventory["daemons"] == ["local"]
-        retired = next(machine for machine in inventory["machines"] if machine["id"] == "race")
+        retired = next(daemon_entry for daemon_entry in inventory["daemon_details"] if daemon_entry["id"] == "race")
         assert retired["status"] == "revoked" and retired["revocation"] == "pending"
         late_key = next(reply["key"] for reply in replies if "key" in reply)
         late_key_file = root / "late.key"
@@ -176,8 +176,8 @@ def main(binary, host="127.0.0.1"):
         def online():
             listing = api(port, "/api/daemons")
             return listing["daemons"] == ["fixture", "local"] and any(
-                machine["id"] == "fixture" and machine["status"] == "online" and machine["last_contact"] > 0
-                for machine in listing["machines"]
+                daemon_entry["id"] == "fixture" and daemon_entry["status"] == "online" and daemon_entry["last_contact"] > 0
+                for daemon_entry in listing["daemon_details"]
             )
         wait_for(online)
         assert key not in json.dumps(api(port, "/api/daemons"))

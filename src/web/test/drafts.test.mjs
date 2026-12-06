@@ -47,7 +47,7 @@ test('поздний ответ выбора папки не применяет 
   assert.match(view, /const pick = \(id\) => \{ invalidateBrowse\(\); closeMenu\(\); input\.focus\(\{ preventScroll: true \}\); handlers\.onDraftProject\(currentTrace, id\); \};/);
 });
 
-test('361: черновик с проектом или машиной ждёт проекты и инвентарь машин, если страница их ещё не получила', () => {
+test('361: черновик с проектом или демоном ждёт проекты и список демонов, если страница их ещё не получила', () => {
   assert.match(appSrc, /ui\.daemonsLoaded = true;/);
   assert.match(appSrc, /sendOwnerMessage\(trace, text, images, urgent, asText, registryWaited = false, origin = ''\)/);
   assert.match(appSrc, /if \(!registryWaited && \(draft\.projectId \|\| draft\.daemonId\) && \(!ui\.projects \|\| !ui\.daemonsLoaded\)\) \{\s*return Promise\.all\(\[ui\.projects \? null : loadProjects\(\), ui\.daemonsLoaded \? null : refreshDaemons\(\)\.catch\(\(\) => null\)\]\)\s*\.then\(\(\) => handlers\.sendOwnerMessage\(trace, text, images, urgent, asText, true, origin\)\);/);

@@ -102,8 +102,8 @@ def run(binary):
         alternate_definitions = dict(reversed(list(definitions.items())))
         enroll(stack, hub, ingress, root / "alternate", alternate, alternate_definitions)
         def online_catalog(instance_id=remote_id):
-            return next((machine for machine in json.loads(hub.api("daemons"))["machines"]
-                         if machine["id"] == instance_id and machine["status"] == "online"), None)
+            return next((daemon_entry for daemon_entry in json.loads(hub.api("daemons"))["daemon_details"]
+                         if daemon_entry["id"] == instance_id and daemon_entry["status"] == "online"), None)
 
         wait_for(online_catalog, 40)
         assert [agent["id"] for agent in online_catalog()["agents"]] == ["second", "first", "extra", "unavailable"]

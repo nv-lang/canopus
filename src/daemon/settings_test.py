@@ -68,7 +68,7 @@ def enroll(stack, hub, ingress, directory, instance, agents):
     def online():
         assert process.poll() is None, (directory / "daemon.log").read_text(errors="replace")
         return any(m.get("id") == instance and m.get("status") == "online"
-                   for m in json.loads(hub.api("daemons"))["machines"])
+                   for m in json.loads(hub.api("daemons"))["daemon_details"])
 
     wait_for(online, 40)
     return process
@@ -117,7 +117,7 @@ def run(binary):
         def in_contact(instance):
             # the daemon is asked only while it is in contact with the hub (an idle poll is held for a second at most)
             wait_for(lambda: any(m.get("id") == instance and m.get("status") == "online"
-                                 for m in json.loads(hub.api("daemons"))["machines"]), 30)
+                                 for m in json.loads(hub.api("daemons"))["daemon_details"]), 30)
 
         def settings(scope, body=None, **query):
             if scope == "daemon" and query.get("daemon") not in (None, "no-such-daemon") and body is None:
@@ -332,7 +332,7 @@ def run(binary):
 
         def offline():
             return any(m.get("id") == selectel and m.get("status") == "offline"
-                       for m in json.loads(hub.api("daemons"))["machines"])
+                       for m in json.loads(hub.api("daemons"))["daemon_details"])
 
         wait_for(offline, 30)
         status, down = call(hub, f"settings?scope=daemon&daemon={selectel}")

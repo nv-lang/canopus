@@ -55,7 +55,7 @@ export function terminalAuthView(doc, send) {
     const status = pending?.status || result?.status;
     node.hidden = !status;
     if (!status) return;
-    title.textContent = pending?.agent ? t('auth.agent', { agent: pending.agent, machine: pending.machine }) : t('auth.title');
+    title.textContent = pending?.agent ? t('auth.agent', { agent: pending.agent, daemon: pending.daemon_id ?? pending.machine }) : t('auth.title');
     detail.textContent = error || (!pending && result?.reason) || t({
       required: 'auth.required', running: 'auth.running', busy: 'auth.busy', verifying: 'auth.verifying',
       ready: 'auth.ready', failed: 'auth.failed', cancelled: 'auth.cancelled',

@@ -437,9 +437,9 @@ export function createSettings(doc, deps) {
     const list = [{ id: 'hub', label: t('settings.scope_hub') }];
     for (const project of projects()) list.push({ id: `project:${project.id}`, label: project.name || project.id });
     const currentDaemons = daemons().filter((item) => !['revoked', 'expired'].includes(item.status));
-    for (const machine of new Map(currentDaemons.map((item) => [item.id, item])).values()) {
-      const builtIn = machine.id === 'local' || machine.update_mode === 'hub-binary';
-      list.push({ id: `daemon:${machine.id}`, label: builtIn ? t('settings.scope_hub_daemon') : daemonDisplayName(machine) });
+    for (const daemon of new Map(currentDaemons.map((item) => [item.id, item])).values()) {
+      const builtIn = daemon.id === 'local' || daemon.update_mode === 'hub-binary';
+      list.push({ id: `daemon:${daemon.id}`, label: builtIn ? t('settings.scope_hub_daemon') : daemonDisplayName(daemon) });
     }
     list.push({ id: 'agents', label: t('settings.scope_agents') });
     return list;
@@ -727,11 +727,11 @@ export function createSettings(doc, deps) {
       : Promise.resolve(win.confirm(text));
   }
 
-  function browseFolder(machine, path) {
+  function browseFolder(daemon, path) {
     return dialogs.pickFolder(path, {
-      machine,
+      daemon,
       startAtLast: true,
-      listFolders: machine === 'local' ? deps.projectsApi.fsList : (folder) => deps.projectsApi.daemonFolders(machine, folder),
+      listFolders: daemon === 'local' ? deps.projectsApi.fsList : (folder) => deps.projectsApi.daemonFolders(daemon, folder),
     });
   }
 
@@ -968,10 +968,10 @@ export function createSettings(doc, deps) {
     actions.append(save);
   }
 
-  function folderButton(machine, input) {
+  function folderButton(daemon, input) {
     const browse = h(doc, 'button', { type: 'button', text: t('settings.browse_folder') });
     browse.addEventListener('click', async () => {
-      const path = await browseFolder(typeof machine === 'function' ? machine() : machine, input.value);
+      const path = await browseFolder(typeof daemon === 'function' ? daemon() : daemon, input.value);
       if (!path || !input.isConnected) return;
       input.value = path;
       input.dispatchEvent(new win.Event('input', { bubbles: true }));
@@ -989,13 +989,13 @@ export function createSettings(doc, deps) {
     }
 
     const bindings = checkoutResult.body ?? {};
-    const machines = new Map(daemons().filter((machine) => !['revoked', 'expired'].includes(machine.status)).map((machine) => [machine.id, machine]));
-    machines.set('local', { id: 'local', update_mode: 'hub-binary' });
-    const label = (id) => id === 'local' ? t('settings.scope_hub_daemon') : daemonDisplayName(machines.get(id) ?? { id });
+    const daemonById = new Map(daemons().filter((daemon) => !['revoked', 'expired'].includes(daemon.status)).map((daemon) => [daemon.id, daemon]));
+    daemonById.set('local', { id: 'local', update_mode: 'hub-binary' });
+    const label = (id) => id === 'local' ? t('settings.scope_hub_daemon') : daemonDisplayName(daemonById.get(id) ?? { id });
     const feedback = h(doc, 'p', { role: 'status' });
     const table = h(doc, 'table', {});
     table.append(h(doc, 'thead', {}, h(doc, 'tr', {},
-      h(doc, 'th', { scope: 'col', text: t('settings.checkout_machine') }),
+      h(doc, 'th', { scope: 'col', text: t('settings.checkout_daemon') }),
       h(doc, 'th', { scope: 'col', text: t('settings.checkout_folder') }),
       h(doc, 'td'))));
     const body = h(doc, 'tbody');
@@ -1036,7 +1036,7 @@ export function createSettings(doc, deps) {
     for (const [id, binding] of Object.entries(bindings)) {
       const actions = dialogs ? [button(t('settings.checkout_replace'), () => chooseFolder(id, binding.path))] : [];
       actions.push(button(t('settings.checkout_remove'), async () => {
-        if (await confirmSettings('settings.checkout_remove', t('settings.checkout_confirm_remove', { machine: label(id), path: binding.path }))) change(id, null);
+        if (await confirmSettings('settings.checkout_remove', t('settings.checkout_confirm_remove', { daemon: label(id), path: binding.path }))) change(id, null);
       }, 'link-btn danger'));
       body.append(h(doc, 'tr', {}, h(doc, 'th', { scope: 'row', text: label(id) }),
         h(doc, 'td', {}, h(doc, 'code', { text: binding.path })),
@@ -1044,7 +1044,7 @@ export function createSettings(doc, deps) {
     }
     const content = [table];
     if (!Object.keys(bindings).length) content.push(h(doc, 'p', { class: 'muted', text: t('settings.checkout_empty') }));
-    const free = [...machines.keys()].filter((id) => !Object.hasOwn(bindings, id));
+    const free = [...daemonById.keys()].filter((id) => !Object.hasOwn(bindings, id));
     if (dialogs && free.length) content.push(button(t('settings.checkout_add'), async () => {
       const id = free.length === 1 ? free[0] : await dialogs.chooseFromList(t('settings.checkout_choose_daemon'),
         free.map((value) => ({ value, label: label(value) })));
@@ -1338,7 +1338,7 @@ export function createSettings(doc, deps) {
     const top = [h(doc, 'div', {}, h(doc, 'p', { class: 'muted', text: t('settings.agents_hint') }), hub)];
     const agents = catalog?.agents ?? [];
     const keyOf = (item) => `${item.id}:${item.archived ? item.status : 'current'}`;
-    const machineName = (item) => daemonDisplayName((!item.archived && daemons().find((candidate) => candidate.id === item.id)) || item);
+    const daemonName = (item) => daemonDisplayName((!item.archived && daemons().find((candidate) => candidate.id === item.id)) || item);
     const columns = [...new Map(agents.flatMap((agent) => (agent.daemons ?? []).map((item) => [keyOf(item), item]))).values()];
     function agentInfo(agent) {
       return [
@@ -1347,7 +1347,7 @@ export function createSettings(doc, deps) {
         agent.in_hub ? null : h(doc, 'span', { class: 'chip', text: t('settings.not_in_hub') }),
       ];
     }
-    function machineState(item, showMachine) {
+    function daemonState(item, showDaemon) {
       if (!item) return h(doc, 'span', { class: 'muted', text: t('settings.diagnostics_unreported') });
       const section = `daemon:${item.id}`;
       const details = item.probe ? probeLabel(item.probe) : reasonLabel(item.reason);
@@ -1355,7 +1355,7 @@ export function createSettings(doc, deps) {
         ? h(doc, 'button', { type: 'button', class: 'link-btn', text: t('settings.diagnostics_edit') }) : null;
       open?.addEventListener('click', () => select(section));
       return h(doc, 'div', { class: 'settings-agent-status' },
-        showMachine ? h(doc, 'strong', { text: machineName(item) }) : null,
+        showDaemon ? h(doc, 'strong', { text: daemonName(item) }) : null,
         h(doc, 'span', { class: item.can_start ? 'settings-can' : 'settings-cannot',
           text: item.can_start ? t('settings.can_start')
             : `${item.archived ? t('settings.archive') + ' · ' : ''}${details}` }),
@@ -1367,15 +1367,15 @@ export function createSettings(doc, deps) {
     }
     const matrix = h(doc, 'table', { 'aria-label': t('settings.scope_agents') },
       h(doc, 'thead', {}, h(doc, 'tr', {}, h(doc, 'th', { scope: 'col', text: t('settings.diagnostics_agent') }),
-        ...columns.map((item) => h(doc, 'th', { scope: 'col' }, machineName(item),
+        ...columns.map((item) => h(doc, 'th', { scope: 'col' }, daemonName(item),
           item.archived ? h(doc, 'small', { text: t('settings.archive') }) : null)))),
       h(doc, 'tbody', {}, ...agents.map((agent) => {
         const states = new Map((agent.daemons ?? []).map((item) => [keyOf(item), item]));
         return h(doc, 'tr', {}, h(doc, 'th', { scope: 'row' }, ...agentInfo(agent)),
-          ...columns.map((item) => h(doc, 'td', {}, machineState(states.get(keyOf(item)), false))));
+          ...columns.map((item) => h(doc, 'td', {}, daemonState(states.get(keyOf(item)), false))));
       })));
     const cards = agents.map((agent) => uiRow(doc, { class: 'settings-agent-row', 'data-agent': agent.id },
-      agentInfo(agent), (agent.daemons ?? []).map((item) => machineState(item, true))));
+      agentInfo(agent), (agent.daemons ?? []).map((item) => daemonState(item, true))));
     rows.replaceChildren(top[0], uiSection(doc, null, [matrix], { className: 'settings-diagnostics-matrix' }),
       uiSection(doc, null, cards, { className: 'settings-diagnostics-cards' }));
   }

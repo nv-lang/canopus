@@ -78,7 +78,7 @@ async function startProxy(ingress) {
 async function waitForDaemon(port, id, entry) {
     for (let attempt = 0; attempt < 200; attempt++) {
         const list = await fetch(`http://127.0.0.1:${port}/api/daemons`).then(res => res.json());
-        if (list.machines?.some(row => row.id === id && row.status === "online") && existsSync(entry.record)) return;
+        if (list.daemon_details?.some(row => row.id === id && row.status === "online") && existsSync(entry.record)) return;
         assert.equal(entry.child.exitCode, null, entry.diagnostics());
         await delay(50);
     }
@@ -374,6 +374,11 @@ try {
     const rows = await jsonCommand(0, "thread", "list");
     assert.ok(rows.some(row => row.thread_id === thread && row.name === "CLI probe" && !Object.hasOwn(row, "role")));
     assert.ok(rows.every(row => row.agent !== "missing-agent"));
+    const localRows = await jsonCommand(0, "thread", "list", "--daemon", "local");
+    assert.ok(localRows.some(row => row.thread_id === thread));
+    const legacyRows = await jsonCommand(0, "thread", "list", "--machine", "local");
+    assert.deepEqual(legacyRows.map(row => row.thread_id).sort(), localRows.map(row => row.thread_id).sort());
+    assert.deepEqual(await jsonCommand(0, "thread", "list", "--daemon", "missing-daemon"), []);
     const created = await jsonCommand(0, "thread", "ask", "--daemon", "local", "--agent", "fixture", "--prompt", "mode", "--timeout", "15s");
     assert.match(created.output, /model: fake-model /);
     assert.notEqual(created.thread_id, thread);
@@ -409,11 +414,11 @@ try {
 
     const task = await expectCommand(0, ["task", "show", "345"], undefined, repo);
     assert.match(task.stdout, /345-daemon-workspaces/);
-    const machineTask = await expectCommand(0, ["--json", "task", "show", "345"], undefined, repo);
-    assert.equal(JSON.parse(machineTask.stdout).task_number, "345");
+    const jsonTask = await expectCommand(0, ["--json", "task", "show", "345"], undefined, repo);
+    assert.equal(JSON.parse(jsonTask.stdout).task_number, "345");
     const doctor = await expectCommand(0, ["doctor"]);
-    const machineDoctor = await jsonCommand(0, "doctor");
-    assert.equal(machineDoctor.errors, 0);
+    const jsonDoctor = await jsonCommand(0, "doctor");
+    assert.equal(jsonDoctor.errors, 0);
     assert.match(doctor.stdout, /result: ok/);
     await jsonCommand(0, "config", "set", "voice.language", "ru");
     assert.match((await jsonCommand(0, "config", "get", "voice.language")), /ru/);
@@ -435,7 +440,7 @@ try {
     assert.ok(existsSync(join(legacy, "last_dir.txt")));
     assert.equal((await jsonCommand(0, "config", "migrate", "--from", legacy)).failed, 0);
     assert.ok(existsSync(join(dir, "state", "last_dir.txt")));
-    assert.ok((await jsonCommand(0, "daemon", "list")).machines.some(row => row.id === "local" && row.status === "online"));
+    assert.ok((await jsonCommand(0, "daemon", "list")).daemon_details.some(row => row.id === "local" && row.status === "online"));
     assert.match((await expectCommand(0, ["daemon", "list"])).stdout, /local/);
     await expectCommand(2, ["daemon", "start", "--port", "65536", "--key-file", "unused"]);
     const key = join(dir, "daemon.key");

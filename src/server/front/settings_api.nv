@@ -499,15 +499,19 @@ fn admin_list(admin ChanTx[DaemonAdminRequest]) Time -> Result[JsonObject, str] 
     }
 }
 
-fn archived_machine(row JsonObject) -> bool => ["expired", "revoked"].contains(sfield(row, "status"))
+// A front can still be connected to an older hub.
+fn daemon_details(inventory JsonObject) -> []JsonValue =>
+    if inventory.get("daemon_details").is_some() { items_of(inventory, "daemon_details") } else { items_of(inventory, "machines") }
 
-fn machine_row(inventory JsonObject, id str) -> Option[JsonObject] {
+fn archived_daemon(row JsonObject) -> bool => ["expired", "revoked"].contains(sfield(row, "status"))
+
+fn daemon_row(inventory JsonObject, id str) -> Option[JsonObject] {
     mut archive Option[JsonObject] = None
-    for row in items_of(inventory, "machines") {
-        ro machine = row.object() ?? JsonObject.new()
-        if sfield(machine, "id") != id { continue }
-        if !archived_machine(machine) { return Some(machine) }
-        archive = Some(machine)
+    for row in daemon_details(inventory) {
+        ro daemon = row.object() ?? JsonObject.new()
+        if sfield(daemon, "id") != id { continue }
+        if !archived_daemon(daemon) { return Some(daemon) }
+        archive = Some(daemon)
     }
     archive
 }
@@ -552,7 +556,7 @@ fn online_daemon(deps SettingsDeps, id str, writing bool) -> Result[JsonObject, 
         Ok(value) => value
         Err(reason) => return Err(fault(503, "daemon_unavailable", reason))
     }
-    ro row = match machine_row(inventory, id) {
+    ro row = match daemon_row(inventory, id) {
         Some(value) => value
         None => return Err(fault(404, "unknown_daemon", "Демон ${id} не настроен."))
     }
@@ -673,16 +677,16 @@ fn agents_catalog(deps SettingsDeps, project_id str) Fs Time -> Result[JsonObjec
             Err(reason) => return Err(fault(400, "invalid_workspace", reason))
         }
     }
-    ro machines = items_of(inventory, "machines")
+    ro daemons = daemon_details(inventory)
     mut rows = []JsonValue.new()
     mut seen = []str.new()
-    for row in machines {
-        ro machine = row.object() ?? JsonObject.new()
-        if sources.is_some() && !sources.unwrap().contains(sfield(machine, "id")) && sfield(machine, "status") != "online" { continue }
-        ro identity = "${sfield(machine, "id")}:${if archived_machine(machine) { sfield(machine, "status") } else { "current" }}"
+    for row in daemons {
+        ro daemon = row.object() ?? JsonObject.new()
+        if sources.is_some() && !sources.unwrap().contains(sfield(daemon, "id")) && sfield(daemon, "status") != "online" { continue }
+        ro identity = "${sfield(daemon, "id")}:${if archived_daemon(daemon) { sfield(daemon, "status") } else { "current" }}"
         if seen.contains(identity) { continue }
         seen.push(identity)
-        rows.push(JsonValue.object(machine))
+        rows.push(JsonValue.object(daemon))
     }
     mut agents = []JsonValue.new()
     mut known = []str.new()
@@ -692,8 +696,8 @@ fn agents_catalog(deps SettingsDeps, project_id str) Fs Time -> Result[JsonObjec
     }
     // the agents only the daemons know: the hub cannot start them until they are added to the hub
     for row in rows {
-        ro machine = row.object() ?? JsonObject.new()
-        for item in items_of(machine, "agents") {
+        ro daemon = row.object() ?? JsonObject.new()
+        for item in items_of(daemon, "agents") {
             ro entry = item.object() ?? JsonObject.new()
             ro id = sfield(entry, "id")
             if known.contains(id) { continue }
@@ -710,16 +714,16 @@ fn agents_catalog(deps SettingsDeps, project_id str) Fs Time -> Result[JsonObjec
 fn agent_json(id str, label str, rows []JsonValue, hub_agent bool, sources Option[JsonObject]) -> JsonValue {
     mut daemons = []JsonValue.new()
     for row in rows {
-        ro machine = row.object() ?? JsonObject.new()
-        ro reason = agent_reason(hub_agent, sources, machine, id)
+        ro daemon = row.object() ?? JsonObject.new()
+        ro reason = agent_reason(hub_agent, sources, daemon, id)
         mut d = JsonObject.new()
-        put(d, "id", JsonValue.str(sfield(machine, "id")))
-        put(d, "status", JsonValue.str(sfield(machine, "status")))
-        put(d, "archived", JsonValue.bool(archived_machine(machine)))
+        put(d, "id", JsonValue.str(sfield(daemon, "id")))
+        put(d, "status", JsonValue.str(sfield(daemon, "status")))
+        put(d, "archived", JsonValue.bool(archived_daemon(daemon)))
         put(d, "can_start", JsonValue.bool(reason == ""))
         put(d, "reason", JsonValue.str(reason))
         if reason == "agent_unavailable" {
-            for entry in items_of(machine, "agents") {
+            for entry in items_of(daemon, "agents") {
                 ro agent = entry.object() ?? JsonObject.new()
                 ro probe = sfield(agent, "reason")
                 if sfield(agent, "id") == id && probe != "" { put(d, "probe", JsonValue.str(probe)) }

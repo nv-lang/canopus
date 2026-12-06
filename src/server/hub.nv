@@ -1466,7 +1466,7 @@ fn Hub @launch_for(project_id str, folder str, use_local_checkout bool = false) 
         ro bindings = project_daemon_sources(project, @settings.layout.home, data_dir: @settings.layout.data,
             hub_id_in_use: with Fs = real_fs() { daemon_source_id_exists(@settings.layout.state, "hub") ?? true })?
         chosen = (bindings.get("local") ?? JsonValue.null()).str() ?? ""
-        if chosen == "" { return Err("Для проекта не указана папка на машине Хаба.") }
+        if chosen == "" { return Err("Для проекта не указана папка на хабе.") }
     } else if folder.byte_len() == 0 {
         if project.folders.len() > 0 { chosen = project.folders[0].path }
     } else {
@@ -1582,9 +1582,9 @@ fn open_agent(settings ServerSettings, agent_id str, config AcpConfig, trace str
     if daemon_id != "" && daemon_id != pinned { return Err("daemon checkpoint belongs to ${pinned}, session is bound to ${daemon_id}") }
     ro selected = with Fs = real_fs() { daemon_endpoint(settings.layout.state, pinned) }?
     if pinned != "" && selected.is_none() { return Err("daemon ${pinned} is no longer configured") }
-    ro machine_cwd = if workspace_cwd == "" { project_machine_cwd(settings.layout, project_id, pinned)? } else { "" }
+    ro daemon_cwd = if workspace_cwd == "" { project_daemon_cwd(settings.layout, project_id, pinned)? } else { "" }
     ro remote_cwd = match selected {
-        Some(endpoint) => if endpoint.direct && workspace_cwd == "" && machine_cwd == "" && endpoint.cwd == "" {
+        Some(endpoint) => if endpoint.direct && workspace_cwd == "" && daemon_cwd == "" && endpoint.cwd == "" {
             with Net = real_net() { daemon_instance_root(endpoint) }?
         } else { endpoint.cwd }
         None => ""
@@ -1597,7 +1597,7 @@ fn open_agent(settings ServerSettings, agent_id str, config AcpConfig, trace str
                 ro link = with Net = real_net(), Random = real_random() {
                     resume_daemon(endpoint, resume.ticket, resume.after)
                 }
-                return open_client_full(config, trace, trace_limit, ask, env, transport: Some(link), resumed: true, session_cwd: if workspace_cwd != "" { workspace_cwd } else if machine_cwd != "" && pinned != "local" { machine_cwd } else { remote_cwd })
+                return open_client_full(config, trace, trace_limit, ask, env, transport: Some(link), resumed: true, session_cwd: if workspace_cwd != "" { workspace_cwd } else if daemon_cwd != "" && pinned != "local" { daemon_cwd } else { remote_cwd })
             }
         }
         None => if recovering {
@@ -1633,7 +1633,7 @@ fn open_agent(settings ServerSettings, agent_id str, config AcpConfig, trace str
             open_client_full(launch, trace, trace_limit, ask, effective)
         }
         Some(endpoint) => {
-            ro cwd = if workspace_cwd != "" { workspace_cwd } else if machine_cwd != "" && pinned != "local" { machine_cwd } else if (pinned == "local" && project_id != "") || remote_cwd == "" { config.cwd } else { remote_cwd }
+            ro cwd = if workspace_cwd != "" { workspace_cwd } else if daemon_cwd != "" && pinned != "local" { daemon_cwd } else if (pinned == "local" && project_id != "") || remote_cwd == "" { config.cwd } else { remote_cwd }
             ro link = with Net = real_net(), Random = real_random() {
                 connect_daemon(endpoint, agent_id, config.program, config.args, cwd, env, inbox: config.inbox_path, exclusive_checkout: exclusive_checkout, cli_thread: cli_thread)
             }?
@@ -2350,10 +2350,10 @@ fn thread_daemon_choice(ids []str, wanted str, parent Option[str], project_defau
     ""
 }
 
-fn Hub @project_machine_cwd(project_id str, daemon_id str) -> Result[str, str] =>
-    project_machine_cwd(@settings.layout, project_id, daemon_id)
+fn Hub @project_daemon_cwd(project_id str, daemon_id str) -> Result[str, str] =>
+    project_daemon_cwd(@settings.layout, project_id, daemon_id)
 
-fn project_machine_cwd(layout ConfigLayout, project_id str, daemon_id str) -> Result[str, str] {
+fn project_daemon_cwd(layout ConfigLayout, project_id str, daemon_id str) -> Result[str, str] {
     if project_id == "" || daemon_id == "" { return Ok("") }
     ro project = match projects_get(layout.data, project_id) {
         Ok(value) => value
@@ -2361,7 +2361,7 @@ fn project_machine_cwd(layout ConfigLayout, project_id str, daemon_id str) -> Re
     }
     ro sources = project_daemon_sources(project, layout.home, data_dir: layout.data, hub_id_in_use: with Fs = real_fs() { daemon_source_id_exists(layout.state, "hub") ?? true })?
     ro cwd = (sources.get(daemon_id) ?? JsonValue.str("")).str() ?? ""
-    if cwd == "" { return Err("Для проекта нет рабочей папки на машине ${daemon_id}.") }
+    if cwd == "" { return Err("Для проекта нет рабочей папки на демоне ${daemon_id}.") }
     Ok(cwd)
 }
 
@@ -2394,7 +2394,7 @@ fn Hub @new_thread_daemon(project_id str, wanted str, parent Option[str]) -> Res
         for daemon in ids {
             if sources.get(daemon).is_some() { eligible.push(daemon) }
         }
-        if ids.len() > 0 && eligible.len() == 0 { return Err("Для проекта нет рабочей папки ни на одной из настроенных машин.") }
+        if ids.len() > 0 && eligible.len() == 0 { return Err("Для проекта нет рабочей папки ни на одном из настроенных демонов.") }
         id = thread_daemon_choice(eligible, "", None, if eligible.contains(preferred) { preferred } else { "" })
         return Ok(id)
     }
@@ -2402,7 +2402,7 @@ fn Hub @new_thread_daemon(project_id str, wanted str, parent Option[str]) -> Res
         with Fs = real_fs() { daemon_revocation(@settings.layout.state, id) }?
         return Err("unknown daemon: ${id}")
     }
-    match @project_machine_cwd(project_id, id) { Err(reason) => return Err(reason), Ok(_) => {} }
+    match @project_daemon_cwd(project_id, id) { Err(reason) => return Err(reason), Ok(_) => {} }
     Ok(id)
 }
 
@@ -2580,7 +2580,7 @@ fn Hub mut @create(conn int, trace str, input JsonObject, side_chat Option[JsonO
 fn Hub mut @start_workspace_setup(at int, conn int, input JsonObject, tree bool, stage str, mode str) Detach Time -> Result[(), str] {
     mut s = @threads[at]
     ro daemon = s.daemon_id
-    ro cwd = @project_machine_cwd(s.project_id, daemon)?
+    ro cwd = @project_daemon_cwd(s.project_id, daemon)?
     // D454: daemon configuration and transport are real despite hub test mocks.
     ro endpoint = (with Fs = real_fs() { daemon_endpoint(@settings.layout.state, daemon) })?.ok_or("Демон ${daemon} не настроен.")?
     ro choice = jtext(input, if mode == "reuse" { "environment_path" } else { "source_branch" })
@@ -4594,7 +4594,7 @@ fn Hub mut @watch_agent(at int) Time -> () {
     if (s.announced || phase != "failed") && failure != s.auth_told && auth_signal(failure) {
         s.auth_told = failure
         @say_log("the agent of ${s.id} needs a sign-in")
-        @tell_error(0, s.id, s.engine.step_number(), if s.engine.open_ids().len() > 0 { s.turn } else { "" }, "Агент ${s.agent} требует вход. Войдите в его CLI на машине и повторите ход.")
+        @tell_error(0, s.id, s.engine.step_number(), if s.engine.open_ids().len() > 0 { s.turn } else { "" }, "Агент ${s.agent} требует вход. Войдите в его CLI на демоне и повторите ход.")
     }
     ro updates = s.clients[0].updates()
     if updates != s.client_updates {
@@ -4655,7 +4655,7 @@ fn Hub mut @watch_agent(at int) Time -> () {
         s.clients = []AcpClient.new()
         @threads[at] = s
         @setup_finish(at, reason: "Агент требует вход.")
-        @tell_error(0, s.id, s.engine.step_number(), if s.engine.open_ids().len() > 0 { s.turn } else { "" }, "агент ${s.agent} требует вход: ${methods}. Войдите в CLI на машине и повторите ход; поток сохранён")
+        @tell_error(0, s.id, s.engine.step_number(), if s.engine.open_ids().len() > 0 { s.turn } else { "" }, "агент ${s.agent} требует вход: ${methods}. Войдите в CLI на демоне и повторите ход; поток сохранён")
         return
     }
     // task 192.8: an agent that does not answer `initialize` in `agent_start_timeout_seconds` is told to the owner (a red line); the session stays alive, the next message starts a new agent
@@ -4707,7 +4707,7 @@ fn Hub mut @watch_agent(at int) Time -> () {
         @say_log("the agent of ${s.id} refused to start: ${why}")
         // task 317: the same refusal, when the agent offered sign-in methods, tells the owner what to do next
         ro sign_in = s.clients[0].auth_methods()
-        ro refused_text = if sign_in.byte_len() > 0 { "агент ${s.agent} требует вход: ${sign_in}. Войдите в CLI на машине и повторите ход; поток сохранён (${why})" } else { "the agent refused to start: ${why}" }
+        ro refused_text = if sign_in.byte_len() > 0 { "агент ${s.agent} требует вход: ${sign_in}. Войдите в CLI на демоне и повторите ход; поток сохранён (${why})" } else { "the agent refused to start: ${why}" }
         @tell_error(0, s.id, s.engine.step_number(), if s.engine.open_ids().len() > 0 { s.turn } else { "" }, refused_text)
     }
     @threads[at] = s

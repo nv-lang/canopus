@@ -488,9 +488,9 @@ test('checkout: поздний ответ демона сохраняет выб
   assert.equal(await done, null);
 });
 
-// ---- «Новый проект» из нового потока (задача 361): машина → папка на ней → имя
+// ---- «Новый проект» из нового потока (задача 361): демон → его папка → имя
 
-const NEW_MACHINES = [
+const NEW_DAEMONS = [
   { id: 'local', name: 'local', status: 'online' },
   { id: 'daemon-2', name: 'Selectel', status: 'online' },
 ];
@@ -514,13 +514,13 @@ async function pickNewFolder(s, name) {
   await settle();
 }
 
-test('новый проект на удалённой машине: список и проверка идут на выбранный демон, проект без локальной папки получает checkout', async () => {
+test('новый проект на удалённом демоне: список и проверка идут на выбранный демон, проект без локальной папки получает checkout', async () => {
   const calls = [];
   const s = setup((api) => ({ ...api, ...newProjectApi({}, calls) }));
-  const done = s.ui.createProject({ names: ['Site', 'Existing'], machines: NEW_MACHINES, daemon: 'daemon-2' });
+  const done = s.ui.createProject({ names: ['Site', 'Existing'], daemons: NEW_DAEMONS, daemon: 'daemon-2' });
   await settle();
-  assert.equal(s.q('select[name="daemon"]').value, 'daemon-2', 'машина черновика выбрана до просмотра папок');
-  assert.equal(s.q('option[value="local"]').textContent, 'На машине хаба');
+  assert.equal(s.q('select[name="daemon"]').value, 'daemon-2', 'демон черновика выбран до просмотра папок');
+  assert.equal(s.q('option[value="local"]').textContent, 'Демон хаба');
   assert.equal(s.q('input[name="path"]').value, '');
   await pickNewFolder(s, '/srv/o');
   assert.equal(s.q('input[name="path"]').value, '/srv/o');
@@ -544,7 +544,7 @@ test('новый проект на удалённой машине: список
 test('новый проект локально: обзор и проверка — файловой системой хаба, папка становится локальной', async () => {
   const calls = [];
   const s = setup((api) => ({ ...api, ...newProjectApi({}, calls) }));
-  const done = s.ui.createProject({ names: [], machines: NEW_MACHINES });
+  const done = s.ui.createProject({ names: [], daemons: NEW_DAEMONS });
   await settle();
   assert.equal(s.q('select[name="daemon"]').value, 'local');
   s.q('input[name="path"]').value = '/work/app';
@@ -564,7 +564,7 @@ test('новый проект: отказ проверки или привязк
       async saveCheckout(...args) { calls.push(['saveCheckout', ...args]); return { ok: false, error: 'Не удалось сохранить привязку checkout.' }; },
     }, calls),
   }));
-  const done = s.ui.createProject({ names: [], machines: NEW_MACHINES, daemon: 'daemon-2' });
+  const done = s.ui.createProject({ names: [], daemons: NEW_DAEMONS, daemon: 'daemon-2' });
   await settle();
   s.q('input[name="path"]').value = '/srv/o/plain';
   await s.submit(s.q('form'));
@@ -581,10 +581,10 @@ test('новый проект: отказ проверки или привязк
   assert.equal(s.log.changed, 0);
 });
 
-test('новый проект: смена машины открывает её папки и сохраняет путь каждой; недоступная машина не предлагается', async () => {
+test('новый проект: смена демона открывает его папки и сохраняет путь каждой; недоступный демон не предлагается', async () => {
   const calls = [];
   const s = setup((api) => ({ ...api, ...newProjectApi({}, calls) }));
-  const done = s.ui.createProject({ names: [], machines: [...NEW_MACHINES, { id: 'daemon-3', name: 'Old', status: 'offline' }, { id: 'daemon-4', name: 'Gone', status: 'revoked' }], daemon: 'daemon-2' });
+  const done = s.ui.createProject({ names: [], daemons: [...NEW_DAEMONS, { id: 'daemon-3', name: 'Old', status: 'offline' }, { id: 'daemon-4', name: 'Gone', status: 'revoked' }], daemon: 'daemon-2' });
   await settle();
   assert.deepEqual([...s.top().querySelectorAll('option')].map((o) => o.value), ['local', 'daemon-2']);
   s.q('input[name="path"]').value = '/srv/o/remote';
@@ -592,21 +592,21 @@ test('новый проект: смена машины открывает её �
   s.q('select[name="daemon"]').dispatchEvent(event('change'));
   await settle();
   await settle();
-  assert.equal(s.q('input[name="path"]').value, '', 'путь другой машины не подставляется');
+  assert.equal(s.q('input[name="path"]').value, '', 'путь другого демона не подставляется');
   s.q('select[name="daemon"]').value = 'daemon-2';
   s.q('select[name="daemon"]').dispatchEvent(event('change'));
   await settle();
-  assert.equal(s.q('input[name="path"]').value, '/srv/o/remote', 'возвращённая машина помнит свой путь');
+  assert.equal(s.q('input[name="path"]').value, '/srv/o/remote', 'возвращённый демон помнит свой путь');
   s.doc.dispatchEvent(key('Escape'));
   assert.equal(await done, null, 'отмена ничего не регистрирует');
   assert.ok(!calls.some((c) => c[0] === 'create' || c[0] === 'daemonCheck'));
 });
 
-test('новый проект: когда машин нет, показана причина и подтверждение недоступно', async () => {
+test('новый проект: когда демонов нет, показана причина и подтверждение недоступно', async () => {
   const s = setup((api) => ({ ...api, ...newProjectApi({}) }));
-  const done = s.ui.createProject({ names: [], machines: [{ id: 'daemon-2', status: 'offline' }] });
+  const done = s.ui.createProject({ names: [], daemons: [{ id: 'daemon-2', status: 'offline' }] });
   await settle();
-  assert.equal(s.top().querySelector('[role="alert"]').textContent, 'Нет доступной машины.');
+  assert.equal(s.top().querySelector('[role="alert"]').textContent, 'Нет доступного демона.');
   assert.equal(s.top().querySelector('button[type="submit"]').disabled, true);
   assert.equal(s.top().querySelector('.folder-browser'), null);
   s.doc.dispatchEvent(key('Escape'));

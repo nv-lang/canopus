@@ -22,7 +22,9 @@ fn Hub mut @send_auth(conn int, at int) Time -> () {
     mut data = JsonObject.new()
     js(data, "attempt", s.auth.id)
     js(data, "agent", s.agent)
-    js(data, "machine", if s.daemon_id == "" { "local" } else { s.daemon_id })
+    ro daemon_id = if s.daemon_id == "" { "local" } else { s.daemon_id }
+    js(data, "daemon_id", daemon_id)
+    js(data, "machine", daemon_id) // Compatibility for older pages.
     if s.auth.verify { js(data, "status", "verifying") }
     else if s.auth.owner > 0 { js(data, "status", if conn == s.auth.owner { "running" } else { "busy" }) }
     else { js(data, "status", "required") }

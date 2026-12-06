@@ -51,7 +51,7 @@ fn cli_tool_parameters(tool McpTool, name str, binding CliBinding) -> []CliParam
     if binding.path == "thread list" {
         return [
             cli_param("all", "boolean"), cli_param("project", "string"),
-            cli_param("environment", "string"), cli_param("machine", "string"),
+            cli_param("environment", "string"), cli_param("daemon", "string"), cli_param("machine", "string"),
             cli_param("parent_thread", "string"), cli_parameter("thread", "strings", false, false, [], "Include only this thread ID; repeatable"),
             cli_param("status", "string")
         ]

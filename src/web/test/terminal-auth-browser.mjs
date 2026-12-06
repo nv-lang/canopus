@@ -100,6 +100,7 @@ async function scenario(name) {
     await page.locator('.sidebar-new').click();
     await page.locator('#composer-input').fill(original);
     await page.getByRole('button', { name: 'Отправить', exact: true }).click();
+    await page.locator('.terminal-auth').getByText(/Вход агента fixture · демон /).waitFor();
     await page.getByRole('button', { name: 'Открыть терминал', exact: true }).click();
     await page.locator('.xterm-rows').getByText(/LOGIN-INPUT/).waitFor();
     await page.getByText('Завершите вход в терминале.').waitFor();

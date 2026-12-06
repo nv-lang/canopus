@@ -239,7 +239,7 @@ test('варианты способа берутся только из targets �
 
 test('338: на карточке дочерней задачи можно переопределить демона родителя', () => {
   const { el, log } = mountSingle({ kind: 'child', epic: 5, children: [] }, {
-    daemonMachines: () => [{ id: 'another', host: '192.0.2.1', port: 39329, status: 'offline' }],
+    availableDaemons: () => [{ id: 'another', host: '192.0.2.1', port: 39329, status: 'offline' }],
   });
   const picker = el.querySelector('.canopus-daemon');
   assert.equal(picker.value, '');

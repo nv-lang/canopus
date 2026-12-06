@@ -374,10 +374,10 @@ fn agents_route(agents []AgentChoice, default_agent str, admin ChanTx[DaemonAdmi
         mut seen = []str.new()
         ro inventory = admin_list(admin) ?? JsonObject.new()
         mut legacy = false
-        for item in items_of(inventory, "machines") {
-            ro machine = item.object() ?? JsonObject.new()
-            if sfield(machine, "transport") != "direct" { legacy = true; continue }
-            for item in items_of(machine, "agents") {
+        for item in daemon_details(inventory) {
+            ro daemon = item.object() ?? JsonObject.new()
+            if sfield(daemon, "transport") != "direct" { legacy = true; continue }
+            for item in items_of(daemon, "agents") {
                 ro agent = item.object() ?? JsonObject.new()
                 ro id = sfield(agent, "id")
                 if id == "" || seen.contains(id) { continue }

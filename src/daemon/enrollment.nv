@@ -319,7 +319,7 @@ fn record_probe(state_dir str, probe DaemonProbe, mut health JsonObject) Fs Rand
     put(health, probe.id, JsonValue.object(status))
 }
 
-fn machine_row(target DaemonTarget, status str, last Option[int]) -> JsonObject {
+fn daemon_row(target DaemonTarget, status str, last Option[int]) -> JsonObject {
     mut row = JsonObject.new()
     put(row, "id", JsonValue.str(target.id))
     put(row, "host", JsonValue.str(target.address.ip()))
@@ -332,16 +332,16 @@ fn machine_row(target DaemonTarget, status str, last Option[int]) -> JsonObject 
 
 fn inventory(state_dir str, artifacts str, health JsonObject, relay Option[JsonObject]) Fs Time -> Result[JsonObject, str] {
     mut ids = []JsonValue.new()
-    mut machines = []JsonValue.new()
+    mut daemons = []JsonValue.new()
     for target in daemon_targets(state_dir)? {
         ids.push(JsonValue.str(target.id))
         ro probe = (health.get(target.id) ?? JsonValue.null()).object() ?? JsonObject.new()
         if target.direct {
             ro row = enrollment_read(state_dir, target.id)?.ok_or("missing direct daemon record")?
-            machines.push(JsonValue.object(direct_machine_row(state_dir, artifacts, target.id, row, probe)))
+            daemons.push(JsonValue.object(direct_daemon_row(state_dir, artifacts, target.id, row, probe)))
         } else {
             ro status = text(probe, "status")
-            machines.push(JsonValue.object(machine_row(target, if status == "" { "checking" } else { status }, number(probe, "last_contact"))))
+            daemons.push(JsonValue.object(daemon_row(target, if status == "" { "checking" } else { status }, number(probe, "last_contact"))))
         }
     }
     for id in enrollment_ids(state_dir)? {
@@ -350,20 +350,23 @@ fn inventory(state_dir str, artifacts str, health JsonObject, relay Option[JsonO
         if phase == "active" { continue }
         if text(row, "transport") == "direct" {
             ro probe = (health.get(id) ?? JsonValue.null()).object() ?? JsonObject.new()
-            machines.push(JsonValue.object(direct_machine_row(state_dir, artifacts, id, row, probe)))
+            daemons.push(JsonValue.object(direct_daemon_row(state_dir, artifacts, id, row, probe)))
             continue
         }
         ro target = daemon_target(id, row, "")?
         ro status = if phase == "pending" && now_ms() >= (number(row, "expires_at") ?? 0) { "expired" } else { phase }
         ro probe = (health.get(id) ?? JsonValue.null()).object() ?? JsonObject.new()
-        mut machine = machine_row(target, status, number(probe, "last_contact"))
-        if text(row, "revoke_key") != "" { put(machine, "revocation", JsonValue.str("pending")) }
-        else if text(row, "revocation") == "unconfirmed" { put(machine, "revocation", JsonValue.str("unconfirmed")) }
-        machines.push(JsonValue.object(machine))
+        mut daemon = daemon_row(target, status, number(probe, "last_contact"))
+        if text(row, "revoke_key") != "" { put(daemon, "revocation", JsonValue.str("pending")) }
+        else if text(row, "revocation") == "unconfirmed" { put(daemon, "revocation", JsonValue.str("unconfirmed")) }
+        daemons.push(JsonValue.object(daemon))
     }
     mut result = JsonObject.new()
     put(result, "daemons", JsonValue.array(ids))
-    put(result, "machines", JsonValue.array(machines))
+    ro details = JsonValue.array(daemons)
+    put(result, "daemon_details", details)
+    // Compatibility for older CLI and web clients.
+    put(result, "machines", details)
     match relay {
         Some(relay) => put(result, "relay", JsonValue.object(relay))
         None => ()

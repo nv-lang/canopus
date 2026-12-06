@@ -544,7 +544,7 @@ fn revoke_direct_work(id str, mut broker DirectBroker) -> () {
     }
 }
 
-fn direct_machine_row(state str, artifacts str, id str, row JsonObject, probe JsonObject) Fs Time -> JsonObject {
+fn direct_daemon_row(state str, artifacts str, id str, row JsonObject, probe JsonObject) Fs Time -> JsonObject {
     ro phase = text(row, "phase")
     ro contact = number(probe, "last_contact") ?? 0
     ro observed = text(probe, "status")

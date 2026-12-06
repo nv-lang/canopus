@@ -116,7 +116,7 @@ def post(origin, ca, fields=None, path="/daemon/v1/exchange", status=200):
         return json.loads(payload) if response.headers.get_content_type() == "application/json" else payload
 
 
-def probe_project_workspaces(root, port, instance_ids, worktree_roots, daemon_data, machine, open_front, open_ws):
+def probe_project_workspaces(root, port, instance_ids, worktree_roots, daemon_data, daemon_entry, open_front, open_ws):
     lines, send = open_ws()
 
     def event(kind, trace, status=None):
@@ -349,7 +349,7 @@ def probe_project_workspaces(root, port, instance_ids, worktree_roots, daemon_da
     instance["worktree_root"] = str(changed_root)
     config.write_text(json.dumps(instance))
     quiet("systemctl", "--user", "restart", f"canopus-daemon-{instance_ids[0]}.service")
-    wait_for(lambda: machine(instance_ids[0]).get("worktree_root") == str(changed_root), timeout=20)
+    wait_for(lambda: daemon_entry(instance_ids[0]).get("worktree_root") == str(changed_root), timeout=20)
     assert identity.read_bytes() == identity_before
     open_front()
     lines, send = open_ws()
@@ -470,11 +470,11 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
         wrong_version = payload(id, issue(id)["install_command"])
         wrong_version["protocol"] = 99
         assert post(origin, ca, wrong_version, status=409)["code"] == "wrong_version"
-        row = next(row for row in api(port, "/api/daemons")["machines"] if row["id"] == id)
+        row = next(row for row in api(port, "/api/daemons")["daemon_details"] if row["id"] == id)
         assert row["status"] == "refused" and row["build"] == "acceptance" and "protocol" in row["reason"]
         post(origin, ca, dict(wrong_version, protocol=2))
         assert post(origin, ca, dict(wrong_version, op="exchange", protocol=1), status=409)["code"] == "wrong_version"
-        assert next(row for row in api(port, "/api/daemons")["machines"] if row["id"] == id)["status"] == "refused"
+        assert next(row for row in api(port, "/api/daemons")["daemon_details"] if row["id"] == id)["status"] == "refused"
         api(port, "/api/daemons/revoke", dict(id=id))
 
         instance_ids = ["test351-a-" + secrets.token_hex(4), "test351-b-" + secrets.token_hex(4)]
@@ -506,8 +506,8 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
             (config_home / "systemd/user" / unit).unlink(missing_ok=True)
             subprocess.run(["systemctl", "--user", "daemon-reload"], capture_output=True)
 
-        def machine(id):
-            return next(row for row in api(port, "/api/daemons")["machines"] if row["id"] == id)
+        def daemon_entry(id):
+            return next(row for row in api(port, "/api/daemons")["daemon_details"] if row["id"] == id)
 
         for id in instance_ids:
             unit = f"canopus-daemon-{id}.service"
@@ -526,12 +526,12 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
             configure_instance(instance, worktree_root, agents, env=f"INSTANCE_MARKER={id}\nPROJECT_MARKER=instance\n")
             command = issue(id, "" if id == instance_ids[1] else work)["install_command"]
             install(command, env)
-            wait_for(lambda: machine(id)["status"] == "online", timeout=20)
+            wait_for(lambda: daemon_entry(id)["status"] == "online", timeout=20)
             identity = root / "daemon-data/canopus-daemon" / id / "identity.json"
             assert identity.stat().st_mode & 0o777 == 0o600
             identities[id] = json.loads(identity.read_text())
-            assert identities[id]["id"] == id and machine(id)["build"]
-            catalog = machine(id)
+            assert identities[id]["id"] == id and daemon_entry(id)["build"]
+            catalog = daemon_entry(id)
             assert catalog["worktree_root"] == str(worktree_root)
             assert catalog["update_mode"] == "hub"
             assert [(a["id"], a["available"]) for a in catalog["agents"]] == [
@@ -550,7 +550,7 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
 
             try:
                 probe_project_workspaces(root, port, instance_ids, {id: catalogs[id]["worktree_root"] for id in instance_ids},
-                                         daemon_data, machine, restart_front, lambda: open_page(stack, port))
+                                         daemon_data, daemon_entry, restart_front, lambda: open_page(stack, port))
             except Exception:
                 if front.poll() is not None:
                     print(f"Fixture hub exited with {front.returncode}", file=sys.stderr)
@@ -577,10 +577,10 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
             ["systemctl", "--user", "show", f"canopus-daemon-{second}.service", "-p", "MainPID", "--value"]
         )
         quiet("systemctl", "--user", "restart", f"canopus-daemon-{first}.service")
-        wait_for(lambda: machine(first)["last_contact"] > catalogs[first]["last_contact"])
+        wait_for(lambda: daemon_entry(first)["last_contact"] > catalogs[first]["last_contact"])
         for id in instance_ids:
             assert json.loads((daemon_data / id / "identity.json").read_text()) == identities[id]
-            current = machine(id)
+            current = daemon_entry(id)
             assert current["status"] == "online"
             assert all(current[key] == catalogs[id][key] for key in ("worktree_root", "agents", "update_mode"))
         assert subprocess.check_output(
@@ -653,6 +653,7 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
         track(lines, send, second, "auth-session", agent="auth-fixture")
         send("user_message", trace="auth-session", text="original auth fixture request")
         required, _ = await_event(lines, "agent_auth", "auth-session", '"status":"required"')
+        assert required["input"]["daemon_id"] == second
         attempt = required["input"]["attempt"]
         send("agent_auth_start", trace="auth-session", attempt=attempt, method=1)
         await_event(lines, "agent_auth_data", "auth-session", "LOGIN-INPUT")
@@ -719,10 +720,10 @@ def main(binary, caddy, expiry_only=False, workspace_only=False):
 
         api(port, "/api/daemons/revoke", dict(id=first))
         wait_for(lambda: not Path(f"/proc/{started['pid']}").exists(), timeout=10)
-        assert machine(first)["status"] == "revoked"
+        assert daemon_entry(first)["status"] == "revoked"
         reconnect = dict(identities[first], op="exchange")
         assert post(origin, ca, reconnect, status=403)["code"] == "daemon_revoked"
-        assert machine(second)["status"] == "online"
+        assert daemon_entry(second)["status"] == "online"
         send("user_message", trace="cancel-session", turn="after-revoke", text="second daemon still online")
         await_event(lines, "agent_done", "cancel-session")
         send("user_message", trace="legacy-session", text=f"/move {second}")

@@ -224,7 +224,7 @@ export fn project_summary_json(p Project) -> JsonValue {
 }
 
 /// The first registered folder locates the project config, regardless of the session's working folder.
-fn project_machine_config(p Project, instance str) -> Result[JsonObject, str] {
+fn project_daemon_config(p Project, instance str) -> Result[JsonObject, str] {
     if p.folders.len() == 0 { return Ok(JsonObject.new()) }
     ro dir = with Fs = real_fs(), Os = real_os() { find_project_dir(p.folders[0].path, instance) }
     if dir == "" { return Ok(JsonObject.new()) }
@@ -233,7 +233,7 @@ fn project_machine_config(p Project, instance str) -> Result[JsonObject, str] {
 }
 
 fn project_legacy_daemon_sources(p Project, instance str, hub_id_in_use bool) -> Result[JsonObject, str] {
-    ro config = project_machine_config(p, instance)?
+    ro config = project_daemon_config(p, instance)?
     ro entry = match config.get("daemon_sources") {
         Some(value) => Some(value)
         None => config.get("machine_sources")
@@ -288,7 +288,7 @@ fn daemon_source_keys(value JsonValue, hub_id_in_use bool, writing bool) -> Resu
         ro normalized = JsonValue.str(path)
         match sources.get(key) {
             Some(previous) => if previous != normalized {
-                return Err("В daemon_sources ключи hub и local указывают на разные папки машины хаба.")
+                return Err("В daemon_sources ключи hub и local указывают на разные папки демона хаба.")
             }
             None => jput(sources, key, normalized)
         }
@@ -297,12 +297,12 @@ fn daemon_source_keys(value JsonValue, hub_id_in_use bool, writing bool) -> Resu
 }
 
 export fn project_default_daemon(p Project, instance str) -> Result[str, str] {
-    ro config = project_machine_config(p, instance)?
+    ro config = project_daemon_config(p, instance)?
     (config.get("default_daemon") ?? JsonValue.str("")).str().ok_or("default_daemon must be a string")
 }
 
 export fn project_default_agent(p Project, instance str) -> Result[str, str] {
-    ro config = project_machine_config(p, instance)?
+    ro config = project_daemon_config(p, instance)?
     (config.get("default_agent") ?? JsonValue.str("")).str().ok_or("default_agent must be a string")
 }
 

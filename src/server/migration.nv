@@ -47,7 +47,7 @@ fn Hub mut @start_migration(at int, target str) Proc Detach Time -> CtlRes {
     }
     ro from = @source_daemon(s)
     if target == from { return ctl_err("Сессия уже на демоне ${target}.") }
-    match @project_machine_cwd(s.project_id, target) {
+    match @project_daemon_cwd(s.project_id, target) {
         Err(reason) => return ctl_err(reason)
         Ok(_) => {}
     }

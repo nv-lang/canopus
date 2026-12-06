@@ -188,7 +188,7 @@ def run(binary, event_adapter=None):
         worker = subprocess.Popen([binary, "daemon", "start", "--instance", remote], env=env, stdout=log, stderr=log)
         stack.callback(stop_process, worker)
         wait_for(lambda: any(row["id"] == remote_id and row["status"] == "online"
-                             for row in json.loads(hub.api("daemons"))["machines"]), 20)
+                             for row in json.loads(hub.api("daemons"))["daemon_details"]), 20)
 
         anonymous = subprocess.run([binary, "--via", remote_id, "thread", "list", "--json"],
                                    env=env, capture_output=True, text=True, timeout=20)

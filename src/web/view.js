@@ -21,7 +21,7 @@ import { createDictation, speechCtor, createMicPress, micTitleKey, clockText } f
 import { createLocalDictation } from './recorder.js';
 import { createToast } from './toast.js';
 import { h, icon } from './dom.js';
-import { environmentDaemon, hasMachineSource, missingMachineSource, samePath } from './projects.js';
+import { environmentDaemon, hasDaemonSource, missingDaemonSource, samePath } from './projects.js';
 import { createProjectsUi } from './projects-ui.js';
 import { isAskTool, displayQuestions, expiredReplyPrefix, moveInOrder, byOrder, branchGlyph } from './lists.js';
 import { createSideKit } from './thread-row.js';
@@ -121,7 +121,7 @@ const AGO_KEY = { now: 'ago.now', min: 'ago.min', hour: 'ago.hour', day: 'ago.da
  */
 export function createView(doc, refs, deps) {
   const {
-    agents, now, handlers, imageSrc = (image) => image.src, projectsApi, pools = () => ({}), daemonMachines = () => [], openDaemonSettings, openSettings, modelMetadata = () => null,
+    agents, now, handlers, imageSrc = (image) => image.src, projectsApi, pools = () => ({}), availableDaemons = () => [], openDaemonSettings, openSettings, modelMetadata = () => null,
     fetchDiff = (id, path) => doc.defaultView.fetch(`/api/session-diff/${encodeURIComponent(id)}${path ? `?path=${encodeURIComponent(path)}` : ''}`, { cache: 'no-store' }).then((r) => r.json()),
     reviewDiff = (id, action) => doc.defaultView.fetch(`/api/session-diff/${encodeURIComponent(id)}/review`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(action),
@@ -440,7 +440,7 @@ export function createView(doc, refs, deps) {
     const nameText = h(doc, 'span', { class: 'session-name-text', text: s.name });
     const name = h(doc, 'span', { class: 'session-name' }, nameText);
     const sessionId = s.daemonId || 'local';
-    const sessionMachine = daemonDisplayName(daemonMachines().find((machine) => machine.id === sessionId) ??
+    const sessionDaemon = daemonDisplayName(availableDaemons().find((daemon) => daemon.id === sessionId) ??
       { id: sessionId, update_mode: sessionId === 'local' ? 'hub-binary' : '' });
     const renaming = sideKit.isRenaming(s.id);
     const item = renaming ? sideKit.renameField(s) : h(doc, 'button', {
@@ -451,7 +451,7 @@ export function createView(doc, refs, deps) {
       'data-blink': attn.blink ? 'true' : false,
       'aria-current': active ? 'true' : 'false',
       title: [s.name, t('sessions.time_title', { state: stateLabel, time: formatTime(s.updatedAt) }),
-        t('daemon.session_host', { id: sessionMachine }), attnText, merge?.text,
+        t('daemon.session_host', { id: sessionDaemon }), attnText, merge?.text,
         mailCount ? t('mail.unviewed', { n: mailCount }) : unread ? t('session.unread') : ''].filter(Boolean).join('\n'),
     },
     providerIcon(doc, familyOf(s), agentLabel(familyOf(s)) || t('rail.agent')),
@@ -665,10 +665,10 @@ export function createView(doc, refs, deps) {
                 closeGroupMenu();
               })),
             menuAction(t('projects.edit'), 'i-pencil', () => { closeGroupMenu(); projectsUi.openEditor(group.id); }),
-            project && projectsApi?.saveCheckout && daemonMachines().some(machine => machine.id !== 'local')
+            project && projectsApi?.saveCheckout && availableDaemons().some(daemon => daemon.id !== 'local')
               ? menuAction('Checkout на демонах', 'i-folder', () => {
                 closeGroupMenu();
-                projectsUi.editCheckout(project, '', daemonMachines().filter(machine => machine.id !== 'local'));
+                projectsUi.editCheckout(project, '', availableDaemons().filter(daemon => daemon.id !== 'local'));
               })
               : false,
             menuAction(t('projects.delete'), 'i-trash', () => { closeGroupMenu(); if (project) projectsUi.removeProject(project); }, true)));
@@ -1098,7 +1098,7 @@ export function createView(doc, refs, deps) {
   const taskReport = h(doc, 'div', { class: 'service-note task-report', hidden: true });
   const askCard = h(doc, 'div', { class: 'ask', role: 'dialog', hidden: true });
   const askWrap = h(doc, 'div', { class: 'ask-wrap', hidden: true }, askCard);
-  const canopusUi = createCanopusTaskUi(doc, handlers, { agents: () => Object.keys((current.model && current.model.catalog) || {}).sort(), daemonMachines });
+  const canopusUi = createCanopusTaskUi(doc, handlers, { agents: () => Object.keys((current.model && current.model.catalog) || {}).sort(), availableDaemons });
   const log = h(doc, 'div', { class: 'log', role: 'log', 'aria-live': 'off' }, thread, historyLoading, taskReport, canopusUi.el, askWrap);
   const emptyChat = h(doc, 'p', { class: 'empty', text: t('chat.empty') });
 
@@ -1409,7 +1409,7 @@ export function createView(doc, refs, deps) {
   const daemonWarning = h(doc, 'small', { class: 'daemon-picker-warning', hidden: true, role: 'status' });
   daemonButton.addEventListener('click', () => toggleMenu('daemon'));
   const daemonBranch = h(doc, 'select', { class: 'status-btn', 'aria-label': 'Создать от ветки', hidden: true });
-  // Задача 361, по образцу BB: в ряду редактора нового потока — Проект, среда (машина, папка или рабочее дерево), ветка.
+  // Задача 361, по образцу BB: в ряду редактора нового потока — Проект, среда (демон, папка или рабочее дерево), ветка.
   const projectChipName = h(doc, 'span', { class: 'chip-name' });
   const projectButton = h(doc, 'button', { type: 'button', class: 'status-btn project-chip', hidden: true, 'aria-haspopup': 'menu', 'aria-expanded': 'false' },
     icon(doc, 'i-folder'), projectChipName, icon(doc, 'i-chevron-down'));
@@ -1513,16 +1513,16 @@ export function createView(doc, refs, deps) {
       daemonBranch.value = currentThread.sourceBranch || '';
     }
     worktreeButton.textContent = reuse ? 'Существующая среда' : worktree ? 'Рабочее дерево' : branch ? 'Папка проекта · ' + branch : 'Папка проекта';
-    worktreeButton.title = reuse || (remoteGit?.ok ? remoteGit.path : remoteGit?.error || path || missingMachineSource);
+    worktreeButton.title = reuse || (remoteGit?.ok ? remoteGit.path : remoteGit?.error || path || missingDaemonSource);
     if (reuse) updateReuseGit(reuse);
   }
-  // «Новый проект» из списка проектов нового потока: машина → папка на ней → имя; затем черновик получает проект и машину.
+  // «Новый проект» из списка проектов нового потока: демон → его папка → имя; затем черновик получает проект и демона.
   async function newProject() {
     const trace = currentTrace;
     if (!trace || current.session?.draft !== true || typeof projectsUi.createProject !== 'function') return;
     closeMenu();
     const ticket = ++browseTicket;
-    const created = await projectsUi.createProject({ names: (projectsList || []).map((p) => p.name), machines: [{ id: 'local', status: 'online' }, ...daemonMachines().filter((machine) => machine.id !== 'local')], daemon: selectedDaemon === 'local' ? '' : selectedDaemon });
+    const created = await projectsUi.createProject({ names: (projectsList || []).map((p) => p.name), daemons: [{ id: 'local', status: 'online' }, ...availableDaemons().filter((daemon) => daemon.id !== 'local')], daemon: selectedDaemon === 'local' ? '' : selectedDaemon });
     if (!created || ticket !== browseTicket || currentTrace !== trace || current.session?.draft !== true) return;
     handlers.onDraftProjectCreated?.(trace, created);
     input.focus({ preventScroll: true });
@@ -1653,22 +1653,22 @@ export function createView(doc, refs, deps) {
     menu.style.left = `${Math.max(minLeft, Math.min(desiredLeft, right - width))}px`;
   }
 
-  function menuRow({ name, description, family, checked, number, arrow, tip, machine, disabled = false, onPick }) {
+  function menuRow({ name, description, family, checked, number, arrow, tip, daemon, disabled = false, onPick }) {
     const row = h(doc, 'button', { type: 'button', class: 'menu-item', role: 'menuitem', 'aria-checked': checked ? 'true' : 'false', 'aria-disabled': disabled ? 'true' : undefined, disabled: disabled || undefined, title: tip || false },
       h(doc, 'span', { class: 'menu-check' }, checked ? icon(doc, 'i-check') : false),
       family ? h(doc, 'span', { class: 'menu-family', text: family }) : false,
-      h(doc, 'span', { class: 'menu-label' }, h(doc, 'span', {}, machine ? h(doc, 'span', { class: 'daemon-dot', 'aria-hidden': 'true' }) : false, name), description ? h(doc, 'small', { text: description }) : false),
+      h(doc, 'span', { class: 'menu-label' }, h(doc, 'span', {}, daemon ? h(doc, 'span', { class: 'daemon-dot', 'aria-hidden': 'true' }) : false, name), description ? h(doc, 'small', { text: description }) : false),
       arrow ? h(doc, 'span', { class: 'menu-end' }, icon(doc, 'i-chevron-right')) : h(doc, 'span', { class: 'menu-end menu-num', text: number ? String(number) : '' }));
-    if (machine) {
+    if (daemon) {
       row.setAttribute('role', 'menuitemradio');
-      row.dataset.daemonId = machine.id;
-      row.dataset.status = machine.status;
+      row.dataset.daemonId = daemon.id;
+      row.dataset.status = daemon.status;
     }
     if (!disabled) row.addEventListener('click', onPick);
     return row;
   }
 
-  const daemonMenuSignature = () => JSON.stringify([selectedDaemon, daemonMachines(), daemonProject, currentThread?.worktree, currentThread?.folder]);
+  const daemonMenuSignature = () => JSON.stringify([selectedDaemon, availableDaemons(), daemonProject, currentThread?.worktree, currentThread?.folder]);
   const projectMenuSignature = () => JSON.stringify([(projectsList ?? []).map((p) => [p.id, p.name]), currentThread?.projectId]);
   function renderMenu() {
     const focusedDaemon = doc.activeElement?.dataset?.daemonId;
@@ -1678,44 +1678,44 @@ export function createView(doc, refs, deps) {
     if (menuKind === 'daemon') {
       menuSearch.hidden = true;
       menu.dataset.side = 'left';
-      const rows = daemonMachines().flatMap(machine => {
-        const missingSource = !hasMachineSource(daemonProject, machine.id);
-        const offline = machine.status === 'offline' || machine.status === 'revoked';
-        const canConnect = missingSource && machine.id !== 'local' && Boolean(projectsApi?.checkoutFolders);
-        const remoteWithoutGit = machine.id === selectedDaemon && remoteGit?.isRepo === false;
-        const treeSupported = machine.id === 'local' ? daemonProject?.folders
+      const rows = availableDaemons().flatMap(daemon => {
+        const missingSource = !hasDaemonSource(daemonProject, daemon.id);
+        const offline = daemon.status === 'offline' || daemon.status === 'revoked';
+        const canConnect = missingSource && daemon.id !== 'local' && Boolean(projectsApi?.checkoutFolders);
+        const remoteWithoutGit = daemon.id === selectedDaemon && remoteGit?.isRepo === false;
+        const treeSupported = daemon.id === 'local' ? daemonProject?.folders
           .some(folder => folder.path === currentThread?.folder && folder.repo !== false)
           : Boolean(projectsApi?.daemonGit) && !remoteWithoutGit && currentRoute === 'interactive';
         const heading = h(doc, 'div', { class: 'menu-head' },
-          daemonDisplayName(machine), ' · ', h(doc, 'span', { class: 'daemon-status', 'data-status': machine.status, text: daemonStatus(machine.status) }));
+          daemonDisplayName(daemon), ' · ', h(doc, 'span', { class: 'daemon-status', 'data-status': daemon.status, text: daemonStatus(daemon.status) }));
         const choices = (daemonProject ? [false, true] : [false]).map(worktree => {
           const disabled = (missingSource && (!canConnect || offline)) || (worktree && !treeSupported);
-          const reason = missingSource ? missingMachineSource
-            : disabled ? (machine.id === 'local' || remoteWithoutGit ? 'В выбранной папке нет Git'
+          const reason = missingSource ? missingDaemonSource
+            : disabled ? (daemon.id === 'local' || remoteWithoutGit ? 'В выбранной папке нет Git'
               : currentRoute === 'planning' ? 'Рабочее дерево недоступно в режиме подготовки'
               : 'Рабочие деревья на этом демоне пока недоступны') : '';
           return menuRow({
-            name: daemonProject ? (worktree ? 'Рабочее дерево' : 'Папка проекта') : daemonDisplayName(machine),
-            machine,
-            checked: machine.id === selectedDaemon && (currentThread?.worktree === true) === worktree,
+            name: daemonProject ? (worktree ? 'Рабочее дерево' : 'Папка проекта') : daemonDisplayName(daemon),
+            daemon,
+            checked: daemon.id === selectedDaemon && (currentThread?.worktree === true) === worktree,
             disabled,
-            // Плотность как в BB (361): адрес и время контакта — в подсказке строки; отсутствие папки у выбранной машины
-            // сказано один раз строкой предупреждения под полем, у прочих машин причина остаётся в строке.
-            description: reason && !(reason === missingMachineSource && machine.id === selectedDaemon && !hasMachineSource(daemonProject, selectedDaemon)) ? reason : '',
-            tip: [daemonAddress(machine), daemonStatus(machine.status), daemonContact(machine.last_contact)].filter(Boolean).join(' · '),
+            // Плотность как в BB (361): адрес и время контакта — в подсказке строки; отсутствие папки у выбранного демона
+            // сказано один раз строкой предупреждения под полем, у прочих демонов причина остаётся в строке.
+            description: reason && !(reason === missingDaemonSource && daemon.id === selectedDaemon && !hasDaemonSource(daemonProject, selectedDaemon)) ? reason : '',
+            tip: [daemonAddress(daemon), daemonStatus(daemon.status), daemonContact(daemon.last_contact)].filter(Boolean).join(' · '),
             onPick: () => {
               closeMenu();
               daemonButton.focus();
-              if (canConnect) handlers.onConnectDraftDaemon(currentTrace, machine.id, worktree);
-              else handlers.onDraftDaemon(currentTrace, machine.id, worktree);
+              if (canConnect) handlers.onConnectDraftDaemon(currentTrace, daemon.id, worktree);
+              else handlers.onDraftDaemon(currentTrace, daemon.id, worktree);
             },
           });
         });
-        if (daemonProject && !missingSource && machine.id !== 'local' && projectsApi?.saveCheckout) {
+        if (daemonProject && !missingSource && daemon.id !== 'local' && projectsApi?.saveCheckout) {
           choices.push(menuRow({ name: 'Изменить checkout',
             disabled: offline,
-            description: daemonProject.daemonSources?.[machine.id],
-            onPick: () => { closeMenu(); daemonButton.focus(); projectsUi.editCheckout(daemonProject, machine.id); } }));
+            description: daemonProject.daemonSources?.[daemon.id],
+            onPick: () => { closeMenu(); daemonButton.focus(); projectsUi.editCheckout(daemonProject, daemon.id); } }));
         }
         return [heading, ...choices];
       });
@@ -1768,22 +1768,22 @@ export function createView(doc, refs, deps) {
     }
     if (menuList.classList.contains('is-project-list')) menuList.classList.remove('is-project-list');
     if (menuKind === 'agent') {
-      const machine = daemonMachines().find(entry => entry.id === selectedDaemon);
-      if (machine?.transport === 'direct') {
+      const daemon = availableDaemons().find(entry => entry.id === selectedDaemon);
+      if (daemon?.transport === 'direct') {
         const query = menuQuery.trim().toLocaleLowerCase();
         menuSearch.hidden = false;
         menuSearch.placeholder = 'Поиск агента';
         menuSearch.setAttribute('aria-label', 'Поиск агента');
         familyFilter.hidden = true;
         menu.dataset.side = 'right';
-        const configuredAgents = [...(machine.agents || [])].sort((a, b) =>
+        const configuredAgents = [...(daemon.agents || [])].sort((a, b) =>
           (a.label || a.id).localeCompare(b.label || b.id, 'ru', { sensitivity: 'base' }) || a.id.localeCompare(b.id));
         const rows = configuredAgents.flatMap(agent => {
-          const available = daemonAgentAllowed(machine, agent.id);
+          const available = daemonAgentAllowed(daemon, agent.id);
           const liveOptions = !currentThread?.draft && currentThread?.agent === agent.id && currentThread?.optionsAgent === agent.id
             ? currentThread.options.models.map(model => ({ ...model, efforts: currentThread.options.efforts })) : [];
           const models = available
-            ? pickerModelsFor(agent.id, machine.id === 'local' ? directModelsFor(agent.id) : liveOptions) : [];
+            ? pickerModelsFor(agent.id, daemon.id === 'local' ? directModelsFor(agent.id) : liveOptions) : [];
           if (models.length) return models
             .filter(model => `${agent.id} ${agent.label} ${model.name} ${model.id}`.toLocaleLowerCase().includes(query))
             .map(model => modelMenuRow(model, pickerSource));
@@ -1794,7 +1794,7 @@ export function createView(doc, refs, deps) {
             onPick: () => { closeMenu(); handlers.onSwitchAgent(currentTrace, agent.id); } })];
         });
         if (!rows.length) rows.push(h(doc, 'div', { class: 'menu-head',
-          text: query && machine.agents?.length ? 'Ничего не найдено' : machine.reason || (machine.status === 'online' ? 'Нет агентов' : daemonStatus(machine.status)) }));
+          text: query && daemon.agents?.length ? 'Ничего не найдено' : daemon.reason || (daemon.status === 'online' ? 'Нет агентов' : daemonStatus(daemon.status)) }));
         menuList.append(...rows);
         menu.hidden = false;
         positionMenu();
@@ -1995,7 +1995,7 @@ export function createView(doc, refs, deps) {
   function openMenu(kind) {
     if (kind === 'agent' && agents.length === 0 && Object.keys(pools()).length === 0) return;
     if (kind === 'result' && resultRepoButton.disabled) return;
-    if (kind === 'daemon' && (daemonButton.hidden || daemonMachines().length === 0)) return;
+    if (kind === 'daemon' && (daemonButton.hidden || availableDaemons().length === 0)) return;
     if (kind === 'mode' && !current.session) return;
     if ((kind === 'model' || kind === 'more') && !hasOpts('models')) return;
     if (kind === 'effort' && !canChooseEffort) return;
@@ -3846,7 +3846,7 @@ export function createView(doc, refs, deps) {
     if (resultRepo) resultRepoButton.title = `Учёт: ${session.folder || session.project} → результат: ${resultLabel || resultRepo}`;
     worktreeButton.setAttribute('aria-label', workspaceText);
     worktreeButton.setAttribute('aria-haspopup', 'dialog');
-    const machines = daemonMachines();
+    const daemons = availableDaemons();
     const project = ui.projects?.find((p) => p.id === session.projectId);
     daemonProject = project;
     projectButton.hidden = !session.draft;
@@ -3857,8 +3857,8 @@ export function createView(doc, refs, deps) {
       projectButton.setAttribute('aria-label', `${t('chat.draft_project')}: ${label}`);
       projectButton.replaceChildren(icon(doc, project ? 'i-folder' : 'i-folder-minus'), projectChipName, icon(doc, 'i-chevron-down'));
     }
-    selectedDaemon = environmentDaemon(project, machines, session.daemonId);
-    const machine = machines.find((entry) => entry.id === selectedDaemon);
+    selectedDaemon = environmentDaemon(project, daemons, session.daemonId);
+    const daemon = daemons.find((entry) => entry.id === selectedDaemon);
     if (selectedDaemon && selectedDaemon !== 'local') {
       worktreeButton.disabled = true;
       worktreeButton.setAttribute('aria-pressed', 'false');
@@ -3876,19 +3876,19 @@ export function createView(doc, refs, deps) {
       daemonBranch.hidden = true;
       renderRemoteGit(project, selectedDaemon);
     }
-    const missing = selectedDaemon && !machine;
+    const missing = selectedDaemon && !daemon;
     daemonButton.hidden = !session.draft || !selectedDaemon;
-    // Машина — в чипе среды; папка или рабочее дерево — в соседнем чипе, без повтора.
-    const machineName = daemonDisplayName(machine ?? { id: selectedDaemon, update_mode: selectedDaemon === 'local' ? 'hub-binary' : '' });
-    daemonName.textContent = machineName;
-    const unbound = selectedDaemon && !hasMachineSource(project, selectedDaemon);
-    daemonButton.dataset.status = machine?.status || 'offline';
-    daemonButton.title = unbound ? missingMachineSource : missing ? t('daemon.unavailable', { id: machineName }) : daemonStatus(machine?.status);
-    daemonButton.setAttribute('aria-label', `${t('chat.draft_daemon')} · ${machineName} · ${daemonButton.title}`);
-    const refusedDaemon = machine?.status === 'refused';
-    daemonWarning.hidden = daemonButton.hidden || (!unbound && !missing && !refusedDaemon && machine?.status !== 'offline');
+    // Демон — в чипе среды; папка или рабочее дерево — в соседнем чипе, без повтора.
+    const displayName = daemonDisplayName(daemon ?? { id: selectedDaemon, update_mode: selectedDaemon === 'local' ? 'hub-binary' : '' });
+    daemonName.textContent = displayName;
+    const unbound = selectedDaemon && !hasDaemonSource(project, selectedDaemon);
+    daemonButton.dataset.status = daemon?.status || 'offline';
+    daemonButton.title = unbound ? missingDaemonSource : missing ? t('daemon.unavailable', { id: displayName }) : daemonStatus(daemon?.status);
+    daemonButton.setAttribute('aria-label', `${t('chat.draft_daemon')} · ${displayName} · ${daemonButton.title}`);
+    const refusedDaemon = daemon?.status === 'refused';
+    daemonWarning.hidden = daemonButton.hidden || (!unbound && !missing && !refusedDaemon && daemon?.status !== 'offline');
     daemonWarning.textContent = unbound || missing ? daemonButton.title
-      : refusedDaemon ? machine.reason || daemonStatus(machine.status) : t('daemon.offline_warning');
+      : refusedDaemon ? daemon.reason || daemonStatus(daemon.status) : t('daemon.offline_warning');
     const existing = session.draft ? session.environmentPath : '';
     renderReuseGit(project, selectedDaemon, existing);
     if (existing) updateReuseGit(existing);
@@ -3915,7 +3915,7 @@ export function createView(doc, refs, deps) {
     modelProbe.hidden = !probe || probe.key !== JSON.stringify([selectedFamily, selectedModel]) || probe.status === 'ready';
     modelProbe.dataset.phase = probe?.status === 'checking' ? 'preparing' : 'error';
     modelProbe.textContent = modelProbe.hidden ? '' : probe.status === 'checking' ? 'Проверяем модель…' : 'Модель не ответила на проверку';
-    const daemonAgentLabel = machine?.transport === 'direct' ? machine.agents?.find(agent => agent.id === session.agent)?.label : '';
+    const daemonAgentLabel = daemon?.transport === 'direct' ? daemon.agents?.find(agent => agent.id === session.agent)?.label : '';
     const pickerLabel = [modelName || daemonAgentLabel || (shown.loading ? t('session.loading') : t('session.model_unknown')), selectedPool].filter(Boolean).join(' / ');
     familyButton.hidden = false;
     familyButton.replaceChildren(h(doc, 'span', { text: pickerLabel || 'Выбрать агента' }));
@@ -3966,7 +3966,7 @@ export function createView(doc, refs, deps) {
       menuSig = sig;
     }
     else if (menuKind === 'daemon') {
-      if (daemonButton.hidden || machines.length === 0) closeMenu();
+      if (daemonButton.hidden || daemons.length === 0) closeMenu();
       else {
         const sig = daemonMenuSignature();
         if (sig !== menuSig) renderMenu();

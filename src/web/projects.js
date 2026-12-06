@@ -126,15 +126,15 @@ export function makeFolder(raw) {
   return folder;
 }
 
-export const missingMachineSource = 'У проекта нет рабочей папки на этом демоне.';
-export function environmentDaemon(project, machines, selected) {
-  const eligible = machines.filter(machine => hasMachineSource(project, machine.id));
-  return selected || eligible.find(machine => machine.id === project?.defaultDaemon)?.id ||
-    eligible[0]?.id || machines[0]?.id || '';
+export const missingDaemonSource = 'У проекта нет рабочей папки на этом демоне.';
+export function environmentDaemon(project, daemons, selected) {
+  const eligible = daemons.filter(daemon => hasDaemonSource(project, daemon.id));
+  return selected || eligible.find(daemon => daemon.id === project?.defaultDaemon)?.id ||
+    eligible[0]?.id || daemons[0]?.id || '';
 }
 
-export function hasMachineSource(project, machineId) {
-  return !project || (project.daemonSources ? Object.hasOwn(project.daemonSources, machineId) : machineId === 'local');
+export function hasDaemonSource(project, daemonId) {
+  return !project || (project.daemonSources ? Object.hasOwn(project.daemonSources, daemonId) : daemonId === 'local');
 }
 
 /** Проект из ответа сервера (список или полный): всё недостающее — пустым. */

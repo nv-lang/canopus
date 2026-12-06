@@ -242,7 +242,7 @@ test('экран: каталог агентов — кто может запус
   assert.deepEqual(s.calls[0], ['catalog']);
   const rows = s.all('.settings-agent-row');
   assert.equal(rows.length, 2);
-  assert.match(rows[0].textContent, /На машине хабаГотов к запуску/);
+  assert.match(rows[0].textContent, /Демон хабаГотов к запуску/);
   assert.match(rows[0].textContent, /workerДемон не смог запустить программу проверки/);
   assert.match(rows[0].textContent, /workerархив подключения/);
   assert.match(rows[1].textContent, /нет в настройках хаба/);
