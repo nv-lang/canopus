@@ -5,7 +5,7 @@ export fn scenario_machine_picker_create() Proc Detach Time Net Fs Os -> str {
     mut c = kit_check()
     ro settings = kit_files("machine-picker-create", 0)
     if !write_file("${settings.layout.state}/daemon.json", "{\"daemons\":[{\"id\":\"first\",\"port\":1},{\"id\":\"project-host\",\"port\":2}]}") { return "cannot write test inventory" }
-    if !write_file("${settings.workdir}/.canopus/config.json", "{\"default_daemon\":\"project-host\"}") { return "cannot write project config" }
+    if !write_file("${settings.workdir}/.canopus/config.json", "{\"default_daemon\":\"project-host\",\"daemon_sources\":{\"first\":\"/work/first\",\"project-host\":\"/work/project-host\"}}") { return "cannot write project config" }
     mut rig = rig_open(settings)
     rig.attach(1)
     rk_project_page(rig, 1, "project-choice", "{\"name\":\"Project choice\",\"agent\":\"opencode\"}")
@@ -33,6 +33,7 @@ export fn scenario_machine_picker_children() Proc Detach Time Net Fs Os -> str {
     mut c = kit_check()
     ro settings = kit_routes_children("machine-picker-child")
     if !write_file("${settings.layout.state}/daemon.json", "{\"daemons\":[{\"id\":\"first\",\"port\":1},{\"id\":\"parent-host\",\"port\":2},{\"id\":\"override\",\"port\":3}]}") { return "cannot write test inventory" }
+    if !write_file("${settings.workdir}/.canopus/config.json", "{\"daemon_sources\":{\"parent-host\":\"/work/parent-host\",\"override\":\"/work/override\"}}") { return "cannot write project config" }
     mut rig = rig_open(settings)
     rig.attach(1)
     rk_project_page(rig, 1, "parent", "{\"name\":\"Parent\",\"agent\":\"opencode\",\"daemon_id\":\"parent-host\",\"worktree\":false}")

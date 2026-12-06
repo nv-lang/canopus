@@ -1,6 +1,5 @@
-// v212_test.nv - task 125: the program `alula` and the machines of the product on Alula 2.12: every machine file says `format: 2.12`, every JSON is what `compile` makes of its file, a file of 2.11
-// is refused with a message that names 2.12, the circles `compile -> render -> compile` and `convert ru -> en -> ru` give an equal tree with the line of connection of a library (the machines of the
-// methodology and their «Пауза» left the product with task 249; the product connects «Отмена запроса»).
+// v212_test.nv - task 125: compile, check and render the product tables and reject unsupported language versions.
+// The round trips preserve the trees and the connection to the product library «Отмена запроса».
 module canopus.alula_eq_machines
 
 import std.text
@@ -11,10 +10,10 @@ fn product_tables() -> []str => ["chat.alula.md", "dialog.alula.md"]
 
 fn json_of_table(name str) -> str => name.replace(".alula.md", ".alula.json")
 
-test "v212 table files say 0.32" {
+test "v212 table files say 0.33" {
     for name in product_tables() {
         ro text = text_of_file(table_files(), name)
-        assert(text.contains("alula_version: 0.32\n"))
+        assert(text.contains("alula_version: 0.33\n"))
         assert(!text.contains("format: 2.11"))
         assert(!text.contains("alula-2.11"))
     }
@@ -39,16 +38,15 @@ test "v212 check takes every table" {
 }
 
 test "v212 compile refuses 2.11" {
-    ro old = text_of_file(table_files(), "dialog.alula.md").replace("alula_version: 0.32", "alula_version: 2.11")
+    ro old = text_of_file(table_files(), "dialog.alula.md").replace("alula_version: 0.33", "alula_version: 2.11")
     assert(old.contains("alula_version: 2.11"))
     ro made = run_with(["compile", "/m/dialog.alula.md"], one("/m/dialog.alula.md", old))
     assert(made.code != 0)
-    assert(made.err.contains("2.11"))
-    assert(made.err.contains("alula_version: 0.32"))
+    assert(made.err.contains("версия языка 2.11"))
 }
 
 test "v212 check refuses 2.11" {
-    ro old = text_of_file(table_files(), "chat.alula.md").replace("alula_version: 0.32", "alula_version: 2.11")
+    ro old = text_of_file(table_files(), "chat.alula.md").replace("alula_version: 0.33", "alula_version: 2.11")
     assert(old.contains("alula_version: 2.11"))
     ro made = run_with(["check", "/m/chat.alula.md"], one("/m/chat.alula.md", old))
     assert(made.code != 0)
@@ -65,7 +63,8 @@ test "v212 render writes 0.32" {
 }
 
 test "v212 json of 2.11 is refused" {
-    ro old = text_of_file(machine_files(), "dialog.alula.json").replace("\"alula_version\":\"0.32\"", "\"alula_version\":\"2.11\"")
+    ro old = text_of_file(machine_files(), "dialog.alula.json").replace("\"alula_version\":\"0.33\"", "\"alula_version\":\"2.11\"")
+    assert(old.contains("\"alula_version\":\"2.11\""))
     ro made = run_with(["render", "/m/dialog.alula.json"], one("/m/dialog.alula.json", old))
     assert(made.code != 0)
 }

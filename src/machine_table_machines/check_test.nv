@@ -51,7 +51,7 @@ test "events vs signals" {
     ro sig = tiny_rows("{\"n\":1,\"event\":{\"kind\":\"signal\",\"name\":\"stopit\"},\"to\":\"Decide\"},{\"n\":2,\"event\":{\"kind\":\"signal\",\"name\":\"halt\"},\"actions\":[${jassign("stop", jl(jstr("a")))}],\"to\":\"Stopped\"}")
     assert(says(sig, "the signal stopit is not"))
     ro fail = tiny_rows("{\"n\":1,\"event\":{\"kind\":\"failure\"},\"to\":\"Decide\"},{\"n\":2,\"event\":{\"kind\":\"signal\",\"name\":\"halt\"},\"actions\":[${jassign("stop", jl(jstr("a")))}],\"to\":\"Stopped\"}")
-    assert(says(fail, "come from a party that gets requests"))
+    assert(says(fail, "a failure and a timeout come from a party whose kind sends requests"))
     assert(says(chat_with("\"kind\": \"failure\", \"bind\": \"code\"", "\"kind\": \"failure\", \"reasons\": [\"Lost\"], \"bind\": \"code\""), "Lost is not a failure code"))
     assert(says(chat_with("\"bind\": { \"content\": \"piece\" }", "\"bind\": { \"nope\": \"piece\" }"), "has no field nope"))
     assert(says(chat_with("\"name\": \"agent_chunk\", \"bind\"", "\"name\": \"agent_zzz\", \"bind\""), "not a progress event"))

@@ -116,7 +116,7 @@ test "bad kinds" {
 
 test "bad types" {
     assert(says(chat_with("\"type\": \"?FailCode\"", "\"type\": \"?Nope\""), "not declared"))
-    assert(says(chat_with("\"type\": \"?FailCode\"", "\"type\": \"{text int}\""), "':'"))
+    assert(says(chat_with("\"type\": \"?FailCode\"", "\"type\": \"{str int}\""), "':' is expected in a dict type"))
     assert(says(chat_with("\"type\": \"int>=0\", \"value\"", "\"type\": \"int>=\", \"value\""), "number"))
 }
 
