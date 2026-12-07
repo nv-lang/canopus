@@ -298,3 +298,14 @@ test('вторая лента: показывается рядом с текущ
   view.render(model, ui, { state: 'connected' });
   assert.equal(pane.hidden, true);
 });
+
+test('кнопка поиска в боковой панели идёт через модульный searchDialog (регрессия 2026-12-07: threadSearch is not defined)', async () => {
+  // Обработчик кнопки живёт в модульном объекте handlers (app.js), а диалог создаётся в start().
+  // Прямая ссылка на локальную const из start() даёт ReferenceError при клике — проверяем саму разводку.
+  const { readFileSync } = await import('node:fs');
+  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  assert.match(app, /onOpenSearch\(\) \{ searchDialog\?\.open\(\); \}/, 'обработчик кнопки идёт через searchDialog');
+  assert.match(app, /let searchDialog = null;/, 'searchDialog объявлен на уровне модуля');
+  assert.match(app, /const threadSearch = searchDialog = createSearchUi\(/, 'start() назначает диалог в searchDialog');
+  assert.doesNotMatch(app, /onOpenSearch\(\) \{ threadSearch\.open\(\); \}/, 'прямой ссылки на локальную const нет');
+});

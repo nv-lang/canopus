@@ -689,6 +689,8 @@ function threadSideChats(source) {
     .sort((a, b) => b.createdAt - a.createdAt);
 }
 
+// Диалог глобального поиска (376): создаётся в start(), обработчик кнопки живёт на уровне модуля.
+let searchDialog = null;
 const handlers = {
   onRetryProjects() { loadProjects(); },
   onRetryThreads() { transport?.retry(); },
@@ -780,7 +782,7 @@ const handlers = {
     loadProjects();
   },
   onBack() { ui.pane = 'list'; replaceThreadHash(null); render(); },
-  onOpenSearch() { threadSearch.open(); },
+  onOpenSearch() { searchDialog?.open(); },
   onCloseSplit() { ui.split = null; render(); },
   // «+» у проекта: пустой чат новой сессии; на сервер она уходит с первым сообщением (задача 192)
   onNewChild(trace) {
@@ -1334,7 +1336,7 @@ async function start() {
     status: document.getElementById('status'), overlay: document.getElementById('overlay'),
   }, { agents, now: ctx.now, handlers, registryFailed, registryPending: picked.mode === 'ws', imageSrc: mock ? mock.mockImageSrc : undefined, projectsApi, pools: () => poolInfo, availableDaemons: () => ui.availableDaemons, openDaemonSettings: picked.mode === 'ws' ? openDaemonSettings : undefined, openSettings: picked.mode === 'ws' ? openSettings : undefined, modelMetadata: () => modelMetadata });
   // Глобальный поиск потоков (задача 376): Ctrl+K (Cmd+K) открывает диалог поверх страницы; открытое окно настроек не трогаем.
-  const threadSearch = createSearchUi(document, { now: ctx.now, timers,
+  const threadSearch = searchDialog = createSearchUi(document, { now: ctx.now, timers,
     openThread(item) {
       if (model.sessions[item.id]) handlers.onSelect(item.id);
       else { ui.awaiting = item.id; render(); } // поток ещё не в индексе страницы: откроется, когда индекс придёт
