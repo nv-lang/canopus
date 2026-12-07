@@ -353,6 +353,15 @@ export fn daemon_workspace_diff(endpoint DaemonEndpoint, cwd str, file str, base
     Ok(reply)
 }
 
+export fn daemon_workspace_files(endpoint DaemonEndpoint, cwd str, base str = "") Net Time -> Result[JsonObject, str] {
+    mut body = workspace_rpc(endpoint, "project_diff", cwd)
+    put(body, "files", JsonValue.bool(true))
+    if base != "" { put(body, "base", JsonValue.str(base)) }
+    ro reply = workspace_exchange(endpoint, body)?
+    if reply.get("files").is_none() { return Err("invalid daemon files response") }
+    Ok(reply)
+}
+
 export fn daemon_review_action(endpoint DaemonEndpoint, cwd str, base str, thread str, action JsonObject) Net Time -> Result[JsonObject, str] {
     mut body = workspace_rpc(endpoint, "project_diff_review", cwd, thread: thread)
     put(body, "base", JsonValue.str(base))

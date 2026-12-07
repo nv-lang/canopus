@@ -46,3 +46,37 @@ test "review: new file with CRLF and no final LF can be rejected and restored" {
         assert(remove_dir_all(dir).is_ok())
     }
 }
+
+test "files: the light list names tracked and loose changes without the patch" {
+    with Proc = real_proc(), Os = real_os(), Fs = real_fs(), Random = real_random() {
+        ro dir = temp_dir().join("canopus-files-test-${Hex.encode(Random.bytes(8))}")
+        assert(create_dir(dir).is_ok())
+        ro root = dir.display()
+        assert(project_git_command(root, ["init", "-b", "main"]).is_ok())
+        ro tracked = dir.join("tracked.txt")
+        assert(write_text(tracked, "one\n").is_ok())
+        assert(project_git_command(root, ["add", "--", "tracked.txt"]).is_ok())
+        assert(project_git_command(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+            "-c", "commit.gpgsign=false", "commit", "-m", "Initial commit"]).is_ok())
+        ro clean = workspace_review_files(root, "").unwrap()
+        assert(clean.get("files").unwrap().array().unwrap().len() == 0)
+        assert(!clean.get("truncated").unwrap().bool().unwrap())
+        assert(write_text(tracked, "two\n").is_ok())
+        assert(write_text(dir.join("loose.txt"), "new\n").is_ok())
+        ro listed = workspace_review_files(root, "").unwrap()
+        ro files = listed.get("files").unwrap().array().unwrap()
+        assert(files.len() == 2)
+        mut seen_tracked = false
+        mut seen_loose = false
+        for value in files {
+            ro entry = value.object().unwrap()
+            ro path = text(entry, "path")
+            ro loose = (entry.get("loose") ?? JsonValue.null()).bool() ?? false
+            if path == "tracked.txt" { assert(!loose); seen_tracked = true }
+            if path == "loose.txt" { assert(loose); seen_loose = true }
+        }
+        assert(seen_tracked && seen_loose)
+        assert(listed.get("patch").is_none())
+        assert(remove_dir_all(dir).is_ok())
+    }
+}

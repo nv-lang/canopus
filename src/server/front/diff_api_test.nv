@@ -44,6 +44,11 @@ test "diff api: the answer carries the patch and cut flag and redacts secrets" {
     ro added = raw.insert("patch", JsonValue.str("+Authorization: Bearer ${word}\n"))
     ro redacted = diff_success("a", raw, false)
     assert(!redacted.body.contains(word) && redacted.body.contains("<token>"))
+    // the light list of the changed files (task 379) goes out as it is: no patch and no path are injected
+    mut light = JsonObject.new()
+    ro listed = light.insert("files", JsonValue.array([]JsonValue.new()))
+    ro files_reply = diff_success("", light, false)
+    assert(files_reply.status == 200 && files_reply.body.contains("\"files\"") && !files_reply.body.contains("\"patch\""))
 }
 
 test "diff api: an unknown session and an unsafe name are a 404, not a crash" {

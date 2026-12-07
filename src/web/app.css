@@ -900,6 +900,65 @@ pre code { font: inherit; }
 .env dd { margin: 0; overflow-wrap: anywhere; }
 .env dd.muted { font-size: 13px; }
 
+.thread-info dl { display: grid; gap: 5px; margin: 0; }
+.thread-info-row {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  min-height: 23px;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.thread-info-row dt, .thread-info-parent { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.thread-info-row dt { color: var(--fg-muted); }
+.thread-info-row dd,
+.thread-info-parent > span,
+.thread-info-child-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.thread-info-row dd { margin: 0; text-align: right; }
+.thread-info-row select {
+  max-width: 100%;
+  min-width: 0;
+  margin-left: auto;
+  padding: 1px 3px;
+  font: inherit;
+  color: inherit;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+.thread-info-parent { justify-content: flex-end; }
+.thread-info-parent .link-btn { flex: none; margin: 0; padding: 0; }
+.thread-info-row .icon, .thread-info-child .icon { width: 15px; height: 15px; }
+.thread-info-children { list-style: none; margin: 0; padding: 0; }
+.thread-info-child {
+  display: grid;
+  grid-template-columns: 15px minmax(0, 1fr) max-content;
+  min-height: 25px;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 3px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.thread-info-child:hover { background: var(--hover); }
+.thread-info-child-status { display: flex; color: var(--fg-muted); }
+.thread-info-child-status[data-state="answering"] { color: var(--accent); }
+.thread-info-child-status:is([data-state="error"], [data-state="refused"]) { color: var(--danger); }
+.thread-info-child time { font-size: 12px; white-space: nowrap; }
+
+
 .card-context { padding: 5px 16px 12px; }
 .card-head {
   display: flex;
@@ -1847,8 +1906,10 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 
 .card .composer-status { display: grid; gap: 8px; padding: 0; }
 .card .composer-status .env-row[hidden] { display: none; }
-.card .composer-status :is(button, p) { grid-column: 3; justify-self: start; text-align: start; white-space: normal; }
-.card .env-row { grid-template-columns: 18px 88px minmax(0, 1fr); }
+.thread-info .composer-status[data-empty="true"] { display: none; }
+.thread-info .env-result { grid-template-columns: 15px max-content minmax(0, 1fr); align-items: center; }
+.thread-info .env-result button { justify-self: end; text-align: end; white-space: normal; }
+.thread-info .workspace-diff-btn { justify-self: start; margin: 0; }
 
 .agent-mail-expand { margin-inline-start: auto; color: var(--fg-muted); font-size: 0.85em; }
 .agent-mail:not([open]) .mail-hide, .agent-mail[open] .mail-show { display: none; }
@@ -2056,6 +2117,16 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .usage-metric { min-width: 0; }
 .usage-metric dt, .usage-metric small, .usage-muted { color: var(--fg-muted); font-size: 12px; }
 .usage-metric dd { margin: 3px 0; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.usage-card .usage-totals:first-child dl { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.usage-card .usage-totals:first-child .usage-metric {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  white-space: nowrap;
+  line-height: 1.3;
+}
+.usage-card .usage-totals:first-child .usage-metric dd { margin: 0 0 0 auto; overflow: hidden; text-overflow: ellipsis; }
+
 .usage-dialog {
   width: min(1040px, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);

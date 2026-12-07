@@ -274,6 +274,40 @@ export fn workspace_review_diff(raw str, file str, base str, thread str) Fs Proc
     Ok(reply)
 }
 
+const REVIEW_FILES_LIMIT = 2000
+
+/// The changed files of the workspace against the review base without the patch: the light answer of the
+/// "uncommitted files" block of the right panel (task 379). `loose` marks a file git does not track yet.
+export fn workspace_review_files(raw str, base str) Fs Proc Time -> Result[JsonObject, str] {
+    ro cwd = workspace_root(raw)?
+    ro from = review_base(cwd, base)?
+    ro tracked = review_files(cwd, from, "", false)?
+    ro loose = review_files(cwd, from, "", true)?
+    mut files = []JsonValue.new()
+    mut truncated = false
+    for path in tracked {
+        if files.len() >= REVIEW_FILES_LIMIT { truncated = true; break }
+        mut entry = JsonObject.new()
+        put(entry, "path", JsonValue.str(path))
+        put(entry, "loose", JsonValue.bool(false))
+        files.push(JsonValue.object(entry))
+    }
+    if !truncated {
+        for path in loose {
+            if workspace_has(tracked, path) { continue }
+            if files.len() >= REVIEW_FILES_LIMIT { truncated = true; break }
+            mut entry = JsonObject.new()
+            put(entry, "path", JsonValue.str(path))
+            put(entry, "loose", JsonValue.bool(true))
+            files.push(JsonValue.object(entry))
+        }
+    }
+    mut reply = JsonObject.new()
+    put(reply, "files", JsonValue.array(files))
+    put(reply, "truncated", JsonValue.bool(truncated))
+    Ok(reply)
+}
+
 fn review_replace(cwd str, file str, path Path, before ReviewFile, after ReviewFile) Fs Random -> Result[(), str] {
     ro version = review_version(before)
     if !after.present {

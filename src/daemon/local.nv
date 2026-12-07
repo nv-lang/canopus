@@ -673,7 +673,11 @@ fn workspace_request(verb str, body JsonObject, cwd str, mode str, choice str, t
         Err(reason) => return error("workspace_busy", reason)
     }
     ro result = if verb == "project_workspace" { project_workspace_reply(cwd, mode, choice, thread, state, instance_root, text(body, "project_id")) }
-        else if verb == "project_diff" { workspace_operation_reply(workspace_review_diff(cwd, choice, text(body, "base"), thread)) }
+        else if verb == "project_diff" {
+            if (body.get("files") ?? JsonValue.null()).bool() ?? false {
+                workspace_operation_reply(workspace_review_files(cwd, text(body, "base")))
+            } else { workspace_operation_reply(workspace_review_diff(cwd, choice, text(body, "base"), thread)) }
+        }
         else if verb == "project_diff_review" { workspace_operation_reply(workspace_review_action(cwd, text(body, "base"), thread, body)) }
         else if verb == "project_worktree_remove" || verb == "project_worktree_lifecycle" { workspace_operation_reply(with_worktree_inactive(verb, body, state)) }
         // D454: a snapshot uses the daemon's actual temporary directory.

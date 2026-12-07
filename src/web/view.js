@@ -325,28 +325,31 @@ export function createView(doc, refs, deps) {
     onNotice: (text, tone) => handlers.onNotice(text, tone),
   });
 
+  const parentCandidates = () => threadList(current.model).filter(s => !s.draft && !s.archived && !s.sideChat);
+  function canNest(id, parent) {
+    const sessions = current.model.sessions;
+    if (sessions[id]?.parent === parent) return false;
+    const seen = new Set([id]);
+    for (let cursor = parent; cursor; cursor = sessions[cursor]?.parent) {
+      if (seen.has(cursor)) return false;
+      seen.add(cursor);
+    }
+    return true;
+    }
+  function reparent(id, parent) {
+    if (parent) {
+      foldedParents.delete(parent);
+      saveSidebar();
+    }
+    return handlers.onReparentThread(id, parent);
+    }
   const sideKit = createSideKit(doc, {
     handlers,
     projects: () => projectsList,
     confirm: (text, words = {}) => projectsUi.confirm({ title: words.title || t('session.delete_title'), text, ok: words.ok || t('session.delete_ok'), cancel: words.cancel || t('session.delete_cancel'), destructive: words.destructive }),
-    threads: () => threadList(current.model).filter(s => !s.draft && !s.archived && !s.sideChat),
-    canNest: (id, parent) => {
-      const sessions = current.model.sessions;
-      if (sessions[id]?.parent === parent) return false;
-      const seen = new Set([id]);
-      for (let cursor = parent; cursor; cursor = sessions[cursor]?.parent) {
-        if (seen.has(cursor)) return false;
-        seen.add(cursor);
-      }
-      return true;
-    },
-    reparent: (id, parent) => {
-      if (parent) {
-        foldedParents.delete(parent);
-        saveSidebar();
-      }
-      return handlers.onReparentThread(id, parent);
-    },
+    threads: parentCandidates,
+    canNest,
+    reparent,
     descendants: (id) => descendantsOf(threadList(current.model).filter(s => !s.draft), id, { includeLifecycle: true }),
     linkFor: (id) => {
       const loc = win && win.location;
@@ -4151,20 +4154,82 @@ export function createView(doc, refs, deps) {
     return matches?.length === 1 ? matches[0].name : '';
   }
 
-  function envCard(s, project, agent) {
-    const row = (iconId, labelKey, value) => h(doc, 'div', { class: 'env-row' },
-      icon(doc, iconId),
-      h(doc, 'dt', { text: t(labelKey) }),
-      h(doc, 'dd', { text: value || t('rail.none'), class: value ? '' : 'muted' }));
+  function threadInfo(s, project) {
     const worktree = s.routeState?.task?.worktree || s.routeState?.where?.worktree;
-    const folder = s.workspaceCwd || worktree || s.folder;
-    const branch = s.routeState?.task?.branch || s.routeState?.where?.branch || s.branch;
-    return card(t('rail.env'), h(doc, 'dl', { class: 'env' },
-      row('i-folder', 'rail.project', project),
-      row('i-folder', 'rail.folder', s.folder),
-      folder !== s.folder ? row('i-folder', 'rail.worktree', folder) : false,
-      row('i-branch', 'rail.branch', branch),
-      row('i-terminal', 'rail.agent', agent)), status);
+    const daemonId = s.daemonId || (s.draft ? environmentDaemon(projectById(s.projectId), availableDaemons()) : 'local');
+    const daemon = availableDaemons().find(entry => entry.id === daemonId);
+    const daemonName = daemonId && daemonDisplayName(daemon ?? { id: daemonId, update_mode: daemonId === 'local' ? 'hub-binary' : '' });
+    const checkout = daemonId === 'local' ? s.folder : projectById(s.projectId)?.daemonSources?.[daemonId];
+    const folder = s.workspaceCwd || worktree || checkout || (s.draft ? s.folder : '');
+    const inTree = Boolean(s.workspaceBase || worktree);
+    const environment = inTree ? t('rail.tree') : project && folder && checkout && samePath(folder, checkout)
+      ? t('rail.checkout') : '';
+    const task = s.routeState?.task;
+    const where = s.routeState?.where;
+    const branch = task?.branch || (where?.kind === 'wip' ? 'HEAD' : where?.branch || s.branch);
+    const unmerged = task?.unmergedCommits ?? where?.unmergedCommits;
+    return [
+      ['i-folder', 'rail.project', project],
+      ['i-folder-arrow', 'rail.env', environment],
+      ['i-monitor', 'rail.daemon', daemonName],
+      ['i-terminal', 'rail.directory', folder],
+      ['i-branch', 'rail.branch', branch?.replace(/^refs\/(heads|remotes)\//, '')],
+      ...(unmerged > 0 ? [['i-arrow-up', 'rail.git_status', t('rail.git_unmerged', { commits: commitsText(unmerged) })]] : []),
+    ];
+  }
+
+  function envCard(s, info, parent, candidates) {
+    const row = (iconId, labelKey, value) => h(doc, 'div', { class: 'thread-info-row' },
+      h(doc, 'dt', {}, icon(doc, iconId), h(doc, 'span', { text: t(labelKey) })),
+      h(doc, 'dd', { title: typeof value === 'string' ? value : undefined }, value || '—'));
+    const parentName = parent?.name || s.parent || t('rail.parent_none');
+    let parentValue = parentName;
+    if (candidates) {
+      const editable = h(doc, 'select', { 'aria-label': t('rail.parent'), title: parentName },
+        h(doc, 'option', { value: '', text: t('rail.parent_none') }),
+        s.parent && !candidates.some(entry => entry.id === s.parent)
+          ? h(doc, 'option', { value: s.parent, text: parentName }) : false,
+        ...candidates.map(entry => h(doc, 'option', { value: entry.id, text: entry.name })));
+      editable.value = s.parent || '';
+      editable.addEventListener('change', () => {
+        const picked = editable.value;
+        editable.value = s.parent || '';
+        reparent(s.id, picked);
+      });
+      parentValue = editable;
+    }
+    if (parent) {
+      const jump = h(doc, 'button', { type: 'button', class: 'link-btn', title: parentName,
+        'aria-label': t('chat.parent_crumb', { name: parentName }) }, icon(doc, 'i-chevron-right'));
+      jump.addEventListener('click', () => handlers.onSelect(parent.id));
+      parentValue = h(doc, 'div', { class: 'thread-info-parent' },
+        typeof parentValue === 'string' ? h(doc, 'span', { text: parentValue }) : parentValue, jump);
+    }
+    return h(doc, 'section', { class: 'card thread-info' }, h(doc, 'dl', {},
+      row('i-return', 'rail.parent', parentValue), ...info.map(args => row(...args))), status);
+  }
+
+  function childThreadsCard(s, children) {
+    const fold = 5;
+    const key = 'more:children:' + s.id;
+    const rows = (open.has(key) ? children : children.slice(0, fold)).map(([id, name, state, updatedAt]) => {
+      const status = t(STATE_KEYS[state]);
+      const glyph = ['error', 'refused', 'cancelled'].includes(state) ? 'i-circle-x'
+        : isBusy(state) ? 'i-clock' : 'i-dot';
+      const button = h(doc, 'button', { type: 'button', class: 'thread-info-child', title: name },
+        h(doc, 'span', { class: 'thread-info-child-status', 'data-state': state, role: 'img', 'aria-label': status, title: status }, icon(doc, glyph)),
+        h(doc, 'span', { class: 'thread-info-child-name', text: name }),
+        h(doc, 'time', { class: 'muted', datetime: new Date(updatedAt).toISOString(), 'data-ago': updatedAt, title: formatTime(updatedAt), text: agoText(updatedAt) }));
+      button.addEventListener('click', () => handlers.onSelect(id));
+      return h(doc, 'li', {}, button);
+    });
+    const toggle = foldButton(key, children.length, fold);
+    if (toggle) {
+      toggle.textContent = open.has(key) ? t('rail.show_less') : t('rail.children_more', { n: children.length - fold });
+      toggle.setAttribute('aria-expanded', String(open.has(key)));
+    }
+    return card(t('rail.children', { n: children.length }),
+      h(doc, 'ul', { class: 'thread-info-children' }, ...rows), toggle);
   }
 
   function meterNode(pct) {
@@ -4477,19 +4542,6 @@ export function createView(doc, refs, deps) {
 
   let railSig = '';
   let requestedTask = '';
-  function environmentAgent(s) {
-    const shown = shownOf(current.model, s);
-    const latest = s.messages.findLast(message => message.role === 'agent' && message.actual?.family === s.agent)?.actual;
-    const id = s.model || latest?.model || shown.model || shown.options.modelId;
-    const models = pickerModelsFor(s.agent, directModelsFor(s.agent));
-    const model = models.find(item => item.id === id || item.aliases?.includes(id));
-    const agent = modelLabel(s.agent, model?.name || id) || agentLabel(s.agent);
-    const variant = s.agent === 'codex' && codexModelVariant(id);
-    const effort = variant?.[2] || shown.options.effort || (latest?.model === id ? latest?.effort : '');
-    const entry = (model?.efforts || shown.options.efforts).find(item => item.id === effort);
-    return [agent, effort && labelOf('effort', entry || { id: effort, name: effort }).name].filter(Boolean).join(' / ');
-  }
-
   function renderRail(raw) {
     // при смене семьи правая панель называет уже новую (задача 192o)
     const session = raw ? { ...raw, agent: familyOf(raw) } : raw;
@@ -4510,9 +4562,14 @@ export function createView(doc, refs, deps) {
     if (taskKey !== requestedTask) {
       requestedTask = taskKey && handlers.onTaskDetailsGet?.(session.id) !== false ? taskKey : '';
     }
-    const project = railTab === 'info' ? environmentProject(session) : '';
-    const agent = railTab === 'info' ? environmentAgent(session) : '';
-    const sig = JSON.stringify([railTab, railTab === 'task' ? session.taskDetails : null, session.routeState?.steps, railTab === 'machines' ? machinesPanel.signature(session, queued) : '', railTab === 'request' ? requestPanel.signature(session) : '', session.id, project, session.folder, session.workspaceCwd, session.branch, agent, session.routeState?.where, session.usage, session.outputs,
+    const info = railTab === 'info' ? threadInfo(session, environmentProject(session)) : [];
+    const parent = info.length ? current.model.sessions[session.parent] : undefined;
+    const candidates = info.length && !session.archived && !session.draft && !session.sideChat && handlers.onReparentThread
+      ? parentCandidates().filter(entry => entry.id === session.parent || canNest(session.id, entry.id)) : null;
+    const children = info.length ? threadList(current.model)
+      .filter(entry => entry.parent === session.id && !entry.draft)
+      .map(entry => [entry.id, entry.name, entry.state, entry.updatedAt]) : [];
+    const sig = JSON.stringify([railTab, railTab === 'task' ? session.taskDetails : null, session.routeState?.steps, railTab === 'machines' ? machinesPanel.signature(session, queued) : '', railTab === 'request' ? requestPanel.signature(session) : '', session.id, info, session.parent, parent?.name, candidates?.map(entry => [entry.id, entry.name]), children, session.routeState?.where, session.usage, session.outputs,
       session.tasks.map((x) => [x.id, x.title, x.status, x.started, x.finishedAt]), session.routeState && session.routeState.task, session.routeState && session.routeState.canopus,
       [...open].filter((k) => k.startsWith('more:') || k.startsWith('sub:') || k === 'ctx-closed'), subMenu]);
     if (sig === railSig) return;
@@ -4526,7 +4583,7 @@ export function createView(doc, refs, deps) {
       ? machinesPanel.render(session, queued)
       : railTab === 'request'
         ? requestPanel.render(session)
-        : [envCard(session, project, agent), usageCard, canopusUi.panel(session), subtasksCard(session), contextCard(session), outputsCard(session), tasksCard(session)].filter(Boolean);
+        : [envCard(session, info, parent, candidates), childThreadsCard(session, children), usageCard, canopusUi.panel(session), subtasksCard(session), contextCard(session), outputsCard(session), tasksCard(session)].filter(Boolean);
     refs.rail.replaceChildren(railTabs, ...cards);
   }
 

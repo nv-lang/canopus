@@ -681,8 +681,9 @@ fn thread_diff_route(source ReviewSource, port int) -> fn(ServerRequest) -> Serv
         // D454: boundary override inside non-test code, see module-conventions (polaris Handler is effect-free)
         ro id = req.param("id") ?? ""
         ro path = req.query_param("path") ?? ""
+        ro files = (req.query_param("files") ?? "") == "1"
         ro reply = with Fs = real_fs(), Net = real_net(), Proc = real_proc(), Os = real_os(), Random = real_random() {
-            thread_diff_result(source, id, path, JsonObject.new())
+            thread_diff_result(source, id, path, JsonObject.new(), files: files)
         }
         json_reply(reply.status, reply.body)
     }
@@ -1107,7 +1108,7 @@ fn build_router(web_dir str, port int, admin ChanTx[DaemonAdminRequest], hub_tx 
     // the global search of the threads (task 376): one page of one scope from the index of the fiber of the search
     ro search = router.get("/api/thread-search", strict_query(["q", "scope", "sort", "dir", "limit", "cursor"], thread_search_route(search_snapshots_rx, search_snapshots_tx, port)))?
     ro history = router.get("/api/session-history/{id}", strict_query([]str.new(), history_preview_route(data_dir, port)))?
-    ro r4diff = router.get("/api/session-diff/{id}", strict_query(["path"], thread_diff_route(diff_source, port)))?
+    ro r4diff = router.get("/api/session-diff/{id}", strict_query(["path", "files"], thread_diff_route(diff_source, port)))?
     ro reviewed = router.post("/api/session-diff/{id}/review", strict_query([]str.new(), diff_review_route(diff_source, port)))?
     ro r5 = router.get("/{*path}", files_route(web_dir))?
     Ok(router)
