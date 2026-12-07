@@ -159,7 +159,7 @@ export function searchRows(state) {
   for (const scope of shownScopes(state)) {
     const page = state.byScope[scope];
     for (const item of page.items) rows.push({ kind: 'item', scope, key: item.id, item });
-    if (nextPage(page).more || page.loading) rows.push({ kind: 'more', scope, key: `more:${scope}` });
+    if (nextPage(page).more) rows.push({ kind: 'more', scope, key: `more:${scope}` });
   }
   return rows;
 }

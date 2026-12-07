@@ -783,7 +783,11 @@ const handlers = {
   },
   onBack() { ui.pane = 'list'; replaceThreadHash(null); render(); },
   onOpenSearch() { searchDialog?.open(); },
-  onCloseSplit() { ui.split = null; render(); },
+  onCloseSplit() {
+    ui.split = null;
+    if (!ui.selected) ui.pane = 'list';
+    render();
+  },
   // «+» у проекта: пустой чат новой сессии; на сервер она уходит с первым сообщением (задача 192)
   onNewChild(trace) {
     const parent = model.sessions[trace];
@@ -1341,14 +1345,12 @@ async function start() {
       if (model.sessions[item.id]) handlers.onSelect(item.id);
       else { ui.awaiting = item.id; render(); } // поток ещё не в индексе страницы: откроется, когда индекс придёт
     },
-    // «Рядом»: найденный поток открывается второй лентой, текущий остаётся на месте; без текущего потока — обычный переход
     openSplit(item) {
-      if (!ui.selected || ui.pane !== 'chat' || ui.split?.id === item.id || ui.selected === item.id) handlers.onSelect(item.id);
-      else {
-        ui.split = { id: item.id, turn: typeof item.excerpt?.turn === 'string' ? item.excerpt.turn : '', role: typeof item.excerpt?.role === 'string' ? item.excerpt.role : '' };
-        requestHistory(item.id);
-        render();
-      }
+      ui.awaiting = null;
+      ui.pane = 'chat';
+      ui.split = { id: item.id, turn: typeof item.excerpt?.turn === 'string' ? item.excerpt.turn : '', role: typeof item.excerpt?.role === 'string' ? item.excerpt.role : '' };
+      requestHistory(item.id);
+      render();
     },
   });
   document.addEventListener('keydown', (event) => {

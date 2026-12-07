@@ -387,6 +387,64 @@ try {
   await waited(async () => (await page.locator('.search-row').count()) === ACTIVE, 15000, 'the second page');
   check('«показать ещё» from the keyboard loads the next page', (await page.locator('.search-row').count()) === ACTIVE
     && await dialog.isVisible(), '');
+  // Keep the search response pending while Chromium measures the dialog between keystrokes.
+  const initialBox = await dialog.boundingBox();
+  const field = page.locator('.search-field');
+  let releaseSearch;
+  const delayed = new Promise(resolve => { releaseSearch = resolve; });
+  const slowSearch = url => url.pathname === '/api/thread-search' && url.searchParams.get('q') === 'проверк';
+  await page.route(slowSearch, async route => {
+    await delayed;
+    await route.continue();
+  });
+  const searchStarted = page.waitForRequest(request => slowSearch(new URL(request.url())));
+  const dialogIsStable = async () => {
+    const box = await dialog.boundingBox();
+    return Math.abs(box.height - initialBox.height) < 1 && Math.abs(box.y - initialBox.y) < 1;
+  };
+  const duringTyping = [];
+  for (const key of 'проверк') {
+    await page.keyboard.insertText(key);
+    duringTyping.push(await dialogIsStable());
+  }
+  await searchStarted;
+  check('rapid input keeps the dialog in place', duringTyping.every(Boolean));
+  const loadingStatus = dialog.locator('.search-status');
+  check('a slow search keeps the dialog in place and shows loading',
+    await dialogIsStable() && await loadingStatus.isVisible() && await loadingStatus.textContent() === 'Ищем потоки…',
+    JSON.stringify({ initialBox, waitingBox: await dialog.boundingBox(), status: await dialog.locator('.search-status').textContent() }));
+  if (shots) await page.screenshot({ path: path.join(shots, 'search-slow.png') });
+  releaseSearch();
+  await page.waitForSelector('.search-row mark');
+  check('the dialog stays in place after the delayed results arrive', await dialogIsStable());
+  await page.unroute(slowSearch);
+
+  const searchButton = page.getByRole('button', { name: 'Найти поток · Ctrl+K' });
+  const closeSplit = page.getByRole('button', { name: 'Закрыть вторую ленту' });
+  const splitBox = page.locator('.split-pane');
+  async function equalColumns(leftSelector) {
+    const left = await page.locator(leftSelector).boundingBox();
+    const right = await splitBox.boundingBox();
+    return left && right && Math.abs(left.width - right.width) < 1
+      && Math.abs(left.x + left.width - right.x) < 1 && Math.abs(left.y - right.y) < 1;
+  }
+  const selectedTitle = () => page.locator('.search-row[aria-selected="true"] .search-row-title').textContent();
+  const firstSplitTitle = await selectedTitle();
+  const emptyHash = await page.evaluate(() => location.hash);
+  await page.keyboard.press('Control+Enter');
+  await dialog.waitFor({ state: 'detached' });
+  await page.waitForFunction(() => document.querySelector('.split-pane:not([hidden])') || location.hash);
+  check('Ctrl+Enter without a current thread opens the normal thread beside the empty state',
+    await equalColumns('.chat-workspace > .pick')
+    && (await page.locator('.split-title').textContent()) === firstSplitTitle
+    && (await page.evaluate(() => location.hash)) === emptyHash,
+    await page.evaluate(() => location.hash));
+  if (shots) await page.screenshot({ path: path.join(shots, 'search-split-empty.png') });
+  await closeSplit.click();
+
+  await searchButton.click();
+  await dialog.waitFor({ state: 'visible' });
+  check('the sidebar search button opens the dialog on mouse click', await field.evaluate(el => el === document.activeElement));
   // a query: the archive is apart until it is chosen
   await page.fill('.search-field', 'Ошибкa');
   await page.waitForFunction(() => document.querySelectorAll('.search-row[data-scope="active"]').length === 7);
@@ -423,13 +481,13 @@ try {
   await page.fill('.search-field', 'Ошибкa');
   await page.waitForSelector('.search-row');
   await page.keyboard.press('ArrowDown');
-  const beside = await selected();
+  const besideTitle = await selectedTitle();
   await page.keyboard.press('Control+Enter');
   await page.waitForSelector('.split-pane:not([hidden]) .split-message', { timeout: 20000 });
   const title = await page.locator('.split-title').textContent();
   const hit = await page.locator('.split-message[data-hit="true"]').count();
-  check('Ctrl+Enter opens the found thread beside the current one, the matched message marked', title.startsWith('Поток проверки')
-    && (await page.locator('.split-pane').isVisible()) && hit === 1, `${title} hits=${hit}`);
+  check('Ctrl+Enter opens the found thread beside the current one, the matched message marked', title === besideTitle
+    && (await page.evaluate(() => location.hash)) === openedHash && await equalColumns('.chat-workspace > .chat') && hit === 1, `${title} hits=${hit}`);
   if (shots) await page.screenshot({ path: path.join(shots, 'search-split.png') });
   await page.locator('.split-close, button[aria-label="Закрыть вторую ленту"]').first().click();
   await page.waitForFunction(() => document.querySelector('.split-pane')?.hidden === true);
@@ -437,6 +495,55 @@ try {
   await page.keyboard.press('Control+k');
   await page.keyboard.press('Escape');
   check('Esc closes the dialog', !(await dialog.count()));
+  const row = page.locator('.session').filter({ has: page.locator('.session-item[data-thread-menu-id="search-live-26"]') });
+  await row.hover();
+  const archiveButton = row.locator('.session-archive');
+  const menuButton = row.locator('.session-row-menu');
+  const actions = await row.locator(':scope > button').evaluateAll(buttons => buttons
+    .filter(button => Number(getComputedStyle(button).opacity) > 0)
+    .sort((a, b) => a.getBoundingClientRect().x - b.getBoundingClientRect().x)
+    .slice(-2).map(button => button.className));
+  const archiveBox = await archiveButton.boundingBox();
+  const menuBox = await menuButton.boundingBox();
+  check('on hover the archive is immediately left of the row menu', actions.join(' ') === 'session-archive session-row-menu'
+    && archiveBox && menuBox && archiveBox.x + archiveBox.width <= menuBox.x + 1, actions.join(' '));
+  await menuButton.click();
+  const archiveAction = row.getByRole('menu').getByRole('menuitem', { name: 'В архив', exact: true });
+  await archiveAction.waitFor({ state: 'visible' });
+  check('the row menu button opens the existing thread actions on mouse click',
+    await archiveAction.isVisible()
+    && (await page.evaluate(() => location.hash)) === openedHash);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 430, height: 900 });
+  await page.keyboard.press('Control+k');
+  await dialog.waitFor({ state: 'visible' });
+  await field.fill('Поток проверки 26');
+  await page.waitForSelector('.search-row[data-id="search-live-26"]');
+  await page.keyboard.press('Control+Enter');
+  await splitBox.waitFor({ state: 'visible' });
+  check('a narrow screen still presents two columns', await equalColumns('.chat-workspace > .chat'));
+  if (shots) await page.screenshot({ path: path.join(shots, 'search-split-narrow.png') });
+  await closeSplit.click();
+  await page.setViewportSize({ width: 1400, height: 900 });
+
+  // Use the real hub command so the regression exercises the object-shaped side_chat field.
+  const sideWire = openPage(port);
+  await sideWire.opened;
+  const sideTrace = 'search-live-side-chat';
+  sideWire.send('side_chat_open', { trace: sideTrace, source_thread: created.at(-1), quote: 'Проверка поиска' });
+  const side = await sideWire.until(item => item.kind === 'session_created' && item.trace === sideTrace, 'side chat creation');
+  assert.equal(typeof side.input.side_chat, 'object');
+  // Wait for the search snapshot to catch up with a regular thread created after the side chat.
+  const markerTrace = 'search-live-after-side-chat';
+  sideWire.send('session_created', { trace: markerTrace, agent: 'search-fixture', daemon_id: daemon,
+    name: 'Проверка снимка поиска', workspace_explicit: true });
+  await sideWire.until(item => item.kind === 'session_created' && item.trace === markerTrace, 'thread after side chat');
+  sideWire.close();
+  const recentsUrl = '/api/thread-search?q=&scope=active&limit=50';
+  await waited(async () => (await get(origin, recentsUrl)).body?.items?.some(item => item.id === markerTrace));
+  const recentThreads = (await get(origin, recentsUrl)).body.items;
+  const leaked = recentThreads.find(item => item.id === sideTrace);
+  check('the search excludes the side chat created by the hub', !leaked, leaked?.name);
   check('no error in the page during the run', errors.length === 0, errors.slice(0, 3).join(' | '));
 } catch (error) {
   if (String(error?.message) === '__done__') { failed = false; throw error; }

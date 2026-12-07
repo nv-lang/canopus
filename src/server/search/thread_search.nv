@@ -536,8 +536,8 @@ export fn search_sync(index SearchIndex, index_text str) Fs -> []SearchThread {
     mut fresh = []SearchThread.new()
     for item in entries {
         ro rec = item.object() ?? JsonObject.new()
-        ro input = ts_child(rec, "input")
-        if input.is_some() && ts_flag(input ?? JsonObject.new(), "side_chat") {
+        ro input = ts_child(rec, "input") ?? JsonObject.new()
+        if ts_child(input, "side_chat").is_some() || ts_flag(input, "side_chat") {
             continue
         }
         // the line of the index is an event line: `id` is `summary-<thread>`, the thread is `trace`

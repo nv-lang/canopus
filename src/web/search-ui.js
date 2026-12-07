@@ -85,9 +85,8 @@ export function createSearchUi(doc, deps) {
   h(doc, 'div', { class: 'search-head' },
     icon(doc, 'i-search'), input, closeButton),
   h(doc, 'div', { class: 'search-tools' }, checks.active.label, checks.archived.label, sort, flip),
-  list, status,
+  h(doc, 'div', { class: 'search-body' }, list, status, note),
   h(doc, 'div', { class: 'search-foot' },
-    note,
     h(doc, 'span', { class: 'search-hint' },
       h(doc, 'kbd', { text: '↑' }), h(doc, 'kbd', { text: '↓' }), t('search.hint.move'),
       h(doc, 'kbd', { text: 'Enter' }), t('search.hint.open'),
@@ -233,8 +232,10 @@ export function createSearchUi(doc, deps) {
       state.highlight = keepHighlight(rows(), state.highlight, previousKey);
     }
     const run = () => { for (const scope of state.scope) fetchPage(scope); };
-    if (state.query !== lastQueried && state.query) debounce = timers.set(run, SEARCH_DEBOUNCE_MS);
-    else run();
+    if (state.query !== lastQueried && state.query) {
+      for (const scope of state.scope) state.byScope[scope].loading = true;
+      debounce = timers.set(run, SEARCH_DEBOUNCE_MS);
+    } else run();
     lastQueried = state.query;
     draw();
   }

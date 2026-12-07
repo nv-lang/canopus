@@ -463,7 +463,7 @@ export function createView(doc, refs, deps) {
     indicator);
     if (!renaming) {
       item.addEventListener('click', () => handlers.onSelect(s.id));
-      // контекстное меню сессии — правой кнопкой по строке (кнопки «⋯» в строке нет)
+      // Контекстное меню также доступно правой кнопкой по строке.
       item.addEventListener('keydown', (e) => {
         if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return;
         e.preventDefault();
@@ -485,8 +485,9 @@ export function createView(doc, refs, deps) {
       });
     }
     const archive = sideKit.archiveButton(s);
+    const rowMenu = !renaming && sideKit.rowButton(s);
     const row = h(doc, 'div', { class: `${cls}${fold ? ' has-kids' : ''}${archive ? ' has-archive' : ''}`,
-      'data-depth': Math.min(depth, 2) }, item, fold, archive, sideKit.menuFor(s, { pinned, unread }) || false);
+      'data-depth': Math.min(depth, 2) }, item, fold, archive, rowMenu, sideKit.menuFor(s, { pinned, unread }) || false);
     if (fold) {
       row.addEventListener('click', event => { if (event.target === row) handlers.onSelect(s.id); });
       row.addEventListener('contextmenu', event => {
@@ -3725,7 +3726,7 @@ export function createView(doc, refs, deps) {
     chat.hidden = !session;
     titleBlock.hidden = !session;
     if (currentTrace && currentTrace !== session?.id) activeAnswerMic?.();
-    if (!session) { browseTicket += 1; currentTrace = null; split.hidden = true; closeMenu(); return; }
+    if (!session) { browseTicket += 1; currentTrace = null; closeMenu(); return; }
     chat.dataset.draft = String(Boolean(session.draft));
     const awaitingHistory = Boolean(ui.historyPending?.has(session.id));
     chat.dataset.historyPending = String(awaitingHistory);

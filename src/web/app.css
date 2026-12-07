@@ -386,7 +386,7 @@ input, select, textarea {
   background: transparent;
   text-align: left;
 }
-.session-archive {
+.session > :is(.session-archive, .session-row-menu) {
   position: absolute;
   inset-inline-end: 0;
   inset-block-start: 50%;
@@ -404,14 +404,19 @@ input, select, textarea {
   opacity: 0;
   pointer-events: none;
 }
-.session-archive .icon { width: var(--sidebar-icon-size); height: var(--sidebar-icon-size); }
-.session:is(:hover, :focus-within) > .session-archive { opacity: 1; pointer-events: auto; }
-.session:is(:hover, :focus-within).has-archive .session-glyph { opacity: 0; }
-.session-archive:hover:not(:disabled) { color: var(--fg); background: var(--side); }
+.session > .session-archive { inset-inline-end: var(--sidebar-action-size); }
+.session > :is(.session-archive, .session-row-menu) .icon { width: var(--sidebar-icon-size); height: var(--sidebar-icon-size); }
+.session.has-archive { --session-actions-width: calc(2 * var(--sidebar-action-size)); }
+.session:is(:hover, :focus-within) > :is(.session-archive, .session-row-menu) { opacity: 1; pointer-events: auto; }
+.session:is(:hover, :focus-within):has(> .session-row-menu) .session-glyph { display: none; }
+.session:is(:hover, :focus-within):not(.has-kids):has(> .session-row-menu) > .session-item {
+  padding-inline-end: calc(var(--session-actions-width) + 6px);
+}
+.session > :is(.session-archive, .session-row-menu):hover:not(:disabled) { color: var(--fg); background: var(--side); }
 @media (hover: none) {
-  .session > .session-archive { opacity: 1; pointer-events: auto; }
-  .session.has-archive .session-item { padding-inline-end: calc(var(--sidebar-action-size) + 8px); }
-  .session:is(:hover, :focus-within).has-archive .session-glyph { opacity: 1; }
+  .session > :is(.session-archive, .session-row-menu) { opacity: 1; pointer-events: auto; }
+  .session:not(.has-kids):has(> .session-row-menu) > .session-item { padding-inline-end: calc(var(--session-actions-width) + 6px); }
+  .session:is(:hover, :focus-within):has(> .session-row-menu) .session-glyph { display: inline-flex; }
 }
 .session-item:hover:not(:disabled) { background: transparent; }
 .session-name-text { display: inline-block; }
@@ -440,6 +445,7 @@ input, select, textarea {
 :root {
   --sidebar-thread-height: 28px;
   --sidebar-action-size: 28px;
+  --session-actions-width: var(--sidebar-action-size);
   --sidebar-primary-width: 28px;
   --sidebar-icon-size: 16px;
   --sidebar-action-gap: 2px;
@@ -1628,6 +1634,7 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 
 /* Задача 192.3: дочерние сессии в списке слева, «родитель › ребёнок» в заголовке, дети и способы оформления в карточках */
 .session.has-kids { padding-inline-end: calc(var(--sidebar-action-size) + 2px); }
+.session.has-kids:is(:hover, :focus-within):has(> .session-row-menu) { padding-inline-end: calc(var(--session-actions-width) + 2px); }
 .session.has-kids .session-item { width: auto; flex: 0 1 auto; padding-inline-end: 0; position: static; }
 .session.has-kids .session-name { flex: 0 1 auto; }
 .session.has-kids .session-glyph { position: absolute; inset-inline-end: 6px; pointer-events: none; }
@@ -1639,8 +1646,8 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .session:is(:hover, :focus-within) > .fold-btn { opacity: 1; pointer-events: auto; }
 @media (hover: none) {
   .session > .fold-btn { opacity: 1; pointer-events: auto; }
-  .session.has-kids.has-archive { padding-inline-end: calc(var(--sidebar-action-size) + 24px); }
-  .session.has-kids.has-archive .session-glyph { inset-inline-end: calc(var(--sidebar-action-size) + 8px); }
+  .session.has-kids:has(> .session-row-menu) { padding-inline-end: calc(var(--session-actions-width) + 24px); }
+  .session.has-kids:has(> .session-row-menu) .session-glyph { inset-inline-end: calc(var(--session-actions-width) + 8px); }
 }
 .title-parent { border: 0; background: transparent; color: var(--fg-muted); font: inherit; padding: 0; cursor: pointer; max-width: 40%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .title-parent:hover { text-decoration: underline; }
@@ -1936,7 +1943,8 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .auth-terminal { height: 240px; padding: 8px; background: var(--tip-bg); }
 
 .chat-workspace { display: flex; flex: 1; min-height: 0; min-width: 0; position: relative; }
-.chat-workspace > .chat { flex: 1; min-width: 0; }
+.chat-workspace > :is(.chat, .pick, .split-pane) { flex: 1; min-width: 0; }
+.chat-workspace > .pick { margin: 0; padding-inline: 0; align-content: center; overflow-wrap: anywhere; }
 .side-chat-panel { display: flex; flex-direction: column; width: clamp(16rem, 42%, 32rem); flex: 0 0 auto; min-height: 0; border-left: 1px solid var(--border); background: var(--center); }
 .side-chat-head { display: flex; align-items: center; gap: .4rem; padding: .6rem .8rem; border-bottom: 1px solid var(--border); }
 .side-chat-head h3 { margin: 0 auto 0 0; font-size: 1rem; }
@@ -2299,7 +2307,7 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .side-chat-question > p { margin: 0 0 .35rem; }
 
 /* ---- глобальный поиск потоков (задача 376): окно в три полосы — поле, инструменты, результаты ---- */
-.dialog.search-dialog { display: flex; flex-direction: column; width: min(680px, 100%); max-height: min(36rem, calc(100dvh - 2rem)); padding: 0; overflow: hidden; }
+.dialog.search-dialog { display: flex; flex-direction: column; width: min(680px, 100%); height: min(36rem, calc(100dvh - 2rem)); padding: 0; overflow: hidden; }
 .search-head { display: flex; align-items: center; gap: .6rem; padding: .7rem .9rem; border-bottom: 1px solid var(--border); }
 .search-head .icon { color: var(--fg-muted); flex: none; }
 .search-field { flex: 1; min-width: 0; font: inherit; font-size: 1.05rem; color: var(--fg); background: transparent; border: 0; box-shadow: none; padding: .3rem 0; }
@@ -2307,6 +2315,7 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .search-tools { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; padding: .5rem .9rem; border-bottom: 1px solid var(--border); background: var(--surface-2); font-size: .9rem; }
 .search-check { display: inline-flex; align-items: center; gap: .4rem; }
 .search-sort { font-size: .9rem; margin-left: auto; width: auto; max-width: 60%; }
+.search-body { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .search-results { flex: 1; min-height: 0; overflow: auto; padding: .35rem; }
 .search-group { display: flex; justify-content: space-between; padding: .45rem .7rem .25rem; font-size: .78rem; color: var(--fg-muted); }
 .search-count { font-variant-numeric: tabular-nums; }
@@ -2321,12 +2330,12 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .search-more { color: var(--fg-muted); font-size: .85rem; display: flex; align-items: center; gap: .3rem; }
 .search-status { margin: 0; padding: 1.2rem .9rem; text-align: center; color: var(--fg-muted); }
 .search-foot { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .9rem; padding: .5rem .9rem; border-top: 1px solid var(--border); font-size: .78rem; color: var(--fg-muted); }
-.search-note { color: var(--warn); }
+.search-note { display: block; padding: .35rem .9rem; color: var(--warn); font-size: .78rem; }
 .search-hint { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .25rem; margin-left: auto; }
 .search-hint kbd { font: inherit; font-size: .72rem; line-height: 1.3; padding: 0 .3rem; border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px; background: var(--surface-2); color: var(--fg); }
 
 /* ---- вторая лента рядом (разделённый вид, задача 376) ---- */
-.split-pane { display: flex; flex-direction: column; width: clamp(18rem, 38%, 30rem); flex: 0 0 auto; min-height: 0; min-width: 0; border-left: 1px solid var(--border); background: var(--center); }
+.split-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; box-shadow: inset 1px 0 var(--border); background: var(--center); }
 .split-head { display: flex; align-items: center; gap: .4rem; padding: .6rem .8rem; border-bottom: 1px solid var(--border); }
 .split-title { margin: 0 auto 0 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 1rem; }
 .split-head .link-btn { font-size: .8rem; white-space: nowrap; }
@@ -2342,5 +2351,8 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .split-form { display: flex; align-items: end; gap: .45rem; border-top: 1px solid var(--border); padding: .65rem .8rem; }
 .split-form textarea { flex: 1; min-width: 0; resize: vertical; font: inherit; color: inherit; background: var(--side); border: 1px solid var(--border); border-radius: .5rem; padding: .4rem; }
 @media (max-width: 799px) {
-  .split-pane { position: absolute; inset: 0 0 0 auto; width: min(100%, 30rem); z-index: 4; }
+  .split-head { flex-wrap: wrap; }
+  .split-head .link-btn { white-space: normal; }
+  .split-form { flex-wrap: wrap; }
+  .split-form textarea { flex-basis: 100%; }
 }

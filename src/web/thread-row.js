@@ -171,6 +171,10 @@ export function createSideKit(doc, deps) {
     return menuButton(session, 'head', 'icon-btn small head-menu-btn', icon(doc, 'i-chevron-down'));
   }
 
+  function rowButton(session) {
+    return menuButton(session, 'row', 'session-row-menu', icon(doc, 'i-more'));
+  }
+
   /** Меню сессии по правой кнопке на строке списка. */
   function openRowMenu(session, event) {
     const rect = event?.currentTarget?.getBoundingClientRect?.();
@@ -246,7 +250,9 @@ export function createSideKit(doc, deps) {
     }, glyph);
     button.addEventListener('click', (e) => {
       e.stopPropagation();
-      menu = open ? null : { id: session.id, sub: '', at };
+      const rect = at === 'row' ? button.getBoundingClientRect() : null;
+      const point = rect ? { x: rect.right, y: rect.bottom } : undefined;
+      menu = open ? null : { id: session.id, sub: '', at, point, fromButton: true };
       render();
       if (!open) doc.body.querySelector('.session-menu .menu-item')?.focus({ preventScroll: true });
     });
@@ -267,9 +273,9 @@ export function createSideKit(doc, deps) {
       e.preventDefault();
       if (submenu) changeSubmenu('');
       else {
-        const { id, at } = menu;
+        const { id, at, fromButton } = menu;
         closeMenu();
-        const selector = at === 'head' ? '.head-menu-btn' : '.session-item';
+        const selector = at === 'head' ? '.head-menu-btn' : fromButton ? '.session-row-menu' : '.session-item';
         [...doc.body.querySelectorAll(selector)]
           .find(el => el.getAttribute('data-thread-menu-id') === id)?.focus({ preventScroll: true });
       }
@@ -501,7 +507,7 @@ export function createSideKit(doc, deps) {
   }
 
   return {
-    menuFor, openRowMenu, headButton, archiveButton, positionMenus, renameField, afterRender, rowDnd, projectDnd, sectionDnd,
+    menuFor, openRowMenu, headButton, rowButton, archiveButton, positionMenus, renameField, afterRender, rowDnd, projectDnd, sectionDnd,
     isRenaming: isRenamingThread,
     isDragging: () => drag !== null,
     /** Перерисовку отложили, пока тащат: после броска она выполнится сама. */

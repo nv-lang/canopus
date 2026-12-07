@@ -373,7 +373,7 @@ test "search: the index file and the transcripts are read from the folders of th
     with Fs = real_fs() {
         ro made = create_dir_all(Path.from_bytes("${data}/t-one".bytes()))
         ro made2 = create_dir_all(Path.from_bytes(cache.bytes()))
-        ro wrote = write_text(Path.from_bytes("${cache}/threads-index.json".bytes()), "[{\"id\":\"summary-t-one\",\"trace\":\"t-one\",\"step\":0,\"kind\":\"session_created\",\"input\":{\"name\":\"Первый\",\"project\":\"Proj\"},\"time\":42},{\"id\":\"summary-t-two\",\"trace\":\"t-two\",\"step\":0,\"kind\":\"session_created\",\"input\":{\"name\":\"Боковой\",\"side_chat\":true},\"time\":43},{\"id\":\"summary-t-three\",\"trace\":\"t-three\",\"step\":0,\"kind\":\"session_created\",\"input\":{\"name\":\"Третий в архиве\",\"project\":\"Proj\",\"archived\":true},\"time\":44}]")
+        ro wrote = write_text(Path.from_bytes("${cache}/threads-index.json".bytes()), "[{\"id\":\"summary-t-one\",\"trace\":\"t-one\",\"step\":0,\"kind\":\"session_created\",\"input\":{\"name\":\"Первый\",\"project\":\"Proj\"},\"time\":42},{\"id\":\"summary-t-two\",\"trace\":\"t-two\",\"step\":0,\"kind\":\"session_created\",\"input\":{\"name\":\"Боковой\",\"side_chat\":{\"quote\":\"Цитата\",\"opened_at\":43}},\"time\":43},{\"id\":\"summary-t-three\",\"trace\":\"t-three\",\"step\":0,\"kind\":\"session_created\",\"input\":{\"name\":\"Третий в архиве\",\"project\":\"Proj\",\"archived\":true},\"time\":44}]")
         ro wrote2 = write_text(Path.from_bytes("${data}/t-one/history-preview.json".bytes()), tsj_preview(tsj_events1(tsj_ev("user_message", 1, "t1", "Слово иголка"))))
         mut index = new_search_index(data, cache)
         index.threads = search_sync(index, read_thread_index(cache) ?? "")

@@ -82,8 +82,11 @@ test('строки диалога и его состояния', () => {
   const rowsState = { ...state, byScope: { active: page, archived: emptyPage() } };
   assert.deepEqual(searchRows(rowsState).map(r => r.kind), ['item', 'item', 'more']);
   const both = { ...rowsState, scope: ['active', 'archived'], byScope: { active: page, archived: { ...emptyPage(), loading: true } } };
-  assert.deepEqual(searchRows(both).map(r => `${r.kind}:${r.scope}`), ['item:active', 'item:active', 'more:active', 'more:archived']);
+  assert.deepEqual(searchRows(both).map(r => `${r.kind}:${r.scope}`), ['item:active', 'item:active', 'more:active']);
   assert.deepEqual(shownScopes({ ...both, byScope: { active: page, archived: emptyPage() } }), ['active']);
+  const loading = { ...both, byScope: { ...both.byScope, active: { ...emptyPage(), loading: true } } };
+  assert.deepEqual(searchRows(loading), []);
+  assert.equal(searchStatus(loading, searchRows(loading)), 'searching');
 });
 
 test('подсветка выбора: кольцо, края, сохранение той же строки при смене фильтра', () => {
