@@ -900,15 +900,17 @@ pre code { font: inherit; }
 .env dd { margin: 0; overflow-wrap: anywhere; }
 .env dd.muted { font-size: 13px; }
 
-.thread-info dl { display: grid; gap: 5px; margin: 0; }
+.thread-info dl { display: grid; margin: 0; }
 .thread-info-row {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: 100px minmax(0, 1fr);
   align-items: center;
   gap: 8px;
-  min-height: 23px;
+  min-height: 30px;
   font-size: 13px;
   line-height: 1.35;
+  letter-spacing: normal;
+  word-spacing: normal;
 }
 .thread-info-row dt, .thread-info-parent { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .thread-info-row dt { color: var(--fg-muted); }
@@ -920,21 +922,42 @@ pre code { font: inherit; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.thread-info-row dd { margin: 0; text-align: right; }
-.thread-info-row select {
-  max-width: 100%;
+.thread-info-row dd { margin: 0; text-align: start; }
+.thread-info-select {
+  display: inline-flex;
+  position: relative;
   min-width: 0;
-  margin-left: auto;
-  padding: 1px 3px;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.thread-info-select select {
+  appearance: none;
+  field-sizing: content;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 17px 2px 0;
   font: inherit;
   color: inherit;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 4px;
+  background: transparent;
+  border: 0;
+  border-radius: 3px;
+  cursor: pointer;
 }
-.thread-info-parent { justify-content: flex-end; }
+.thread-info-select select:focus-visible { outline: 1px solid var(--accent); }
+.thread-info-select option { background: var(--surface); }
+.thread-info-select .icon {
+  position: absolute;
+  inset-inline-end: 2px;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  transform: translateY(-50%);
+  color: var(--fg-muted);
+  pointer-events: none;
+}
 .thread-info-parent .link-btn { flex: none; margin: 0; padding: 0; }
-.thread-info-row .icon, .thread-info-child .icon { width: 15px; height: 15px; }
+.thread-info-row dt .icon { width: 13px; height: 13px; flex: none; }
+.thread-info-child .icon { width: 15px; height: 15px; }
 .thread-info-children { list-style: none; margin: 0; padding: 0; }
 .thread-info-child {
   display: grid;

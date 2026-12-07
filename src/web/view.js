@@ -4170,11 +4170,11 @@ export function createView(doc, refs, deps) {
     const unmerged = task?.unmergedCommits ?? where?.unmergedCommits;
     return [
       ['i-folder', 'rail.project', project],
-      ['i-folder-arrow', 'rail.env', environment],
+      ['i-folder', 'rail.env', environment],
       ['i-monitor', 'rail.daemon', daemonName],
-      ['i-terminal', 'rail.directory', folder],
+      ['i-folder-arrow', 'rail.directory', folder],
       ['i-branch', 'rail.branch', branch?.replace(/^refs\/(heads|remotes)\//, '')],
-      ...(unmerged > 0 ? [['i-arrow-up', 'rail.git_status', t('rail.git_unmerged', { commits: commitsText(unmerged) })]] : []),
+      ['i-git-status', 'rail.git_status', unmerged > 0 ? t('rail.git_unmerged', { commits: commitsText(unmerged) }) : ''],
     ];
   }
 
@@ -4196,7 +4196,7 @@ export function createView(doc, refs, deps) {
         editable.value = s.parent || '';
         reparent(s.id, picked);
       });
-      parentValue = editable;
+      parentValue = h(doc, 'span', { class: 'thread-info-select' }, editable, icon(doc, 'i-chevron-down'));
     }
     if (parent) {
       const jump = h(doc, 'button', { type: 'button', class: 'link-btn', title: parentName,
@@ -4206,7 +4206,7 @@ export function createView(doc, refs, deps) {
         typeof parentValue === 'string' ? h(doc, 'span', { text: parentValue }) : parentValue, jump);
     }
     return h(doc, 'section', { class: 'card thread-info' }, h(doc, 'dl', {},
-      row('i-return', 'rail.parent', parentValue), ...info.map(args => row(...args))), status);
+      row('i-user', 'rail.parent', parentValue), ...info.map(args => row(...args))), status);
   }
 
   function childThreadsCard(s, children) {
