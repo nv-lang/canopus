@@ -1,45 +1,114 @@
 module canopus.config
 
 import std.encoding.json.{Json, JsonValue}
+import canopus.projects.{parse_dotenv}
 
-test "agent config reads ordered IDs and keeps launch environment private" {
-    ro source = Json.parse("{\"second\":{\"command\":\"node\",\"env\":{\"LOG_LEVEL\":\"fixture\"}},\"first\":{\"command\":\"other\",\"ask\":\"off\",\"preparation\":[\"adapter\"]}}").unwrap()
+fn j(text str) -> JsonValue => Json.parse(text).unwrap()
+
+fn row(rows []JsonValue, at int) -> JsonObject => rows[at].object().unwrap()
+
+test "agent config reads the keyed format in order and keeps the environment text as written" {
+    ro source = j("{\"second\":{\"command\":\"node\",\"args\":[\"\",\"--acp\"],\"cwd\":\"/srv/agent\",\"env\":\"# note\\n\\nLOG_LEVEL=info\\n\"},\"first\":{\"command\":\"other\",\"label\":\"First\"}}")
     ro rows = agent_config_rows(source).unwrap()
-    ro second = rows[0].object().unwrap()
-    ro first = rows[1].object().unwrap()
+    ro second = row(rows, 0)
     assert(second.get("id") == Some(JsonValue.str("second")))
     assert(second.get("label") == Some(JsonValue.str("second")))
-    assert(first.get("ask") == Some(JsonValue.str("off")))
+    assert(second.get("args") == Some(JsonValue.array([JsonValue.str(""), JsonValue.str("--acp")])))
+    assert(second.get("cwd") == Some(JsonValue.str("/srv/agent")))
+    assert(second.get("env") == Some(JsonValue.str("# note\n\nLOG_LEVEL=info\n")))
+    ro first = row(rows, 1)
+    assert(first.get("label") == Some(JsonValue.str("First")))
+    assert(first.get("args") == Some(JsonValue.array([]JsonValue.new())))
+    assert(first.get("cwd") == None && first.get("env") == None)
     ro public = agent_config_public(source)
-    assert(!public.to_str().contains("fixture"))
-    assert(agent_config_keep_env(public, source).to_str().contains("fixture"))
+    assert(public == j("{\"second\":{\"command\":\"node\",\"args\":[\"\",\"--acp\"],\"cwd\":\"/srv/agent\"},\"first\":{\"command\":\"other\",\"label\":\"First\"}}"))
+    ro shown = agent_config_public(source, show_environment: true).to_str()
+    assert(shown.contains("# note\\n\\nLOG_LEVEL=info\\n"))
+    assert(agent_config_keep_env(public, source).to_str().contains("LOG_LEVEL=info"))
 }
 
-test "agent config rejects conflicting names and invalid command or environment" {
+test "agent config rejects fields outside the single format" {
     for source in [
         "{\"x\":{\"command\":\"node\",\"program\":\"other\"}}",
         "{\"x\":{\"command\":\"node\",\"id\":\"y\"}}",
         "{\"x\":{\"command\":\" \"}}",
         "{\"x\":{\"command\":\"node\",\"args\":[null]}}",
-        "{\"x\":{\"command\":\"node\",\"env\":{\"PATH\":\"one\",\"Path\":\"two\"}}}",
-        "{\"x\":{\"command\":\"node\",\"env\":{\"MODE\":1}}}"
+        "{\"x\":{\"command\":\"node\",\"args\":\"--acp\"}}",
+        "{\"x\":{\"command\":\"node\",\"ask\":\"off\"}}",
+        "{\"x\":{\"command\":\"node\",\"preparation\":[\"adapter\"]}}",
+        "{\"x\":{\"command\":\"node\",\"probe_args\":[]}}",
+        "{\"x\":{\"command\":\"node\",\"other\":true}}",
+        "[{\"id\":\"x\",\"command\":\"node\"},{\"id\":\"x\",\"command\":\"node\"}]",
+        "[{}]",
+        "{\"x\":7}"
     ] {
-        assert(agent_config_rows(Json.parse(source).unwrap()).is_err())
+        assert(agent_config_rows(j(source)).is_err())
     }
-    ro probe = Json.parse("{\"x\":{\"command\":\"node\",\"probe_args\":[]}}").unwrap()
-    assert(agent_config_rows(probe).is_err())
-    assert(agent_config_rows(probe, daemon: true).is_ok())
 }
 
-test "agent config settings omit malformed fields and environment values" {
-    ro source = Json.parse("{\"secret-agent\":{\"command\":\"node\",\"args\":[{\"token\":\"fixture\"}],\"env\":{\"MODE\":\"fixture\"},\"other\":\"fixture\"}}").unwrap()
-    assert(agent_config_public(source).to_str() == "{\"secret-agent\":{\"command\":\"node\"}}")
+test "agent config checks the exact bounds of cwd" {
+    for cwd in ["", "relative/path", "C:/work/agent", "/srv/a b", "/srv/агент"] {
+        ro source = j("{\"x\":{\"command\":\"node\",\"cwd\":\"${cwd}\"}}")
+        ro result = agent_config_rows(source)
+        if cwd == "" || cwd == "relative/path" { assert(result.is_err()) } else { assert(result.is_ok()) }
+    }
+    assert(agent_config_rows(j("{\"x\":{\"command\":\"node\",\"cwd\":\"/srv\\u0001agent\"}}")).is_err())
+    assert(agent_config_rows(j("{\"x\":{\"command\":\"node\",\"cwd\":7}}")).is_err())
+    ro filler = "a".repeat(1024)
+    ro long = "/srv/${filler}"
+    assert(agent_config_rows(j("{\"x\":{\"command\":\"node\",\"cwd\":\"${long}\"}}")).is_err())
 }
 
-test "daemon agent environment accepts application secrets and protects protocol variables" {
-    ro app_env = Json.parse(`{"app":{"command":"node","env":{"JWT_SECRET":"placeholder","JWT_EXPIRES_IN":"24h"}}}`).unwrap()
+test "agent config reads the environment with the one parser of the project environment" {
+    ro source = j("{\"x\":{\"command\":\"node\",\"env\":\"export A=one\\nB=\\\"two words # kept\\\"\\nC='three'\\nA=last\\n\"}}")
+    ro rows = agent_config_rows(source, daemon: true).unwrap()
+    ro env = row(rows, 0).get("env").unwrap().str().unwrap()
+    ro pairs = parse_dotenv(env).unwrap()
+    assert(pairs.len() == 3)
+    assert(pairs[0].key == "A" && pairs[0].value == "last")
+    assert(pairs[1].key == "B" && pairs[1].value == "two words # kept")
+    assert(pairs[2].key == "C" && pairs[2].value == "three")
+    for env in ["A 1\\n", "1A=2\\n", "A=\\\"open\\n", "A=\\\"one\\\"x\\n"] {
+        assert(agent_config_rows(j("{\"x\":{\"command\":\"node\",\"env\":\"${env}\"}}"), daemon: true).is_err())
+    }
+    // The text is the whole environment: no parsed copy is written next to it.
+    ro whole = row(rows, 0)
+    assert(whole.len() == 5)
+    for field in ["id", "command", "label", "args", "env"] { assert(whole.contains(field)) }
+    assert(whole.get("id") == Some(JsonValue.str("x")) && whole.get("args") == Some(JsonValue.array([]JsonValue.new())))
+    assert(whole.get("env") == Some(JsonValue.str(env)))
+}
+
+test "daemon environment accepts application secrets and protects protocol variables" {
+    ro app_env = j("{\"app\":{\"command\":\"node\",\"env\":\"JWT_SECRET=placeholder\\nJWT_EXPIRES_IN=24h\"}}")
     assert(agent_config_rows(app_env, daemon: true).is_ok())
     assert(agent_config_rows(app_env).is_err())
-    ro protocol_env = Json.parse(`{"app":{"command":"node","env":{"CANOPUS_THREAD_TOKEN":"placeholder"}}}`).unwrap()
+    ro protocol_env = j("{\"app\":{\"command\":\"node\",\"env\":\"canopus_thread_token=placeholder\"}}")
     assert(agent_config_rows(protocol_env, daemon: true).is_err())
+    // Names that differ by case only are one variable on Windows and two on Linux: ambiguous.
+    assert(agent_config_rows(j("{\"app\":{\"command\":\"node\",\"env\":\"PATH=one\\nPath=two\"}}"), daemon: true).is_err())
+}
+
+test "agent config reads the former array and object of variables into the same rows" {
+    ro rows = agent_config_rows(j("[{\"id\":\"second\",\"program\":\"node\",\"label\":\"Second\",\"args\":[\"--acp\"],\"ask\":\"mcp\",\"preparation\":[\"adapter\"],\"env\":{\"LOG_LEVEL\":\"info\",\"NOTE\":\"two words\"}},{\"program\":\"other\",\"id\":\"first\"}]"), daemon: true).unwrap()
+    assert(rows.len() == 2)
+    ro second = row(rows, 0)
+    assert(second.get("command") == Some(JsonValue.str("node")))
+    assert(second.get("env") == Some(JsonValue.str("LOG_LEVEL=info\nNOTE=\"two words\"")))
+    assert(second.get("program") == None && second.get("ask") == None && second.get("preparation") == None)
+    ro first = row(rows, 1)
+    assert(first.get("id") == Some(JsonValue.str("first")) && first.get("label") == Some(JsonValue.str("first")))
+    ro object = row(agent_config_rows(j("{\"app\":{\"command\":\"node\",\"env\":{\"A\":\"1\"}}}"), daemon: true).unwrap(), 0)
+    assert(object.get("env") == Some(JsonValue.str("A=1")))
+}
+
+test "a hub record without a command is an agent the daemon launches; the catalog of a daemon needs the command" {
+    ro source = j("{\"codex\":{},\"kimi\":{\"label\":\"Kimi\"}}")
+    ro rows = agent_config_rows(source).unwrap()
+    assert(row(rows, 0).get("command") == Some(JsonValue.str("")))
+    assert(row(rows, 1).get("label") == Some(JsonValue.str("Kimi")))
+    assert(agent_config_rows(source, daemon: true).is_err())
+    // The read API of the former array is a keyed object.
+    ro public = agent_config_public(j("[{\"id\":\"b\",\"program\":\"node\"},{\"id\":\"a\",\"program\":\"node\"}]"))
+    assert(public == j("{\"b\":{\"command\":\"node\"},\"a\":{\"command\":\"node\"}}"))
 }

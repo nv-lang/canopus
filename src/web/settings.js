@@ -119,8 +119,8 @@ export function formatList(value) {
 
 /** Агенты из редактора: массив объектов с полями схемы; поле, которое не заполено, помечается ошибкой на месте. */
 export const AGENT_FIELDS = [
-  ['id', 'settings.agent.id', true], ['label', 'settings.agent.label', false], ['program', 'settings.agent.program', true],
-  ['args', 'settings.agent.args', false], ['ask', 'settings.agent.ask', false], ['probe_args', 'settings.agent.probe_args', false],
+  ['id', 'settings.agent.id', true], ['label', 'settings.agent.label', false], ['command', 'settings.agent.command', false],
+  ['args', 'settings.agent.args', false], ['cwd', 'settings.agent.cwd', false], ['probe_args', 'settings.agent.probe_args', false],
 ];
 
 export function agentsFromInputs(inputs, scope) {
@@ -132,12 +132,11 @@ export function agentsFromInputs(inputs, scope) {
     const agent = {};
     for (const [name] of AGENT_FIELDS) {
       const value = row[name];
-      if (value === undefined || value === null || value === '') { if (name === 'id' || name === 'program' || (scope === 'daemon' && name === 'label')) problems.push([at, name]); continue; }
+      if (value === undefined || value === null || value === '') { if (name === 'id' || (name === 'command' && scope === 'daemon') || (scope === 'daemon' && name === 'label')) problems.push([at, name]); continue; }
       if (name === 'args' || name === 'probe_args') { const list = value.split('\n').filter((arg) => arg !== ''); if (list.length) agent[name] = list; }
       else agent[name] = value;
     }
     if (scope !== 'daemon') delete agent.probe_args;
-    if (scope === 'daemon') delete agent.ask;
     if (agent.id) {
       if (ids.has(agent.id)) problems.push([at, 'id']);
       ids.add(agent.id);
@@ -149,13 +148,13 @@ export function agentsFromInputs(inputs, scope) {
 
 function agentEntries(value) {
   if (Array.isArray(value)) return value;
-  return agentKeys(value).map((id) => ({ ...value[id], id, program: value[id]?.command }));
+  return agentKeys(value).map((id) => ({ ...value[id], id }));
 }
 
 export function agentRows(value) {
   return agentEntries(value).map((agent) => ({
-    id: agent?.id ?? '', label: agent?.label ?? '', program: agent?.program ?? '', ask: agent?.ask ?? 'native',
-    args: formatList(agent?.args), probe_args: formatList(agent?.probe_args),
+    id: agent?.id ?? '', label: agent?.label ?? '', command: agent?.command ?? '',
+    args: formatList(agent?.args), cwd: agent?.cwd ?? '', probe_args: formatList(agent?.probe_args),
   }));
 }
 
@@ -214,26 +213,23 @@ const SPEECH_STATUS = {
   directory_failed: 'settings.speech_directory_failed',
 };
 
-const ASK_OPTIONS = ['native', 'mcp', 'off'];
 const NOTIFICATION_OPTIONS = ['auto', 'stuck', 'off'];
 
 /** Потомки без пустых: h пропускает null в своих аргументах, replaceChildren — нет. */
 function kids(...nodes) { return nodes.filter(Boolean); }
 
-/** Один агент в редакторе: поля по области (у демона нет ask, у хаба нет probe_args). */
+/** Один агент в редакторе: поля по области (у хаба нет probe_args). */
 function agentInputs(doc, scope) {
   const item = {};
   for (const [name] of AGENT_FIELDS) {
-    item[name] = name === 'ask' && scope !== 'daemon'
-      ? h(doc, 'select', {}, ...ASK_OPTIONS.map((value) => h(doc, 'option', { value, text: enumLabel(value) })))
-      : ['args', 'probe_args'].includes(name) ? h(doc, 'textarea', { rows: 2, spellcheck: 'false' })
-        : h(doc, 'input', { autocomplete: 'off', spellcheck: 'false' });
+    item[name] = ['args', 'probe_args'].includes(name) ? h(doc, 'textarea', { rows: 2, spellcheck: 'false' })
+      : h(doc, 'input', { autocomplete: 'off', spellcheck: 'false' });
   }
   return item;
 }
 
 function agentValues(inputs, scope) {
-  const fields = AGENT_FIELDS.filter(([name]) => (scope === 'daemon' ? name !== 'ask' : name !== 'probe_args')).map(([name]) => name);
+  const fields = AGENT_FIELDS.filter(([name]) => (scope === 'daemon' ? true : name !== 'probe_args')).map(([name]) => name);
   return agentsFromInputs(inputs.map((item) => Object.fromEntries(fields.map((name) => [name, item[name].value]))), scope);
 }
 
@@ -627,14 +623,10 @@ export function createSettings(doc, deps) {
             agent[field] = original[field];
           }
         }
-        if (scope !== 'daemon' && original?.preparation !== undefined) agent.preparation = original.preparation;
         if (original?.env !== undefined) agent.env = original.env;
-        if (original && !Object.hasOwn(original, 'ask') && agent.ask === 'native') delete agent.ask;
         return agent;
       });
-      const next = keyed
-        ? agentObject(rows.map(({ id, program, ...agent }) => [id, { ...agent, command: program }]))
-        : rows;
+      const next = keyed ? agentObject(rows.map(({ id, command, ...agent }) => [id, { command, ...agent }])) : rows;
       const fields = inputs.map((item) => Object.fromEntries(AGENT_FIELDS.map(([name]) => [name, item[name].value])));
       touch(entry, built.problems.length ? null : next, fields);
     };
@@ -651,23 +643,22 @@ export function createSettings(doc, deps) {
           name.textContent = item.label.value || item.id.value || t('settings.agent_add');
           id.textContent = item.id.value;
           id.hidden = !item.label.value || !item.id.value;
-          program.textContent = item.program.value ? t('settings.agent_command_summary', { command: item.program.value }) : '';
-          program.hidden = !item.program.value;
+          program.textContent = item.command.value ? t('settings.agent_command_summary', { command: item.command.value }) : '';
+          program.hidden = !item.command.value;
         };
         updateSummary();
-        for (const field of [item.id, item.label, item.program]) field.oninput = updateSummary;
-        if (!item.id.value || !item.program.value) row.open = true;
+        for (const field of [item.id, item.label, item.command]) field.oninput = updateSummary;
+        if (!item.id.value || (scope === 'daemon' && !item.command.value)) row.open = true;
 
         const identity = uiFieldGroup(doc, { columns: true });
         const launch = uiFieldGroup(doc);
         for (const [field, labelKey, required] of AGENT_FIELDS) {
-          if (scope === 'daemon' && field === 'ask') continue;
           if (scope !== 'daemon' && field === 'probe_args') continue;
           item[field].disabled = !writable;
           if (field === 'probe_args') item[field].placeholder = '--version';
-          const hintKey = { args: 'settings.agent_launch_hint', probe_args: 'settings.agent_probe_hint' }[field];
+          const hintKey = { args: 'settings.agent_launch_hint', probe_args: 'settings.agent_probe_hint', cwd: 'settings.agent_cwd_hint' }[field];
           const layout = uiField(doc, item[field], {
-            label: t(labelKey), required: required || (scope === 'daemon' && field === 'label'),
+            label: t(labelKey), required: required || (scope === 'daemon' && (field === 'label' || field === 'command')),
             ...(hintKey ? { hint: t(hintKey), id: `settings-agent-${at}-${field}`, stacked: true } : {}),
           });
           agentFields.set(item[field], layout);

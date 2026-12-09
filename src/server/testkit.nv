@@ -55,7 +55,7 @@ fn kit_agent(id str, extra str, marker str) -> AgentSpec {
         args.push("--stream-marker=${marker}")
         args.push("--stream-ack=${marker}.ack")
     }
-    AgentSpec { id, label: "Fake", program: "node", args, ask: "native", preparation: []str.new(), environment: JsonObject.new() }
+    AgentSpec { id, label: "Fake", program: "node", args, cwd: "", env: "" }
 }
 
 fn kit_data_dir(name str) -> str {
@@ -128,7 +128,7 @@ fn kit_user_echo(settings ServerSettings) -> ServerSettings {
         mut args = []str.new()
         for word in agent.args { args.push(word) }
         args.push("--user-echo")
-        agents.push(AgentSpec { id: agent.id, label: agent.label, program: agent.program, args, ask: agent.ask, preparation: agent.preparation, environment: agent.environment })
+        agents.push(AgentSpec { id: agent.id, label: agent.label, program: agent.program, args, cwd: "", env: "" })
     }
     ServerSettings { ...settings, agents }
 }
@@ -147,7 +147,7 @@ export fn kit_files_mcp(name str, idle_ms int, ask_timeout_ms int) -> ServerSett
             mut args = []str.new()
             for word in a.args { args.push(word) }
             args.push("--ask")
-            agents.push(AgentSpec { id: a.id, label: a.label, program: a.program, args, ask: "mcp", preparation: a.preparation, environment: a.environment })
+            agents.push(AgentSpec { id: a.id, label: a.label, program: a.program, args, cwd: "", env: "" })
         } else {
             agents.push(a)
         }
@@ -1210,7 +1210,7 @@ fn kit_without_yolo(settings ServerSettings) -> ServerSettings {
             mut args = []str.new()
             for word in a.args { args.push(word) }
             args.push("--no-yolo")
-            agents.push(AgentSpec { id: a.id, label: a.label, program: a.program, args, ask: a.ask, preparation: a.preparation, environment: a.environment })
+            agents.push(AgentSpec { id: a.id, label: a.label, program: a.program, args, cwd: "", env: "" })
         } else {
             agents.push(a)
         }

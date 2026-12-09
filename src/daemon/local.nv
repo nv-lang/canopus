@@ -225,6 +225,8 @@ fn launch(body JsonObject, thread str, owner str, now int, direct_root str, inst
                     program = candidate.program
                     args = candidate.args
                     agent_env = candidate.environment
+                    // The record of the agent names its working folder; otherwise it is the folder of the thread.
+                    if candidate.cwd.byte_len() > 0 { cwd = candidate.cwd }
                 }
             }
             if program == "" { return Err("agent is unavailable on the selected daemon") }

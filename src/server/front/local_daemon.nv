@@ -43,7 +43,8 @@ fn hub_daemon_launch(id str, state str, settings ServerSettings, root Path) Fs O
                     mut args = []JsonValue.new()
                     for word in spec.args { args.push(JsonValue.str(word)) }
                     ro options = row.insert("args", JsonValue.array(args))
-                    ro variables = row.insert("env", JsonValue.object(spec.environment))
+                    if spec.env.byte_len() > 0 { ro variables = row.insert("env", JsonValue.str(spec.env)) }
+                    if spec.cwd.byte_len() > 0 { ro folder = row.insert("cwd", JsonValue.str(spec.cwd)) }
                     ro added = agents.insert(spec.id, JsonValue.object(row))
                 }
                 if agents.len() > 0 { ro catalog = instance.insert("agents", JsonValue.object(agents)) }

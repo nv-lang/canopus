@@ -402,12 +402,9 @@ export fn env_layer() Os -> Layer {
                 mut agent = JsonObject.new()
                 ign(agent.insert("id", JsonValue.str("opencode")))
                 ign(agent.insert("label", JsonValue.str("OpenCode")))
-                ign(agent.insert("program", JsonValue.str(words[0])))
+                ign(agent.insert("command", JsonValue.str(words[0])))
                 ign(agent.insert("args", JsonValue.array(args)))
-                ign(agent.insert("ask", JsonValue.str("native")))
-                mut agents = []JsonValue.new()
-                agents.push(JsonValue.object(agent))
-                o = put_path(o, "agents", JsonValue.array(agents))
+                o = put_path(o, "agents.opencode", JsonValue.object(agent))
             }
         }
         None => ()

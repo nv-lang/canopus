@@ -4,7 +4,7 @@ module canopus.daemon
 
 import canopus.acp.{acp_launch_env}
 import canopus.config.{agent_config_keep_env, agent_config_public, agent_config_rows, resolve_install_program, public_settings, replace_public_settings}
-import canopus.projects.{EnvEntry, parse_dotenv, read_environment, environment_json, normalize_folder_path}
+import canopus.projects.{EnvEntry, read_environment, environment_json, environment_text, normalize_folder_path}
 import canopus.process.{command_run_timed}
 import std.crypto.sha256.{Sha256}
 import std.encoding.json.{Json, JsonObject, JsonValue}
@@ -12,7 +12,7 @@ import std.fs.{Fs, Path, File, canonicalize, metadata, read_text, remove_file}
 import std.os.{Command, Os, env, real_os}
 
 /// `reason` is why the agent is unavailable ("" when it is): `program_not_found`, `cannot_start`, `probe_failed`, `probe_timeout`.
-type InstanceAgent { id str, label str, program str, args []str, available bool, reason str, environment []EnvEntry }
+type InstanceAgent { id str, label str, program str, args []str, cwd str, available bool, reason str, environment []EnvEntry }
 type DaemonInstance { worktree_root str, agents []InstanceAgent, env []EnvEntry, managed bool }
 
 fn instance_strings(row JsonObject, field str, fallback []str) -> Result[[]str, str] {
@@ -23,7 +23,7 @@ fn instance_strings(row JsonObject, field str, fallback []str) -> Result[[]str, 
     Ok(words)
 }
 
-fn instance_candidate(id str, label str, program str, args []str, probe []str, cwd str, env []EnvEntry, environment []EnvEntry) Proc Time -> InstanceAgent {
+fn instance_candidate(id str, label str, program str, args []str, agent_cwd str, probe []str, cwd str, env []EnvEntry, environment []EnvEntry) Proc Time -> InstanceAgent {
     mut command = Command.new(program)
     command.dir(Path.from_bytes(cwd.bytes()))
     command.env_clear()
@@ -36,7 +36,7 @@ fn instance_candidate(id str, label str, program str, args []str, probe []str, c
         else if result.note.contains("cannot be started") { "cannot_start" }
         else if !result.finished { "probe_timeout" }
         else { "probe_failed" }
-    InstanceAgent { id, label, program, args, available: reason == "", reason, environment }
+    InstanceAgent { id, label, program, args, cwd: agent_cwd, available: reason == "", reason, environment }
 }
 
 fn instance_settings(root str, managed bool = false) Fs Proc Time -> Result[DaemonInstance, str] {
@@ -64,19 +64,19 @@ fn instance_from_row(row JsonObject, root str, managed bool) Fs Proc Time -> Res
         ro agent = entry.object().ok_or("invalid instance agent definition")?
         ro id = text(agent, "id")
         ro label = text(agent, "label")
-        ro program = text(agent, "program")
+        ro program = text(agent, "command")
         if !valid_daemon_id(id) || seen.contains(id) || label == "" || label.byte_len() > 100 || program == "" {
-            return Err("instance agent requires a unique ID, a label and a program")
+            return Err("instance agent requires a unique ID, a label and a command")
         }
         seen.push(id)
         ro args = instance_strings(agent, "args", []str.new())?
         ro probe = instance_strings(agent, "probe_args", ["--version"])?
-        ro variables = (agent.get("env") ?? JsonValue.null()).object() ?? JsonObject.new()
-        mut environment = []EnvEntry.new()
-        for (key, value) in variables { environment.push(EnvEntry { key, value: value.str() ?? "" }) }
+        ro agent_cwd = text(agent, "cwd")
+        // The record keeps the `.env` text; the variables come from the one parser, the same as for validation.
+        ro environment = read_environment(agent.get("env") ?? JsonValue.str(""))?
         ro effective = overlay_agent_env(env, environment)
         ro executable = resolve_install_program(program, worktree_root, agent_search_path(effective, host_path), INSTANCE_WINDOWS).display()
-        agents.push(instance_candidate(id, label, executable, args, probe, worktree_root, effective, environment))
+        agents.push(instance_candidate(id, label, executable, args, agent_cwd, probe, worktree_root, effective, environment))
     }
     Ok(DaemonInstance { worktree_root, agents, env, managed })
 }
@@ -231,7 +231,7 @@ fn instance_view(root str, row JsonObject, raw str, instance DaemonInstance) -> 
         for entry in entries {
             ro source = entry.object() ?? JsonObject.new()
             if text(source, "id") != agent.id { continue }
-            for field in ["label", "program", "probe_args"] {
+            for field in ["label", "command", "probe_args", "cwd"] {
                 match source.get(field) { Some(value) => put(item, field, value), None => () }
             }
             put(item, "args", source.get("args") ?? JsonValue.array([]JsonValue.new()))
@@ -270,6 +270,8 @@ fn instance_keyed_edit(value JsonValue) -> Result[JsonValue, str] {
         mut agent = JsonObject.new()
         for (field, item) in row {
             if field == "id" { continue }
+            // An empty box of the form removes an optional field; an empty `env` clears the environment.
+            if field != "env" && item.str() == Some("") { continue }
             put(agent, if field == "program" { "command" } else { field }, item)
         }
         put(agents, id, JsonValue.object(agent))
@@ -342,20 +344,15 @@ fn instance_settings_write(root str, managed bool, body JsonObject, replace bool
     outcome
 }
 
-fn instance_overlay_environment(before Option[JsonValue], pairs []EnvEntry, merge bool) -> JsonValue {
-    mut values = JsonObject.new()
-    if merge {
-        ro old = (before ?? JsonValue.null()).object() ?? JsonObject.new()
-        for (key, value) in old {
-            mut replaced = false
-            for pair in pairs {
-                if instance_env_name(key) == instance_env_name(pair.key) { replaced = true }
-            }
-            if !replaced { put(values, key, value) }
-        }
+/// The environment of an agent record is one `.env` text: a replacement is kept as the owner wrote it, with comments and empty
+/// lines; a merge writes the variables of the old text with the new values.
+fn instance_overlay_environment(before Option[JsonValue], source str, pairs []EnvEntry, merge bool) -> JsonValue {
+    if !merge { return JsonValue.str(source) }
+    ro old = match before {
+        Some(value) => read_environment(value) ?? []EnvEntry.new()
+        None => []EnvEntry.new()
     }
-    for pair in pairs { put(values, pair.key, JsonValue.str(pair.value)) }
-    JsonValue.object(values)
+    JsonValue.str(environment_text(overlay_agent_env(old, pairs)))
 }
 
 fn instance_write_environment(mut row JsonObject, patch JsonObject) -> Result[JsonObject, str] {
@@ -367,13 +364,13 @@ fn instance_write_environment(mut row JsonObject, patch JsonObject) -> Result[Js
     ro edit = (patch.get("agent_env") ?? JsonValue.null()).object().ok_or("invalid_value: expected agent environment")?
     ro id = text(edit, "id")
     ro source = (edit.get("text") ?? JsonValue.null()).str().ok_or("invalid_value: expected dotenv text")?
-    ro pairs = parse_dotenv(source).map_err(|error| "invalid_value: ${error}")?
+    ro pairs = read_environment(JsonValue.str(source)).map_err(|error| "invalid_value: ${error}")?
     ro merge = edit.get("merge") == Some(JsonValue.bool(true))
     ro catalog = row.get("agents") ?? parse_object(default_instance_agents()).unwrap().get("agents").unwrap()
     if catalog.is_object() {
         mut agents = catalog.object().unwrap()
         mut agent = (agents.get(id) ?? JsonValue.null()).object().ok_or("invalid_value: unknown agent")?
-        put(agent, "env", instance_overlay_environment(agent.get("env"), pairs, merge))
+        put(agent, "env", instance_overlay_environment(agent.get("env"), source, pairs, merge))
         put(agents, id, JsonValue.object(agent))
         put(row, "agents", JsonValue.object(agents))
     } else {
@@ -383,7 +380,7 @@ fn instance_write_environment(mut row JsonObject, patch JsonObject) -> Result[Js
             mut agent = value.object().ok_or("invalid_value: invalid agent")?
             if text(agent, "id") == id {
                 found = true
-                put(agent, "env", instance_overlay_environment(agent.get("env"), pairs, merge))
+                put(agent, "env", instance_overlay_environment(agent.get("env"), source, pairs, merge))
             }
             agents.push(JsonValue.object(agent))
         }

@@ -20,47 +20,114 @@ def text(value):
     return isinstance(value, str) and "\0" not in value
 
 
+KEY = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+PLAIN = re.compile(r'[^\s"\'\\#]*\Z')
+ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t", '"': '\\"', "\\": "\\\\"}
+
+
+def env_text(environment):
+    """The `.env` text of an older JSON object of variables."""
+    if not isinstance(environment, dict):
+        raise ValueError("the agent environment must be an object")
+    lines = []
+    for key, value in environment.items():
+        control = [c for c in value if (ord(c) < 32 or ord(c) == 127) and c not in "\n\r\t"] if text(value) else []
+        if not isinstance(key, str) or not KEY.fullmatch(key) or not text(value) or control:
+            raise ValueError("invalid agent environment entry")
+        lines.append(key + "=" + (value if PLAIN.fullmatch(value) else '"' + "".join(ESCAPES.get(c, c) for c in value) + '"'))
+    return "\n".join(lines)
+
+
+def record(agent_id, row, daemon, index):
+    """One record of the single format from a row of any earlier shape."""
+    if not isinstance(row, dict):
+        raise ValueError("agent record must be an object")
+    allowed = {"command", "label", "args", "cwd", "env"} | ({"probe_args"} if daemon else set())
+    if set(row) - allowed - {"ask", "preparation", "program"}:
+        raise ValueError("unsupported fields in the agent record")
+    if set(row) & {"ask", "preparation"}:
+        row = {key: value for key, value in row.items() if key not in {"ask", "preparation"}}
+    if "program" in row:
+        if "command" in row:
+            raise ValueError("the record names both program and command")
+        row = {"command": row.pop("program"), **row}
+    if "env" in row and isinstance(row["env"], dict):
+        try:
+            row = {**row, "env": env_text(row["env"])}
+        except ValueError as exc:
+            raise ValueError(f"agent {agent_id or index}: {exc}") from None
+    if not isinstance(row.get("label", agent_id), str) or not row.get("label", agent_id).strip():
+        raise ValueError("invalid label")
+    for key in ("args", "probe_args"):
+        if key in row and (not isinstance(row[key], list) or not all(map(text, row[key]))):
+            raise ValueError("arguments must be a list of strings")
+    if "cwd" in row and (not isinstance(row["cwd"], str) or len(row["cwd"]) > 1024 or not re.fullmatch(r"(/.*|[A-Za-z]:/.*)", row["cwd"], re.S)
+                         or any(ord(c) < 32 or ord(c) == 127 for c in row["cwd"])):
+        raise ValueError("cwd must be an absolute folder path")
+    command = row.get("command", "")
+    if daemon and (not text(command) or not command.strip()):
+        raise ValueError("command must be a nonempty string")
+    if not daemon and "probe_args" in row:
+        raise ValueError("the hub does not probe agents; probe_args belongs to the daemon record")
+    return row
+
+
 def convert(config, daemon):
+    """The single format of `agents`: an object with the IDs as keys, or None when nothing is to change."""
     if not isinstance(config, dict):
         raise ValueError("configuration must be a JSON object")
-    if "agents" not in config:
+    agents = config.get("agents")
+    if "agent_preferences" in config:
+        return convert_preferences(config, agents)
+    if agents is None:
         return None
-    agents = config["agents"]
     if isinstance(agents, dict):
-        return None
-    if not isinstance(agents, list) or (not agents and not daemon):
+        result = {}
+        for agent_id, row in agents.items():
+            if not text(agent_id) or not agent_id.strip() or agent_id in result:
+                raise ValueError("invalid or duplicate ID")
+            result[agent_id] = record(agent_id, row, daemon, agent_id)
+        if result == agents:
+            return None
+        return {**config, "agents": result}
+    if not isinstance(agents, list) or not agents:
         raise ValueError("invalid legacy agents list")
     if daemon and len(agents) > 32:
         raise ValueError("daemon accepts at most 32 agents")
     result = {}
-    common = {"id", "program", "label", "args"}
-    allowed = common | ({"probe_args"} if daemon else {"ask", "preparation"})
     for index, row in enumerate(agents, 1):
+        if not isinstance(row, dict):
+            raise ValueError(f"agent row {index}: agent record must be an object")
         try:
-            if not isinstance(row, dict) or set(row) - allowed:
-                raise ValueError("unsupported fields or shape")
             agent_id = row.get("id")
             if not text(agent_id) or not agent_id.strip() or agent_id in result:
                 raise ValueError("invalid or duplicate ID")
             if daemon and not re.fullmatch(r"[a-z0-9_-]{1,64}", agent_id):
                 raise ValueError("invalid daemon agent ID")
-            command = row.get("program")
-            if not text(command) or not command.strip():
-                raise ValueError("program must be a nonempty string")
-            label = row.get("label", agent_id)
-            if not text(label) or not label.strip() or (daemon and ("label" not in row or len(label.encode()) > 100)):
-                raise ValueError("invalid label")
-            for key in ("args", "probe_args", "preparation"):
-                if key in row and (not isinstance(row[key], list) or not all(map(text, row[key]))):
-                    raise ValueError("arguments must be a list of strings")
-            if row.get("ask", "native") not in ("native", "mcp", "off"):
-                raise ValueError("invalid ask mode")
-            if row.get("preparation") and not row["preparation"][0].strip():
-                raise ValueError("preparation command must be nonempty")
+            result[agent_id] = record(agent_id, {key: value for key, value in row.items() if key != "id"}, daemon, index)
         except ValueError as exc:
             raise ValueError(f"agent row {index}: {exc}") from None
-        result[agent_id] = {"command": command, **{k: v for k, v in row.items() if k not in ("id", "program")}}
     return {**config, "agents": result}
+
+
+def convert_preferences(config, agents):
+    """The hub kept only `ask` and `preparation` per agent; both are gone, the IDs stay as agents launched by the daemon."""
+    if agents is not None:
+        raise ValueError("the hub has agents alongside agent_preferences; keep one catalog")
+    preferences = config["agent_preferences"]
+    if not isinstance(preferences, dict):
+        raise ValueError("agent_preferences must be an object")
+    result = {}
+    for agent_id, preference in preferences.items():
+        if not text(agent_id) or not agent_id.strip():
+            raise ValueError("invalid agent ID")
+        if not isinstance(preference, dict) or set(preference) - {"ask", "preparation"}:
+            raise ValueError("unsupported agent preference")
+        result[agent_id] = {}
+    hub = {key: value for key, value in config.items() if key != "agent_preferences"}
+    hub["default_agent"] = config.get("default_agent") or next(iter(result), "opencode")
+    hub["agents"] = result
+    return hub
 
 
 def apply(path, raw, result):
@@ -112,46 +179,31 @@ def split_hub_catalog(hub, instance):
         raise ValueError("the hub already has agent preferences alongside its legacy catalog")
     entries = hub["agents"]
     if isinstance(entries, dict):
-        rows = []
-        for agent_id, record in entries.items():
-            if not isinstance(record, dict) or set(record) & {"id", "program"}:
-                raise ValueError("ambiguous keyed agent record")
-            row = {**record, "id": agent_id}
-            if "command" in row:
-                row["program"] = row.pop("command")
-            rows.append(row)
+        rows = [record(agent_id, entry, False, agent_id) | {"id": agent_id} for agent_id, entry in entries.items()]
     else:
         rows = entries
     if not isinstance(rows, list) or not rows:
         raise ValueError("the old hub must contain a nonempty agent catalog")
 
-    launch_rows, policy_rows, environments = [], [], {}
+    launch_rows, environments, kept = [], {}, {}
     for row in rows:
-        if not isinstance(row, dict):
-            raise ValueError("agent record must be an object")
-        launch = {key: value for key, value in row.items() if key not in {"ask", "preparation", "env"}}
-        if "label" not in launch and isinstance(launch.get("id"), str):
-            launch["label"] = launch["id"]
-        launch_rows.append(launch)
-        policy_rows.append({key: value for key, value in row.items() if key not in {"probe_args", "env"}})
+        if not isinstance(row, dict) or not text(row.get("id")) or not row["id"].strip():
+            raise ValueError("agent record must be an object with an ID")
+        # An ID without a launcher is already owned by the daemon; a repeated transfer has nothing more to move.
+        if "command" not in row and "program" not in row:
+            kept[row["id"]] = {}
+            continue
+        launch = record(row["id"], {key: value for key, value in row.items() if key not in {"env", "id"}}, True, row["id"])
+        launch_rows.append({"id": row["id"], **launch})
         if "env" in row:
-            environment = row["env"]
-            names = set()
-            if not isinstance(environment, dict):
-                raise ValueError("the agent environment must be an object")
-            for key, value in environment.items():
-                name = key.upper()
-                secret = any(part in name for part in ("TOKEN", "PASSWORD", "SECRET")) or name == "KEY" or name.endswith("_KEY")
-                if not key or "=" in key or not text(key) or not text(value) or name in names or secret or name in {
-                    "CANOPUS_AGENT_OF_HUB", "CANOPUS_TURN_DEADLINE_SECONDS", "CANOPUS_DAEMON_ID", "CANOPUS_WORKTREE_ROOT", "CANOPUS_THREAD_TOKEN", "CANOPUS_CLI_OWNER",
-                }:
-                    raise ValueError("invalid or reserved agent environment entry")
-                names.add(name)
-            if isinstance(row.get("id"), str):
-                environments[row["id"]] = environment
+            if isinstance(row["env"], str):
+                environments[row["id"]] = row["env"]
+            else:
+                environments[row["id"]] = env_text(row["env"])
 
+    if not launch_rows:
+        return None
     moved = convert({"agents": launch_rows}, daemon=True)["agents"]
-    policies = convert({"agents": policy_rows}, daemon=False)["agents"]
     for agent_id, environment in environments.items():
         moved[agent_id]["env"] = environment
     existing = instance.get("agents", {})
@@ -161,20 +213,19 @@ def split_hub_catalog(hub, instance):
         raise ValueError("the daemon catalog must be an object or an array")
     for agent_id, launch in moved.items():
         if agent_id in existing:
-            other = existing[agent_id]
-            defaults = {"label": agent_id, "args": [], "probe_args": ["--version"], "env": {}}
-            if not isinstance(other, dict) or {**defaults, **other} != {**defaults, **launch}:
+            other = record(agent_id, existing[agent_id], True, agent_id)
+            other = {key: value for key, value in {**{"label": agent_id, "args": []}, **other}.items() if value not in ({}, [])}
+            mine = {key: value for key, value in {**{"label": agent_id, "args": []}, **launch}.items() if value not in ({}, [])}
+            if other != mine:
                 raise ValueError("the daemon already defines a different launcher for a migrated ID")
 
     preferred = hub.get("default_agent", next(iter(moved)))
     if not text(preferred) or not preferred.strip():
         raise ValueError("default_agent must name an agent")
+    # The hub keeps the IDs it may select; the daemon owns the launchers.
     next_hub = {key: value for key, value in hub.items() if key != "agents"}
     next_hub["default_agent"] = preferred
-    next_hub["agent_preferences"] = {
-        agent_id: {key: value for key, value in policy.items() if key in {"ask", "preparation"}}
-        for agent_id, policy in policies.items()
-    }
+    next_hub["agents"] = {**kept, **{agent_id: {} for agent_id in moved}}
     return next_hub, {**instance, "agents": {**existing, **moved}}, len(moved)
 
 

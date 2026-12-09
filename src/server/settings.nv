@@ -10,9 +10,10 @@ import std.fs.{Fs, read_text, Path}
 import std.os.{Os, env}
 import canopus.config.{ConfigLayout, Layer, ConfigSelection, parse_database_url, install_paths, layout_for_config, legacy_layout, layout_in, layout_with_data_dir, existing_threads_layout, canopus_home, work_dir_now, find_project_dir, file_layers, policy_layer, typed_value, retired_env_problem, env_layer, arg_layer, agent_config_rows, merge_layers, normalize_layer, file_text}
 
-/// AgentSpec: an agent the page can choose: the id the page names it by, the label, the command, and how it asks the owner (task 192i): `native` (its own
-/// tool of questions, over `elicitation/create`; the default), `mcp` (use CLI questions and the MCP control profile), `off` (nothing).
-export type AgentSpec { id str, label str, program str, args []str, ask str, preparation []str, environment JsonObject }
+/// AgentSpec: an agent the page can choose: the id the page names it by, the label, the command and its arguments; `cwd` is the working folder of the
+/// process ("" - the folder of the thread); `env` is the text of the environment in the `.env` format. The questions of every agent go through the one
+/// form of the hub (the setting `ask_form`); a record of an agent has no mode of its own.
+export type AgentSpec { id str, label str, program str, args []str, cwd str, env str }
 
 /// ServerSettings: everything the server is told. `store` is "files" or "pg"; `data_dir` holds the files of the file store
 /// and, in both modes, the inbox files of the ACP client; `idle_term_ms` is the idle term of a turn; `workdir` is the folder
@@ -136,24 +137,15 @@ fn st_agent(v JsonValue) -> Result[AgentSpec, str] {
         None => return Err("an agent must be an object")
     }
     ro id = st_text(o, "id", "")?
-    ro program = st_text(o, "program", "")?
+    ro program = st_text(o, "command", "")?
     if id.byte_len() == 0 { return Err("an agent needs an id") }
-    if program.byte_len() == 0 { return Err("the agent ${id} needs a program") }
+    if program.byte_len() == 0 && o.contains("command") { return Err("the agent ${id} needs a command") }
     ro label = st_text(o, "label", id)?
     ro args = match o.get("args") {
         Some(a) => st_words(a, "the args of the agent ${id}")?
         None => []str.new()
     }
-    ro ask = st_text(o, "ask", "native")?
-    if ask != "native" && ask != "mcp" && ask != "off" { return Err("the ask of the agent ${id} must be native, mcp or off") }
-    // Trusted agent registration: executable and arguments for the restricted ACP profile.
-    ro preparation = match o.get("preparation") {
-        Some(value) => st_words(value, "the preparation command of the agent ${id}")?
-        None => []str.new()
-    }
-    if preparation.len() > 0 && preparation[0].trim() == "" { return Err("the preparation command needs a program") }
-    ro environment = (o.get("env") ?? JsonValue.null()).object() ?? JsonObject.new()
-    Ok(AgentSpec { id, label, program, args, ask, preparation, environment })
+    Ok(AgentSpec { id, label, program, args, cwd: st_text(o, "cwd", "")?, env: st_text(o, "env", "")? })
 }
 
 // On Windows OpenCode is an npm shim, a .cmd file, and a process cannot be started from the bare name.
@@ -168,7 +160,7 @@ export fn default_opencode_program() -> str => st_opencode_program()
 
 fn st_default_agents() -> []AgentSpec {
     mut out = []AgentSpec.new()
-    out.push(AgentSpec { id: "opencode", label: "OpenCode", program: st_opencode_program(), args: ["acp"], ask: "native", preparation: []str.new(), environment: JsonObject.new() })
+    out.push(AgentSpec { id: "opencode", label: "OpenCode", program: st_opencode_program(), args: ["acp"], cwd: "", env: "" })
     out
 }
 
@@ -225,15 +217,12 @@ export fn parse_server_settings(text str) -> Result[ServerSettings, str] {
             for (id, value) in by_id {
                 ro preference = value.object().ok_or("agent preference must be an object")?
                 mut record = JsonObject.new()
+                // The preferences kept only `ask` and `preparation`; both are gone, and the daemon owns the launcher.
                 for (key, member) in preference {
-                    if key != "ask" && key != "preparation" { return Err("unsupported agent preference") }
-                    ro field = record.insert(key, member)
+                    if key == "label" { ro field = record.insert(key, member) }
                 }
                 ro named = record.insert("id", JsonValue.str(id))
-                ro placeholder = record.insert("program", JsonValue.str("daemon-owned"))
-                mut spec = st_agent(JsonValue.object(record))?
-                spec.program = ""
-                out.push(spec)
+                out.push(st_agent(JsonValue.object(record))?)
             }
             if preferences.is_none() && o.get("default_agent").is_none() { st_default_agents() } else { out }
         }
@@ -363,7 +352,7 @@ fn st_rest(words []str) -> []str {
 // The one agent "opencode" of the command in the variable.
 fn st_one_agent(words []str) -> []AgentSpec {
     mut one = []AgentSpec.new()
-    one.push(AgentSpec { id: "opencode", label: "OpenCode", program: words[0], args: st_rest(words), ask: "native", preparation: []str.new(), environment: JsonObject.new() })
+    one.push(AgentSpec { id: "opencode", label: "OpenCode", program: words[0], args: st_rest(words), cwd: "", env: "" })
     one
 }
 
