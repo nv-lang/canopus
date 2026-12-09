@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import test from 'node:test';
 import { usageBuckets, usageTotals } from '../usage-report.js';
 
@@ -26,4 +27,13 @@ test('one chart bucket counts the same turns and tokens as its table', () => {
   assert.equal(buckets[1].totals.metrics.total.value, null);
   assert.equal(buckets[1].totals.covered, 1);
   assert.equal(buckets[2].totals.turns, 0);
+});
+
+test('both sections of the compact card are one-line rows without the word spacing of the body', () => {
+  const css = fs.readFileSync(new URL('../app.css', import.meta.url), 'utf8');
+  const rule = css.match(/\.usage-card \.usage-totals \.usage-metric \{([^}]*)\}/);
+  assert.ok(rule, 'the row rule is not limited to the first section');
+  for (const declaration of ['white-space: nowrap', 'line-height: 1.3', 'letter-spacing: normal', 'word-spacing: normal']) {
+    assert.ok(rule[1].includes(declaration), declaration);
+  }
 });

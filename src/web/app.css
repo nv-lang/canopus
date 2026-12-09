@@ -2145,15 +2145,18 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .usage-metric { min-width: 0; }
 .usage-metric dt, .usage-metric small, .usage-muted { color: var(--fg-muted); font-size: 12px; }
 .usage-metric dd { margin: 3px 0; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-.usage-card .usage-totals:first-child dl { grid-template-columns: minmax(0, 1fr); gap: 4px; }
-.usage-card .usage-totals:first-child .usage-metric {
+/* Both sections of the compact card read as label–value rows (task 398); the dialog keeps the columns. */
+.usage-card .usage-totals dl { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.usage-card .usage-totals .usage-metric {
   display: flex;
   align-items: baseline;
   gap: 6px;
   white-space: nowrap;
   line-height: 1.3;
+  letter-spacing: normal;
+  word-spacing: normal;
 }
-.usage-card .usage-totals:first-child .usage-metric dd { margin: 0 0 0 auto; overflow: hidden; text-overflow: ellipsis; }
+.usage-card .usage-totals .usage-metric dd { margin: 0 0 0 auto; overflow: hidden; text-overflow: ellipsis; }
 
 .usage-dialog {
   width: min(1040px, calc(100vw - 24px));
