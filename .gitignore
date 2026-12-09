@@ -43,3 +43,6 @@ nova.override.toml
 **/[0-9][0-9][0-9]*/tests-run.json
 **/task/tests-run.json
 **/*.331.tmp
+
+# Settings of the ZCode ACP bridge; its wrapper keeps them in scripts/zcode-acp/xdg unless ZCODE_ACP_CONFIG_HOME names another directory.
+scripts/zcode-acp/xdg/

@@ -194,11 +194,13 @@ if (process.argv[2] === 'app-server' && nativeBackend) {
       for (const option of item.options ?? []) option.value = saved.get(option.value) ?? option.value;
     }
   }
+  // The bridge keeps its settings under XDG_CONFIG_HOME; a directory named from outside keeps them out of the checkout.
+  const configHome = process.env.ZCODE_ACP_CONFIG_HOME?.trim();
   const child = spawn(process.execPath, [bridge, 'server'], {
     env: { ...process.env, NODE_USE_SYSTEM_CA: '1', ZCODE_ACP_RUNTIME: 'node', ZCODE_ACP_MODE: 'guarded',
       ZCODE_BIN: process.env.ZCODE_BIN || (existsSync('D:/Program Files/ZCode/resources/glm/zcode.cjs') ? 'D:/Program Files/ZCode/resources/glm/zcode.cjs' : undefined),
       ...preparationEnv,
-      XDG_CONFIG_HOME: fileURLToPath(new URL('./zcode-acp/xdg', import.meta.url)) },
+      XDG_CONFIG_HOME: configHome || fileURLToPath(new URL('./zcode-acp/xdg', import.meta.url)) },
     stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true, detached: process.platform !== 'win32',
   });
   const lifecycle = supervise(child);

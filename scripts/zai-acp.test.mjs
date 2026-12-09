@@ -13,10 +13,12 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 // An out-of-band test-owned socket lets finally stop even orphaned fixtures without killing saved PIDs.
 // The fixtures also exit on control EOF/error and have a last-resort lifetime. No real agent is started.
-async function stand(dir, seconds = '1', native = false) {
+// `extra` adds variables of the wrapper; an undefined value takes the variable out of its environment.
+async function stand(dir, seconds = '1', native = false, extra = {}) {
   const changes = new EventEmitter();
   const controls = new Set();
   const ready = new Map();
+  const xdg = new Map();
   const prompts = [];
   const seen = [];
   let stderr = '';
@@ -30,7 +32,7 @@ async function stand(dir, seconds = '1', native = false) {
     socket.on('close', () => { controls.delete(socket); changes.emit('change'); });
     createInterface({ input: socket }).on('error', () => {}).on('line', line => {
       const message = JSON.parse(line);
-      if (message.kind === 'ready') ready.set(message.role, message.pid);
+      if (message.kind === 'ready') { ready.set(message.role, message.pid); xdg.set(message.role, message.xdg); }
       if (message.kind === 'prompt') prompts.push(message);
       changes.emit('change');
     });
@@ -78,7 +80,8 @@ async function stand(dir, seconds = '1', native = false) {
     const controlSource = role => `
       import { connect } from 'node:net';
       const control = connect(${server.address().port}, '127.0.0.1');
-      control.on('connect', () => control.write(JSON.stringify({ kind: 'ready', role: ${JSON.stringify(role)}, pid: process.pid }) + '\\n'));
+      control.on('connect', () => control.write(JSON.stringify({ kind: 'ready', role: ${JSON.stringify(role)}, pid: process.pid,
+        xdg: process.env.XDG_CONFIG_HOME }) + '\\n'));
       control.on('data', () => process.exit(0));
       control.on('end', () => process.exit(0));
       control.on('error', () => process.exit(0));
@@ -134,9 +137,11 @@ async function stand(dir, seconds = '1', native = false) {
       });
       // Deliberately ignore input EOF, so the wrapper, not fixture cooperation, must terminate this tree.
     `);
+    const env = { ...process.env, ...extra, ZCODE_ACP_BRIDGE: fake, CANOPUS_TURN_DEADLINE_SECONDS: seconds,
+      ...(native ? { CANOPUS_PREPARATION_ZCODE_BIN: fake } : {}) };
+    for (const key of Object.keys(env)) if (env[key] === undefined) delete env[key];
     child = spawn(process.execPath, [wrapper, ...(native ? ['app-server'] : [])], {
-      env: { ...process.env, ZCODE_ACP_BRIDGE: fake, CANOPUS_TURN_DEADLINE_SECONDS: seconds,
-        ...(native ? { CANOPUS_PREPARATION_ZCODE_BIN: fake } : {}) },
+      env,
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
     child.stdin.on('error', () => {});
@@ -151,7 +156,7 @@ async function stand(dir, seconds = '1', native = false) {
       changes.emit('change');
     });
     return {
-      seen, prompts, ready, controls, wait, dispose,
+      seen, prompts, ready, controls, wait, dispose, xdg,
       stderr: () => stderr,
       closed: () => closed,
       send: message => child.stdin.write(JSON.stringify(message) + '\n'),
@@ -180,8 +185,8 @@ async function stand(dir, seconds = '1', native = false) {
 
 test('isolated ACP bridge process stands (sequential)', { concurrency: false }, async t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'zai-acp-test-'));
-  const run = async (name, seconds, check, native = false) => t.test(name, async () => {
-    const bridge = await stand(dir, seconds, native);
+  const run = async (name, seconds, check, native = false, extra = {}) => t.test(name, async () => {
+    const bridge = await stand(dir, seconds, native, extra);
     try { await check(bridge); } finally { await bridge.dispose(); }
   });
   const expectTimeout = async bridge => {
@@ -328,6 +333,16 @@ test('isolated ACP bridge process stands (sequential)', { concurrency: false }, 
       bridge.eof();
       await bridge.stopped(0);
     }, true);
+    await run('ZCODE_ACP_CONFIG_HOME moves the bridge settings out of the checkout', '10', async bridge => {
+      await bridge.start();
+      assert.equal(bridge.xdg.get('backend'), path.join(dir, 'bridge-settings'));
+    }, false, { ZCODE_ACP_CONFIG_HOME: `  ${path.join(dir, 'bridge-settings')}  ` });
+    for (const [state, value] of [['unset', undefined], ['blank', ' ']]) {
+      await run(`the bridge settings stay beside the wrapper while ZCODE_ACP_CONFIG_HOME is ${state}`, '10', async bridge => {
+        await bridge.start();
+        assert.equal(bridge.xdg.get('backend'), path.join(import.meta.dirname, 'zcode-acp', 'xdg'));
+      }, false, { ZCODE_ACP_CONFIG_HOME: value });
+    }
     for (const seconds of ['0', '-1', '', 'NaN', 'Infinity', 'nonsense']) {
       await run(`invalid deadline ${JSON.stringify(seconds)} fails before starting a backend`, seconds, async bridge => {
         await bridge.stopped(1);
