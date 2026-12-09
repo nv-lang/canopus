@@ -76,11 +76,6 @@ export fn scenario_preparation_backend(settings ServerSettings) Proc Detach Time
     }
     c.expect(echo.ends_with("обычная беседа"), "interactive replaces the restricted client with its ordinary assigned agent")
     c.expect(dir_there(config_copy), "positive control: ordinary OpenCode ACP still invokes its config-copy helper")
-    again.page(1, "session_route", "s-safe", "{\"route\":\"planning\"}")
-    again.forget()
-    again.page(1, "user_message", "s-safe", "{\"text\":\"VERIFY_HANDOFF_271\",\"handoff\":{\"family\":\"future-agent\",\"model\":\"fixture/selected\"}}")
-    c.expect(again.until("\"kind\":\"agent_switched\"", 20000), "the restricted transport promotes an arbitrary registered family")
-    c.expect(again.until("history and new message received", 20000), "the destination receives history and the new message together")
     again.shut()
     ro stopped = fixture.kill.send(1)
     c.report()

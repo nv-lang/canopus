@@ -16,7 +16,7 @@ test "chat fixture: user echo is explicit and leaves raw defaults and agent iden
         assert(raw.agents[at].id == opted.agents[at].id)
         assert(raw.agents[at].label == opted.agents[at].label)
         assert(raw.agents[at].program == opted.agents[at].program)
-        assert(raw.agents[at].ask == opted.agents[at].ask)
+        assert(raw.agents[at].env == opted.agents[at].env && raw.agents[at].cwd == opted.agents[at].cwd)
         assert(raw.agents[at].args.len() + 1 == opted.agents[at].args.len())
         mut word_at = 0
         while word_at < raw.agents[at].args.len() {
