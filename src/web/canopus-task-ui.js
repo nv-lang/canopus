@@ -79,8 +79,8 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
   function press(session, canopus, p, action) {
     const { way, agent } = chosen(session, canopus, p);
     const { mode, target } = parseWay(way);
-    const work = action === 'start' || action === 'extend';
-    if (work) {
+    // every button of the card except «Это не задача» carries the chosen way, family and mode: the server applies them before the action
+    if (action !== 'dismiss') {
       const key = `${session.id}:${p.id}`;
       const opts = { mode, target, agent, run: runs.get(key) || DEFAULT_RUN };
       if (mode === 'child') opts.daemonId = childDaemonIds.get(key);
@@ -98,7 +98,7 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
     const problemList = h(doc, 'ul', { class: 'canopus-rows' }, ...problems.map((p) => h(doc, 'li', { class: 'canopus-row', 'data-state': p.state },
       h(doc, 'span', { class: 'canopus-row-text', text: rowText(p, p.number) }),
       h(doc, 'span', { class: 'canopus-row-problem', text: problemText(p, canopus) }),
-      button(t('route.choose_in_chat'), '', () => handlers.onOwnerAction?.(session.id, 'proposal_collision', p.id)))));
+      h(doc, 'span', { class: 'route-actions' }, ...cardButtons(session, canopus, p)))));
     return h(doc, 'div', { class: 'service-note' }, problemList);
   }
 
@@ -107,83 +107,83 @@ export function createCanopusTaskUi(doc, handlers, deps = {}) {
     return h(doc, 'div', { class: 'canopus-field' }, h(doc, 'label', { class: 'canopus-field-label' }, h(doc, 'span', { class: 'canopus-field-name', text: label }), control), hint);
   }
 
+  // Кнопки карточки и строки: действия по состоянию («В работу» либо «Подождать / Параллельно» либо «В очередь / Сверх лимита») и «Это не задача»
+  function cardButtons(session, canopus, p) {
+    const startTip = wordHint(p, canopus);
+    return rowActions(p, chosen(session, canopus, p).way).filter((a) => a.action !== 'discuss').map((a) => {
+      const b = button(a.action === 'forget' ? t('canopustask.act_not_task') : actionLabel(a, session), a.primary ? 'primary' : '', () => press(session, canopus, p, a.action === 'forget' ? 'dismiss' : a.action));
+      if (a.action === 'forget') b.setAttribute('title', t('canopustask.act_not_task_title'));
+      else if (a.primary) b.setAttribute('title', startTip);
+      return b;
+    });
+  }
+
   // Одиночная карточка: что предложил агент, три выбора с подписями (как оформить, кто делает, режим выполнения), части эпика, кнопки «В работу» и «Только обсуждение»
   function singleCardEl(session, canopus, p) {
+    // пересечение и лимит: карточка остаётся карточкой (заголовок, суть, причина, кнопки выбора), меняется только заголовок
     const problem = problemText(p, canopus);
-    if (p.state !== 'open') {
-      return h(doc, 'div', { class: 'service-note' }, h(doc, 'p', { text: problem }),
-        button(t('route.choose_in_chat'), '', () => handlers.onOwnerAction?.(session.id, 'proposal_collision', p.id)));
-    }
     const { key, way, agent } = chosen(session, canopus, p);
     const open = p.state === 'open';
     let controls = false;
-    if (open) {
-      const rerender = () => { sig = ''; render(current); };
-      const wayHintEl = h(doc, 'small', { class: 'canopus-field-hint muted', text: wayHint(way) });
-      const waySelect = h(doc, 'select', { class: 'canopus-way', 'aria-label': t('canopustask.way_label') },
-        ...wayOptions(p, canopus).map((o) => h(doc, 'option', { value: o.value, text: o.label, selected: o.value === way })));
-      waySelect.value = way;
-      waySelect.addEventListener('change', () => { ways.set(key, waySelect.value); rerender(); });
-      const families = agentList();
-      let who = false;
-      if (families.length > 1) {
-        const sameLabel = session.agent ? t('canopustask.agent_same_named', { name: session.agent }) : t('canopustask.agent_same');
-        const sel = h(doc, 'select', { class: 'canopus-agent', 'aria-label': t('canopustask.agent_label'), title: t('canopustask.agent_label') },
-          h(doc, 'option', { value: '', text: sameLabel, selected: agent === '' }),
-          ...families.map((a) => h(doc, 'option', { value: a, text: a, selected: a === agent })));
-        sel.value = agent;
-        sel.addEventListener('change', () => { agents.set(key, sel.value); });
-        who = field(t('canopustask.who_label'), sel, h(doc, 'small', { class: 'canopus-field-hint muted', text: t('canopustask.who_hint') }));
-      }
-      const run = runs.get(key) || DEFAULT_RUN;
-      const runList = runOptions();
-      const runHint = h(doc, 'small', { class: 'canopus-field-hint muted', text: (runList.find((o) => o.value === run) || runList[0]).hint });
-      const runSelect = h(doc, 'select', { class: 'canopus-run', 'aria-label': t('canopustask.run_label') },
-        ...runList.map((o) => h(doc, 'option', { value: o.value, text: o.label, selected: o.value === run })));
-      runSelect.value = run;
-      runSelect.addEventListener('change', () => { runs.set(key, runSelect.value); rerender(); });
-      const isEpic = parseWay(way).mode === 'epic' && p.children.length > 0;
-      const off = kidsOff.get(key) || new Set();
-      const kids = !isEpic ? false : h(doc, 'div', { class: 'canopus-children' },
-        h(doc, 'strong', { class: 'canopus-children-title', text: t('canopustask.children_title') }),
-        h(doc, 'ul', { class: 'canopus-children-list' }, ...p.children.map((c, i) => {
-          const box = h(doc, 'input', { type: 'checkbox', 'aria-label': c.title });
-          box.checked = !off.has(i);
-          box.addEventListener('change', () => {
-            const next = new Set(kidsOff.get(key) || []);
-            if (box.checked) next.delete(i); else next.add(i);
-            kidsOff.set(key, next);
-            rerender();
-          });
-          const runName = (runList.find((o) => o.value === c.mode) || {}).label;
-          return h(doc, 'li', { class: 'canopus-child', 'data-index': String(i) },
-            h(doc, 'label', {}, box, h(doc, 'span', { class: 'canopus-child-title', text: c.title })),
-            c.summary && c.summary !== c.title ? h(doc, 'small', { class: 'canopus-field-hint muted', text: c.summary }) : false,
-            runName ? h(doc, 'small', { class: 'canopus-field-hint muted', text: t('canopustask.proposes_run', { run: runName }) }) : false);
-        })));
-      controls = h(doc, 'div', { class: 'canopus-controls' },
-        field(t('canopustask.how_label'), waySelect, wayHintEl),
-        who,
-        childDaemon(key, way),
-        field(t('canopustask.run_label'), runSelect, runHint),
-        kids);
+    const rerender = () => { sig = ''; render(current); };
+    const wayHintEl = h(doc, 'small', { class: 'canopus-field-hint muted', text: wayHint(way) });
+    const waySelect = h(doc, 'select', { class: 'canopus-way', 'aria-label': t('canopustask.way_label') },
+      ...wayOptions(p, canopus).map((o) => h(doc, 'option', { value: o.value, text: o.label, selected: o.value === way })));
+    waySelect.value = way;
+    waySelect.addEventListener('change', () => { ways.set(key, waySelect.value); rerender(); });
+    const families = agentList();
+    let who = false;
+    if (families.length > 1) {
+      const sameLabel = session.agent ? t('canopustask.agent_same_named', { name: session.agent }) : t('canopustask.agent_same');
+      const sel = h(doc, 'select', { class: 'canopus-agent', 'aria-label': t('canopustask.agent_label'), title: t('canopustask.agent_label') },
+        h(doc, 'option', { value: '', text: sameLabel, selected: agent === '' }),
+        ...families.map((a) => h(doc, 'option', { value: a, text: a, selected: a === agent })));
+      sel.value = agent;
+      sel.addEventListener('change', () => { agents.set(key, sel.value); });
+      who = field(t('canopustask.who_label'), sel, h(doc, 'small', { class: 'canopus-field-hint muted', text: t('canopustask.who_hint') }));
     }
+    const run = runs.get(key) || DEFAULT_RUN;
+    const runList = runOptions();
+    const runHint = h(doc, 'small', { class: 'canopus-field-hint muted', text: (runList.find((o) => o.value === run) || runList[0]).hint });
+    const runSelect = h(doc, 'select', { class: 'canopus-run', 'aria-label': t('canopustask.run_label') },
+      ...runList.map((o) => h(doc, 'option', { value: o.value, text: o.label, selected: o.value === run })));
+    runSelect.value = run;
+    runSelect.addEventListener('change', () => { runs.set(key, runSelect.value); rerender(); });
+    const isEpic = parseWay(way).mode === 'epic' && p.children.length > 0;
+    const off = kidsOff.get(key) || new Set();
+    const kids = !isEpic ? false : h(doc, 'div', { class: 'canopus-children' },
+      h(doc, 'strong', { class: 'canopus-children-title', text: t('canopustask.children_title') }),
+      h(doc, 'ul', { class: 'canopus-children-list' }, ...p.children.map((c, i) => {
+        const box = h(doc, 'input', { type: 'checkbox', 'aria-label': c.title });
+        box.checked = !off.has(i);
+        box.addEventListener('change', () => {
+          const next = new Set(kidsOff.get(key) || []);
+          if (box.checked) next.delete(i); else next.add(i);
+          kidsOff.set(key, next);
+          rerender();
+        });
+        const runName = (runList.find((o) => o.value === c.mode) || {}).label;
+        return h(doc, 'li', { class: 'canopus-child', 'data-index': String(i) },
+          h(doc, 'label', {}, box, h(doc, 'span', { class: 'canopus-child-title', text: c.title })),
+          c.summary && c.summary !== c.title ? h(doc, 'small', { class: 'canopus-field-hint muted', text: c.summary }) : false,
+          runName ? h(doc, 'small', { class: 'canopus-field-hint muted', text: t('canopustask.proposes_run', { run: runName }) }) : false);
+      })));
+    controls = h(doc, 'div', { class: 'canopus-controls' },
+      field(t('canopustask.how_label'), waySelect, wayHintEl),
+      who,
+      childDaemon(key, way),
+      field(t('canopustask.run_label'), runSelect, runHint),
+      kids);
     const startTip = wordHint(p, canopus);
     return h(doc, 'section', { class: 'route-card canopus-single', 'data-card': 'canopus-single', 'data-state': p.state },
-      h(doc, 'strong', { class: 'route-card-title', text: t('canopustask.single_title', { title: p.title }) }),
+      h(doc, 'strong', { class: 'route-card-title', text: open ? t('canopustask.single_title', { title: p.title }) : t('canopustask.held_title', { title: p.title }) }),
       h(doc, 'span', { class: 'canopus-proposes', text: proposesText(p) }),
       p.summary ? h(doc, 'span', { class: 'route-card-text muted', text: p.summary }) : false,
       assignment(p),
       controls,
       problem ? h(doc, 'span', { class: 'canopus-row-problem', text: problem }) : false,
-      h(doc, 'div', { class: 'route-actions' },
-        ...rowActions(p, chosen(session, canopus, p).way).filter((a) => a.action !== 'discuss').map((a) => {
-          const b = button(a.action === 'forget' ? t('canopustask.act_not_task') : actionLabel(a, session), a.primary ? 'primary' : '', () => press(session, canopus, p, a.action === 'forget' ? 'dismiss' : a.action));
-          if (a.action === 'forget') b.setAttribute('title', t('canopustask.act_not_task_title'));
-          else if (a.primary) b.setAttribute('title', startTip);
-          return b;
-        })),
-      p.state === 'open' ? false : h(doc, 'small', { class: 'route-merge-note', text: startTip }));
+      h(doc, 'div', { class: 'route-actions' }, ...cardButtons(session, canopus, p)),
+      open ? false : h(doc, 'small', { class: 'route-merge-note', text: startTip }));
   }
 
   /** Перерисовать по сессии (вызывается из render() view.js). */

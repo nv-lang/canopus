@@ -408,6 +408,9 @@ fn Hub mut @ct_try(at int, p0 Proposal, how str, over bool, queue bool) Proc Det
             p.with_files = clash.files
             p.unknown = clash.unknown
             @ct_store(at, p)
+            // the card stays on the page and waits for the owner: the chat says what holds the work and why
+            ro why = if clash.unknown { "работа не называет файлов, пересечение с задачей ${clash.with_n} не проверить" } else { "пересекается с задачей ${clash.with_n} по файлам" }
+            @ct_note(at, "▸ «${p.title}» пока не запущена: ${why}. Ждёт вашего решения на карточке")
             @route_broadcast(at, true)
             return
         }
@@ -416,6 +419,7 @@ fn Hub mut @ct_try(at int, p0 Proposal, how str, over bool, queue bool) Proc Det
         p.state = "limit"
         p.how = how
         @ct_store(at, p)
+        @ct_note(at, "▸ «${p.title}» пока не запущена: в работе уже ${@cs_active_all()} задач (лимит ${@settings.route_max_active}). Ждёт вашего решения на карточке")
         @route_broadcast(at, true)
         return
     }

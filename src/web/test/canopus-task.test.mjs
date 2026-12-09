@@ -47,7 +47,7 @@ test('строки и кнопки: новая — «В работу», допо
   const over = { ...a, state: 'overlap', withN: 1, withFiles: ['src/web/view.js'] };
   assert.deepEqual(rowActions(over).map((x) => x.action), ['wait', 'parallel', 'forget']);
   assert.match(problemText(over, canopus), /пересекается с задачей 1 по: src\/web\/view\.js/);
-  assert.match(problemText({ ...over, unknown: true, withFiles: [] }, canopus), /неизвестны/);
+  assert.match(problemText({ ...over, unknown: true, withFiles: [] }, canopus), /не называет файлов.*задачей 1 не проверить/);
   const limit = { ...a, state: 'limit' };
   assert.deepEqual(rowActions(limit).map((x) => x.action), ['over', 'queue', 'forget']);
   assert.match(problemText(limit, canopus), /лимит 3.*«сверх»/);
@@ -251,4 +251,60 @@ test('338: на карточке дочерней задачи можно пер
   el.querySelectorAll('button').find(button => button.textContent === 'В работу').click();
   const [, , id, action, opts] = log.at(-1);
   assert.equal(canopusSignal.prop(id, action, opts).input.daemon_id, 'another');
+});
+
+// ---- 396: пересечение и лимит — карточка остаётся карточкой
+const labels = (el) => el.querySelectorAll('button').map((button) => button.textContent);
+
+test('396: карточка пересечения без файлов остаётся карточкой: заголовок, суть, причина, «Подождать / Параллельно / Это не задача»', () => {
+  const { el, log } = mountSingle({ kind: 'new', state: 'overlap', with_n: 372, touches: [], unknown: true, title: 'Фоновые задачи' });
+  const card = el.querySelectorAll('section')[0];
+  assert.equal(card.getAttribute('data-state'), 'overlap');
+  assert.equal(card.getAttribute('class'), 'route-card canopus-single');
+  const text = card.textContent;
+  assert.match(text, /Задача пока не запущена: «Фоновые задачи»/);
+  assert.match(text, /сделать кнопку/);
+  assert.match(text, /работа не называет файлов, поэтому пересечение с задачей 372 не проверить/);
+  assert.doesNotMatch(text, /Выбрать действие/);
+  assert.equal(el.querySelector('.service-note'), null);
+  assert.deepEqual(labels(card), ['Подождать', 'Всё равно параллельно в своём дереве', 'Только обсуждение']);
+  card.querySelectorAll('button')[0].click();
+  const [, , id, action, opts] = log.at(-1);
+  assert.deepEqual([id, action], [7, 'wait']);
+  assert.deepEqual([opts.mode, opts.target], ['new', 0], 'выбор способа уходит вместе с «Подождать»');
+  assert.equal(opts.run, 'interactive');
+  // карточка ждёт ответа хаба: второе нажатие той же карточки не уходит
+  card.querySelectorAll('button')[2].click();
+  assert.equal(log.at(-1)[3], 'wait');
+  assert.equal(log.length, 1, 'второй сигнал не ушёл');
+  const again = mountSingle({ kind: 'new', state: 'overlap', with_n: 372, touches: [], unknown: true });
+  again.el.querySelectorAll('section')[0].querySelectorAll('button')[1].click();
+  assert.equal(again.log.at(-1)[3], 'parallel');
+  const gone = mountSingle({ kind: 'new', state: 'overlap', with_n: 372, touches: [], unknown: true });
+  gone.el.querySelectorAll('section')[0].querySelectorAll('button')[2].click();
+  assert.deepEqual(gone.log.at(-1).slice(1), ['s1', 7, 'dismiss']);
+});
+
+test('396: карточка лимита остаётся карточкой: кнопки «Запустить сверх лимита / Поставить в очередь / Это не задача»', () => {
+  const { el, log } = mountSingle({ kind: 'new', state: 'limit' });
+  const card = el.querySelectorAll('section')[0];
+  assert.equal(card.getAttribute('data-state'), 'limit');
+  assert.match(card.textContent, /Задача пока не запущена/);
+  assert.match(card.textContent, /лимит 3.*«Поставить в очередь» запустит задачу, когда освободится место/);
+  assert.deepEqual(labels(card), ['Запустить сверх лимита', 'Поставить в очередь', 'Только обсуждение']);
+  card.querySelectorAll('button')[1].click();
+  const [, , id, action, opts] = log.at(-1);
+  assert.deepEqual([id, action, opts.mode, opts.run], [7, 'queue', 'new', 'interactive']);
+});
+
+test('396: строка списка в состоянии пересечения или лимита держит свои кнопки, а не «Выбрать действие»', () => {
+  const { ui, log, session } = mount({ proposals: [prop({ state: 'overlap', with_n: 2, with_files: ['src/a.js'] }), prop({ id: 2, title: 'Вторая', state: 'limit' })] });
+  const rows = ui.el.querySelectorAll('.canopus-row');
+  assert.deepEqual(labels(rows[0]), ['Подождать', 'Всё равно параллельно в своём дереве', 'Только обсуждение']);
+  assert.match(rows[0].textContent, /пересекается с задачей 2 по: src\/a\.js/);
+  assert.deepEqual(labels(rows[1]), ['Запустить сверх лимита', 'Поставить в очередь', 'Только обсуждение']);
+  rows[1].querySelectorAll('button')[2].click();
+  assert.deepEqual(log.at(-1), ['prop', 's1', 2, 'dismiss']);
+  assert.equal(labels(ui.el).includes('Выбрать действие'), false);
+  assert.equal(labels(ui.panel(session)).length, 0);
 });

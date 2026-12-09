@@ -542,3 +542,16 @@ test "the hub consumes projected marker input exactly once" {
     assert(rig.hub.threads[at].rt.props.len() == 1)
     rig.shut()
 }
+
+test "396: the request and the tool ask for the files of every work; a work without files is still accepted" {
+    // a work without files does not start at once: the agent is told to name them, the call is not refused
+    assert(RECOGNIZE_TEXT.contains("у каждой работы обязательно"))
+    assert(RECOGNIZE_TEXT.contains("спрашивает владельца"))
+    assert(canopus_task_list_tool_json().to_str().contains("Required for every work"))
+    assert(recognize_request("", []).contains("touches (файлы и папки; у каждой работы обязательно"))
+    ro call = "{\"tasks\":[{\"kind\":\"new\",\"title\":\"Без файлов\",\"summary\":\"сделать\"}]}"
+    match proposals_of_list_text(call) {
+        Ok(items) => assert(items.len() == 1 && items[0].touches.len() == 0)
+        Err(e) => panic(e)
+    }
+}

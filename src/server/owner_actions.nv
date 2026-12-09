@@ -91,7 +91,12 @@ fn Hub @owner_action(at int, kind str, n int) Proc -> OwnerAction {
         ro p = rt.props[index]
         action.state = "${action.state}/${p.id}/${p.state}/${p.with_n}"
         if p.state == "overlap" {
-            action.title = "«${p.title}» пересекается с задачей ${p.with_n}. Затронутые пути: ${joined(p.with_files, ", ")}. Параллельная работа может потребовать разрешения конфликтов."
+            // without the files of the work there is no clash to name: it can not be checked while the other task runs
+            action.title = if p.unknown || p.with_files.len() == 0 {
+                "«${p.title}» не называет файлов, поэтому пересечение с задачей ${p.with_n} не проверить: она ещё выполняется. Запустить после неё или параллельно в своём дереве?"
+            } else {
+                "«${p.title}» пересекается с задачей ${p.with_n}. Затронутые пути: ${joined(p.with_files, ", ")}. Параллельная работа может потребовать разрешения конфликтов."
+            }
             action.options = [OWNER_KEEP, OWNER_WAIT, OWNER_PARALLEL]
         } else if p.state == "limit" {
             action.title = "Для «${p.title}» достигнут лимит активных задач. Очередь запустит задачу после освобождения места."
