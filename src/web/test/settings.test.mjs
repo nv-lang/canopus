@@ -83,14 +83,17 @@ test('черновик: хранится по области, битый JSON н
   assert.equal(createDraftStore(undefined).read('hub::'), null);
 });
 
-test('агенты из полей: без программы или с двойным идентификатором — ошибка на месте, у хаба нет probe_args', () => {
-  const good = agentsFromInputs([{ id: 'opencode', label: 'OpenCode', program: 'opencode', args: 'acp\n--fast', probe_args: '--version' }], 'hub');
-  assert.deepEqual(good.agents, [{ id: 'opencode', label: 'OpenCode', program: 'opencode', args: ['acp', '--fast'] }]);
+test('агенты из полей: у демона нужна команда, двойной идентификатор — ошибка на месте, у хаба нет probe_args', () => {
+  const good = agentsFromInputs([{ id: 'opencode', label: 'OpenCode', command: 'opencode', args: 'acp\n--fast', cwd: '/srv/agent', probe_args: '--version' }], 'hub');
+  assert.deepEqual(good.agents, [{ id: 'opencode', label: 'OpenCode', command: 'opencode', args: ['acp', '--fast'], cwd: '/srv/agent' }]);
   assert.deepEqual(good.problems, []);
-  const daemon = agentsFromInputs([{ id: 'kimi', label: 'Kimi', program: 'kimi', args: '', ask: 'native', probe_args: '--version' }], 'daemon');
-  assert.deepEqual(daemon.agents, [{ id: 'kimi', label: 'Kimi', program: 'kimi', probe_args: ['--version'] }]);
-  const bad = agentsFromInputs([{ id: 'a', program: '' }, { id: 'a', program: 'x' }], 'hub');
-  assert.deepEqual(bad.problems, [[0, 'program'], [1, 'id']]);
+  // Запись хаба без команды: агента запускает демон.
+  assert.deepEqual(agentsFromInputs([{ id: 'codex', label: 'Codex' }], 'hub').agents, [{ id: 'codex', label: 'Codex' }]);
+  const daemon = agentsFromInputs([{ id: 'kimi', label: 'Kimi', command: 'kimi', args: '', cwd: '', probe_args: '--version' }], 'daemon');
+  assert.deepEqual(daemon.agents, [{ id: 'kimi', label: 'Kimi', command: 'kimi', probe_args: ['--version'] }]);
+  assert.deepEqual(agentsFromInputs([{ id: 'a', label: 'A' }], 'daemon').problems, [[0, 'command']]);
+  const bad = agentsFromInputs([{ id: 'a', command: 'x' }, { id: 'a', command: 'x' }], 'hub');
+  assert.deepEqual(bad.problems, [[1, 'id']]);
   assert.deepEqual(parseList('a\nb  c\n\n'), ['a', 'b', 'c']);
   assert.equal(agentRows([{ id: 'x', args: ['a', 'b'] }])[0].args, 'a\nb');
 });
