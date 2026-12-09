@@ -738,7 +738,12 @@ pre code { font: inherit; }
 .diff-reject, .diff-review-error { color: var(--danger); }
 .diff-patch-status { margin: 4px 0 0; font-size: 13px; }
 
-.item-actions { display: flex; align-items: center; gap: 5px; margin: -6px 0 0 -10px; color: var(--fg-muted); font-size: 13px; }
+.item-actions { display: flex; align-items: center; gap: 5px; margin: -15px 0 0 -10px; color: var(--fg-muted); font-size: 13px; }
+/* Ряд под ответом агента (399): кнопки 24 px, как у ряда сообщения владельца; от строки расхода до ряда — шаг абзаца
+   (10 px = 6 px поле строки + 19 px шаг ленты - 15 px), высота ряда одна и без наведения, и с ним. */
+.item-actions .icon-btn { width: 24px; height: 24px; min-width: 0; min-height: 0; }
+.item-actions .message-more > summary { display: grid; }
+
 .setup-card { padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; font-size: 13px; overflow-wrap: anywhere; }
 .setup-card summary { cursor: pointer; }
 .setup-card ol { margin: 8px 0; padding-inline-start: 20px; }
@@ -1591,7 +1596,7 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .jump-dot[hidden] { display: none; }
 
 /* ---- сообщения: ряд мелких иконок под пузырём (задачи 192, 378) ----
-   Место ряда занято всегда (высота 24 px, visibility), поэтому лента не дёргается; отправленному сообщению ряд виден
+   Место ряда занято всегда (высота 24 px, visibility — у ряда ответа агента с задачи 399), поэтому лента не дёргается; отправленному сообщению ряд виден
    при наведении, фокусе и касании, сообщению в очереди и в пути - всегда: там его состояние и действия.
    Ряд под ответом агента (copy + время) - при наведении на ответ (data-hot ставит страница). */
 .item-user { position: relative; }
