@@ -149,6 +149,26 @@ test('вёрстка и проводка: выключатели в шапке �
   assert.equal(t('attn.silent', { n: 7 }), 'молчит 7 мин');
 });
 
+test('397: бейдж «?» строки, ждущей ответа, — залит, стоит после цветовых правил и не мигает; состояние читается без цвета', () => {
+  // Правило бейджа той же специфичностью, что и общее правило цвета предупреждения: его силу даёт порядок в файле.
+  const colored = css.indexOf('.session-glyph:is([data-glyph="question"]');
+  const badge = css.indexOf('.session-glyph[data-glyph="question"] {');
+  assert.ok(colored >= 0 && badge > colored, 'правило бейджа стоит после цветовых правил .session-glyph');
+  const rule = css.slice(badge, css.indexOf('}', badge));
+  assert.match(rule, /background: var\(--warn\)/);
+  assert.match(rule, /color: var\(--bg\)/);
+  assert.match(rule, /border-radius: 50%/);
+  // Мигания знака нет ни в одной теме движения: на строке и на значке нет правила с attn-blink.
+  assert.doesNotMatch(css, /attn-blink/);
+  // Клетка значка не меняется: общее правило блока держит 16 × 16 px.
+  assert.match(css, /\.provider-icon, \.session-glyph \{[^}]*flex: 0 0 16px; width: 16px; height: 16px;/);
+  // Подпись состояния приходит из разметки, а не из цвета.
+  assert.match(view, /question: t\('ask\.need'\)/);
+  assert.match(view, /class: 'session-glyph', 'data-glyph': status, role: statusHint \? 'img' : undefined,\s*'aria-label': statusHint, title: statusHint,/);
+  assert.match(view, /'data-attn': attn\.state,/);
+  assert.equal(t('ask.need'), 'Нужен ваш ответ');
+});
+
 test('хаб присылает минуты молчания (agent_silent_minutes): страница разбирает их, нет поля — -1', async () => {
   const { parseCanopusTask } = await import('../canopus-task.js');
   assert.equal(parseCanopusTask({ silent_minutes: 7 }).silentMinutes, 7);

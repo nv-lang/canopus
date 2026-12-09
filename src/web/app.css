@@ -1965,7 +1965,8 @@ body { font-size: 13px; line-height: 1.55; letter-spacing: .005em; word-spacing:
 .session-glyph { font-size: 13px; font-weight: 600; }
 .session-glyph[data-glyph="running"] { color: var(--accent); }
 .session-glyph:is([data-glyph="question"], [data-glyph="permission"], [data-glyph="silent"], [data-glyph="unmerged"]) { color: var(--warn); }
-.session-glyph[data-glyph="question"] { background: var(--warn); color: var(--bg); border-radius: 50%; }
+/* Задача 397: строка, ждущая ответа владельца, — залитый бейдж «?» в той же клетке 16 × 16 px, без мигания; знак цвета фона на --warn — 6,0:1 (светлая), 9:1 (тёмная). */
+.session-glyph[data-glyph="question"] { background: var(--warn); color: var(--bg); border-radius: 50%; font-size: 12px; font-weight: 700; line-height: 1; }
 .session-glyph[data-glyph="error"] { color: var(--danger); }
 .session-glyph:is([data-glyph="done"], [data-glyph="ready"]) { color: var(--ok); }
 .session-glyph .mail-count { max-width: 100%; padding: 0 2px; overflow: hidden; text-overflow: ellipsis; }
