@@ -2,14 +2,14 @@
 
 [![CI](https://github.com/nv-lang/canopus/actions/workflows/guards.yml/badge.svg)](https://github.com/nv-lang/canopus/actions/workflows/guards.yml)
 
-**Hand it to Canopus. Canopus sees it through.**
+Canopus coordinates coding agents across projects through a browser interface and a CLI.
+A hub manages threads, tasks and owner decisions. Local and remote daemons run
+[Agent Client Protocol (ACP)](https://agentclientprotocol.com/) agents on the machines
+where their tools and workspaces are available.
 
-Canopus keeps the task moving when agents change and brings you in only when it needs your decision to finish.
-
-Canopus coordinates coding agents, project tasks, owner decisions, reviews and delivery.
-It provides a local application with a browser interface and an OpenCode plugin.
-Agents can work in separate Git worktrees, exchange messages and queue heavy commands;
-creating and cancelling tasks requires the owner's confirmation.
+Agents can work in separate Git worktrees and exchange messages across threads.
+The hub tracks task state, reviews and delivery, and asks the owner to confirm
+task creation and cancellation.
 
 Canopus belongs to the [Nova ecosystem](https://github.com/nv-lang), is built with
 [Nova](https://github.com/nv-lang/nova) and [Alula](https://github.com/nv-lang/nova-alula),
@@ -20,8 +20,8 @@ and can coordinate development projects written in other languages.
 | Location | Purpose |
 | --- | --- |
 | [`src/`](src/) | Application, ACP integration, session server, configuration, file storage and PostgreSQL support |
-| [`src/web/`](src/web/) | Browser interface: projects, sessions, messages, task cards and owner questions |
-| [`opencode-plugin/`](opencode-plugin/README.md) | OpenCode integration: agent roles, task lifecycle, messages, reviews, diagnostics and machine queue |
+| [`src/web/`](src/web/) | Browser interface: projects, threads, messages, task state and owner questions |
+| [`opencode-plugin/`](opencode-plugin/README.md) | Legacy OpenCode plugin. The hub and release kit run independently of it. |
 | [`machines/`](machines/README.md) | Product state machines executed by Alula |
 | [`scripts/`](scripts/) | Packaging, setup, Git hooks, guards and their self-tests |
 | [`.github/workflows/`](.github/workflows/) | Repository CI: guards, guard self-tests and browser-interface tests |
@@ -34,7 +34,7 @@ git clone https://github.com/nv-lang/canopus.git
 cd canopus
 ```
 
-See the [plugin guide](opencode-plugin/README.md) for OpenCode setup and operation.
+See [daemon administration](docs/daemon-administration.md) for local and remote execution setup.
 The application uses Nova; its dependencies are declared in [`nova.toml`](nova.toml).
 The [release packaging script](scripts/package-release.sh) assembles and checks an application kit.
 
@@ -84,7 +84,7 @@ inputs then reuses native objects at link time. [Measurements on Oracle 0.1.13](
 ## Configuration and data
 
 With the application executable on `PATH`, run `canopus hub start`.
-Use `canopus hub start --config <path>/config.json` to select another instance.
+Open http://127.0.0.1:8099/ in a browser. Use `canopus hub start --config <path>/config.json` to select another instance.
 See the [CLI reference](docs/cli.md) for thread commands, scripts, and tool access.
 The selected configuration file's parent directory defines that instance's data root.
 
@@ -97,7 +97,7 @@ Precedence is **built-in defaults → global configuration → project configura
 Project values override global values; there is no `local.json` layer.
 Secrets are stored separately from ordinary configuration.
 
-The application and plugin share project task storage at `<project>/<tasks_dir>/`
+Canopus stores project tasks at `<project>/<tasks_dir>/`
 (default: `docs/tasks/`), or `~/.canopus/tasks/` without a project.
 Private runtime state stays outside the versioned task documents.
 OpenCode's own configuration, data and authentication remain separate.
@@ -111,9 +111,7 @@ Create tasks through owner-confirmed proposals. Use pause and resume for tempora
 resume retains the task number and history. Cancellation records its initiator, reason and
 replacement and closes outstanding questions. See the [task lifecycle rules](docs/canon/task-lifecycle.md).
 
-Delivery uses a checked candidate and a fast-forward merge. Follow the
-[plugin's review and merge instructions](opencode-plugin/README.md#review-and-merge).
-Heavy builds and test runs use the machine queue.
+Delivery uses a checked candidate and a fast-forward merge. See the [project process](docs/canon/process.md) for review and delivery rules.
 
 ## Development and checks
 
