@@ -21,7 +21,6 @@ and can coordinate development projects written in other languages.
 | --- | --- |
 | [`src/`](src/) | Application, ACP integration, session server, configuration, file storage and PostgreSQL support |
 | [`src/web/`](src/web/) | Browser interface: projects, threads, messages, task state and owner questions |
-| [`opencode-plugin/`](opencode-plugin/README.md) | Legacy OpenCode plugin. The hub and release kit run independently of it. |
 | [`machines/`](machines/README.md) | Product state machines executed by Alula |
 | [`scripts/`](scripts/) | Packaging, setup, Git hooks, guards and their self-tests |
 | [`.github/workflows/`](.github/workflows/) | Repository CI: guards, guard self-tests and browser-interface tests |
@@ -91,7 +90,6 @@ The selected configuration file's parent directory defines that instance's data 
 | Component | Global configuration | Project configuration |
 | --- | --- | --- |
 | Application | `~/.canopus/config.json` | `<project>/.canopus/config.json` |
-| Plugin | `~/.canopus/plugin/config.json` | `<project>/.canopus/plugin/config.json` |
 
 Precedence is **built-in defaults → global configuration → project configuration**.
 Project values override global values; there is no `local.json` layer.
@@ -100,7 +98,6 @@ Secrets are stored separately from ordinary configuration.
 Canopus stores project tasks at `<project>/<tasks_dir>/`
 (default: `docs/tasks/`), or `~/.canopus/tasks/` without a project.
 Private runtime state stays outside the versioned task documents.
-OpenCode's own configuration, data and authentication remain separate.
 
 The [configuration contract](docs/canon/configuration.md) defines the accepted fields,
 instance layout, project overrides and migration rules.
@@ -117,7 +114,6 @@ Delivery uses a checked candidate and a fast-forward merge. See the [project pro
 
 Read [AGENTS.md](AGENTS.md) and the [Canon](docs/canon/README.md) before changing this repository.
 The development process follows [unitcraft/ai-dev-methodology](https://github.com/unitcraft/ai-dev-methodology).
-The plugin's test commands are documented in its [README](opencode-plugin/README.md).
 
 Repository guards:
 
