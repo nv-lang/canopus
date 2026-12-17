@@ -6,3 +6,4 @@
 [x] Правка: view.js — appendStreamCaret ставит span .stream-caret в конец последнего текстового блока; app.css — стили перенесены на .stream-caret; fake-dom.mjs — добавлен lastElementChild
 [x] Прогон src/web/test: 613/613 зелёные
 [x] Тестовый контур: http://127.0.0.1:8100/ (дерево 293), коммит и пуш — за владельцем
+[x] Повторная проверка 2026-11-17 (запрос интегратора): прогон src/web/test последовательно, одним процессом — 613/613 зелёные; контур 8100 перезапущен, /view.js и /app.css содержат фикс (appendStreamCaret, .stream-caret)

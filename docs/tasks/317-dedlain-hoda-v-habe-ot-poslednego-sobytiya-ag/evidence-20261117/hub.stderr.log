@@ -1,0 +1,118 @@
+listening on http://127.0.0.1:8099/ - Ctrl+C to stop (in-process hub, page: C:/work/Canopus/web)
+the MCP server of the questions listens on 127.0.0.1:62583
+the machines of the product: C:/work/Canopus/machines/product (DialogSession)
+started: port 8099, store files in C:/work/home/.canopus/data/sessions, home C:/work/home/.canopus, agents kimi,codex,zai,qoder, idle term 900 s; 0 session(s) resumed
+stt: the recognizer is started (process 57680, port 8178, model small): up to 30 s to load the model
+restore d8b22662-be72-4e83-8eac-a156cc03b426: journal 511 ms, install 176 ms
+stt: the recognizer is up (model small, 2112 ms)
+restore a771e89b-5404-4b00-bba5-5e15ac4a6086-c18: journal 1422 ms, install 368 ms
+restore a771e89b-5404-4b00-bba5-5e15ac4a6086: journal 2555 ms, install 1706 ms
+restore 930cd297-baba-4189-a012-60cddcf8d851: journal 2004 ms, install 3531 ms
+the agent of 930cd297-baba-4189-a012-60cddcf8d851 is ready: @agentclientprotocol/codex-acp
+restore 705f4766-2ee2-47e7-9bcb-a552fccbbbd7: journal 450 ms, install 598 ms
+restore s-61afe898-09f3-4946-adf8-fd20f990a7ed: journal 479 ms, install 52 ms
+restore f4f7f928-d7f3-4b75-9431-b042322b66e5: journal 425 ms, install 368 ms
+restore 9327c20f-0e0b-4a8f-9c5a-2ccd5ecae938-c32: journal 480 ms, install 2302 ms
+the agent of 9327c20f-0e0b-4a8f-9c5a-2ccd5ecae938-c32 is ready: zcode-acp-server
+restore cd861854-77b9-4b9b-a6bb-372bb2056286-c45: journal 651 ms, install 2543 ms
+the agent of cd861854-77b9-4b9b-a6bb-372bb2056286-c45 is ready: zcode-acp-server
+restore d8b22662-be72-4e83-8eac-a156cc03b426-c34: journal 289 ms, install 1297 ms
+canopus_task of cd861854-77b9-4b9b-a6bb-372bb2056286: new «Единообразие подписи маршрута в UI»
+restore a771e89b-5404-4b00-bba5-5e15ac4a6086-c23: journal 8081 ms, install 1062 ms
+canopus-hub: ACP startup: connect 29 ms, inbox 247 ms, trace 17 ms
+restore 930cd297-baba-4189-a012-60cddcf8d851-c68-c72: journal 1212 ms, install 6763 ms
+the agent of 930cd297-baba-4189-a012-60cddcf8d851-c68-c72 is ready: @agentclientprotocol/codex-acp
+restore s-preparation-handoff-aba12f47-ab79-4997-8618-c620eff1fa9f: journal 550 ms, install 9 ms
+restore 930cd297-baba-4189-a012-60cddcf8d851-c73: journal 1078 ms, install 2243 ms
+restore s-preparation-handoff-434ef2ec-99c7-4a8f-beb4-f267f45eeb2a: journal 1120 ms, install 11 ms
+restore s-preparation-handoff-90571645-81c4-42ec-be02-aa8db23c9195: journal 618 ms, install 1 ms
+restore cd861854-77b9-4b9b-a6bb-372bb2056286-c45-c63: journal 611 ms, install 2656 ms
+the agent of cd861854-77b9-4b9b-a6bb-372bb2056286-c45-c63 is ready: zcode-acp-server
+restore 930cd297-baba-4189-a012-60cddcf8d851-c65: journal 2411 ms, install 4974 ms
+restore 930cd297-baba-4189-a012-60cddcf8d851-c71: journal 2504 ms, install 3699 ms
+the agent of 930cd297-baba-4189-a012-60cddcf8d851-c65 is ready: @agentclientprotocol/codex-acp
+restore a771e89b-5404-4b00-bba5-5e15ac4a6086-c66: journal 864 ms, install 1110 ms
+restore 930cd297-baba-4189-a012-60cddcf8d851-c67: journal 346 ms, install 1279 ms
+restore 061c48f8-8b12-4feb-8471-56721606a49b: journal 804 ms, install 571 ms
+restore s-preparation-handoff-6f3d31f6-c5b9-4d81-a986-ffff447de63c: journal 547 ms, install 1 ms
+restore 930cd297-baba-4189-a012-60cddcf8d851-c67-c69: journal 855 ms, install 2124 ms
+restore 930cd297-baba-4189-a012-60cddcf8d851-c70: journal 1462 ms, install 3834 ms
+the agent of 930cd297-baba-4189-a012-60cddcf8d851-c70 is ready: @agentclientprotocol/codex-acp
+restore s-preparation-handoff-f216e1a2-2147-4b14-a07f-1c7efb82aac0: journal 598 ms, install 2 ms
+restore cd861854-77b9-4b9b-a6bb-372bb2056286-c46: journal 1581 ms, install 1867 ms
+restore a771e89b-5404-4b00-bba5-5e15ac4a6086-c17: journal 17717 ms, install 4561 ms
+restore 907205af-4431-435f-9822-62114968996d: journal 1007 ms, install 0 ms
+restore 2b8e3a59-c028-4aa7-a726-2e6326cde2b2: journal 694 ms, install 1 ms
+restore 6c9c6a0e-1f23-49d1-98cc-7f8d7fa76c52: journal 747 ms, install 2 ms
+restore 930cd297-baba-4189-a012-60cddcf8d851-c68: journal 3465 ms, install 4819 ms
+the agent of 930cd297-baba-4189-a012-60cddcf8d851-c68 is ready: @agentclientprotocol/codex-acp
+restore 34a40c7e-28b9-43a2-b1f2-ef944b633884: journal 4468 ms, install 2217 ms
+restore 9327c20f-0e0b-4a8f-9c5a-2ccd5ecae938: journal 2833 ms, install 2242 ms
+restore 5e04a675-d194-4b11-9ce2-26bbb50cbf07: journal 780 ms, install 1 ms
+restore 2bb77d1c-6857-4039-ba12-722f6e00d84e: journal 801 ms, install 3 ms
+slow: the message route_merge of 930cd297-baba-4189-a012-60cddcf8d851-c68-c72 took 57742 ms
+slow: the message route_merge of 930cd297-baba-4189-a012-60cddcf8d851-c68-c72 took 10546 ms
+canopus_task of 930cd297-baba-4189-a012-60cddcf8d851: ok
+the agent of 930cd297-baba-4189-a012-60cddcf8d851 is ready: zcode-acp-server
+the agent of 930cd297-baba-4189-a012-60cddcf8d851 is ready: zcode-acp-server
+canopus_branch_note of 930cd297-baba-4189-a012-60cddcf8d851: ok
+the agent of 930cd297-baba-4189-a012-60cddcf8d851-c73 is ready: @agentclientprotocol/codex-acp
+canopus_task of 930cd297-baba-4189-a012-60cddcf8d851-c73: ok
+canopus_branch_note of 930cd297-baba-4189-a012-60cddcf8d851-c73: ok
+canopus_task of 930cd297-baba-4189-a012-60cddcf8d851-c73: ok
+canopus_task of 930cd297-baba-4189-a012-60cddcf8d851-c73: ok
+canopus_branch_note of 930cd297-baba-4189-a012-60cddcf8d851-c73: ok
+the agent of 930cd297-baba-4189-a012-60cddcf8d851-c73 is ready: zcode-acp-server
+the agent of 930cd297-baba-4189-a012-60cddcf8d851-c73 is ready: zcode-acp-server
+the agent of cd861854-77b9-4b9b-a6bb-372bb2056286-c45 is ready: zcode-acp-server
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851: ok
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851: later
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_branch_note of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851: ok
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_branch_note of 930cd297-baba-4189-a012-60cddcf8d851-c73: ok
+canopus_inbox of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_timer of 930cd297-baba-4189-a012-60cddcf8d851: ok
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: later
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851: ok
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: later
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851: ok
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: later
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: later
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: later
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: later
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: later
+canopus_timer of 930cd297-baba-4189-a012-60cddcf8d851: ok
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: later
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: later
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: later
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851: ok
+canopus_inbox of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851: ok
+canopus_timer of 930cd297-baba-4189-a012-60cddcf8d851: ok
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: later
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851: ok
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: later
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: later
+canopus_task of cd861854-77b9-4b9b-a6bb-372bb2056286-c45: err
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: later
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: later
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: later
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_task of 930cd297-baba-4189-a012-60cddcf8d851: err
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851: ok
+canopus_wait of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
+canopus_send of 930cd297-baba-4189-a012-60cddcf8d851-c70: ok
